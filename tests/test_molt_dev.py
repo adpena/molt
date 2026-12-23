@@ -101,6 +101,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # tests beside builds, where a slow child is not a stuck one. The properties
 # under test are orderings, which the barriers, events and files assert.
 _HANG_BOUND_S = 300.0
+# In-process callback rendezvous do not wait for a child build or a checkout.
+_CALLBACK_BOUND_S = 10.0
 TOOLS_ROOT = REPO_ROOT / "tools"
 
 
@@ -4479,6 +4481,7 @@ def test_postsubmit_continuation_preserves_real_cancelled_streams(
         assert runtime.passed_logs[molt_dev_gates.display(gate.command)].is_file()
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_postsubmit_stops_on_runner_fault_after_candidate_failure(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4504,11 +4507,11 @@ def test_postsubmit_stops_on_runner_fault_after_candidate_failure(
         for path in streams:
             path.open("x").close()
         if name == "tests/red.py":
-            assert started.wait(_HANG_BOUND_S)
+            assert started.wait(_CALLBACK_BOUND_S)
             return _gate_outcome(3, "", "")
         assert name == "tests/runner.py"
         started.set()
-        deadline = time.monotonic() + _HANG_BOUND_S
+        deadline = time.monotonic() + _CALLBACK_BOUND_S
         while not cancelled() and time.monotonic() < deadline:
             threading.Event().wait(0.01)
         assert cancelled()
@@ -4809,6 +4812,7 @@ def test_closed_postsubmit_memory_stop_releases_the_lease_before_one_replay(
 
 
 @pytest.mark.parametrize("mode", ["presubmit", "postsubmit", "try-run"])
+@pytest.mark.usefixtures("ample_host_memory")
 def test_development_gate_groups_release_their_host_share(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -5740,6 +5744,7 @@ def test_a_farm_landing_is_sent_cheapest_first_from_collected_receipts(
         molt_dev_gates.CancelReason.UPSTREAM_ADVANCED,
     ],
 )
+@pytest.mark.usefixtures("ample_host_memory")
 def test_owner_cancellation_preserves_the_reason_and_unresolved_guard(
     tmp_path: Path,
     parallel: bool,
@@ -5824,6 +5829,7 @@ def test_owner_cancellation_preserves_the_reason_and_unresolved_guard(
     assert runtime.passed == []
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_gate_adapter_preserves_real_outcomes_after_shared_cancellation(
     tmp_path, monkeypatch
 ):
@@ -5857,9 +5863,9 @@ def test_gate_adapter_preserves_real_outcomes_after_shared_cancellation(
     }
 
     def run(command, repo, environment, cancelled, streams=None):
-        entered.wait(timeout=_HANG_BOUND_S)
+        entered.wait(timeout=_CALLBACK_BOUND_S)
         if command != ("race", "2"):
-            assert events[command].wait(timeout=_HANG_BOUND_S), (
+            assert events[command].wait(timeout=_CALLBACK_BOUND_S), (
                 "executor did not cancel siblings"
             )
             assert cancelled()
@@ -6713,7 +6719,9 @@ def test_gates_overlap_across_classes_and_rules_cargo_gates_overlap(
     assert len(set(slices[2:])) == 1
 
 
-def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
+def test_landing_gate_memory_uses_its_own_envelope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tools import molt_dev_gates
 
     tests = SelectedGate(
@@ -6754,6 +6762,54 @@ def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
     measured = molt_dev_gates._gate_work_demand(cargo, tmp_path, 6, observed)
     assert measured.cpus == 3
     assert measured.memory_for(1) == 8 << 30
+
+    # Land37: candidate ran 11 workers, the replay took the last one and
+    # spent 600 seconds waiting for callbacks that could never be admitted.
+    from dataclasses import replace
+    from molt import host_capacity
+    from tools import landing_verdicts
+
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 24)
+    cohort = replace(
+        tests,
+        command=(
+            "python",
+            "-m",
+            "pytest",
+            "-n",
+            "auto",
+            "--molt-worker-memory-gb=1.75",
+            "tests/test_fixture.py",
+        ),
+    )
+    assert not list(landing_verdicts._base_parts(cohort, tmp_path, None))
+    from tools.molt_dev_policy import PytestGrant
+
+    expected = PytestGrant(11, 20_669_530_112)
+    (part,) = landing_verdicts._base_parts(cohort, tmp_path, 717, grant=expected)
+    assert SelectedGate.from_record(part.record()).pytest_grant == expected
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [part], lambda *_: None),
+        integration=False,
+        base_controller="a" * 40,
+    )
+    ((_, demand),) = molt_dev_gates._heavy_gate_batches(
+        [(1, part)], runtime, lambda: 24
+    )
+    assert demand is not None
+    budget = host_capacity.HostBudget(24, 23_686_387_712)
+    grant = host_capacity.admit(budget, demand, ())
+    assert isinstance(grant, host_capacity.Lease)
+    assert (grant.cpus, grant.memory_bytes) == (11, 20_669_530_112)
+    # A lone candidate can receive spare bytes above workers * unit.
+    spare = replace(part, pytest_grant=PytestGrant(11, 21 << 30))
+    ((_, extra),) = molt_dev_gates._heavy_gate_batches(
+        [(1, spare)], runtime, lambda: 24
+    )
+    assert extra is not None and extra.memory_bytes == 21 << 30
+    assert isinstance(
+        host_capacity.admit(budget, demand, (grant,)), host_capacity.Refusal
+    )
 
 
 def test_landing_gate_executor_projects_the_live_host_grant(

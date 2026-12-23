@@ -160,6 +160,11 @@ comparison pair by overtaking the second arm. Use the sum of the latest passing
 durations on that host, from the same keys that order the gates. For
 unmeasured work, `trunk_landing.py exec` and `trunk_loop.py run` accept
 `--expected-seconds`. A producer sends a duration only when known. The worker charges zero for an absent estimate.
+A pytest comparison needs the candidate's
+actual grant before it can start. The execution unit carries the worker
+count and declared bytes. Bind the replay to that count and the same
+total memory grant, including any spare bytes. Admit the full group or wait for its share.
+A different grant cannot establish a comparison, even on the same host.
 Before starting an independent base comparison, project both arms at
 the largest one-worker phase, including live grants and reserved memory.
 Changed native comparisons use the same compiler demand as a corpus shard.

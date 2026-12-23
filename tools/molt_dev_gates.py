@@ -1014,6 +1014,8 @@ def _gate_work_demand(
         floor = max(floor, NATIVE_SHARD_BYTES)
     if observation is not None:
         floor = max(floor, observation.budget_bytes)
+    if gate.pytest_grant is not None:
+        floor = max(floor, gate.pytest_grant.memory_bytes)
     if gate.native_corpus:
         shard_bytes = NATIVE_SHARD_BYTES
     if shard_bytes is not None:
@@ -1293,15 +1295,34 @@ def _heavy_gate_batches(
         )
         for ordinal, gate in heavy
     )
-    for (memory, floor, _corpus), same_memory in groupby(
+
+    for (memory, floor, _corpus, replay), same_memory in groupby(
         demands,
         key=lambda entry: (
             entry[2].bytes_per_cpu,
             entry[2].memory_floor_bytes,
             entry[1].native_corpus,
+            # The candidate already paid for this many workers. An exact
+            # replay owns its grant, never a fraction left by another arm.
+            entry[0] if entry[1].pytest_grant is not None else None,
         ),
     ):
         group = list(same_memory)
+        if replay is not None:
+            ordinal, gate, demand = group[0]
+            if runtime.base_controller is None or not gate_runs_pytest(
+                gate, repo=runtime.repo
+            ):
+                raise DriverError("a pytest grant requires a base pytest replay")
+            grant = gate.pytest_grant
+            assert grant is not None
+            if demand.cpus != max(1, grant.workers) or floor > grant.memory_bytes:
+                raise DriverError("candidate pytest grant cannot fit this replay")
+            yield (
+                [(ordinal, gate)],
+                demand,
+            )
+            continue
         yield (
             [(ordinal, gate) for ordinal, gate, _demand in group],
             Demand(
@@ -1502,6 +1523,9 @@ def _observe_attempt(
     directory: Path,
     outcome: GateOutcome,
     classified: Mapping[str, object],
+    *,
+    pytest_workers: int | None = None,
+    memory_bytes: int | None = None,
 ) -> None:
     if runtime.observation_commit is None:
         return
@@ -1515,6 +1539,7 @@ def _observe_attempt(
     ):
         return
     from tools.landing_verdicts import record_unit
+    from tools.molt_dev_policy import PytestGrant
 
     record_unit(
         gate,
@@ -1525,6 +1550,9 @@ def _observe_attempt(
         commit=runtime.observation_commit,
         mode=runtime.mode,
         base_replay=runtime.base_controller is not None,
+        pytest_grant=PytestGrant(pytest_workers, memory_bytes)
+        if pytest_workers is not None and memory_bytes is not None
+        else None,
         passed=verdict is GateVerdict.PASSED,
         returncode=outcome.returncode,
         pytest=gate_runs_pytest(gate, repo=runtime.repo),
@@ -3226,6 +3254,7 @@ def _run_executor_block(
                         {"CARGO_BUILD_JOBS": str(cargo_jobs)}
                     )
             argv = command.gate.command
+            workers = None
             if allocation.pytest_cpus is not None:
                 from tools.proof_command_argv import allocated_pytest_argv
 
@@ -3236,6 +3265,14 @@ def _run_executor_block(
                     environment=environment.environment,
                 )
                 record["pytest_workers"] = workers
+            grant = command.gate.pytest_grant
+            if grant is not None and (workers, allocation.memory_bytes) != (
+                grant.workers,
+                grant.memory_bytes,
+            ):
+                raise DriverError(
+                    f"pytest replay requires {grant}, admitted {workers} workers and {allocation.memory_bytes} bytes"
+                )
             argv = _pytest_report_command(
                 argv, command.gate, runtime, command.ordinal, attempt_dir
             )
@@ -3288,7 +3325,14 @@ def _run_executor_block(
                 selected=command.gate,
             )
             _observe_attempt(
-                runtime, command.gate, command.ordinal, attempt_dir, outcome, classified
+                runtime,
+                command.gate,
+                command.ordinal,
+                attempt_dir,
+                outcome,
+                classified,
+                pytest_workers=workers,
+                memory_bytes=allocation.memory_bytes,
             )
             record["executed_argv"] = list(outcome.guard_result.args)
             record["child_cpu_seconds"] = outcome.guard_result.child_cpu_seconds
@@ -3370,8 +3414,10 @@ def _run_executor_block(
         granted_memory_bytes=memory_budget,
         granted_cpus=pytest_cpu_budget,
         # A block's only command (a rerun alone) takes the whole budget.
-        distribute_spare_memory=runtime.mode is LandingMode.POSTSUBMIT
-        or len(commands) == 1,
+        distribute_spare_memory=(
+            runtime.mode is LandingMode.POSTSUBMIT or len(commands) == 1
+        )
+        and not any(command.gate.pytest_grant for command in commands),
         _source_tree_changes=runtime.source_changes,
         toolchain_fingerprints=lambda _policies, _names: dict(runtime.toolchains),
         _authority_sha256=lambda _plan: authority.hexdigest(),

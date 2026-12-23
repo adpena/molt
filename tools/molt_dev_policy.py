@@ -173,6 +173,27 @@ PRECHECK_BUDGET = PrecheckBudget(seconds=10 * 60)
 FAST_LANDING_BUDGET = PrecheckBudget(seconds=90 * 60)
 
 
+@dataclass(frozen=True, slots=True)
+class PytestGrant:
+    workers: int
+    memory_bytes: int
+
+    def __post_init__(self) -> None:
+        if type(self.workers) is not int or self.workers < 0:
+            raise ValueError("invalid pytest worker count")
+        if type(self.memory_bytes) is not int or self.memory_bytes < 1:
+            raise ValueError("invalid pytest memory grant")
+
+    @classmethod
+    def read(cls, record: Mapping[str, object]) -> PytestGrant | None:
+        grant = record.get("pytest_grant")
+        if grant is None:
+            return None
+        if not isinstance(grant, dict) or set(grant) != {"workers", "memory_bytes"}:
+            raise ValueError("invalid pytest grant")
+        return cls(**grant)
+
+
 @dataclass(frozen=True)
 class SelectedGate:
     command: str | tuple[str, ...]
@@ -198,6 +219,8 @@ class SelectedGate:
     # A `backend = true` rule declares it: it runs after the backend prebuild.
     backend: bool = False
     backend_profile: LandingBackendCargoProfile | None = None
+    # Only paired replays carry a grant. It is part of their cache key.
+    pytest_grant: PytestGrant | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -212,11 +235,18 @@ class SelectedGate:
         return self.cargo_target_access.shares_target
 
     def record(self) -> dict[str, object]:
-        return asdict(self)
+        record = asdict(self)
+        if self.pytest_grant is None:
+            del record["pytest_grant"]
+        return record
 
     @classmethod
     def from_record(cls, record: Mapping[str, object]) -> SelectedGate:
-        if record.keys() != {item.name for item in fields(cls)}:
+        grant = PytestGrant.read(record)
+        expected = {item.name for item in fields(cls)}
+        if grant is None:
+            expected.remove("pytest_grant")
+        if record.keys() != expected:
             raise ValueError("incomplete or unknown gate execution fields")
 
         def arguments(key: str) -> tuple[str, ...]:
@@ -238,6 +268,7 @@ class SelectedGate:
         return cls(
             command=command if isinstance(command, str) else arguments("command"),
             toolchains=arguments("toolchains"),
+            pytest_grant=grant,
             concurrent=flag("concurrent"),
             pytest=flag("pytest"),
             collection_command=(

@@ -23,6 +23,7 @@ from tools.molt_dev_policy import (
     FailureKind,
     LandingMode,
     MainFailure,
+    PytestGrant,
     SelectedGate,
     _red_gate_execution,
     collect_red_tests,
@@ -141,6 +142,7 @@ class Unit:
     cell: str
     failures: frozenset[FailureId]
     passed_tests: frozenset[str]
+    pytest_grant: PytestGrant | None = None
 
     def covers(self, failure: FailureId) -> bool:
         if self.cell != failure.cell:
@@ -307,7 +309,11 @@ def needs_comparison(git: Git, base: str) -> bool:
 
 
 def _base_parts(
-    gate: SelectedGate, repo: Path, cases: int | None
+    gate: SelectedGate,
+    repo: Path,
+    cases: int | None,
+    *,
+    grant: PytestGrant | None = None,
 ) -> Iterable[SelectedGate]:
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
     from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
@@ -315,23 +321,26 @@ def _base_parts(
     if not gate_runs_pytest(gate, repo=repo):
         yield gate
         return
-    _, memory, _ = pytest_allocation_request(gate.argv, root=repo)
+    _, memory, requested = pytest_allocation_request(gate.argv, root=repo)
+    # Until the candidate closes even a serial session has an unknown
+    # memory grant (the executor can assign a lone session spare bytes).
+    if cases is None:
+        return
+    argv = gate.argv
+    if grant is not None and grant.workers != requested:
+        argv = with_pytest_options(argv, "-n", str(grant.workers), repo=repo)
     # Seven 17-minute builds in one serial cohort exceeded the 90-minute
     # deadline. Spread neighboring cases over eight independent closed runs.
-    if cases is None and memory > LOCAL_CARGO_GATE_BYTES:
-        # This command depends on the observed candidate count.
-        return
-    count = (
-        8 if memory > LOCAL_CARGO_GATE_BYTES and cases is not None and cases >= 8 else 1
-    )
+    count = 8 if memory > LOCAL_CARGO_GATE_BYTES and cases >= 8 else 1
     collect = with_pytest_options(gate.argv, "--collect-only", "-n", "0", repo=repo)
     for index in range(count):
         yield replace(
             gate,
             command=with_pytest_options(
-                gate.argv, f"--molt-replay-part={index}/{count}", repo=repo
+                argv, f"--molt-replay-part={index}/{count}", repo=repo
             ),
             collection_command=collect,
+            pytest_grant=grant,
         )
 
 
@@ -563,7 +572,18 @@ def compare_selection(
         cases = sum(
             len(u.passed_tests) + len(u.failures) for u in after if u.gate == gate
         )
-        for part in _base_parts(parent, git.repo, cases):
+        grants = {u.pytest_grant for u in after if u.gate == gate}
+        if len(grants) > 1:
+            return Decision(Outcome.UNDECIDED, "candidate changed its worker grant")
+        grant = next(iter(grants), None)
+        if gate in placement and placement[gate] is not None and grant is None:
+            from tools.molt_dev_gates import gate_runs_pytest
+
+            if gate_runs_pytest(gate, repo=git.repo):
+                return Decision(
+                    Outcome.UNDECIDED, "candidate lacks pytest worker grant"
+                )
+        for part in _base_parts(parent, git.repo, cases, grant=grant):
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too, including parameter IDs no longer in a surviving file.
@@ -664,8 +684,15 @@ def compare_selection(
     } != executed.difference(passed):
         return Decision(Outcome.UNDECIDED, "base failures lack complete observations")
     for gate in replay:
-        if not any(u.gate == gate for u in before):
+        seen = {u.pytest_grant for u in before if u.gate == gate}
+        if not seen:
             return Decision(Outcome.UNDECIDED, "missing base execution")
+        if (candidate := paired_gates.get(gate)) is not None and seen != {
+            u.pytest_grant for u in after if u.gate == candidate
+        }:
+            return Decision(
+                Outcome.UNDECIDED, "mismatched pytest worker or memory grant"
+            )
     decision = _compare_observations(
         git, base, head, paired_gates, before, after, failed
     )
@@ -1037,6 +1064,7 @@ def record_unit(
     pytest: bool,
     mode: LandingMode,
     base_replay: bool = False,
+    pytest_grant: PytestGrant | None = None,
 ) -> None:
     """Bind the executor to the closed attempt alongside its existing streams."""
     from molt.pytest_junit import PytestOutcome, junit_results
@@ -1122,6 +1150,7 @@ def record_unit(
         FailureKind.TEST if pytest else FailureKind.GATE,
         failures,
         called,
+        pytest_grant=pytest_grant,
     )
 
 
@@ -1147,6 +1176,8 @@ def _write_unit(
     kind: FailureKind,
     failures: list[tuple[str, str | dict[str, object] | None]],
     called: list[str],
+    *,
+    pytest_grant: PytestGrant | None = None,
 ) -> None:
     from molt.file_publication import atomic_write_bytes
 
@@ -1157,6 +1188,7 @@ def _write_unit(
         "kind": kind,
         "failed": failures,
         "passed": called,
+        "pytest_grant": asdict(pytest_grant) if pytest_grant else None,
     }
     atomic_write_bytes(
         directory / f"{name}.failure-units.json",
@@ -1202,6 +1234,11 @@ def restore_unit(
     ):
         return False
     try:
+        if (
+            PytestGrant.read(record) != gate.pytest_grant
+            and gate.pytest_grant is not None
+        ):
+            return False
         if SelectedGate.from_record(record["gate"]) != gate:
             return False
         kind = FailureKind(record["kind"])
@@ -1263,6 +1300,7 @@ def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
                     for subject, observation in record["failed"]
                 ),
                 frozenset(record["passed"]),
+                PytestGrant.read(record),
             )
 
 
