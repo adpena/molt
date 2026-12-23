@@ -67,6 +67,11 @@ DENY: tuple[str, ...] = (
     "Bash(gh secret*)",
     "Bash(gh run download*)",
     "Read(**/.env)",
+    # The Python front end is frozen donor text (owner, 2026-12-23).
+    "Edit(src/molt/frontend/**)",
+    "Write(src/molt/frontend/**)",
+    "Edit(src/molt/compiler_analysis/**)",
+    "Write(src/molt/compiler_analysis/**)",
 )
 
 
