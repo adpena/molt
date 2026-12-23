@@ -1591,6 +1591,82 @@ Binding resolves optional aliases before locations are sealed. Frames
 without a selected relocation retain the original encoded operations.
 This avoids rewalking a Python body or requesting a second lowering pass.
 
+#### Sheet: a module owns its constant pool (2026-12-23; for a fresh critic, no code)
+
+**Finding.** The slots above have the right identity and the wrong owner. `molt_isolate_bootstrap` builds every tuple
+of every listed module, before the program starts, in one function that no other program can reuse.
+
+**Measured (ARM, a `functools` user, 388 modules).**
+
+| Fact | Value |
+| --- | ---: |
+| Operations of the bootstrap, as the code generator gets them | 34,874 (24,592 after `lane/partial-escape-line`) |
+| Time of `partial_escape` on it, before that lane | 31 to 46 s of each second build |
+| Module pipeline that remains after that lane | 0.49 s |
+| Its instructions at start, release: wide hello / narrow hello | 20.1 M / 13.3 M, weak |
+
+The last row is weak. Callgrind's call graph is not reliable in these two runs: it gives some functions many times the
+program total. I did not trace why. The totals are direct counts: 59,332,017 and 41,869,761 instructions. The row also
+includes the start-up work that is not tuples.
+
+**Design.**
+
+1. **One body per source.** A source with tuple rows gets one compiled function, `<initializer symbol>.constants`. It
+   builds the rows in slot order and returns the pool. It carries the source's module name, so the
+   stdlib partition takes it and the object cache keeps it, as it does for any library body.
+2. **The registry row names it.** `ModuleRegistryRowIR` gets one more function word, filled by the backend as a relocation
+   when it binds the document. A source without rows has zero there.
+3. **The first read builds it.** `molt_module_constant` finds an empty slot, calls the word of the row, and installs
+   the result. The empty test exists today and raises `SystemError`. So a read that finds the pool costs what it costs now.
+
+**Why the first read and not the initializer.** The Python and the Rust emitters both read these slots, and either
+may lower the initializer. The runtime is the one place both use. It needs no new line in the Python front end.
+A module that never reads a slot never builds its pool.
+
+**What must stay true.**
+
+- *Identity.* One pool for each source and interpreter. Two threads can build at once. The compare-and-exchange keeps
+  one, and both readers return the kept one. A module that runs again keeps its pool, as it does now.
+- *Order.* A tuple of constants runs no Python code, so no program can see when it is built. Out of memory moves from
+  start-up to the first read.
+- *Frames.* The builder publishes no frame and no line. An error belongs to the reading operation.
+- *Collection.* A pool is a GC-tracked tuple, as now. `gc.get_objects()` shows fewer of them until modules read
+  them. CPython also makes them when it loads the module, so this is closer, not farther.
+- *Teardown.* The slot array clears the pools it holds. Nothing else owns them.
+- *WASM.* The word is a table index, as the initializer word is.
+
+**Deleted.** `source_constants` in `program.rs` and `filesystem.rs`; the `constants` argument of
+`application_entries::build`, its two branches and the shared call that carries it; the running temporary
+number that `emit_tuple_constants` takes and returns; the runtime entry `molt_module_constants_install`,
+with its ABI row and its attached projection.
+
+**Options.**
+
+| Option | For | Against |
+| --- | --- | --- |
+| **A. The first read builds** (above) | Reused, lazy, one place | One more word for each registry row |
+| **B. The initializer builds** | No registry change | Two emitters would need it, and one takes no new line. It builds pools that no one reads |
+| **C. Static objects in the image** | Nothing to build | A pointer in a position-independent image is a relocation at start for every member. Needs immortal headers, and a rule for `gc` and teardown |
+
+I would build **A**. C can replace the builder later behind the same (slot, index) read.
+
+**Predictions, weakly held.**
+
+- The bootstrap falls from 34,874 operations to under 60, and no longer depends on the listed modules.
+- A second dev build gains 0.5 to 1.5 s, from 45 s. **It does not get under 40 s.** Only discovery can do that now.
+- Wide hello runs 5 to 9 million fewer instructions. Narrow hello changes by under 2 %: it lists five modules.
+- A first build does not get slower by more than 1 s.
+
+**The experiment before the code.** Count, in wide hello and in a json user, the pools built and the pools read. If more
+than half of the pools are read, the gain at start is small, and C is the better design.
+
+**Proof.** Differentials for identity: a default and a literal that share a tuple; two functions of one module; the
+same tuple in two modules; a module that runs again; two threads at their first read. Each prints `is` and is compared
+with CPython 3.15.2.
+
+**Refuted if** a read before the build can come from a frame without a registry row, or if a listed module's pool
+changes between programs.
+
 ### Observed coverage
 
 At `0b7487ae03` on Linux AArch64, protocol 47 issued the same 62,275
