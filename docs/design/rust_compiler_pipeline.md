@@ -1402,6 +1402,49 @@ wait for that solve. This breaks the apparent cycle between HF-981 and HF-938.
 HF-900 supplies the namespace proof for this same graph. HF-908 measures the work
 the entire change removes from real builds.
 
+### The switch (adopted 2026-12-23)
+
+One switch replaces the route-by-route cutover (owner, 2026-12-23). This
+section governs the order of work.
+
+**Contract.** In: a Python 3.15.2 program in the verified subset, the pinned
+stdlib sources and a target. Out: judged TIR for every unit, or the complete
+list of typed refusals. A panic is caught per unit and counted as
+`InternalFault`. That count must be zero.
+
+**One path.** Rust owns source to sealed, judged TIR. A refusal is one closed
+Rust type. It travels as a poison value, so later stages still run and report
+their own refusals, each tagged ROOT or DERIVED. `src/molt/frontend` and
+`src/molt/compiler_analysis` are frozen donor text: lines may leave, none
+enter, and landing refuses one (`refuse_donor_growth` in
+`tools/landing_receipt.py`). Compare behaviour with CPython only, through the
+judge and through the built program. Never compare TIR shape with the donor.
+That comparison rewards a port.
+
+**Threshold.** The switch happens when hello and the flagship programs reach
+judged TIR with zero ROOT refusals. The census (`--corpus`) is the work order
+and runs as a gate while Python still ships. A unit that stops before judged
+TIR is not examined for every stage it did not reach. Zero refusals at an
+earlier stage do not show readiness.
+
+**Residents.** The Python driver (HF-982), the runtime toolchain and the link
+step sequence work and decide no semantics. They stay in Python until a Rust
+orchestrator takes their sequencing. That orchestrator has no design yet. The
+owner of whole-image binding names it.
+
+**The switch itself** is one change. It deletes every crossing: the launcher's
+hand-off of a build miss to `python -m molt.cli`, the `--stdio` and daemon
+exchange in `src/molt/cli/syntax_facts.py`, the request that asks Python to
+diagnose a source Rust rejected, the `rust_owned_modules` routing predicate,
+the JSON projections and the donor's importers. No fallback stays on main.
+Until a release is cut from the Rust path, a user runs the last released
+binary.
+
+**Verdict in the red period.** The set of programs judged correct never loses
+a member. No wrong result lands. Each landing shows work removed with
+counters: modules, bodies, crossings, wall time and peak memory, on a held-out
+workload as well.
+
 ### Execution and acceptance
 
 1. **Produce bodies from the canonical tree.** Use lexical storage for every
@@ -1421,23 +1464,31 @@ the entire change removes from real builds.
    consumers. Keep the open-writer and unknown-owner cases conservative. Exercise
    PEP 562 cache reads from both sides of the module, rebinding, forwarded writes
    and a real builtin fold under the same revision.
-3. **Resolve the graph in waves.** A held resolver binds each import to its importer,
-   reach and provider. Feed it facts from the body, including argument flow and
-   string operations. A new binding can expose further imports. Publish only when
-   the source, filesystem observations and resolved graph still agree. Exercise
-   cold, retained and edited builds, including removal of a provider and replacement
-   at the same path. SQLGlot's computed dialect imports have to reach the actual
-   providers. An unresolved site requires a located diagnostic.
-4. **Replace the consumers together.** The normal build must consume the same
-   resolved graph and premise through stdio and the held session. Retire the
-   superseded Python graph production, premise replay and transport at that switch.
-   Bind every synchronous cell-free declaration to its published Rust body.
-   Keep generated code, suspension and closure counts separate. For each remaining owner explain where it left
-   the product path. Compare native and linked Wasm results with CPython, and
-   compare retired instructions and runtime calls on the receipt programs and
-   a held-out client. Measure cold, ready and edit work end to end.
+3. **Bind the whole image with one solve.** The value-flow solver is the stage
+   after fragment verification. It binds what a fragment leaves open: imports,
+   globals, attributes and callees across modules. It hands on typed ids
+   (module, body ordinal, site), never spellings and never its own value
+   numbers. Its result is immutable, and one accessor answers every later
+   question, so a read can be recorded. It replaces the held resolver, its
+   waves and the demand loop. The old discovery gets no new diagnosis,
+   measurement or cache, and it ends at the switch. SQLGlot's computed dialect
+   imports have to reach the actual providers. An unresolved site requires a
+   located diagnostic, as a refusal of the one type.
+4. **Seal and judge.** Seal the bound image and run the judge on it. Hello's
+   judge output must equal CPython 3.15.2's. This is the first behaviour
+   verdict with no Python in it, and it is the unit the threshold counts.
+5. **Publish.** Hand the sealed image to the back ends and link. Build hello
+   with the donor imports forbidden, and state its exit code and first output
+   line. Compare native and linked Wasm results with CPython, and compare
+   retired instructions and runtime calls on the receipt programs and a
+   held-out client. Measure cold, ready and edit work end to end.
+6. **Add reuse to the same solver.** A sealed library layer and a per-program
+   delta are the solve with stored layers, not a second mechanism. They follow
+   the first judged program. Exercise cold, retained and edited builds,
+   including removal of a provider and replacement at the same path.
 
-The schema for all four steps lives in `runtime/backend_protocol.toml` (version
+The schema for the crossings that remain until the switch lives in
+`runtime/backend_protocol.toml` (version
 45 for source bodies and their tuple sites). Change the shape there and
 generate both language bindings
 and the daemon version together. The filesystem and namespace branches assigned
