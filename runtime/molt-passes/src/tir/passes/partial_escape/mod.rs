@@ -890,21 +890,26 @@ fn plan(
         }
     };
     let mut exits: HashMap<BlockId, HashMap<ValueId, Fields>> = HashMap::default();
-    let mut handler_states: HashMap<BlockId, Vec<HashMap<ValueId, Fields>>> = HashMap::default();
+    // By the operation that may leave for the handler.
+    let mut handler_states: HashMap<BlockId, BTreeMap<(BlockId, usize), HashMap<ValueId, Fields>>> =
+        HashMap::default();
     let mut fields_at: BTreeMap<(BlockId, usize), Fields> = BTreeMap::new();
     let mut param_fields: BTreeMap<ValueId, Vec<i64>> = BTreeMap::new();
     let mut param_values: HashMap<ValueId, Fields> = HashMap::default();
     // A web parameter carries each field every non-None edge passes.
     for &param in web.iter().filter(|&&param| param != root) {
         param_fields.insert(param, offsets.iter().copied().collect());
-        param_values.insert(param, Fields::new());
+        // Placeholders: the rewrite makes one fresh value per field.
+        let fields = offsets.iter().map(|&offset| (offset, Field::Value(param)));
+        param_values.insert(param, fields.collect());
     }
-    // Two sweeps: the first settles loop-carried parameters' fields from
-    // their latches, the second records every site.
+    // Sweeps run until no exit changes, so a loop's header sees what its
+    // latches store; one more records every site. An exit only loses roots
+    // (the paths disagree on them), so the sweeps end.
     let mut edge_fields: BTreeMap<(BlockId, usize, ValueId), Option<Fields>> = BTreeMap::new();
-    for sweep in 0..2 {
-        exits.clear();
-        handler_states.clear();
+    let mut settled = false;
+    loop {
+        let mut changed = false;
         for &bid in &order {
             let block = func.block(bid);
             // Entry state: what every executed predecessor agrees on.
@@ -913,7 +918,7 @@ fn plan(
             let mut sources: Vec<&HashMap<ValueId, Fields>> =
                 incoming.iter().filter_map(|pred| exits.get(pred)).collect();
             if let Some(handled) = handler_states.get(&bid) {
-                sources.extend(handled.iter());
+                sources.extend(handled.values());
             }
             for source in sources {
                 state = Some(match state {
@@ -933,10 +938,9 @@ fn plan(
             for (index, op) in block.ops.iter().enumerate() {
                 if let Some(handler) = crate::tir::dominators::exception_transfer_target(op, labels)
                 {
-                    handler_states
-                        .entry(handler)
-                        .or_default()
-                        .push(state.clone());
+                    let states = handler_states.entry(handler).or_default();
+                    let before = states.insert((bid, index), state.clone());
+                    changed |= before.as_ref() != Some(&state);
                 }
                 match uses.get(&(bid, index)) {
                     Some(Use::Allocation) => {
@@ -945,7 +949,7 @@ fn plan(
                     Some(Use::Store) => {
                         let (target, offset) = op.plain_typed_slot_store().expect("store");
                         let Some(fields) = state.get_mut(&object(target)) else {
-                            if sweep == 1 {
+                            if settled {
                                 return Err(EscapeRefusal::StoreObjectUnknown);
                             }
                             continue;
@@ -953,7 +957,7 @@ fn plan(
                         fields.insert(offset, Field::Value(op.operands[1]));
                     }
                     Some(Use::Escape) => {
-                        if sweep == 1 {
+                        if settled {
                             let fields = state
                                 .get(&escape_root[&(bid, index)])
                                 .cloned()
@@ -963,7 +967,7 @@ fn plan(
                     }
                     Some(Use::Load | Use::Materialize) => {
                         let fields = state.get(&object(op.operands[0])).cloned();
-                        if sweep == 1 {
+                        if settled {
                             let fields = fields.ok_or(EscapeRefusal::ReaderObjectUnknown)?;
                             if let Some((_, offset)) = op.plain_typed_slot_load()
                                 && !matches!(fields.get(&offset), Some(Field::Value(_)))
@@ -976,7 +980,7 @@ fn plan(
                     Some(Use::Copy) | None => {}
                 }
             }
-            if sweep == 1 {
+            if settled {
                 let end = (bid, block.ops.len());
                 if let Some(root) = escape_root.get(&end) {
                     let fields = state
@@ -1011,17 +1015,15 @@ fn plan(
                     return Err(EscapeRefusal::EdgeFieldsUnknown);
                 }
             }
-            exits.insert(bid, state);
+            if exits.get(&bid) != Some(&state) {
+                changed = true;
+                exits.insert(bid, state);
+            }
         }
-        // Parameter fields: one fresh value per carried field; the values
-        // are placeholders the rewrite allocates.
-        for (&param, carried) in &param_fields {
-            let fields = carried
-                .iter()
-                .map(|&offset| (offset, Field::Value(param)))
-                .collect();
-            param_values.insert(param, fields);
+        if settled {
+            break;
         }
+        settled = !changed;
     }
     // A field one non-None edge leaves missing cannot ride in a parameter.
     for (&(_, _, param), passed) in &edge_fields {

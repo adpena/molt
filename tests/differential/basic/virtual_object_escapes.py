@@ -175,6 +175,23 @@ def held_then_read(n, flag):
     return pair_kept()
 
 
+def field_updated_in_a_loop(n):
+    p = Point(1, 0)
+    for i in range(n):
+        p.y = p.x + p.y
+        p.x = i
+    return p.x, p.y
+
+
+def field_read_before_its_loop_store(n):
+    p = Point(7, 0)
+    total = 0
+    for _ in range(n):
+        total += p.x
+        p.x = 8
+    return total
+
+
 for n in (0, 1, 4):
     print("dict", n, last_dict(n))
     p = last_point(n)
@@ -200,3 +217,4 @@ for n in (-1, 2):
             held_then_read(n, flag),
         )
 print("previous", previous_name(12))
+print("loop fields", field_updated_in_a_loop(5), field_read_before_its_loop_store(4))

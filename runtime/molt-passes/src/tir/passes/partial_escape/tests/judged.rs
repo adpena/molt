@@ -406,6 +406,23 @@ fn a_store_reaches_every_name_of_the_object() {
     writer.judge("a store under another name");
 }
 
+/// `p.x = 7; while c: f(p.x); p.x = 8`: the second turn reads 8.
+#[test]
+fn a_loop_reads_what_its_last_turn_stored() {
+    let mut writer = Writer::new();
+    let item = writer.item(7);
+    let object = writer.instance(item);
+    let header = writer.func.fresh_block();
+    writer.go(header, vec![], header);
+    let after = writer.branch();
+    let read = writer.load(object);
+    writer.call(vec![read]);
+    let item = writer.item(8);
+    writer.store(object, item);
+    writer.go(header, vec![], after);
+    writer.judge("a store in a loop");
+}
+
 /// A name a generated statement can use.
 #[derive(Clone, Copy)]
 struct Name {
