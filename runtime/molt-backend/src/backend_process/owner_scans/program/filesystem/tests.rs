@@ -2856,6 +2856,10 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             "import builtins\nsaved = builtins.__import__\ndef hook(*args):\n    builtins.__import__ = saved\n    import observed\nbuiltins.__import__ = hook\nimport absent",
         ),
         (
+            "callback stored on an externally supplied module",
+            "def hook(*args): import observed\nsys.excepthook = hook\nraise ValueError",
+        ),
+        (
             "module that the program stores",
             "sys.modules['stored'] = C()\nimport stored\nstored.method()",
         ),

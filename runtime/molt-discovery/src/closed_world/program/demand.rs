@@ -739,7 +739,13 @@ struct SourceDemands {
 }
 
 impl SourceDemands {
-    fn observe(&mut self, module: ModuleId, root: SourceKey, scan: &DemandInput) {
+    fn observe(
+        &mut self,
+        module: ModuleId,
+        root: SourceKey,
+        scan: &DemandInput,
+        providers: &HashMap<Symbol, ModuleId>,
+    ) {
         self.unit_visits += 1;
         for &(call, effect) in &scan.unary_invocations {
             self.unary_invocations
@@ -781,7 +787,31 @@ impl SourceDemands {
             }
         }
         for write in &scan.attribute_writes {
+            if write.stored.is_empty() {
+                continue;
+            }
+            // An imported receiver can be native or supplied by a registry
+            // write. A deferred store is private only while every possible
+            // base has a source namespace whose readers we can track.
+            let external = write.receivers.iter().any(|receiver| {
+                receiver.kind == SourceKind::Alias
+                    && !scan.bindings.iter().any(|binding| {
+                        binding.alias == *receiver
+                            && binding.member == ImportedMember::Module
+                            && !binding.bases.is_empty()
+                            && binding.bases.iter().all(|base| {
+                                self.names
+                                    .find(base)
+                                    .is_some_and(|id| providers.contains_key(&id))
+                            })
+                    })
+            });
             for &source in &write.stored {
+                if external {
+                    self.expose_stored((module, source));
+                }
+                // Keep registering stores. A later provider still receives
+                // the write even after the value escaped to another receiver.
                 for name in write.names.iter().flatten() {
                     let id = self.stores.len();
                     self.stores
@@ -1621,7 +1651,7 @@ impl SourceDemands {
             let (_, root) = members.root(id);
             self.flow.publish(Value::Source(id, root), (id, root));
             for (scan, _) in batch {
-                self.observe(id, root, scan);
+                self.observe(id, root, scan, &by_name);
             }
         }
         // A submodule that enters after its parent is a delta to every
