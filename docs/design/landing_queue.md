@@ -165,6 +165,10 @@ actual grant before it can start. The execution unit carries the worker
 count and declared bytes. Bind the replay to that count and the same
 total memory grant, including any spare bytes. Admit the full group or wait for its share.
 A different grant cannot establish a comparison, even on the same host.
+A replay also runs a gate that its parts need, such as the backend build, on
+its own host. That run is no observation of the cell where the candidate ran
+the gate. The verdict compares each gate in the candidate's cell only, and it
+requires a base run there. A refusal names the gate and both hosts.
 Before starting an independent base comparison, project both arms at
 the largest one-worker phase, including live grants and reserved memory.
 Changed native comparisons use the same compiler demand as a corpus shard.

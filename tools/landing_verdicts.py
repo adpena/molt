@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from tools.landing_receipt import OwnerApproval
     from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
-    from tools.molt_dev_precheck import PrecheckResult, Replay
+    from tools.molt_dev_precheck import GateRun, PrecheckResult, Replay
 
 
 class Outcome(StrEnum):
@@ -679,18 +679,44 @@ def compare_selection(
         if baseline.deferred:
             return Decision(Outcome.UNDECIDED, "incomplete base comparison")
     base_runs = tuple(run for result in baselines for run in result.runs)
-    before = tuple(u for run in base_runs for u in recorded_units(run.output_dir, base))
+
+    # A replay also runs a gate that its parts need (the backend build) on its
+    # own host. That run is no observation of the cell where the candidate ran
+    # the gate. Compare each paired gate in the candidate's cell only, and
+    # require a base run there.
+    def same_cell(run: GateRun, gate: SelectedGate) -> bool:
+        candidate = paired_gates.get(gate)
+        return candidate is None or (
+            candidate in placement and placement[candidate] == run.farm_host
+        )
+
+    executed = {g for run in base_runs for g in run.gates if same_cell(run, g)}
     for run in base_runs:
         for gate in run.gates:
-            candidate = paired_gates.get(gate)
-            if candidate is not None and (
-                candidate not in placement or placement[candidate] != run.farm_host
-            ):
-                return Decision(Outcome.UNDECIDED, "mismatched replay host")
+            if gate not in executed:
+                from tools.molt_dev_gates import display
+
+                return Decision(
+                    Outcome.UNDECIDED,
+                    f"mismatched replay host: the base ran {display(gate.command)} "
+                    f"on {run.farm_host}, the candidate on "
+                    f"{placement.get(paired_gates[gate])}",
+                )
+    before = tuple(
+        u
+        for run in base_runs
+        for u in recorded_units(run.output_dir, base)
+        if same_cell(run, u.gate)
+    )
     if advanced():
         return Decision(Outcome.UNDECIDED, "base changed during comparison")
-    executed = {g for run in base_runs for g in run.gates}
-    passed = {g for result in baselines for g in result.passed}
+    passed = {
+        g
+        for result in baselines
+        for run in result.runs
+        for g in run.gates
+        if g in result.passed and same_cell(run, g)
+    }
     if not set(replay) <= executed or {
         u.gate for u in before if u.failures
     } != executed.difference(passed):

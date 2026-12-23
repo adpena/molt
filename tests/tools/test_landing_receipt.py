@@ -655,8 +655,16 @@ def test_each_split_gate_requires_its_own_replay_host(
     assert compare().outcome is verdicts.Outcome.LANDED
     outputs.reverse()
     assert compare().outcome is verdicts.Outcome.LANDED
+    # A replay also runs a gate that its parts need on its own host. That run
+    # is no observation of the other cell.
+    paired = runs[0]
+    runs[0] = GateRun(
+        "try-run", paired.output_dir, (fixed, mobile), farm_host=paired.farm_host
+    )
+    assert compare().outcome is verdicts.Outcome.LANDED
+    runs[0] = paired
     outputs[:] = [(outputs[0][0], "gate"), (outputs[1][0], "guest")]
-    assert compare().detail == "mismatched replay host"
+    assert compare().detail.startswith("mismatched replay host: ")
 
 
 def test_a_compiler_change_lands_only_with_an_admitting_review(
