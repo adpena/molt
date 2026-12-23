@@ -148,7 +148,7 @@ def test_red_push_checks_relation_against_both_failure_lists(
     }
     for invalid in (
         {"change": "reduced"},
-        {"diagnostic_changes": ["diagnostic changed"]},
+        {"diagnostic_changes": "diagnostic changed"},
         {"candidate_failures": ["a"]},
         {"candidate_failures": ["a", "c"]},
         {"candidate_failures": ["a", "a"]},
@@ -160,6 +160,8 @@ def test_red_push_checks_relation_against_both_failure_lists(
             repo, "push", "origin", "HEAD:refs/heads/main", check=False
         ).returncode
         assert _remote_main(remote) == base
+    # A changed diagnostic on an unchanged set is a note. It refuses nothing.
+    red["diagnostic_changes"] = ["diagnostic changed"]
     path.write_text(json.dumps(record), encoding="utf-8")
     _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     assert _remote_main(remote) == head

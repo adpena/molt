@@ -1048,7 +1048,7 @@ def decide(
         if f.identity() == old.identity()
     )
     try:
-        change = FailureChange.compare(base_ids, candidate_ids, changes)
+        change = FailureChange.compare(base_ids, candidate_ids)
     except ValueError as error:
         return Decision(Outcome.REFUSED, str(error))
     return Decision(
@@ -1119,12 +1119,9 @@ def record_unit(
                 if (call := result.failure) is None:
                     failures.append((node, None))
                     continue
-                failures.append(
-                    (
-                        node,
-                        _digest(("call", call.message, call.traceback), repo, output),
-                    )
-                )
+                # The traceback prints values of one run: a temporary path, a
+                # worker number. Two runs of one failure share only the message.
+                failures.append((node, _digest(("call", call.message), repo, output)))
     elif gate.differential:
         # Only a closed base attempt can create a timeout obligation.
         # A candidate timeout never supplies a matching observation.
