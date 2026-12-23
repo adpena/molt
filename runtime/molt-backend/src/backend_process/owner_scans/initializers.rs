@@ -796,7 +796,8 @@ mod tests {
             molt_discovery::SourceKind::Module.to_string()
         );
         assert!(root.origin.is_none());
-        assert_eq!(blocked.len(), 3); // assignment, target and constant
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].unopened_nodes, Some(3)); // assignment, target and constant
         assert!(
             blocked
                 .iter()

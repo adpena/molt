@@ -256,7 +256,7 @@ fn provenance(origin: molt_backend::source_bodies::RefusalOrigin) -> wire::Refus
     match origin {
         RefusalOrigin::Root => wire::RefusalOrigin::Root,
         RefusalOrigin::Derived(_) => wire::RefusalOrigin::Derived,
-        RefusalOrigin::NotExamined(_) => wire::RefusalOrigin::NotExamined,
+        RefusalOrigin::NotExamined(..) => wire::RefusalOrigin::NotExamined,
     }
 }
 
@@ -269,6 +269,7 @@ fn body_refusals(program: &ProgramSource, refused: &[RefusedBody]) -> Vec<wire::
             cause: refusal_kind(row.cause),
             site: row.node.map(|id| source_key(tree.source_key(id))),
             provenance: provenance(row.origin),
+            unopened_nodes: row.origin.unopened_nodes(),
             origin: row
                 .origin
                 .source()
@@ -298,6 +299,7 @@ pub(super) fn module_refusal(
         site: site.clone(),
         reason,
         provenance: wire::RefusalOrigin::Root,
+        unopened_nodes: None,
         origin: None,
     }];
     wire::ProgramModuleRefusal {
@@ -316,12 +318,26 @@ pub(super) fn lowering_sites(
         site: source_key(refusal.source),
         reason: refusal_kind(refusal.reason),
         provenance: wire::RefusalOrigin::Root,
+        unopened_nodes: None,
         origin: None,
     })
     .chain(refusal.remaining.iter().map(|site| wire::LoweringSite {
-        site: key(site.node),
+        site: if site.origin.unopened_nodes().is_some() && site.node == molt_discovery::Tree::ROOT {
+            let mut span = key(site.node);
+            let children = program.tree().children(site.node);
+            if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
+                let start = key(first);
+                let end = key(last);
+                (span.line, span.col) = (start.line, start.col);
+                (span.end_line, span.end_col) = (end.end_line, end.end_col);
+            }
+            span
+        } else {
+            key(site.node)
+        },
         reason: refusal_kind(site.cause),
         provenance: provenance(site.origin),
+        unopened_nodes: site.origin.unopened_nodes(),
         origin: site.origin.source().map(key),
     }))
     .collect()
@@ -333,7 +349,7 @@ pub(super) fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
         ($($class:ident = $name:literal $(=> $family:ident $pattern:pat)?,)+) => {
             match cause {
                 BodyRefusal::ExecutionKind => Kind::ExecutionKind,
-                BodyRefusal::ActivationDependency => Kind::ActivationDependency,
+                BodyRefusal::ActivationDependency => unreachable!("unwind without a root"),
                 BodyRefusal::AnnotationSlot => Kind::AnnotationSlot,
                 BodyRefusal::AnnotationText => Kind::AnnotationText,
                 BodyRefusal::BindingStorage => Kind::BindingStorage,

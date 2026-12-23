@@ -580,6 +580,7 @@ class SyntaxFactsStats:
                             "site": _source_key(site.site),
                             "reason": site.reason,
                             "provenance": site.provenance,
+                            "unopened_nodes": site.unopened_nodes,
                             "origin": (
                                 _source_key(site.origin)
                                 if site.origin is not None
@@ -597,9 +598,14 @@ class SyntaxFactsStats:
     def _source_body_refusals(self) -> dict[str, object]:
         by_cause: dict[str, int] = {}
         by_cause_node: dict[str, dict[str, int]] = {}
-        for _, row in self.source_body_refusals:
+        seen: set[tuple[str, SourceKey, str]] = set()
+        for module, row in self.source_body_refusals:
             if row.provenance != "root":
                 continue
+            identity = (module, row.site or row.owner, row.cause)
+            if identity in seen:
+                continue
+            seen.add(identity)
             by_cause[row.cause] = by_cause.get(row.cause, 0) + 1
             nodes = by_cause_node.setdefault(row.cause, {})
             node = row.node or "owner"
@@ -613,6 +619,7 @@ class SyntaxFactsStats:
                     "node": row.node,
                     "site": _source_key(row.site) if row.site is not None else None,
                     "provenance": row.provenance,
+                    "unopened_nodes": row.unopened_nodes,
                     "origin": _source_key(row.origin)
                     if row.origin is not None
                     else None,

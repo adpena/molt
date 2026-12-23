@@ -584,17 +584,22 @@ discovery grammar names the rejected syntax. Exhaustive Rust matches
 distinguish syntax from binding, layout and execution failures. Recover
 at statement and expression boundaries. A refused operand records its originating node.
 Visit remaining expressions in the enclosing lexical region once. A
-declaration can fail before opening its own frame. Report unvisited
-statements and expressions in that region as `NOT_EXAMINED` with the
-blocking site. Discard speculative operations before publication.
+declaration can fail before opening its own frame. Report an unopened region once as `NOT_EXAMINED`, with its owner, span
+and count of unvisited statements and expressions. Restore lexical homes,
+inline targets, control regions and exception destinations on a failed
+scope exit before examining siblings. Discard speculative operations
+before publication.
 
 Each independent error is a `ROOT`, including an operation that detects
 its own failure after one of its operands refused. Only on refusal, follow
-the admitted program's SSA definitions to entered reads. Writes replace
+the admitted program's SSA definitions to entered reads. One reverse
+graph belongs to the admitted source revision across initializer and
+callable queries. Every binding edge participates, including intermediate
+nodes the emitter never visits. The visit bit controls reporting. Writes replace
 old bindings, phi inputs join paths and definition captures feed nested
 entries. Report those uses and consuming parents as `DERIVED` with a
-direct link to the root. Only roots buy coverage or increment the live
-cause counters. The callable and module wires project the same origins.
+direct link to the root. Count a root once per source site and cause across enclosing
+owners. Only roots contribute to coverage or live cause counters. The callable and module wires project the same origins.
 Both ordinary compilation and
 `--corpus` use that rule. The latter writes a summary to stderr after
 the per-program JSON lines. Each group counts distinct source sites,

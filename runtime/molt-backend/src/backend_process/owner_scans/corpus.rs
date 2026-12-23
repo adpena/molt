@@ -892,6 +892,7 @@ mod tests {
             reason,
             site: location(line),
             provenance: wire::RefusalOrigin::Root,
+            unopened_nodes: None,
             origin: None,
         };
         let program = |sites| Program {
@@ -913,6 +914,7 @@ mod tests {
             },
             wire::LoweringSite {
                 provenance: wire::RefusalOrigin::NotExamined,
+                unopened_nodes: Some(3),
                 origin: Some(location(1)),
                 ..root(Closure, 4)
             },

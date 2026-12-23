@@ -2,28 +2,32 @@
 //! Only a refused activation needs a dependency graph. No diagnostic temporary
 //! can be published or passed to the verifier.
 use super::{
-    Backing, BodyRefusal, Emitter, Lowered, NodeId, Operand, ProgramSource, RefusalSite, ScopeId,
+    Backing, BodyRefusal, Emitter, Lowered, NodeId, Operand, ProgramSource, RefusalSite,
     StatementExit, Tree,
 };
-use molt_discovery::closed_world::{
-    cfg::{Cfg, Event, Var, WriteSource},
-    ssa::{EventRef, ValueDef, ValueId},
-};
-use molt_ir::deterministic_hash::{HashMap, HashSet};
+use molt_discovery::closed_world::program::BindingFact;
+use molt_ir::deterministic_hash::HashSet;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefusalOrigin {
     Root,
     Derived(NodeId),
-    NotExamined(NodeId),
+    NotExamined(NodeId, u32),
 }
 
 impl RefusalOrigin {
+    pub fn unopened_nodes(self) -> Option<u32> {
+        if let Self::NotExamined(_, count) = self {
+            Some(count)
+        } else {
+            None
+        }
+    }
     pub fn source(self) -> Option<NodeId> {
         match self {
             Self::Root => None,
-            Self::Derived(id) | Self::NotExamined(id) => Some(id),
+            Self::Derived(id) | Self::NotExamined(id, _) => Some(id),
         }
     }
 }
@@ -52,7 +56,13 @@ impl Entered {
             .get(id.index() / 64)
             .is_some_and(|word| word & (1 << (id.index() % 64)) != 0)
     }
-    pub(super) fn clear(&mut self) {
+    pub(super) fn clear(&mut self, collect: Option<&mut Self>) {
+        if let Some(all) = collect {
+            all.words.resize(all.words.len().max(self.words.len()), 0);
+            for &index in &self.touched {
+                all.words[index] |= self.words[index];
+            }
+        }
         for index in self.touched.drain(..) {
             self.words[index] = 0;
         }
@@ -60,6 +70,27 @@ impl Entered {
 }
 
 impl Emitter<'_> {
+    // A rejected body is never published. Its following siblings still need
+    // the enclosing lexical homes and exception destination during diagnosis.
+    pub(super) fn scoped<T>(&mut self, emit: impl FnOnce(&mut Self) -> Lowered<T>) -> Lowered<T> {
+        let slots = self.inline_slots.len();
+        let protected = self.protected_homes.len();
+        let regions = self.regions.len();
+        let depth = self.loop_depth;
+        let outer = self.exception_label;
+        let homes = self.homes.clone();
+        let result = emit(self);
+        if result.is_err() {
+            self.inline_slots.truncate(slots);
+            self.protected_homes.truncate(protected);
+            self.regions.truncate(regions);
+            self.loop_depth = depth;
+            self.exception_label = outer;
+            self.homes = homes;
+        }
+        result
+    }
+
     pub(super) fn enter_site(&mut self, id: NodeId) -> usize {
         let ns = self.namespace.as_mut().expect("source activation");
         ns.declarations.entered.enter(id, self.tree.len());
@@ -211,113 +242,6 @@ impl Emitter<'_> {
     }
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-enum Fact {
-    Site(NodeId),
-    Value(ScopeId, ValueId),
-    Capture(NodeId, Var),
-}
-
-fn event(cfg: &Cfg, at: EventRef) -> &Event {
-    &cfg.blocks[at.block.index()].events[at.index as usize]
-}
-
-fn write_input(cfg: &Cfg, mut source: WriteSource) -> Option<NodeId> {
-    loop {
-        match source {
-            WriteSource::Element(target) => source = *cfg.target_sources.get(&target)?,
-            WriteSource::Value(node)
-            | WriteSource::Iteration(node)
-            | WriteSource::ContextEnter(node)
-            | WriteSource::Definition(node)
-            | WriteSource::Import(node)
-            | WriteSource::Augmented(node)
-            | WriteSource::Pattern(node)
-            | WriteSource::TypeAlias(node)
-            | WriteSource::NamespaceItem(node) => return Some(node),
-            WriteSource::Parameter(_) | WriteSource::Exception(_) | WriteSource::Receiver(_) => {
-                return None;
-            }
-        }
-    }
-}
-
-// A write names the new value, never the displaced value. An import,
-// parameter, handler, capture or ordinary rebinding therefore kills the
-// prior origin. Phi operands already include loop and exception edges.
-fn uses(source: &ProgramSource, entered: &Entered) -> HashMap<Fact, Vec<Fact>> {
-    if entered.touched.is_empty() {
-        return HashMap::default();
-    }
-    let table = source.table();
-    let tree = source.tree();
-    let mut uses = HashMap::<Fact, Vec<Fact>>::default();
-    let mut edge = |from, to| uses.entry(from).or_default().push(to);
-    for graph in &table.graphs {
-        let cfg = graph.cfg();
-        let scope = cfg.scope;
-        let owner = table.scopes.scope(scope).node;
-        if scope != ScopeId::MODULE
-            && !entered.contains(owner)
-            && !cfg.blocks.iter().any(|block| {
-                block
-                    .events
-                    .iter()
-                    .any(|event| matches!(event,Event::Read{node,..} if entered.contains(*node)))
-            })
-        {
-            continue;
-        }
-        let ssa = graph.ssa();
-        let val = |id| Fact::Value(scope, id);
-        for &(at, id) in &ssa.reads {
-            let Event::Read { var, node } = *event(cfg, at) else {
-                unreachable!("SSA read event")
-            };
-            if !entered.contains(node) {
-                continue;
-            }
-            if molt_discovery::lexical::is_definition(tree, node) {
-                edge(val(id), Fact::Capture(node, var));
-            } else {
-                edge(val(id), Fact::Site(node));
-            }
-        }
-        for &id in &ssa.order {
-            let to = val(id);
-            match *ssa.value(id) {
-                ValueDef::Entry(var) => edge(Fact::Capture(owner, *ssa.var(var)), to),
-                ValueDef::Phi { operands, .. } => {
-                    for &input in ssa.phi_operands(operands) {
-                        edge(val(input), to);
-                    }
-                }
-                ValueDef::Clobber { prev, .. } => edge(val(prev), to),
-                ValueDef::Write(at) => {
-                    let Event::Write { node, source, .. } = *event(cfg, at) else {
-                        unreachable!("SSA write event")
-                    };
-                    if let Some(input) = write_input(cfg, source) {
-                        edge(Fact::Site(input), to);
-                    }
-                    if source.binds() {
-                        edge(Fact::Site(node), to);
-                        if let Some(parent) = tree.parent(node)
-                            && tree.node(parent).is_expr()
-                        {
-                            edge(Fact::Site(parent), to);
-                        }
-                    } else if let Some(prev) = ssa.displaced(at) {
-                        edge(val(prev), to);
-                    }
-                }
-                ValueDef::Delete(_) | ValueDef::Unreachable => {}
-            }
-        }
-    }
-    uses
-}
-
 pub(super) fn resolve(
     source: &ProgramSource,
     entered: &Entered,
@@ -326,21 +250,24 @@ pub(super) fn resolve(
     let tree = source.tree();
     let mut sites = Vec::new();
     let mut reached = HashSet::default();
+    let mut reported = std::collections::BTreeSet::new();
     let mut work = VecDeque::new();
     for root in roots {
-        let fact = Fact::Site(root.node);
+        if !reported.insert((root.node, root.cause)) {
+            continue;
+        }
+        let fact = BindingFact::Site(root.node);
         if reached.insert(fact) {
             work.push_back((fact, root));
-        } else if sites.contains(&root) {
-            continue;
         }
         sites.push(root);
     }
-    let uses = uses(source, entered);
     while let Some((fact, root)) = work.pop_front() {
-        let mut mark = |next: Fact| {
+        let mut mark = |next: BindingFact| {
             if reached.insert(next) {
-                if let Fact::Site(node) = next {
+                if let BindingFact::Site(node) = next
+                    && entered.contains(node)
+                {
                     sites.push(RefusalSite {
                         node,
                         cause: root.cause,
@@ -350,24 +277,33 @@ pub(super) fn resolve(
                 work.push_back((next, root));
             }
         };
-        if let Some(consumers) = uses.get(&fact) {
-            for &consumer in consumers {
+        if !entered.words.is_empty() {
+            for &consumer in source.binding_uses(fact) {
                 mark(consumer);
             }
         }
-        if let Fact::Site(node) = fact {
-            let mut cursor = node;
-            while let Some(parent) = tree.parent(cursor) {
-                if entered.contains(parent) {
-                    mark(Fact::Site(parent));
-                    break;
-                }
-                cursor = parent;
+        if let BindingFact::Site(node) = fact {
+            // Binding nodes (e.g. WithItem) and read-modify-write targets
+            // need not be lowering entry points. Only reporting uses that bit.
+            if let Some(parent) = tree.parent(node)
+                && (!molt_discovery::lexical::is_definition(tree, parent)
+                    || molt_discovery::lexical::regions(
+                        tree,
+                        parent,
+                        source.lexical_scopes().annotation_execution,
+                    )
+                    .enclosing
+                    .contains(&node))
+            {
+                mark(BindingFact::Site(parent));
             }
         }
     }
     // An unopened lexical region supplied no observation of its statements.
     // Preserve that distinction even for nested definitions.
+    // A separately refused nested owner owns its own unopened suite.
+    // Seed all boundaries before traversal so order cannot change the counts.
+    let mut counted: HashSet<_> = reported.into_iter().map(|(node, _)| node).collect();
     for site in 0..sites.len() {
         let failed = sites[site];
         if failed.origin != RefusalOrigin::Root {
@@ -389,21 +325,100 @@ pub(super) fn resolve(
         } else {
             continue;
         };
+        let mut count = 0;
         while let Some(node) = pending.pop() {
-            if entered.contains(node) {
+            if entered.contains(node) || !counted.insert(node) {
                 continue;
             }
-            if (tree.node(node).is_stmt() || tree.node(node).is_expr())
-                && reached.insert(Fact::Site(node))
-            {
-                sites.push(RefusalSite {
-                    node,
-                    cause: failed.cause,
-                    origin: RefusalOrigin::NotExamined(failed.node),
-                });
+            if tree.node(node).is_stmt() || tree.node(node).is_expr() {
+                count += 1;
             }
             pending.extend(tree.children(node));
         }
+        if count > 0 {
+            sites.push(RefusalSite {
+                node: failed.node,
+                cause: failed.cause,
+                origin: RefusalOrigin::NotExamined(failed.node, count),
+            });
+        }
     }
     sites
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molt_discovery::closed_world::cfg::{Event, WriteSource};
+    use molt_discovery::{Ctx, Node, TargetMinor};
+
+    // Select only the final read for publication. Every intermediate site,
+    // including the binding itself, is deliberately outside the entered set.
+    macro_rules! fixture {
+        (Value) => {
+            "x = seed\ny = x"
+        };
+        (Element) => {
+            "x, z = seed\ny = x"
+        };
+        (Iteration) => {
+            "for x in seed:\n    y = x"
+        };
+        (ContextEnter) => {
+            "with f(seed) as x:\n    y = x"
+        };
+        (Parameter) => {
+            "def f(x):\n    return x"
+        };
+        (Definition) => {
+            "def x(): pass\ny = x"
+        };
+        (Import) => {
+            "import leaf as x\ny = x"
+        };
+        (Exception) => {
+            "try: f()\nexcept Exception as x:\n    y = x"
+        };
+        (Augmented) => {
+            "x += seed\ny = x"
+        };
+        (Pattern) => {
+            "match seed:\n    case [x]: y = x"
+        };
+        (TypeAlias) => {
+            "type x = int\ny = x"
+        };
+        (NamespaceItem) => {
+            "globals().setdefault('x', seed)\ny = x"
+        };
+        (Receiver) => {
+            "x = []\nx.append(seed)\ny = x"
+        };
+    }
+
+    macro_rules! cases {
+        ($( $(#[$attr:meta])* $name:ident($ty:ty), )+) => {$(
+            #[test]
+            #[allow(non_snake_case)]
+            fn $name() {
+                let text = fixture!($name);
+                let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+                let tree = source.tree();
+                let binding = source.table().graphs.iter().flat_map(|graph| &graph.cfg().blocks)
+                    .flat_map(|block| &block.events).find_map(|event| {
+                        if let Event::Write{node,source:WriteSource::$name(_),..} = event {Some(*node)} else {None}
+                    }).expect("fixture must exercise its binding kind");
+                let load = |name: &str| (0..tree.len() as u32).map(NodeId)
+                    .filter(|&id| matches!(tree.node(id), Node::Name{id, ctx:Ctx::Load} if id.as_ref()==name))
+                    .max_by_key(|&id|tree.line(id));
+                let root = load("seed").unwrap_or(binding);
+                let read = load("x").unwrap();
+                let mut entered = Entered::default();
+                entered.enter(read,tree.len());
+                let sites = resolve(&source,&entered,vec![RefusalSite{cause:BodyRefusal::Closure, node:root,origin:RefusalOrigin::Root}]);
+                assert!(sites.iter().any(|site|site.node==read && site.origin==RefusalOrigin::Derived(root)),"{text} {sites:?}");
+            }
+        )+};
+    }
+    molt_discovery::write_sources!(cases);
 }

@@ -100,7 +100,6 @@ type SyntaxNodeKind = Literal[
 # Why Rust lowering refused a callable body: the mechanism or syntax at one site (`source_bodies::BodyRefusal`).
 type BodyRefusalKind = Literal[
     "execution_kind",
-    "activation_dependency",
     "annotation_slot",
     "annotation_text",
     "binding_storage",
@@ -586,6 +585,8 @@ class SourceBodyRefusal(
     cause: BodyRefusalKind
     site: SourceKey | None
     provenance: RefusalOrigin
+    # Statement and expression count within an unopened region only.
+    unopened_nodes: int | None
     # Absent for a root, otherwise the root blocking this site.
     origin: SourceKey | None
     # Absent when no statement or expression refused (an owner-level refusal).
@@ -976,6 +977,8 @@ class LoweringSite(
     site: SourceKey
     reason: BodyRefusalKind
     provenance: RefusalOrigin
+    # Statement and expression count within an unopened region only.
+    unopened_nodes: int | None
     # Absent for a root.
     origin: SourceKey | None
 

@@ -102,7 +102,6 @@ pub(crate) enum SyntaxNodeKind {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BodyRefusalKind {
     ExecutionKind,
-    ActivationDependency,
     AnnotationSlot,
     AnnotationText,
     BindingStorage,
@@ -641,6 +640,8 @@ pub(crate) struct SourceBodyRefusal {
     pub(crate) cause: BodyRefusalKind,
     pub(crate) site: Option<SourceKey>,
     pub(crate) provenance: RefusalOrigin,
+    /// Statement and expression count within an unopened region only.
+    pub(crate) unopened_nodes: Option<u32>,
     /// Absent for a root, otherwise the root blocking this site.
     pub(crate) origin: Option<SourceKey>,
     /// Absent when no statement or expression refused (an owner-level refusal).
@@ -1003,6 +1004,8 @@ pub(crate) struct LoweringSite {
     pub(crate) site: SourceKey,
     pub(crate) reason: BodyRefusalKind,
     pub(crate) provenance: RefusalOrigin,
+    /// Statement and expression count within an unopened region only.
+    pub(crate) unopened_nodes: Option<u32>,
     /// Absent for a root.
     pub(crate) origin: Option<SourceKey>,
 }

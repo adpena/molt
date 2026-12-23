@@ -267,6 +267,18 @@ impl<'t> Emitter<'t> {
         result: Option<&str>,
         pos: Option<Position>,
     ) -> Lowered<bool> {
+        if self.regions.is_empty() {
+            return self.unwind_regions(exit, result, pos);
+        }
+        self.scoped(|emitter| emitter.unwind_regions(exit, result, pos))
+    }
+
+    fn unwind_regions(
+        &mut self,
+        exit: Exit,
+        result: Option<&str>,
+        pos: Option<Position>,
+    ) -> Lowered<bool> {
         use RegionAction as A;
         let saved = self.exception_label;
         'unwind: for index in (0..self.regions.len()).rev() {

@@ -412,6 +412,9 @@ pub fn lower_callable_bodies(
         refused: Vec::new(),
     };
     let mut entered = recovery::Entered::default();
+    let mut observed = recovery::Entered::default();
+    let mut owners = HashMap::default();
+    let mut roots = Vec::new();
     for (owner, node) in source.callable_owners() {
         debug_assert!(owner.line > 0);
         let mut declarations = module_initializer::NamespaceDeclarations::default();
@@ -451,24 +454,35 @@ pub fn lower_callable_bodies(
                 });
             }
         }
-        if !declarations.refusals.is_empty() {
-            let sites =
-                recovery::resolve(source, &entered, std::mem::take(&mut declarations.refusals));
-            result
-                .refused
-                .extend(sites.into_iter().map(|site| RefusedBody {
-                    owner,
-                    cause: site.cause,
-                    node: Some(site.node),
-                    origin: site.origin,
-                }));
+        let refused = !declarations.refusals.is_empty();
+        if refused {
+            for site in declarations.refusals {
+                owners.entry(site.node).or_insert(owner);
+                roots.push(site);
+            }
         } else if let Ok(mut body) = body {
             NestedBody::finish(&mut body, declarations);
             result.admitted.push(body);
         } else {
             debug_assert!(node.is_none());
         }
-        entered.clear();
+        entered.clear(refused.then_some(&mut observed));
+    }
+    // A nested definition can be visited by several enclosing activations.
+    // Resolve their union once, retaining the owner of the first observation.
+    if !roots.is_empty() {
+        result
+            .refused
+            .extend(
+                recovery::resolve(source, &observed, roots)
+                    .into_iter()
+                    .map(|site| RefusedBody {
+                        owner: owners[&site.origin.source().unwrap_or(site.node)],
+                        cause: site.cause,
+                        node: Some(site.node),
+                        origin: site.origin,
+                    }),
+            );
     }
     result
 }
@@ -1340,9 +1354,10 @@ impl<'t> Emitter<'t> {
                 iter,
                 body,
                 orelse,
-            } if framed => self.for_loop(*is_async, *target, *iter, body, orelse, pos),
+            } if framed => self
+                .scoped(|emitter| emitter.for_loop(*is_async, *target, *iter, body, orelse, pos)),
             Node::While { test, body, orelse } if framed => {
-                self.while_loop(*test, body, orelse, pos)
+                self.scoped(|emitter| emitter.while_loop(*test, body, orelse, pos))
             }
             Node::Break | Node::Continue if framed => {
                 if !self
@@ -1364,14 +1379,16 @@ impl<'t> Emitter<'t> {
                 is_async,
                 items,
                 body,
-            } if framed => self.with_items(items, body, *is_async, pos),
+            } if framed => self.scoped(|emitter| emitter.with_items(items, body, *is_async, pos)),
             Node::Try {
                 is_star,
                 body,
                 handlers,
                 orelse,
                 finalbody,
-            } if framed => self.try_statement(body, handlers, orelse, finalbody, *is_star, pos),
+            } if framed => self.scoped(|emitter| {
+                emitter.try_statement(body, handlers, orelse, finalbody, *is_star, pos)
+            }),
             Node::Return { value } => {
                 if self.module.is_some() {
                     return Err(BodyRefusal::syntax(self.tree, id));
@@ -2863,7 +2880,7 @@ impl<'t> Emitter<'t> {
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
                 if self.has_execution_frame() || self.evaluating_type =>
             {
-                self.comprehension(id)
+                self.scoped(|emitter| emitter.comprehension(id))
             }
             Node::JoinedStr { values } => self.joined_string(values, pos),
             Node::TemplateStr { values } => {
@@ -3525,12 +3542,27 @@ mod tests {
         let (owner, blocked) = lowered.refused.split_first().unwrap();
         assert_eq!(owner.cause, BodyRefusal::ExecutionKind);
         assert_eq!(owner.origin, RefusalOrigin::Root);
-        assert_eq!(blocked.len(), 2);
+        assert_eq!(blocked.len(), 1);
         assert!(
             blocked
                 .iter()
-                .all(|row| row.origin == RefusalOrigin::NotExamined(owner.node.unwrap()))
+                .all(|row| row.origin == RefusalOrigin::NotExamined(owner.node.unwrap(), 2))
         );
+        let nested = bodies(
+            "async def outer():\n    async def inner():\n        return 42\n    return inner\n",
+            15,
+        );
+        let mut spans = BTreeSet::new();
+        for region in nested
+            .refused
+            .iter()
+            .filter(|row| row.origin.unopened_nodes().is_some())
+        {
+            assert_eq!(region.origin.unopened_nodes(), Some(2));
+            assert_eq!(region.node, region.origin.source());
+            assert!(spans.insert(region.owner.line));
+        }
+        assert_eq!(spans, BTreeSet::from([1, 2]));
     }
 
     #[test]

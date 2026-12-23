@@ -123,7 +123,6 @@ doc = "Why Rust lowering refused a callable body: the mechanism or syntax at one
 include_variants = "SyntaxNodeKind"
 variants = [
   "execution_kind",
-  "activation_dependency",
   "annotation_slot",
   "annotation_text",
   "binding_storage",
@@ -427,6 +426,7 @@ fields = [
   { name = "cause", type = "BodyRefusalKind" },
   { name = "site", type = "SourceKey?" },
   { name = "provenance", type = "RefusalOrigin" },
+  { name = "unopened_nodes", type = "u32?", doc = "Statement and expression count within an unopened region only." },
   { name = "origin", type = "SourceKey?", doc = "Absent for a root, otherwise the root blocking this site." },
   { name = "node", type = "SyntaxNodeKind?", doc = "Absent when no statement or expression refused (an owner-level refusal)." },
 ]
@@ -785,6 +785,7 @@ fields = [
   { name = "site", type = "SourceKey" },
   { name = "reason", type = "BodyRefusalKind" },
   { name = "provenance", type = "RefusalOrigin" },
+  { name = "unopened_nodes", type = "u32?", doc = "Statement and expression count within an unopened region only." },
   { name = "origin", type = "SourceKey?", doc = "Absent for a root." },
 ]
 

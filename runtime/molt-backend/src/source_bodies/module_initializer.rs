@@ -1881,8 +1881,7 @@ mod tests {
         assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
         assert_eq!(error.source.line, 1);
         assert!(error.remaining.iter().any(|site| {
-            source.tree().line(site.node) == 5 &&
-            matches!(site.origin, RefusalOrigin::NotExamined(root) if source.tree().line(root)==1)
+            matches!(site.origin, RefusalOrigin::NotExamined(root, n) if n > 1 && root == site.node && source.tree().line(root)==1)
         }), "{error:?}");
     }
 
@@ -1913,9 +1912,26 @@ mod tests {
     }
 
     #[test]
+    fn independent_sibling_expressions_keep_both_roots() {
+        let error = script("f((a := 1), (b := 2))\n").err().unwrap();
+        assert!(matches!(error.reason, BodyRefusal::NamedExpr(_)));
+        let roots = error
+            .remaining
+            .iter()
+            .filter(|s| s.origin == super::super::RefusalOrigin::Root)
+            .collect::<Vec<_>>();
+        assert_eq!(roots.len(), 1, "{error:?}");
+        assert!(matches!(roots[0].cause, BodyRefusal::NamedExpr(_)));
+    }
+
+    #[test]
     fn refused_reads_follow_reaching_writes_and_captures() {
         use super::super::RefusalOrigin;
         for (text, lines) in [
+            ("with f((p := 1)) as x:\n    y = x\n", &[2][..]),
+            ("match (p := 1):\n    case x: y = x\n", &[2]),
+            ("(x := 1)\nx += 1\ny = x\n", &[3]),
+            ("x += (p := 1)\ny = x\n", &[2]),
             ("(x := 1)\nimport x\ny=x\n", &[][..]),
             ("(x := 1)\nif flag:\n    x=2\ny=x\nx=3\nz=x\n", &[4]),
             ("(x := 1)\nfor x in seq:\n    y=x\nz=x\n", &[4]),

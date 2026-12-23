@@ -22,6 +22,8 @@ use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_mod
 
 mod constants;
 pub use constants::{TupleConstant, TupleConstants, TupleId};
+mod binding_uses;
+pub use binding_uses::BindingFact;
 mod call_sites;
 mod demand;
 mod demand_flow;
@@ -58,6 +60,7 @@ pub struct ProgramSource {
     code_metadata: symtable::CodeMetadata,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
+    binding_uses: OnceLock<HashMap<BindingFact, Vec<BindingFact>>>,
     owners: OnceLock<owners::OwnerIndex>,
     call_sites: OnceLock<call_sites::CallSites>,
     tuples: OnceLock<TupleConstants>,
@@ -439,6 +442,7 @@ impl CanonicalProgramSyntax {
                 owners: OnceLock::new(),
                 call_sites: OnceLock::new(),
                 tuples: OnceLock::new(),
+                binding_uses: OnceLock::new(),
             }),
             Err(error) => Err(Box::new((tree, error))),
         }
@@ -781,6 +785,16 @@ impl ProgramSource {
     /// A support slice owns its pruned tree; a complete source stays resident.
     pub fn into_tree(self) -> Tree {
         self.tree
+    }
+
+    /// Reverse def-use edges in stable event order. Build only when a
+    /// consumer asks for provenance, never once per callable owner.
+    pub fn binding_uses(&self, fact: BindingFact) -> &[BindingFact] {
+        self.binding_uses
+            .get_or_init(|| binding_uses::uses(self))
+            .get(&fact)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     pub fn table(&self) -> &ModuleTable {
