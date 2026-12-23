@@ -4,6 +4,7 @@
 //! its object as a call does. No operation may read a value whose lifetime
 //! ended.
 
+use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use std::cell::RefCell;
 
 use super::*;
@@ -433,7 +434,9 @@ impl Writer {
         self.func.label_id_map.insert(handler.0, label);
         self.choices.count += 1;
         let count = passed.len();
-        let check = op(OpCode::CheckException, passed, vec![]).with_exception_label(label);
+        let check = op(OpCode::CheckException, passed, vec![])
+            .with_exception_label(label)
+            .with_exception_edge_kind(ExceptionEdgeKind::Origin);
         self.ops.push(check);
         let open = (
             std::mem::replace(&mut self.at, handler),
