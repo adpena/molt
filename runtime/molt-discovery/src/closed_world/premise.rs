@@ -24,6 +24,10 @@ use crate::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS;
 use crate::symbol::{LocalSymbol, LocalSymbols};
 use molt_python_identity::{IdentityMask, MemberMask};
 
+/// A store through a module's own mapping: the mapping's expression and the
+/// names, `None` for a computed one.
+type InitializerStore = (crate::SourceKey, Option<HashSet<LocalSymbol>>);
+
 /// The module globals a callback may rebind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallbackWritable {
@@ -34,6 +38,9 @@ pub struct CallbackWritable {
     /// Whether reached code may write a frame's locals through the frame.
     /// `true` until the graph answers.
     frame_locals: bool,
+    /// Each store the module's initializer makes through its own mapping. No
+    /// callback makes these stores: the module's summary states them.
+    initializer: Option<Arc<[InitializerStore]>>,
     /// What each from-import binds, where its provider proves it.
     imported: Option<Arc<[(crate::SourceKey, ImportedValue)]>>,
     /// Classes of this module on which reached code may store a name that
@@ -78,6 +85,7 @@ impl CallbackWritable {
         successful_imports: None,
         foreign: None,
         frame_locals: true,
+        initializer: None,
         imported: None,
         replaced_hooks: None,
     };
@@ -106,6 +114,7 @@ impl CallbackWritable {
             successful_imports: None,
             foreign: foreign.map(|names| names.iter().copied().collect()),
             frame_locals: true,
+            initializer: None,
             imported: None,
             replaced_hooks: None,
         }
@@ -115,6 +124,22 @@ impl CallbackWritable {
     #[must_use]
     pub fn with_frame_locals_writer(mut self, writer: bool) -> Self {
         self.frame_locals = writer;
+        self
+    }
+
+    /// The stores the module's initializer makes through its own mapping.
+    #[must_use]
+    pub fn with_initializer_writes(
+        mut self,
+        names: &LocalSymbols,
+        writes: &[crate::namespace_summary::InitializerWrite],
+    ) -> Self {
+        let rows = writes.iter().map(|write| {
+            let written = write.names.as_ref();
+            let written = written.map(|written| written.iter().filter_map(|name| names.find(name)));
+            (write.mapping, written.map(Iterator::collect))
+        });
+        self.initializer = Some(rows.collect());
         self
     }
 
@@ -242,6 +267,14 @@ impl CallbackWritable {
                 .is_none_or(|foreign| foreign.contains(&name)),
             (_, CallbackQuestion::ForeignUnrestricted) => self.foreign.is_none(),
             (_, CallbackQuestion::FrameLocals) => self.frame_locals,
+            (_, CallbackQuestion::InitializerWrite(name, at)) => self
+                .initializer
+                .iter()
+                .flat_map(|rows| rows.iter())
+                .any(|(mapping, names)| {
+                    at.is_none_or(|at| at == *mapping)
+                        && names.as_ref().is_none_or(|names| names.contains(&name))
+                }),
             (_, CallbackQuestion::Imported(alias, value)) => self.imported(alias) == value,
             (_, CallbackQuestion::HookReplaced(class)) => self
                 .replaced_hooks
@@ -274,6 +307,9 @@ enum CallbackQuestion {
     Unrestricted,
     ForeignUnrestricted,
     FrameLocals,
+    /// Whether the initializer may store the name through its own mapping, at
+    /// this mapping expression or (`None`) anywhere.
+    InitializerWrite(LocalSymbol, Option<crate::SourceKey>),
     /// Whether the import binds exactly this proven value (or none).
     Imported(crate::SourceKey, Option<ImportedValue>),
     HookReplaced(crate::SourceKey),
@@ -314,6 +350,7 @@ impl PolicyReads {
                 | CallbackQuestion::Unrestricted
                 | CallbackQuestion::ForeignUnrestricted
                 | CallbackQuestion::FrameLocals
+                | CallbackQuestion::InitializerWrite(..)
                 | CallbackQuestion::Imported(..)
                 | CallbackQuestion::HookReplaced(_) => None,
             })
@@ -391,6 +428,19 @@ impl<'a> PolicyReader<'a> {
     /// Whether code outside a frame may write its locals.
     pub(super) fn writes_frame_locals(self) -> bool {
         self.read(CallbackQuestion::FrameLocals)
+    }
+
+    /// Whether the initializer may store `name` through its own mapping.
+    pub(super) fn initializer_writes(self, name: LocalSymbol) -> bool {
+        self.read(CallbackQuestion::InitializerWrite(name, None))
+    }
+
+    /// The mapping expressions through which the initializer may store `name`.
+    pub(super) fn initializer_mappings(self, name: LocalSymbol) -> Vec<crate::SourceKey> {
+        let rows = self.premise.initializer.iter().flat_map(|rows| rows.iter());
+        rows.map(|&(mapping, _)| mapping)
+            .filter(|&mapping| self.read(CallbackQuestion::InitializerWrite(name, Some(mapping))))
+            .collect()
     }
 
     /// What the from-import `alias` binds, when its provider proves it.

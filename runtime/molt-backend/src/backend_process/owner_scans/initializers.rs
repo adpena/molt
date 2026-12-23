@@ -585,6 +585,7 @@ mod tests {
             "if target == 'win32':\n    import native_windows\nelse:\n    import portable\n",
             "target = input()\n",
             "if target == 'win32':\n    import dynamic\n",
+            "flag = False\nglobals()['flag'] = True\nif flag:\n    import mapped\n",
         );
         let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
         let row = initializer("consumer", text);
@@ -612,6 +613,7 @@ mod tests {
             );
             assert_eq!(has("portable"), platform != Some("win32"), "{platform:?}");
             assert!(has("dynamic"));
+            assert!(has("mapped"));
         }
     }
 

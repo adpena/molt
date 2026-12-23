@@ -416,6 +416,10 @@ pub(super) fn close(
                 None,
                 input.namespace.own_writes.as_deref(),
             )
+            .with_initializer_writes(
+                &input.source.table().names,
+                &input.namespace.initializer_writes,
+            )
             .with_frame_locals_writer(input.premise.frame_locals_writer.is_some())
             .with_replaced_hooks(&input.premise.replaced_hooks);
             input.callback.set_successful_imports(held);

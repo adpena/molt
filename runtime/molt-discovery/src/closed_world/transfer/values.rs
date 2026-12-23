@@ -1301,13 +1301,19 @@ impl<'a> Evaluator<'a> {
             };
             identities = (identities & !UNBOUND_IDENTITY) | fallback;
         }
-        let mut invalidated = callback_dirty || (admits && !resolution.star_clean);
+        let mut invalidated = callback_dirty || !resolution.star_clean;
         if self.activation_lookup(var) {
             // Another globals mapping may hold any value under the name.
             identities |= OTHER_IDENTITY;
             invalidated = true;
         }
-        if invalidated {
+        let silently_bound = self.silently_bound(var, at);
+        if silently_bound {
+            // The value may be another one. The callables that the name's own
+            // bindings publish stay possible origins.
+            identities |= OTHER_IDENTITY;
+        }
+        if invalidated || silently_bound {
             result = results.without_value_facts(result);
         }
         (

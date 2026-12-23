@@ -245,7 +245,11 @@ impl OwnerSession {
             None,
             namespace.own_writes.as_deref(),
         )
-        .with_frame_locals_writer(premise.frame_locals_writer.is_some());
+        .with_frame_locals_writer(premise.frame_locals_writer.is_some())
+        .with_initializer_writes(
+            &revision.source.table().names,
+            &namespace.initializer_writes,
+        );
         Arc::new(Input {
             #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
             products: Arc::clone(&revision.products),

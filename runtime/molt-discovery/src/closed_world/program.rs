@@ -493,7 +493,10 @@ impl ProgramSource {
     /// retains both arms, including when an intrinsic binding was replaced.
     pub fn initializer_branches(&self, platform: &str) -> BTreeMap<NodeId, bool> {
         use crate::closed_world::{cfg::Terminator, premise::CallbackWritable};
-        let policy = self.initializer_policy(Some(platform), &CallbackWritable::ALL);
+        let own = crate::namespace_summary::namespace_summary(self.tree(), None, self.target);
+        let callback = CallbackWritable::ALL
+            .with_initializer_writes(&self.table().names, &own.initializer_writes);
+        let policy = self.initializer_policy(Some(platform), &callback);
         let mut evaluation = ModuleEvaluation::new(self.tree(), self.table(), &policy);
         self.table().graphs[ScopeId::MODULE.index()]
             .cfg()

@@ -1438,6 +1438,44 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Whether a star import or a store through the module's own mapping may
+    /// bind global `var` before the read `at`. Neither is a binding event of
+    /// the name. The module scope orders its star imports by `star_clean` and
+    /// its mapping stores by their place in the flow. Code in another scope
+    /// may run after any of them.
+    fn silently_bound(&mut self, var: Var, at: EventRef) -> bool {
+        if var.storage != Storage::Global {
+            return false;
+        }
+        if self.scope != ScopeId::MODULE {
+            return self.callback.initializer_writes(var.name)
+                || self
+                    .table
+                    .star_import_origins
+                    .iter()
+                    .any(|&star| self.callback.star_writes(star, var.name, &self.table.names));
+        }
+        self.callback.initializer_writes(var.name) && self.initializer_store_precedes(var.name, at)
+    }
+
+    /// Whether a store of `name` through the module's own mapping can run
+    /// before `at` in the module scope. The store follows the expression that
+    /// yields the mapping, so that point bounds it. A store without a point
+    /// in this scope, as in a class body, counts as earlier.
+    fn initializer_store_precedes(&mut self, name: LocalSymbol, at: EventRef) -> bool {
+        self.callback
+            .initializer_mappings(name)
+            .into_iter()
+            .any(|mapping| {
+                let tree = self.tree;
+                let Some(point) = self.point_where(|node| tree.source_key(node) == mapping) else {
+                    return true;
+                };
+                (point.block == at.block && point.index < at.index)
+                    || self.block_reaches(point.block, at.block)
+            })
+    }
+
     /// Settle a function body's facts owned by its lexical definer.
     fn function_body(
         &mut self,
@@ -2014,12 +2052,17 @@ impl<'a> Evaluator<'a> {
     /// The program point of an expression: the event its evaluation ends at
     /// (its own effect point, or the first event after its operands).
     fn point_of(&self, node: NodeId) -> Option<EventRef> {
+        self.point_where(|effect| effect == node)
+    }
+
+    /// The first effect point of an expression that `is` selects.
+    fn point_where(&self, is: impl Fn(NodeId) -> bool) -> Option<EventRef> {
         let cfg = self.table.graphs[self.scope.index()].cfg();
         for (block_index, block) in cfg.blocks.iter().enumerate() {
             for (index, candidate) in block.events.iter().enumerate() {
                 let found = match candidate {
                     Event::Effect { node: effect, kind } => {
-                        *effect == node && *kind != EffectKind::TruthConversion
+                        *kind != EffectKind::TruthConversion && is(*effect)
                     }
                     _ => false,
                 };

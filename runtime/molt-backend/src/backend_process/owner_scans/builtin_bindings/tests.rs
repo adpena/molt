@@ -24,7 +24,7 @@ fn module(name: &'static str, text: &str, foreign: &[&str], code_rebinding: bool
             .own_names
             .as_ref()
             .map(|own| own.iter().cloned().collect()),
-        initial: summary.initializer_builtin_writes,
+        initial: summary.initializer_builtin_writes(),
         writes: builtin_writes(&summary),
         source,
         foreign: foreign.iter().copied().map(Into::into).collect(),

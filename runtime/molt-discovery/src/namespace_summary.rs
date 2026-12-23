@@ -142,15 +142,25 @@ pub enum InitializerBuiltinWrites {
     Builtins,
 }
 
+/// One statement of the initializer that stores through its own mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitializerWrite {
+    /// The expression that yields the mapping. The store follows it.
+    pub mapping: SourceKey,
+    /// The names it may write; `None` for a computed name.
+    pub names: Option<BTreeSet<Box<str>>>,
+}
+
 /// `PythonNamespaceSummary`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespaceSummary {
     /// Globals the module's deferred code may rebind; `None` when it
     /// may write an unknown name through its own namespace.
     pub own_names: Option<BTreeSet<Box<str>>>,
-    /// A write during initialization can shadow a builtin for every later
-    /// call without making the name callback-writable. None opens all names.
-    pub initializer_builtin_writes: InitializerBuiltinWrites,
+    /// The stores the initializer makes through its own mapping. Such a store
+    /// changes what every later read finds without making the name
+    /// callback-writable.
+    pub initializer_writes: Vec<InitializerWrite>,
     /// In `_source_order`.
     pub foreign_writes: Vec<WriteRow>,
     pub own_reflection_line: u32,
@@ -1458,6 +1468,23 @@ impl WriteRow {
 }
 
 impl NamespaceSummary {
+    /// What `initializer_writes` does to the builtins.
+    pub fn initializer_builtin_writes(&self) -> InitializerBuiltinWrites {
+        let mut shadows = IdentityMask::EMPTY;
+        for write in &self.initializer_writes {
+            let Some(names) = &write.names else {
+                return InitializerBuiltinWrites::Computed;
+            };
+            if names.contains(crate::module_names::MODULE_BUILTINS) {
+                return InitializerBuiltinWrites::Builtins;
+            }
+            for (identity, _) in names.iter().filter_map(|name| builtin_identity(name)) {
+                shadows |= identity.mask();
+            }
+        }
+        InitializerBuiltinWrites::Names(shadows)
+    }
+
     /// The solver guards each operation separately. The syntax cache records
     /// the first occurrence of each effect per owner, in source order.
     pub fn project_write_effects(&mut self) {
@@ -1493,7 +1520,7 @@ struct Collector<'t> {
     has_star_import: bool,
     star_local_names: HashSet<NodeId>,
     own_names: BTreeSet<Box<str>>,
-    initializer_builtin_writes: InitializerBuiltinWrites,
+    initializer_writes: Vec<InitializerWrite>,
     own_reflection_line: u32,
     own_namespace_line: u32,
     own_namespace_deletes: Vec<OwnNamespaceDeleteRow>,
@@ -1517,7 +1544,7 @@ impl<'t> Collector<'t> {
             has_star_import: false,
             star_local_names: HashSet::new(),
             own_names: BTreeSet::new(),
-            initializer_builtin_writes: InitializerBuiltinWrites::Names(IdentityMask::EMPTY),
+            initializer_writes: Vec::new(),
             own_reflection_line: 0,
             own_namespace_line: 0,
             own_namespace_deletes: Vec::new(),
@@ -3122,9 +3149,7 @@ impl<'t> Collector<'t> {
         let Some(names) = string_set(tree, row.key) else {
             return false;
         };
-        for name in &names.names {
-            self.initializer_write(name);
-        }
+        self.initializer_write(site.node, Some(names.names.clone()));
         self.own_namespace_deletes.push(OwnNamespaceDeleteRow {
             statement: tree.source_key(statement),
             line: tree.line(statement).max(1),
@@ -3328,14 +3353,11 @@ impl<'t> Collector<'t> {
         }
     }
 
-    fn initializer_write(&mut self, name: &str) {
-        if name == crate::module_names::MODULE_BUILTINS {
-            self.initializer_builtin_writes = InitializerBuiltinWrites::Builtins;
-        } else if let InitializerBuiltinWrites::Names(mask) = &mut self.initializer_builtin_writes
-            && let Some((identity, _)) = builtin_identity(name)
-        {
-            *mask |= identity.mask();
-        }
+    fn initializer_write(&mut self, mapping: NodeId, names: Option<BTreeSet<Box<str>>>) {
+        self.initializer_writes.push(InitializerWrite {
+            mapping: self.tree.source_key(mapping),
+            names,
+        });
     }
 
     /// `_own_namespace_use`.
@@ -3367,15 +3389,11 @@ impl<'t> Collector<'t> {
                 _ => false,
             });
             if immediate {
-                if let Some(name) = name {
-                    self.initializer_write(&name);
-                } else if let Some(keys) = self.escape_keys(site) {
-                    for key in keys {
-                        self.initializer_write(&key);
-                    }
-                } else {
-                    self.initializer_builtin_writes = InitializerBuiltinWrites::Computed;
-                }
+                let names = match name {
+                    Some(name) => Some(BTreeSet::from([name])),
+                    None => self.escape_keys(site),
+                };
+                self.initializer_write(site.node, names);
                 return;
             }
         }
@@ -3698,7 +3716,7 @@ pub fn namespace_summary(
     let mut own_namespace_deletes = collector.own_namespace_deletes;
     own_namespace_deletes.sort_by_key(|row| row.statement);
     NamespaceSummary {
-        initializer_builtin_writes: collector.initializer_builtin_writes,
+        initializer_writes: collector.initializer_writes,
         own_names: (collector.own_reflection_line == 0).then_some(collector.own_names),
         foreign_writes,
         own_reflection_line: collector.own_reflection_line,
