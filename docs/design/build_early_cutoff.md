@@ -752,6 +752,14 @@ bootstrap admission and before starting the final compiler:
   A record interns its paths and stores up to 16 MiB of products, files,
   directories, strict lookups and listings. Import listing rows come from the
   same directory read that validates the consumed import facts.
+- Nothing that changes observed files runs inside a recording. The cache
+  budget and checkout maintenance read the controller record and touch it;
+  inside the recording the ledger saw its own input change and refused the
+  record, and the next unchanged build ran in full. Such work passes through
+  `build_record.after_record`. A recording holds it, and the code that writes
+  the record releases it, once per build. A build that records nothing, such
+  as a library build or a batch server request, runs it at once in that
+  request's environment.
 - The check (`molt_launcher::record::check`) is the one reader. It verifies the
   output and product tokens, refuses a publication journal beside the primary
   output or any product,
