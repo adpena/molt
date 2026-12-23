@@ -10886,6 +10886,81 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert check(fixed) is admission.Outcome.LANDED
 
 
+def test_cargo_comparison_requires_the_recorded_test_paths(tmp_path: Path) -> None:
+    from tools import landing_verdicts as admission
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import LandingMode
+
+    gate = SelectedGate(("cargo", "test", "--lib"), ("cargo",))
+
+    def suite(name: str, status: str, seconds: str = "0.12") -> str:
+        result = "FAILED" if status == "FAILED" else "ok"
+        return (
+            f"running 1 test\ntest {name} ... {status}\n"
+            f"test result: {result}. {int(status == 'ok')} passed; "
+            f"{int(status == 'FAILED')} failed; {int(status == 'ignored')} ignored; "
+            f"0 measured; 0 filtered out; finished in {seconds}s\n"
+        )
+
+    def observe(commit: str, stdout: str, code: int) -> tuple[admission.Unit, ...]:
+        directory = tmp_path / commit
+        directory.mkdir()
+        (directory / "gate-001.stdout.log").write_text(stdout, encoding="utf-8")
+        admission.record_unit(
+            gate,
+            1,
+            directory,
+            repo=tmp_path,
+            output=directory,
+            commit=commit,
+            passed=code == 0,
+            returncode=code,
+            pytest=False,
+            mode=LandingMode.PRESUBMIT,
+        )
+        return tuple(admission.recorded_units(directory, commit))
+
+    def compare(
+        before: tuple[admission.Unit, ...], after: tuple[admission.Unit, ...]
+    ) -> admission.Outcome:
+        return admission._compare_observations(
+            Git(tmp_path),
+            "base",
+            "candidate",
+            {gate: gate},
+            before,
+            after,
+            (gate,) if any(unit.failures for unit in after) else (),
+        ).outcome
+
+    good = suite("a::stable", "ok")
+    failed = suite("b::broken", "FAILED")
+    fixed = suite("b::broken", "ok")
+    green = observe("green", good + fixed, 0)
+    base = observe("base", good + failed, 101)
+    assert green[0].passed_tests == {"a::stable", "b::broken"}
+    assert compare(green, observe("removed", fixed, 0)) is admission.Outcome.REFUSED
+    assert (
+        compare(green, observe("ignored", suite("a::stable", "ignored") + fixed, 0))
+        is admission.Outcome.REFUSED
+    )
+    assert (
+        compare(
+            base, observe("slower", good + suite("b::broken", "FAILED", "8.91"), 101)
+        )
+        is admission.Outcome.LANDED
+    )
+    assert compare(base, green) is admission.Outcome.LANDED
+    assert compare(base, observe("missing", good, 0)) is admission.Outcome.UNDECIDED
+    assert compare(green, base) is admission.Outcome.REFUSED
+    empty = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n"
+    assert compare(green, observe("empty", empty, 0)) is admission.Outcome.REFUSED
+    assert not observe("absent", "", 0)
+    assert not observe("partial", good + "running 1 test\n", 0)
+    assert not observe("duplicate", good + good, 0)
+    assert not observe("build", "compilation failed\n", 101)
+
+
 def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> None:
     """A mixed timeout and mismatch cannot disappear by matching or skipping."""
     from dataclasses import replace

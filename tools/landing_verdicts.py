@@ -79,16 +79,24 @@ ResourceObservation = GateTimeout | GateMemoryStop
 
 
 @dataclass(frozen=True, slots=True)
+class CargoFailure:
+    rust_test: str
+
+
+Observation = str | ResourceObservation | CargoFailure | None
+
+
+@dataclass(frozen=True, slots=True)
 class FailureId:
     kind: FailureKind
     subject: str
     cell: str
     # None records a collected node whose setup failed before any call.
-    observation: str | ResourceObservation | None
+    observation: Observation
 
     def identity(
         self,
-    ) -> tuple[FailureKind, str, str, str | ResourceObservation | None]:
+    ) -> tuple[FailureKind, str, str, Observation]:
         """A closed pytest call is red by node and cell, independent of its traceback."""
         return (
             self.kind,
@@ -105,7 +113,7 @@ class FailureId:
                 subject,
                 cell,
                 asdict(evidence)
-                if isinstance(evidence, ResourceObservation)
+                if isinstance(evidence, ResourceObservation | CargoFailure)
                 else evidence,
             ],
             separators=(",", ":"),
@@ -164,6 +172,11 @@ class Unit:
             for f in self.failures
         ):
             return True
+        if isinstance(observation, CargoFailure):
+            return (
+                failure.subject == gate_key(self.gate)
+                and observation.rust_test in self.passed_tests
+            )
         if failure.kind is FailureKind.TEST:
             return failure.subject in self.passed_tests
         return not self.failures and failure.subject == gate_key(self.gate)
@@ -843,6 +856,10 @@ def _compare_observations(
         candidate_gate = paired_gates.get(prior.gate, prior.gate)
         paired = [u for u in after if u.gate == candidate_gate and u.cell == prior.cell]
         lost = prior.passed_tests.difference(*(u.passed_tests for u in paired))
+        if lost and _cargo_test(prior.gate):
+            return Decision(
+                Outcome.REFUSED, "lost Rust passes: " + ", ".join(sorted(lost))
+            )
         if lost and not prior.gate.pytest:
             return Decision(Outcome.UNDECIDED, "previously passing programs missing")
         missing.update(lost)
@@ -1035,6 +1052,10 @@ def _digest(parts: Iterable[str], repo: Path, output: Path) -> str:
     return digest.hexdigest()
 
 
+def _cargo_test(gate: SelectedGate) -> bool:
+    return gate.argv[:2] == ("cargo", "test") and "--no-run" not in gate.argv
+
+
 def record_unit(
     gate: SelectedGate,
     ordinal: int,
@@ -1111,6 +1132,18 @@ def record_unit(
                 tuple(sorted(expired)), tuple(sorted(failed - expired))
             )
             failures.append((gate_key(gate), asdict(timeout)))
+    elif _cargo_test(gate):
+        from tools.libtest_results import cargo_cases
+
+        try:
+            with (directory / f"{name}.stdout.log").open(encoding="utf-8") as stream:
+                cases = cargo_cases(stream, gate.argv)
+        except (OSError, ValueError):
+            return
+        called = sorted(test for test, status in cases.items() if status == "pass")
+        for test, status in cases.items():
+            if status == "fail":
+                failures.append((gate_key(gate), asdict(CargoFailure(test))))
     elif not passed:
         try:
             streams = [
@@ -1124,7 +1157,8 @@ def record_unit(
         if not any(streams):
             return
         failures.append((gate_key(gate), _digest(streams, repo, output)))
-    if bool(failures) == passed or returncode != (0 if passed else 1):
+    expected_exit = 0 if passed else 101 if _cargo_test(gate) else 1
+    if bool(failures) == passed or returncode != expected_exit:
         return
     _write_unit(
         gate,
@@ -1229,7 +1263,14 @@ def restore_unit(
         for subject, observation in failed:
             if not isinstance(subject, str) or not subject:
                 return False
-            _read_observation(observation, kind)
+            observed = _read_observation(observation, kind)
+            if _cargo_test(gate) and not isinstance(
+                observed, CargoFailure | ResourceObservation
+            ):
+                return False
+        if _cargo_test(gate) and passed and not called:
+            # Older passes have only a command result. Replay for the names.
+            return False
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     atomic_write_bytes(
@@ -1241,12 +1282,14 @@ def restore_unit(
 
 def _read_observation(
     value: str | dict[str, object] | None, kind: FailureKind
-) -> str | ResourceObservation | None:
+) -> Observation:
     if value is None and kind is FailureKind.TEST:
         return None
     if isinstance(value, str):
         return value
     match value:
+        case {"rust_test": str(test)} if kind is FailureKind.GATE and test:
+            return CargoFailure(test)
         case {
             "first_peak_bytes": int(first),
             "replay_peak_bytes": int(replay),

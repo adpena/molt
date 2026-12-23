@@ -360,8 +360,13 @@ fresh review. Static failures refuse admission. Incomplete evidence leaves
 the comparison undecided.
 
 The comparator checks recorded passes, including pytest cases and
-differential programs. Passing Cargo gates record no test names, so a
-removed or ignored Rust test is invisible to this check.
+differential programs. For direct `cargo test` gates the closed libtest summaries
+and case rows identify passes and failures by command, cell and test path.
+Removing or ignoring a passing case loses that pass. A failed case can
+remain red or pass. Timings and Cargo build output do not identify it.
+An incomplete binary or a duplicate path across binaries makes the
+comparison undecided. Target labels on stderr cannot order stdout rows.
+A cache entry without test identities requires replay.
 
 While main is
 red or awaiting a verdict since its last green commit, fast landing and
