@@ -2694,7 +2694,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     recall_parser = sub.add_parser(
         "recall",
-        help="search ledger, designs, all refs, uncommitted work, notes and "
+        help="search ledger, tracked files, all refs, uncommitted work, notes and "
         "the mailbox for prior work on a topic",
     )
     recall_parser.add_argument("terms", nargs="+")
@@ -2826,7 +2826,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-RECALL_SURFACES = ("ledger", "designs", "refs", "worktrees", "notes", "mailbox")
+RECALL_SURFACES = ("ledger", "tracked", "refs", "worktrees", "notes", "mailbox")
 
 
 def _recall_git(repo_root: Path, *arguments: str) -> list[str]:
@@ -2861,11 +2861,12 @@ def recall(
     match = re.compile(pattern, re.IGNORECASE)
     grep = ("grep", "-n", "-i", "-I", "-E", pattern)
     found: dict[str, list[str]] = {}
-    found["ledger"] = _recall_git(
-        repo_root, *grep, "--", "docs/agent/V1_HANDOFF_FINDINGS.md"
-    )
-    counts = _recall_git(repo_root, *grep, "-c", "--", "docs/design", "docs/spec")
-    found["designs"] = sorted(
+    from tools.finding_status import LEDGER_PATH
+
+    ledger = LEDGER_PATH.as_posix()
+    found["ledger"] = _recall_git(repo_root, *grep, "--", ledger)
+    counts = _recall_git(repo_root, *grep, "-c", "--", ".", f":(exclude){ledger}")
+    found["tracked"] = sorted(
         counts, key=lambda line: -int(line.rsplit(":", 1)[1] or 0)
     )
     names = [
