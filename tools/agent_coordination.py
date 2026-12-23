@@ -2692,6 +2692,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     context.add_argument("--json", action="store_true")
 
+    recall_parser = sub.add_parser(
+        "recall",
+        help="search ledger, designs, all refs, uncommitted work, notes and "
+        "the mailbox for prior work on a topic",
+    )
+    recall_parser.add_argument("terms", nargs="+")
+    recall_parser.add_argument("--notes", type=Path, action="append", default=[])
+    recall_parser.add_argument("--mailbox", type=Path)
+    recall_parser.add_argument("--limit", type=int, default=12)
+    recall_parser.add_argument("--json", action="store_true")
+
     proof_plan = sub.add_parser(
         "proof-plan",
         help="recommend focused proof lanes for explicit paths or current git changes",
@@ -2815,6 +2826,121 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+RECALL_SURFACES = ("ledger", "designs", "refs", "worktrees", "notes", "mailbox")
+
+
+def _recall_git(repo_root: Path, *arguments: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "--no-optional-locks", *arguments],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    return proc.stdout.splitlines() if proc.returncode in (0, 1) else []
+
+
+def recall(
+    repo_root: Path,
+    terms: Sequence[str],
+    *,
+    notes: Sequence[Path] = (),
+    mailbox: Path | None = None,
+) -> dict[str, list[str]]:
+    """Search every place prior work on a topic can live, in one pass.
+
+    Terms are alternatives, matched without case. Each surface answers with
+    at most ``limit`` lines and its total, so an empty surface is a finding.
+    """
+    if not terms or any(not term.strip() for term in terms):
+        raise ValueError("recall needs at least one non-empty term")
+    pattern = "|".join(re.escape(term) for term in terms)
+    match = re.compile(pattern, re.IGNORECASE)
+    grep = ("grep", "-n", "-i", "-I", "-E", pattern)
+    found: dict[str, list[str]] = {}
+    found["ledger"] = _recall_git(
+        repo_root, *grep, "--", "docs/agent/V1_HANDOFF_FINDINGS.md"
+    )
+    counts = _recall_git(repo_root, *grep, "-c", "--", "docs/design", "docs/spec")
+    found["designs"] = sorted(
+        counts, key=lambda line: -int(line.rsplit(":", 1)[1] or 0)
+    )
+    names = [
+        line
+        for line in _recall_git(
+            repo_root, "for-each-ref", "--format=%(refname:short) %(objectname:short)"
+        )
+        if match.search(line.split(" ", 1)[0])
+    ]
+    unlanded = _recall_git(
+        repo_root,
+        "log",
+        "--all",
+        "--not",
+        "origin/main",
+        "-i",
+        "-E",
+        f"--grep={pattern}",
+        "--format=%h %cs %S: %s",
+    )
+    found["refs"] = names + unlanded
+    worktrees = [
+        Path(line.split(" ", 1)[1])
+        for line in _recall_git(repo_root, "worktree", "list", "--porcelain")
+        if line.startswith("worktree ")
+    ]
+
+    def uncommitted(path: Path) -> list[str]:
+        if not path.is_dir():
+            return []
+        return [
+            f"{path}: {line}"
+            for line in _recall_git(path, "status", "--porcelain")
+            if match.search(line)
+        ]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        found["worktrees"] = [
+            line for lines in pool.map(uncommitted, worktrees) for line in lines
+        ]
+    found["notes"] = []
+    for root in notes:
+        for path in sorted(root.rglob("*.md")):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            hits = [line for line in lines if match.search(line)]
+            if hits:
+                found["notes"].append(f"{path} ({len(hits)}): {hits[0].strip()[:160]}")
+    found["mailbox"] = []
+    if mailbox is not None:
+        import sqlite3
+
+        with sqlite3.connect(f"file:{mailbox}?mode=ro", uri=True) as connection:
+            for ident, sent, sender, body in connection.execute(
+                "select id, sent_utc, sender, body from message order by id desc"
+            ):
+                if match.search(body):
+                    first = match.search(body)
+                    assert first is not None
+                    start = max(first.start() - 60, 0)
+                    snippet = " ".join(body[start : start + 200].split())
+                    found["mailbox"].append(f"{ident} {sent} {sender}: {snippet}")
+    return found
+
+
+def print_text_recall(found: Mapping[str, Sequence[str]], limit: int) -> None:
+    for surface in RECALL_SURFACES:
+        lines = found[surface]
+        print(f"== {surface}: {len(lines)}")
+        for line in lines[:limit]:
+            print(f"  {line[:220]}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     repo_root = args.repo_root.resolve()
@@ -2844,6 +2970,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print_text_agent_context(payload)
         return 0 if payload["ok"] else 2
+
+    if args.command == "recall":
+        found = recall(repo_root, args.terms, notes=args.notes, mailbox=args.mailbox)
+        if args.json:
+            print(json.dumps(found, sort_keys=True, separators=(",", ":")))
+        else:
+            print_text_recall(found, args.limit)
+        return 0
 
     if args.command == "codex-stall":
         return run_codex_stall_diagnostic(args)
