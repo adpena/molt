@@ -5,7 +5,7 @@ import os
 import sys
 import time
 from collections.abc import Generator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -41,32 +41,27 @@ def _cli_profile() -> Generator[None]:
         profiler.dump_stats(path)
 
 
-def _build_then_budget(after_recording: ExitStack) -> Callable[[BuildRequest], int]:
+def _build(request: BuildRequest) -> int:
     """Run `build_command.build`, importing the build pipeline only now.
 
     Commands that never build, such as ``molt --version``, then skip the
     frontend and backend imports. The lookup happens per call, so a test that
     patches ``build_command.build`` reaches this path.
 
-    The cache budget waits in ``after_recording`` until every recording scope
-    of the command has closed. Retention reads and touches maintenance state.
-    Inside a recording those reads became inputs of the build, and the build
-    then refused its own record because an input had changed.
+    The cache budget reads and touches maintenance state the build read, so it
+    runs through ``after_record``: after this build's record, or at once for a
+    build that records nothing.
     """
+    from molt import build_record
+    from molt.cli import build_command
 
-    def build(request: BuildRequest) -> int:
-        from molt.cli import build_command
-
-        returncode = build_command.build(request)
-        if returncode == 0 and request.cache:
-            after_recording.callback(
-                _apply_cache_budget_after_build,
-                Path(request.cache_dir).expanduser() if request.cache_dir else None,
-                verbose=request.verbose,
-            )
-        return returncode
-
-    return build
+    returncode = build_command.build(request)
+    if returncode == 0 and request.cache:
+        cache_root = Path(request.cache_dir).expanduser() if request.cache_dir else None
+        build_record.after_record(
+            lambda: _apply_cache_budget_after_build(cache_root, verbose=request.verbose)
+        )
+    return returncode
 
 
 def _apply_cache_budget_after_build(cache_root: Path | None, *, verbose: bool) -> None:
@@ -147,6 +142,9 @@ def main(build_fn: Callable[[BuildRequest], int] | None = None) -> int:
     except EnvironmentRegistryError as exc:
         print(f"molt: error: {exc}", file=sys.stderr)
         return 2
+    if build_fn is None:
+        build_fn = _build
+
     parser = _build_entrypoint_parser()
     args = parser.parse_args()
     if args.command is None:
@@ -155,11 +153,8 @@ def main(build_fn: Callable[[BuildRequest], int] | None = None) -> int:
 
     from molt.cli.entrypoint_dispatch import recording_command
 
-    with ExitStack() as after_recording:
-        if build_fn is None:
-            build_fn = _build_then_budget(after_recording)
-        with recording_command(args, build_fn) as recorded_build:
-            return _dispatch_parsed_command(args, parser, recorded_build)
+    with recording_command(args, build_fn) as recorded_build:
+        return _dispatch_parsed_command(args, parser, recorded_build)
 
 
 def _dispatch_parsed_command(
