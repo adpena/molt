@@ -117,12 +117,13 @@ function can reach a set of SSA values, allocated only where something can obser
    block are the fixed point over its edges. An object that a loop parameter carries reads what
    the last turn stored. An object that no parameter carries stays virtual only if all paths
    into the block agree on every field; if one field differs, the pass refuses the object and
-   names the field. A heap object takes a reference to each value stored into it; a virtual
-   object takes none. So a field value that borrows must outlast each deferred read of it. A view of
-   a home slot is checked on the rewritten body, by the check that drop insertion makes; a value
-   whose borrow ends where no fact says refuses the object (`held_borrows.rs`). Only a block that a
-   path reaches holds candidates, and each round of the pass takes one object out of a set fixed at
-   the start, so the rounds end. An
+   names the field. A heap object takes a reference to each value stored into it, and the pass
+   removes that reference with the object. So each borrowed value gets an owner where the object
+   took its own (`held_owners.rs`, `Replacements::record_held`; note 20, section 1.2). No later
+   event then matters: not a write to the slot, not the frame's exit, and not a frame proxy write.
+   The ownership module says which borrows may end. Only a block that a
+   path reaches holds candidates. Each round of the pass takes one object out of a set fixed at the
+   start, or gives a value of it an owner once, so the rounds end. An
    operation that can leave for a handler builds the object it reads first, so the handler gets
    the built one. A lifetime boundary of a value that a virtual object holds goes, since the
    object still holds the value. The reference interpreter judges the pass: a body and its
@@ -170,7 +171,8 @@ TIR's own module phase supplies the rest until then.
 - **Finalizers and weakrefs.** A class whose instances can finalize, or whose instances the closed
   program can weakly reference, is never virtual: its release time is observable.
 - **Reference counts.** A virtual object owns no reference; each field value's reference is owned
-  by its SSA value, exactly as the store would have transferred it. Materialization transfers
+  by its SSA value, exactly as the store would have transferred it. A borrowed value has none, so
+  the pass takes one at the store. Materialization transfers
   them into the object. No path releases or leaks a field value differently from the eager code.
 - **Frame observation.** Every observer sees the bindings the eager code would have shown: the
   frame state at each observer either binds the materialized object or materializes it first.
