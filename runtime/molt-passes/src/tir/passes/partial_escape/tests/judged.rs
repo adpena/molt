@@ -989,6 +989,12 @@ impl Generator {
                 if let Some(name) = self.name(names) {
                     let slot = 1 + self.pick(2) as i64;
                     self.writer.ops.push(home_store(name.value, slot));
+                    // Written again after a call that may have rebound it.
+                    if self.pick(3) == 0 {
+                        self.writer.call(vec![]);
+                        self.writer.ops.push(home_store(name.value, slot));
+                        self.writer.call(vec![]);
+                    }
                 }
             }
             8 => {
