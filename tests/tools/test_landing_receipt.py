@@ -544,7 +544,9 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     assert lr.push_refusals(update, cwd=repo)
 
 
-def test_each_split_gate_requires_its_own_replay_host(pushed, tmp_path: Path) -> None:
+def test_each_split_gate_requires_its_own_replay_host(
+    pushed: tuple[Path, Path, str], tmp_path: Path
+) -> None:
     """Even equal execution cells cannot transfer a replay between hosts."""
     from tools import landing_verdicts as verdicts
     from tools.cross_run import ExecutionIdentity, HostOS
