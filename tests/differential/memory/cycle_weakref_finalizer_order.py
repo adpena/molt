@@ -4,10 +4,10 @@ CPython ends references that have a callback before the finalizers, and every
 other reference to the garbage after them, before it clears an object.
 """
 
-import functools
 import gc
 import sys
 import weakref
+from _functools import partial  # The native type; `functools` needs HF-1408.
 
 saved = []
 log = []
@@ -54,7 +54,7 @@ def finalizer_saves_reference():
         log.append(("saved", [ref() is None for ref in saved]))
 
     node = Node("save", save)
-    node.partial = functools.partial(print, node)
+    node.partial = partial(print, node)
     node.witness = Witness()
 
 
@@ -67,7 +67,7 @@ def resurrect(with_callback):
             alive.append(node)
 
         node = Node("resurrect", keep)
-        node.partial = functools.partial(print, node)
+        node.partial = partial(print, node)
         callback = (lambda ref: log.append(("callback", ref() is None))) if with_callback else None
         saved.append(weakref.ref(node, callback))
         saved.append(weakref.ref(node.partial, callback))
