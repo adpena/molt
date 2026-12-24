@@ -48,6 +48,7 @@ from molt.cli.runtime_identity_schema import (
 )
 from molt.cli.runtime_paths import _cargo_target_root
 from molt.cli.runtime_source_closure import stdlib_c_source_paths
+from molt.cli.runtime_wasm_build_support import _wasm_cargo_toolchain_input_paths
 from molt.cli.source_extension_link_requirements import (
     SourceExtensionLinkInput,
     SourceExtensionLinkRequirements,
@@ -153,8 +154,14 @@ def _write_headers(
 
 def _system_include_roots(plan: RuntimeCargoPlan) -> tuple[Path, ...]:
     """The directories where the plan's own C compiler finds its headers."""
+    wasi = plan.wasi_c_abi
+    compiler = (
+        [str(plan.tools["cc"])]
+        if wasi is None
+        else [str(wasi.driver), "--no-default-config", "--sysroot", str(wasi.sysroot)]
+    )
     result = subprocess.run(
-        [str(plan.tools["cc"]), "-E", "-v", "-x", "c", os.devnull],
+        [*compiler, "-E", "-v", "-x", "c", os.devnull],
         env=plan.environment,
         capture_output=True,
         text=True,
@@ -164,7 +171,7 @@ def _system_include_roots(plan: RuntimeCargoPlan) -> tuple[Path, ...]:
     _, found, rest = result.stderr.partition("#include <...> search starts here:\n")
     listed, ended, _ = rest.partition("End of search list.")
     if result.returncode or not found or not ended:
-        raise ValueError(f"{plan.tools['cc']} did not report its include directories")
+        raise ValueError(f"{compiler[0]} did not report its include directories")
     # Apple's compiler marks a framework directory after its path.
     return tuple(Path(line.strip()) for line in listed.splitlines() if " (" not in line)
 
@@ -274,7 +281,11 @@ def ensure_stdlib_c_archive(
             ),
             # The identity holds the pins of the first root and the compiler of
             # the others.
-            toolchain_roots=(sources, *_system_include_roots(plan)),
+            toolchain_roots=(
+                sources,
+                *_system_include_roots(plan),
+                *_wasm_cargo_toolchain_input_paths(plan),
+            ),
             environment=plan.environment,
         )
         uncovered = uncovered_build_inputs(
