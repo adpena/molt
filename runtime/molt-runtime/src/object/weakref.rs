@@ -539,13 +539,25 @@ pub(crate) fn weakref_clear_garbage(
             }
         }
     }
+    end_references_in(&mut registry, garbage);
+}
+
+/// CPython before 3.15 `handle_weakrefs`: end the links that references inside
+/// the garbage hold. A clear can free an object that is outside the garbage,
+/// and the callback of such a reference would then reach half-cleared objects.
+/// Their callbacks never run (bpo-38006).
+pub(crate) fn weakref_end_references_in(py: &PyToken<'_>, garbage: impl Iterator<Item = GcNode>) {
+    end_references_in(&mut runtime_state(py).weakrefs.lock().unwrap(), garbage);
+}
+
+fn end_references_in(registry: &mut WeakRefRegistry, garbage: impl Iterator<Item = GcNode>) {
     for node in garbage {
         if let GcNode::Runtime(slot) = node
             && let Some(entry) = registry.by_ref.get_mut(&slot)
             && let Some(target) = entry.target()
         {
             entry.link = WeakLink::DEAD;
-            unlink_reference(&mut registry, target, slot);
+            unlink_reference(registry, target, slot);
         }
     }
 }

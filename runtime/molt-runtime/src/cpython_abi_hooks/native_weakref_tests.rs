@@ -244,6 +244,44 @@ fn no_weak_reference_reaches_a_native_object_that_is_being_cleared() {
 }
 
 #[test]
+fn a_reference_inside_garbage_stays_silent_when_a_clear_frees_its_object() {
+    let transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    with_gil(|py| unsafe {
+        let mut class = node_type(c"weak.Holder");
+        for minor in [15, 12] {
+            transaction.with_target_python_minor(py, minor, || {
+                let (list, append) = recorder();
+                // The collector cannot see `outside`. Only the clear of
+                // `holder` frees it. Clears run in allocation order, so
+                // `holder` comes before `inside`.
+                let holder = new_node(&raw mut *class);
+                let outside = new_node(&raw mut *class);
+                memory::PyObject_GC_UnTrack(outside.as_ptr().cast());
+                let inside =
+                    OwnedPyObject::from_owned(PyWeakref_NewRef(outside.as_ptr(), append.as_ptr()));
+                (*holder.as_ptr().cast::<Node>()).child = object::Py_NewRef(outside.as_ptr());
+                drop(outside);
+                let garbage = OwnedPyObject::from_owned(sequences::PyList_New(0));
+                for item in [&holder, &inside, &garbage] {
+                    assert_eq!(sequences::PyList_Append(garbage.as_ptr(), item.as_ptr()), 0);
+                }
+                let address = holder.as_ptr().addr();
+                drop(holder);
+                drop(inside);
+                drop(garbage);
+                assert_eq!(
+                    crate::object::gc::collect_cycles(py).status,
+                    crate::object::gc::GcCollectStatus::Completed
+                );
+                assert!(!crate::object::gc::native_gc_is_enrolled(address));
+                assert_eq!(sequences::PyList_Size(list.as_ptr()), 0);
+                assert!(!crate::exception_pending(py));
+            });
+        }
+    });
+}
+
+#[test]
 fn heap_subtype_and_its_class_object_clear_their_weak_references() {
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     with_gil(|py| unsafe {
