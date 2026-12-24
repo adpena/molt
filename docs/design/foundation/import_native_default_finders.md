@@ -659,7 +659,10 @@ CPython's finder makes for the same search, counted apart for a first and a repe
 
 **First, a hole that is larger than this row.** A hit needs loader classes. `importlib_file_loader_types` reads them from a slot
 that only `molt_importlib_file_loader_types_declare` fills, and commit 6997c9ea0d deleted its Python caller. Only a Rust test
-calls it (`platform_tests.rs:2786`). RUN_PENDING
+calls it (`platform_tests.rs:2786`). The refutation run
+(native, 3.15.2, `20261224T031445Z-5489b84d428657e9e48acbe0e68a4a42`, exit 1) stopped before any search: `import importlib.util`
+raises AttributeError at `importlib/_bootstrap_external.py:224`, because `_imp` has no `pyc_magic_number_token`. So no compiled
+program reaches this finder through `importlib` today, and the matrix below has no Molt column yet. The `_imp` provider comes first.
 
 **What is wrong now** (`platform_importlib_support.rs`, read; CPython lines are 3.15.2 `importlib/_bootstrap_external.py`):
 
