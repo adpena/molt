@@ -1048,6 +1048,26 @@ no change there can save more than about 137 ms.
   price. The experiment prints the ten largest value sets and the site that made each one. A hub
   gets context for that callee, chosen by a general rule. It never gets a named exception.
 
+## (i) Tried and refuted: one held set in the demand solver (2026-12-22)
+
+Before this page we tried a smaller repair of the demand solver. `Held` was one set: the classes, instances,
+functions and modules that went where the solver cannot follow them. Unknown code could reach only its members.
+
+**It failed its limit.** The probe `required4` had to fall under 100 modules. It stayed at 386, with five named cuts
+of the importer. Its table was green: 136 rows that the answer must reach, 0 missed; 30 rows that it need not
+reach, 0 wide. So the set was sound there, and it had no middle state: one held module opened the rest.
+
+- **The cause.** The solver records what a value can be, not that a value is unknown. Each reader then assumes
+  "unknown".
+- **The importer is not enough.** With the two frozen importer modules bound to their native providers and no other
+  cut, `required4` has 372 modules.
+- **A loss must be typed.** The Rust port kept a hold and lost its release (7446d02408), and wide rules hid that for
+  three weeks. A flow function returns origins or a loss, and the loss has one consumer.
+- **`Unknown` as an origin is not decided.** In the first solve, between 18.1% and 72.4% of 7,756 receivers would be
+  unknown. The rule for `self` moves that share most. These are estimates from the source text.
+- **Three false proofs the rows found.** A function stored as `builtins.__import__`, and a module attribute that
+  `attrgetter` selects, by a known name and by a computed one. Main had none of the three.
+
 ## Sheet: the solver replaces discovery (2026-12-23; for a fresh critic, no code)
 
 **Finding.** The solver can replace the reach analysis of `molt-discovery`. It cannot do so today: the front end
