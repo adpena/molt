@@ -4615,6 +4615,49 @@ pub fn native_name_bytes_with_precision(bytes: &[u8], precision: usize) -> Strin
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// CPython `type_repr` (Objects/typeobject.c). Unlike `%T`, it shows the module
+/// `__main__`. A static type, or one of `builtins`, shows its `tp_name`.
+pub(crate) unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
+    use crate::api::{errors, mapping, refcount::OwnedPyObject, strings};
+    let tp = op.cast::<PyTypeObject>();
+    unsafe {
+        if (*tp).tp_name.is_null() {
+            return errors::PyUnicode_FromFormat(c"<class at %p>".as_ptr(), tp);
+        }
+        if (*tp).tp_flags & Py_TPFLAGS_HEAPTYPE != 0 {
+            let name = OwnedPyObject::from_owned(PyType_GetQualName(tp));
+            if name.as_ptr().is_null() {
+                return ptr::null_mut();
+            }
+            let dictionary = OwnedPyObject::from_owned(PyType_GetDict(tp));
+            let module = if dictionary.as_ptr().is_null() {
+                ptr::null_mut()
+            } else {
+                mapping::_PyDict_GetItemStringWithError(
+                    dictionary.as_ptr(),
+                    NameId::DunderModule.as_c_str().as_ptr(),
+                )
+            };
+            if module.is_null() {
+                errors::PyErr_Clear();
+            }
+            let module = OwnedPyObject::from_borrowed(module);
+            if !module.as_ptr().is_null()
+                && strings::PyUnicode_Check(module.as_ptr()) != 0
+                && strings::unicode_bytes(module.as_ptr())
+                    != Some(NameId::Builtins.as_c_str().to_bytes())
+            {
+                return errors::PyUnicode_FromFormat(
+                    c"<class '%U.%U'>".as_ptr(),
+                    module.as_ptr(),
+                    name.as_ptr(),
+                );
+            }
+        }
+        errors::PyUnicode_FromFormat(c"<class '%s'>".as_ptr(), (*tp).tp_name)
+    }
+}
+
 /// Validate that `op`'s native `tp_str`/`tp_repr` slot returned an actual
 /// `str` (`slot_result` owns the text). Consumes `res` on the error path and
 /// returns NULL with a pending `TypeError`; otherwise returns `res` unchanged.
