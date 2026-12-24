@@ -3189,7 +3189,7 @@ in both, so the two interleave.
 - A verifier rule that rejects two releases of one root. It polices the
   defect after the fact; the type prevents it.
 
-## Text that a call evaluates (HF-1408, design, not built)
+## Text that a call evaluates (HF-1408, steps 1 and 3 partly built)
 
 Owner: w6. A fresh critic read this section on 2026-12-24: sound with ten named edits. They are in the text below.
 
@@ -3231,8 +3231,9 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
   A body from a user module or a package is never input. A user module gives literals only.
 - **One algebra.** `Results::expression` (`molt-discovery/src/facts/truth.rs`) already folds expressions over this tree, and `value.rs` owns the scalars. The new part is a
   walker over statements that answers its `FactLookup` for names and calls. There is no second fold.
-- **One owner of string operations.** `split`, `join`, `replace`, `isidentifier`, `startswith` and `%` are pure functions in `molt-obj-model`, beside the Unicode tables of the target. Both the
-  evaluator and the runtime call them, so build and run cannot disagree. This crate survives the switch.
+- **One owner of string operations.** The kernels of `replace`, whitespace `split` and `isidentifier` are pure functions in `molt-obj-model`, beside the Unicode tables of the target. Both the
+  evaluator and the runtime call them, so build and run cannot disagree. This crate survives the switch. `join` and `startswith` are plain byte copies and compares. `%` is not moved
+  yet: the runtime's formatter works on objects. Until then a text made with `%` is unknown.
 - **Assumption.** An import alias and a builtin hold their initial value: `_sys.intern` is `sys.intern`, and `len` is `len`. A module can break this. Then the text differs, and the site refuses.
 - **Effects.** None can be written. A read of a mutable global, a class, a file, the clock, the environment, an address or the order of a set is *unknown*. So
   no trap is needed, and the answer is the same on each host.
@@ -3321,13 +3322,13 @@ mutable list and runs after the seal. Constant propagation in the solver needs l
 
 ### First slice
 
-The code object that holds the site is a fact of the capture, so slice 1 has no name of a function in it. `namedtuple` is its acceptance, and `managers` and `sharedctypes` come with it.
+The code object that holds the site is a fact of the capture, so slice 1 has no name of a function in it. `namedtuple` is its acceptance. `managers` and `sharedctypes` make their texts with `%` and follow when that kernel is shared.
 
 | Step | Stage of [the switch](#the-switch-adopted-2026-12-23) | After the switch |
 | --- | --- | --- |
-| 1. The evaluator over the canonical tree | 1, bodies | Stays |
+| 1. The evaluator over the canonical tree. **Built** (`closed_world/evaluated_text.rs`, `facts/text.rs`), without `%`. No solver calls it yet | 1, bodies | Stays |
 | 2. The open body and the two parse modes | 1, bodies | Stays |
-| 3. `eval`, `exec`, the table and the typed refusal in the runtime | Runtime | Stays |
+| 3. `eval`, `exec`, the table and the typed refusal in the runtime. **Built: the refusal** (`builtins/functions/text_calls.rs`). The table is not | Runtime | Stays |
 | 4a. `Source`, its identity, its reach and its entry state, defined once as the solver's input type | 3, bind | Stays |
 | 4b. A thin adapter from that type to today's discovery and its wire row | 3, bind | **Deleted at the switch** |
 
