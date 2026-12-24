@@ -1767,6 +1767,10 @@ fn importlib_import_via_spec(
     {
         importlib_resolve_public_parents_before_admission(_py, resolved, import_mode)?;
     }
+    // Starting sys can publish the requested name anywhere in its import
+    // closure. Finish that work before the locked registry check. A finder
+    // can still load other dependencies during the search (HF-1472).
+    let sys = importlib_system_module(_py)?;
     let resolved_key = crate::builtins::module_table::ModuleKey::of(resolved);
     let execution =
         match crate::builtins::module_table::ModuleExecutionGuard::acquire(_py, resolved_key) {
@@ -1793,6 +1797,7 @@ fn importlib_import_via_spec(
 
     importlib_import_via_spec_locked(
         _py,
+        sys,
         resolved,
         resolved_bits,
         registry,
@@ -1803,6 +1808,7 @@ fn importlib_import_via_spec(
 
 fn importlib_import_via_spec_locked(
     _py: &PyToken<'_>,
+    sys: ImportlibSystemModule<'_, '_>,
     resolved: &str,
     resolved_bits: u64,
     registry: ImportlibColdRegistry,
@@ -1946,6 +1952,7 @@ fn importlib_import_via_spec_locked(
     };
     let spec_bits = importlib_find_spec_impl(
         _py,
+        sys,
         resolved_bits,
         parent_path
             .as_ref()
