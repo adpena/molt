@@ -849,7 +849,7 @@ struct Generator {
 impl Generator {
     fn new(seed: u64) -> Self {
         let mut writer = Writer::new();
-        writer.func.set_frame_locals_exposed(seed % 3 == 0);
+        writer.func.set_frame_locals_exposed(seed.is_multiple_of(3));
         Self {
             writer,
             state: seed << 32,
@@ -1125,7 +1125,7 @@ impl Generator {
                 let instance = false;
                 names.push(Name { value, instance });
             }
-            20 | 21 | 22 => {
+            20..=22 => {
                 let other = self.writer.branch();
                 let join = self.writer.func.fresh_block();
                 let count = 1 + self.pick(2);
