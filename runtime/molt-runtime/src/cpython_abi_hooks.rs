@@ -1918,9 +1918,9 @@ unsafe extern "C" fn hook_weakref_check(bits: u64) -> c_int {
 unsafe extern "C" fn hook_weakref_referent(bits: u64) -> OwnedHandleResult {
     with_gil(
         |py| match crate::object::weakref::weakref_peek_owned(py, bits) {
-            Some(referent) => OwnedHandleResult::ok(referent),
-            None if crate::exception_pending(py) => OwnedHandleResult::error(),
-            None => OwnedHandleResult::missing(),
+            Ok(Some(referent)) => OwnedHandleResult::ok(referent),
+            Ok(None) => OwnedHandleResult::missing(),
+            Err(_) => OwnedHandleResult::error(),
         },
     )
 }

@@ -997,7 +997,12 @@ impl<'guard> RuntimeClassRetirement<'guard> {
         // surviving callbacks, without holding registry locks across Python.
         let changed = !added.is_empty();
         if changed {
-            super::weakref::weakref_handle_cycle_unreachable(py, &added, |_| false);
+            super::weakref::weakref_clear_before_death(
+                py,
+                &added,
+                super::weakref::WeakClear::All,
+                |_| false,
+            );
             // Factories and schema/cache enumeration need not share an order.
             // The sealed MRO orders descendants before bases without another
             // declaration table, matching CPython's static-type retirement.

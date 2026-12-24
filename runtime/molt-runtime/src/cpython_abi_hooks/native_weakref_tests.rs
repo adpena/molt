@@ -163,6 +163,71 @@ fn collected_native_cycle_clears_its_weak_references_first() {
     });
 }
 
+thread_local! {
+    /// Weak references that `saving_finalize` and `watching_clear` observe.
+    static OBSERVED: std::cell::RefCell<Vec<OwnedPyObject>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static CLEARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+unsafe extern "C" fn saving_finalize(object: *mut PyObject) {
+    OBSERVED.with_borrow_mut(|observed| unsafe {
+        assert!(referent(&observed[0]).is_some(), "3.15 clears it later");
+        observed.push(OwnedPyObject::from_owned(PyWeakref_NewRef(
+            object,
+            ptr::null_mut(),
+        )));
+        assert!(!observed.last().unwrap().as_ptr().is_null());
+    });
+}
+
+unsafe extern "C" fn watching_clear(object: *mut PyObject) -> std::os::raw::c_int {
+    OBSERVED.with_borrow(|observed| unsafe {
+        assert!(observed.iter().all(|saved| referent(saved).is_none()));
+    });
+    CLEARED.set(CLEARED.get() + 1);
+    unsafe { node_clear(object) }
+}
+
+#[test]
+fn no_weak_reference_reaches_a_native_object_that_is_being_cleared() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    with_gil(|py| unsafe {
+        let mut class =
+            NativeType::<PyTypeObject>::subtype(&raw mut PyBaseObject_Type, c"weak.Finalized");
+        class.tp_basicsize = std::mem::size_of::<Node>() as isize;
+        class.tp_weaklistoffset = std::mem::offset_of!(Node, weakreflist) as isize;
+        class.tp_flags |= Py_TPFLAGS_HAVE_GC;
+        class.tp_dealloc = Some(node_dealloc);
+        class.tp_traverse = Some(node_traverse);
+        class.tp_clear = Some(watching_clear);
+        class.tp_finalize = Some(saving_finalize);
+        assert_eq!(class.ready(), 0);
+        let first = new_node(&raw mut *class);
+        let second = new_node(&raw mut *class);
+        (*first.as_ptr().cast::<Node>()).child = object::Py_NewRef(second.as_ptr());
+        (*second.as_ptr().cast::<Node>()).child = object::Py_NewRef(first.as_ptr());
+        OBSERVED.with_borrow_mut(|observed| {
+            observed.push(OwnedPyObject::from_owned(PyWeakref_NewRef(
+                first.as_ptr(),
+                ptr::null_mut(),
+            )));
+        });
+        CLEARED.set(0);
+        drop(first);
+        drop(second);
+        assert_eq!(
+            crate::object::gc::collect_cycles(py).status,
+            crate::object::gc::GcCollectStatus::Completed
+        );
+        assert!(CLEARED.get() > 0);
+        let observed = OBSERVED.take();
+        assert_eq!(observed.len(), 3, "one finalizer call for each object");
+        drop(observed);
+        assert!(!crate::exception_pending(py));
+    });
+}
+
 #[test]
 fn heap_subtype_and_its_class_object_clear_their_weak_references() {
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();

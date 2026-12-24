@@ -60,6 +60,13 @@ ALGORITHM (CPython's partition form, which is the proven DUAL of Bacon-Rajan tri
     subtract_refs(): for each tracked object call molt_traverse; the visitor decrements gc_refs of each referent that is itself in the candidate set. After this, gc_refs>0 ⟺ referenced from OUTSIDE the set (a root); gc_refs==0 ⟺ cycle candidate.
     move_unreachable(): iterative BFS — gc_refs>0 objects are roots and re-mark transitive referents reachable (pulled-back objects get gc_refs:=1); the remaining gc_refs==0 objects move to the `unreachable` list (NEXT_MASK_UNREACHABLE). Survivors end up reversed so later scans never move them.
 
+WEAK REFERENCES, CPYTHON 3.15 (Python/gc.c at v3.15.2, read 2026-12-24; this replaces step 1 below for a 3.15 target):
+  1. Before the finalizers, end every reference into the unreachable set that has a callback. Then run the callbacks of the references that are outside the set, newest first for each object. A reference inside the set never runs its callback.
+  2. Run the finalizers. A reference without a callback still reads its object, so a class cache that follows one stays correct.
+  3. Partition the set again. A resurrected object keeps its references without a callback.
+  4. Before the first clear, end every remaining reference to the final set, and every reference object inside it. No callback runs. A finalizer may have made new references.
+  5. Clear the objects. Python code that a clear runs cannot reach a half-cleared object. Molt takes steps 4 and 5 on every target; for a target before 3.15, step 1 ends all references, as 3.12.16 does.
+
 DESTRUCTION ORDER (verbatim from CPython 3.12 gc_collect_main — the single most parity-sensitive contract; do NOT reorder):
   1. handle_weakrefs(unreachable): FIRST clear all weakrefs pointing INTO the unreachable set (so they read None / never expose a dying object); enqueue callbacks ONLY for weakrefs that are themselves reachable (a weakref unreachable in the same cycle has its callback DROPPED); THEN invoke those callbacks. Reuse weakref_clear_for_ptr / the runtime_state.weakrefs side-table. Weakref clearing STRICTLY PRECEDES finalizers.
   2. move_legacy_finalizers: molt has NO legacy tp_del (all finalizers are tp_finalize-class __del__), so this collapses and normal collection leaves gc.garbage empty (matching modern CPython post-PEP-442 where every __del__-bearing cycle IS collectable). DEBUG_SAVEALL is the explicit exception and retains every unreachable object in the canonical gc.garbage list.

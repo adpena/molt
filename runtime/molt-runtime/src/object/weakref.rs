@@ -57,15 +57,21 @@ enum PinnedTarget {
 }
 
 impl PinnedTarget {
-    /// Exchange the pin for one owned handle, or None with an exception.
-    fn into_owned_bits(self) -> Option<u64> {
+    /// Exchange the pin for one owned handle. A C object may need a new
+    /// wrapper, and that allocation can fail.
+    fn into_owned_bits(self, py: &PyToken<'_>) -> Result<u64, u64> {
         match self {
-            Self::Runtime(bits) => Some(bits),
+            Self::Runtime(bits) => Ok(bits),
             Self::Native(address) => unsafe {
                 let bits = molt_cpython_abi::bridge::GLOBAL_BRIDGE
                     .molt_value_for_pyobj(std::ptr::with_exposed_provenance_mut(address));
                 molt_cpython_abi::native_gc_node_decref(address);
-                bits
+                bits.ok_or_else(|| {
+                    if !crate::exception_pending(py) {
+                        crate::record_memory_error_without_allocation(py);
+                    }
+                    MoltObject::none().bits()
+                })
             },
         }
     }
@@ -96,6 +102,19 @@ fn detach_target(registry: &mut WeakRefRegistry, target: GcNode) -> Option<Vec<P
         unsafe { molt_cpython_abi::native_publish_weakrefs(address, false) };
     }
     Some(list)
+}
+
+fn detach_target_if_empty(registry: &mut WeakRefRegistry, target: GcNode) {
+    if registry.by_target.get(&target).is_some_and(Vec::is_empty) {
+        detach_target(registry, target);
+    }
+}
+
+fn unlink_reference(registry: &mut WeakRefRegistry, target: GcNode, weak_slot: PtrSlot) {
+    if let Some(list) = registry.by_target.get_mut(&target) {
+        list.retain(|slot| *slot != weak_slot);
+        detach_target_if_empty(registry, target);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,7 +248,8 @@ impl Drop for WeakBorrow<'_, '_> {
 }
 
 struct PendingWeakDeath {
-    weak_bits: Option<u64>,
+    /// The pin that `weakref_clear_before_death` took.
+    weak_bits: u64,
     callback_bits: Option<u64>,
     cookie: Option<WeakContainerCookie>,
 }
@@ -327,69 +347,17 @@ fn run_pending_weak_death(_py: &PyToken<'_>, death: PendingWeakDeath) {
         dec_ref_bits(_py, cookie.state_bits());
     }
     if let Some(cb_bits) = death.callback_bits {
-        // A registry entry does not own its weakref object.  If that object
-        // reached terminal rc while target death held registry custody, its
-        // callback edge still transfers here but the callback itself must not
-        // run: CPython likewise calls callbacks only for surviving weakrefs.
-        if let Some(weak_bits) = death.weak_bits {
-            let res_bits = crate::builtins::exceptions::run_unraisable_with_policy(
-                _py,
-                || weakref_unraisable_policy(_py, cb_bits),
-                || unsafe { call_callable1(_py, cb_bits, weak_bits) },
-            );
-            if !obj_from_bits(res_bits).is_none() {
-                dec_ref_bits(_py, res_bits);
-            }
-            dec_ref_bits(_py, weak_bits);
+        let res_bits = crate::builtins::exceptions::run_unraisable_with_policy(
+            _py,
+            || weakref_unraisable_policy(_py, cb_bits),
+            || unsafe { call_callable1(_py, cb_bits, death.weak_bits) },
+        );
+        if !obj_from_bits(res_bits).is_none() {
+            dec_ref_bits(_py, res_bits);
         }
         dec_ref_bits(_py, cb_bits);
     }
-}
-
-fn run_pending_weak_deaths(_py: &PyToken<'_>, deaths: Vec<PendingWeakDeath>) {
-    for death in deaths {
-        run_pending_weak_death(_py, death);
-    }
-}
-
-fn weakref_clear_noqueue(_py: &PyToken<'_>, target: GcNode) {
-    let list = {
-        let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let Some(list) = detach_target(&mut registry, target) else {
-            return;
-        };
-        for weak_slot in &list {
-            if let Some(entry) = registry.by_ref.get_mut(weak_slot) {
-                entry.target = None;
-            }
-        }
-        list
-    };
-    for weak_slot in list.into_iter().rev() {
-        let death = {
-            let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-            let Some(entry) = registry.by_ref.get_mut(&weak_slot) else {
-                continue;
-            };
-            let cookie = entry
-                .container_cookie
-                .take()
-                .filter(|cookie| try_pin_cookie_state(*cookie));
-            let callback_bits = (!obj_from_bits(entry.callback_bits).is_none()).then(|| {
-                let callback_bits = entry.callback_bits;
-                entry.callback_bits = MoltObject::none().bits();
-                callback_bits
-            });
-            let weak_bits =
-                callback_bits.and_then(|_| try_retain_registered_ptr(&registry, weak_slot.0));
-            PendingWeakDeath {
-                weak_bits,
-                callback_bits,
-                cookie,
-            }
-        };
-        run_pending_weak_death(_py, death);
-    }
+    dec_ref_bits(_py, death.weak_bits);
 }
 
 fn weakref_unraisable_policy(_py: &PyToken<'_>, callback_bits: u64) -> (u64, Option<String>) {
@@ -441,213 +409,142 @@ pub(crate) fn clear_native_weakrefs(py: &PyToken<'_>, address: usize) {
     clear_weakrefs(py, GcNode::Native(address));
 }
 
-fn clear_weakrefs(_py: &PyToken<'_>, target: GcNode) {
-    let capacity = runtime_state(_py)
-        .weakrefs
-        .lock()
-        .unwrap()
-        .by_target
-        .get(&target)
-        .map_or(0, Vec::len);
-    if capacity == 0 {
-        return;
-    }
-    let mut deaths: Vec<PendingWeakDeath> = Vec::new();
-    if deaths.try_reserve_exact(capacity).is_err() {
-        weakref_clear_noqueue(_py, target);
-        return;
-    }
-    {
-        let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let Some(list) = detach_target(&mut registry, target) else {
-            return;
-        };
-        // CPython invokes callbacks newest registration first.
-        for weak_slot in list.into_iter().rev() {
-            if weak_slot.0.is_null() {
-                continue;
-            }
-            let Some(entry) = registry.by_ref.get_mut(&weak_slot) else {
-                continue;
-            };
-            entry.target = None;
-            let cookie = entry.container_cookie.take();
-            let cookie = cookie.filter(|cookie| try_pin_cookie_state(*cookie));
-            let cb_bits = entry.callback_bits;
-            if !obj_from_bits(cb_bits).is_none() {
-                // CPython runs weakref callbacks at most once.
-                entry.callback_bits = MoltObject::none().bits();
-                // Transfer the registration's owned callback edge into the
-                // invocation queue. The non-owning weakref link is upgraded
-                // only if that object is still live.
-                let weak_bits = try_retain_registered_ptr(&registry, weak_slot.0);
-                deaths.push(PendingWeakDeath {
-                    weak_bits,
-                    callback_bits: Some(cb_bits),
-                    cookie,
-                });
-            } else if cookie.is_some() {
-                deaths.push(PendingWeakDeath {
-                    weak_bits: None,
-                    callback_bits: None,
-                    cookie,
-                });
-            }
-        }
-    }
-    run_pending_weak_deaths(_py, deaths);
+fn clear_weakrefs(py: &PyToken<'_>, target: GcNode) {
+    weakref_clear_before_death(py, &[target], WeakClear::All, |_| false);
 }
 
-/// CPython `handle_weakrefs` for cyclic collection: clear every weakref into the
-/// unreachable set before running any surviving callback.
-pub(crate) fn weakref_handle_cycle_unreachable(
-    _py: &PyToken<'_>,
-    unreachable: &[GcNode],
+/// Which registrations end before the targets' finalizers run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WeakClear {
+    All,
+    /// CPython 3.15 `handle_weakref_callbacks`: a reference without a callback
+    /// stays usable while finalizers run.
+    Watched,
+}
+
+/// End the registrations of `targets`, then run the callbacks of the
+/// references that outlive them, newest first. Every link ends before the
+/// first callback runs. A reference inside the garbage keeps its callback
+/// edge, and the callback never runs.
+///
+/// A cleared reference stays in its target's list, pinned, until its callback
+/// has run. The lists are the work queue, so this allocates nothing.
+pub(crate) fn weakref_clear_before_death(
+    py: &PyToken<'_>,
+    targets: &[GcNode],
+    clear: WeakClear,
     is_collecting: impl Fn(*mut u8) -> bool,
 ) {
-    let capacity = {
-        let registry = runtime_state(_py).weakrefs.lock().unwrap();
-        unreachable
-            .iter()
-            .map(|node| registry.by_target.get(node).map_or(0, Vec::len))
-            .sum()
-    };
-    let mut deaths: Vec<PendingWeakDeath> = Vec::new();
-    let mut dropped_callbacks: Vec<u64> = Vec::new();
-    if deaths.try_reserve_exact(capacity).is_err()
-        || dropped_callbacks.try_reserve_exact(capacity).is_err()
+    let mut any_pinned = false;
     {
-        weakref_handle_cycle_unreachable_noqueue(_py, unreachable, &is_collecting);
+        let mut registry = runtime_state(py).weakrefs.lock().unwrap();
+        for &target in targets {
+            let Some(list) = registry.by_target.get_mut(&target) else {
+                continue;
+            };
+            let mut list = std::mem::take(list);
+            list.retain(|slot| {
+                let Some(entry) = registry.by_ref.get_mut(slot) else {
+                    return false;
+                };
+                if entry.target != Some(target) {
+                    // An outer clear of this target still owns the reference.
+                    return true;
+                }
+                let watched = entry.container_cookie.is_some()
+                    || !obj_from_bits(entry.callback_bits).is_none();
+                if !watched && clear == WeakClear::Watched {
+                    return true;
+                }
+                entry.target = None;
+                // A dying reference releases its own callback edge.
+                let pinned = watched
+                    && !is_collecting(slot.0)
+                    && try_retain_registered_ptr(&registry, slot.0).is_some();
+                any_pinned |= pinned;
+                pinned
+            });
+            if let Some(place) = registry.by_target.get_mut(&target) {
+                *place = list;
+            }
+            detach_target_if_empty(&mut registry, target);
+        }
+    }
+    if !any_pinned {
         return;
     }
-    {
-        let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        for &target in unreachable {
-            let Some(list) = detach_target(&mut registry, target) else {
-                continue;
-            };
-            // CPython invokes callbacks newest registration first.
-            for weak_slot in list.into_iter().rev() {
-                if weak_slot.0.is_null() {
-                    continue;
-                }
-                let Some(entry) = registry.by_ref.get_mut(&weak_slot) else {
-                    continue;
-                };
-                entry.target = None;
-                let cookie = entry
-                    .container_cookie
-                    .take()
-                    .filter(|cookie| try_pin_cookie_state(*cookie));
-                let cb_bits = entry.callback_bits;
-                if obj_from_bits(cb_bits).is_none() {
-                    if cookie.is_some() {
-                        deaths.push(PendingWeakDeath {
-                            weak_bits: None,
-                            callback_bits: None,
-                            cookie,
-                        });
-                    }
-                    continue;
-                }
-                entry.callback_bits = MoltObject::none().bits();
-                if is_collecting(weak_slot.0) {
-                    dropped_callbacks.push(cb_bits);
-                    if cookie.is_some() {
-                        deaths.push(PendingWeakDeath {
-                            weak_bits: None,
-                            callback_bits: None,
-                            cookie,
-                        });
-                    }
-                    continue;
-                }
-                // Transfer the registration's owned callback edge into the
-                // invocation queue. The weakref is a raw registry link.
-                let weak_bits = try_retain_registered_ptr(&registry, weak_slot.0);
-                deaths.push(PendingWeakDeath {
-                    weak_bits,
-                    callback_bits: Some(cb_bits),
-                    cookie,
-                });
-            }
+    for &target in targets {
+        let mut cursor = usize::MAX;
+        while let Some(death) = take_newest_death(py, target, &mut cursor) {
+            run_pending_weak_death(py, death);
+        }
+        let mut registry = runtime_state(py).weakrefs.lock().unwrap();
+        if let Some(list) = registry.by_target.get_mut(&target) {
+            list.retain(|slot| !slot.0.is_null());
+            detach_target_if_empty(&mut registry, target);
         }
     }
-    for cb_bits in dropped_callbacks {
-        dec_ref_bits(_py, cb_bits);
-    }
-    run_pending_weak_deaths(_py, deaths);
 }
 
-fn weakref_handle_cycle_unreachable_noqueue(
-    _py: &PyToken<'_>,
-    unreachable: &[GcNode],
-    is_collecting: &impl Fn(*mut u8) -> bool,
+/// Take the newest pinned reference below `cursor`. Its place stays as a null
+/// slot, so a callback that drops other references cannot hide one.
+fn take_newest_death(
+    py: &PyToken<'_>,
+    target: GcNode,
+    cursor: &mut usize,
+) -> Option<PendingWeakDeath> {
+    let mut registry = runtime_state(py).weakrefs.lock().unwrap();
+    let registry = &mut *registry;
+    let list = registry.by_target.get_mut(&target)?;
+    *cursor = (*cursor).min(list.len());
+    while *cursor > 0 {
+        *cursor -= 1;
+        let slot = list[*cursor];
+        let Some(entry) = registry.by_ref.get_mut(&slot) else {
+            continue;
+        };
+        if entry.target.is_some() {
+            continue;
+        }
+        list[*cursor] = PtrSlot(std::ptr::null_mut());
+        // CPython runs weakref callbacks at most once.
+        let callback_bits = std::mem::replace(&mut entry.callback_bits, MoltObject::none().bits());
+        return Some(PendingWeakDeath {
+            weak_bits: MoltObject::from_ptr(slot.0).bits(),
+            callback_bits: (!obj_from_bits(callback_bits).is_none()).then_some(callback_bits),
+            cookie: entry
+                .container_cookie
+                .take()
+                .filter(|cookie| try_pin_cookie_state(*cookie)),
+        });
+    }
+    None
+}
+
+/// CPython 3.15 `clear_weakrefs`: after the finalizers, end every link to and
+/// from the garbage. `tp_clear` can run Python code, which must not reach a
+/// half-cleared object through a reference that a finalizer made. No callback
+/// runs.
+pub(crate) fn weakref_clear_garbage(
+    py: &PyToken<'_>,
+    garbage: impl Iterator<Item = GcNode> + Clone,
 ) {
-    // Pass 1 clears every target before any callback, preserving CPython's
-    // whole-unreachable-set ordering without allocating a side queue.
-    {
-        let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        for &target in unreachable {
-            let Some(list) = detach_target(&mut registry, target) else {
-                continue;
-            };
-            for weak_slot in &list {
-                if let Some(entry) = registry.by_ref.get_mut(weak_slot) {
-                    entry.target = None;
-                }
+    let mut registry = runtime_state(py).weakrefs.lock().unwrap();
+    for target in garbage.clone() {
+        for slot in detach_target(&mut registry, target).into_iter().flatten() {
+            if let Some(entry) = registry.by_ref.get_mut(&slot) {
+                entry.target = None;
             }
-            registry.by_target.insert(target, list);
         }
     }
-    // Pass 2 consumes the already-cleared registrations one at a time. The
-    // removed target Vec is the worklist, so the OOM path stays allocation-free.
-    for target in unreachable {
-        let list = runtime_state(_py)
-            .weakrefs
-            .lock()
-            .unwrap()
-            .by_target
-            .remove(target);
-        let Some(list) = list else { continue };
-        for weak_slot in list.into_iter().rev() {
-            let collecting = is_collecting(weak_slot.0);
-            let death = {
-                let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-                let Some(entry) = registry.by_ref.get_mut(&weak_slot) else {
-                    continue;
-                };
-                let cookie = entry
-                    .container_cookie
-                    .take()
-                    .filter(|cookie| try_pin_cookie_state(*cookie));
-                let callback_bits = (!obj_from_bits(entry.callback_bits).is_none()).then(|| {
-                    let bits = entry.callback_bits;
-                    entry.callback_bits = MoltObject::none().bits();
-                    bits
-                });
-                let weak_bits = if collecting || callback_bits.is_none() {
-                    None
-                } else {
-                    try_retain_registered_ptr(&registry, weak_slot.0)
-                };
-                PendingWeakDeath {
-                    weak_bits,
-                    callback_bits,
-                    cookie,
-                }
-            };
-            if collecting {
-                if let Some(callback_bits) = death.callback_bits {
-                    dec_ref_bits(_py, callback_bits);
-                }
-                if let Some(cookie) = death.cookie {
-                    weakcontainer_target_dead(_py, cookie);
-                    dec_ref_bits(_py, cookie.state_bits());
-                }
-            } else {
-                run_pending_weak_death(_py, death);
-            }
+    for node in garbage {
+        if let GcNode::Runtime(slot) = node
+            && let Some(target) = registry
+                .by_ref
+                .get_mut(&slot)
+                .and_then(|entry| entry.target.take())
+        {
+            unlink_reference(&mut registry, target, slot);
         }
     }
 }
@@ -672,13 +569,8 @@ fn unregister_weakref(_py: &PyToken<'_>, weak_ptr: *mut u8) -> Option<WeakRefEnt
     {
         entry.container_cookie = None;
     }
-    if let Some(target) = entry.as_ref().and_then(|entry| entry.target)
-        && let Some(list) = registry.by_target.get_mut(&target)
-    {
-        list.retain(|slot| *slot != weak_slot);
-        if list.is_empty() {
-            detach_target(&mut registry, target);
-        }
+    if let Some(target) = entry.as_ref().and_then(|entry| entry.target) {
+        unlink_reference(&mut registry, target, weak_slot);
     }
     entry
 }
@@ -812,21 +704,29 @@ pub(crate) fn weakref_container_cookie(
         .and_then(|entry| entry.container_cookie)
 }
 
-/// Resolve and pin a weak referent while target-link custody is held.
-pub(crate) fn weakref_peek_owned(_py: &PyToken<'_>, weak_bits: u64) -> Option<u64> {
-    let weak_ptr = obj_from_bits(weak_bits).as_ptr()?;
-    let registry = runtime_state(_py).weakrefs.lock().unwrap();
-    let target = weakref_resolve_target(&registry, PtrSlot(weak_ptr))?;
-    let pinned = try_pin_target(&registry, target)?;
-    drop(registry);
-    pinned.into_owned_bits()
+/// Resolve and pin a weak referent while target-link custody is held. `None`
+/// is a dead referent. `Err` is a pending exception, and says nothing about
+/// the referent.
+pub(crate) fn weakref_peek_owned(_py: &PyToken<'_>, weak_bits: u64) -> Result<Option<u64>, u64> {
+    let Some(weak_ptr) = obj_from_bits(weak_bits).as_ptr() else {
+        return Ok(None);
+    };
+    let pinned = {
+        let registry = runtime_state(_py).weakrefs.lock().unwrap();
+        weakref_resolve_target(&registry, PtrSlot(weak_ptr))
+            .and_then(|target| try_pin_target(&registry, target))
+    };
+    pinned.map(|pinned| pinned.into_owned_bits(_py)).transpose()
 }
 
 fn weakref_get_owned_or_none(_py: &PyToken<'_>, weak_bits: u64) -> u64 {
     if obj_from_bits(weak_bits).as_ptr().is_none() {
         return raise_exception::<_>(_py, BuiltinExc::TypeError, "weakref must be an object");
     }
-    weakref_peek_owned(_py, weak_bits).unwrap_or_else(|| MoltObject::none().bits())
+    match weakref_peek_owned(_py, weak_bits) {
+        Ok(Some(bits)) | Err(bits) => bits,
+        Ok(None) => MoltObject::none().bits(),
+    }
 }
 
 fn weakref_snapshot_for_target(_py: &PyToken<'_>, target: GcNode) -> Result<Vec<u64>, u64> {
@@ -1250,7 +1150,7 @@ pub(crate) fn weakref_cached_hash_or_compute(_py: &PyToken<'_>, weak_bits: u64) 
         raise_exception::<()>(_py, BuiltinExc::TypeError, "weak object has gone away");
         return -1;
     };
-    let Some(target_bits) = pinned.into_owned_bits() else {
+    let Ok(target_bits) = pinned.into_owned_bits(_py) else {
         return -1;
     };
 
@@ -1753,12 +1653,14 @@ mod tests {
                 crate::dec_ref_bits(py, container);
                 // Existing weakrefs can still upgrade their live target until the
                 // retirement transaction publishes target death for the cohort.
-                let retained = weakref_peek_owned(py, weak).expect("existing target remains live");
+                let retained = weakref_peek_owned(py, weak)
+                    .unwrap()
+                    .expect("existing target remains live");
                 assert_eq!(retained, target);
                 crate::dec_ref_bits(py, retained);
                 let mut retirement = crate::object::class_storage::RuntimeClassRetirement::new();
                 assert!(retirement.include(py, [target]));
-                assert!(weakref_peek_owned(py, weak).is_none());
+                assert!(weakref_peek_owned(py, weak).unwrap().is_none());
                 crate::dec_ref_bits(py, weak);
                 retirement.release_pins(py);
                 assert!(!crate::exception_pending(py));
@@ -1928,7 +1830,9 @@ mod tests {
             crate::dec_ref_bits(_py, contender);
             crate::dec_ref_bits(_py, winner);
 
-            let owned_target = weakref_peek_owned(_py, weak_bits).expect("live target pin");
+            let owned_target = weakref_peek_owned(_py, weak_bits)
+                .unwrap()
+                .expect("live target pin");
             assert_eq!(owned_target, target_bits);
             assert_eq!(unsafe { (*target_header).ref_count_snapshot() }, 2);
             crate::dec_ref_bits(_py, owned_target);
@@ -1965,12 +1869,12 @@ mod tests {
             unsafe {
                 (*target_header).fetch_or_flags(crate::object::HEADER_FLAG_REVIVAL_WINDOW);
             }
-            assert_eq!(weakref_peek_owned(_py, weak_bits), None);
+            assert_eq!(weakref_peek_owned(_py, weak_bits), Ok(None));
             unsafe {
                 (*target_header).fetch_and_flags(!crate::object::HEADER_FLAG_REVIVAL_WINDOW);
                 (*target_header).fetch_or_flags(crate::object::HEADER_FLAG_DEALLOCATING);
             }
-            assert_eq!(weakref_peek_owned(_py, weak_bits), None);
+            assert_eq!(weakref_peek_owned(_py, weak_bits), Ok(None));
             assert_eq!(
                 crate::object::weakref::molt_weakref_get_attached_body(_py, weak_bits),
                 crate::MoltObject::none().bits(),
@@ -2040,7 +1944,9 @@ mod tests {
                 ),
                 crate::MoltObject::from_bool(true).bits(),
             );
-            let owned_target = weakref_peek_owned(_py, weak_bits).expect("immortal target pin");
+            let owned_target = weakref_peek_owned(_py, weak_bits)
+                .unwrap()
+                .expect("immortal target pin");
             assert_eq!(owned_target, target_bits);
             assert_eq!(unsafe { (*target_header).ref_count_snapshot() }, before);
             crate::dec_ref_bits(_py, owned_target);
@@ -2053,21 +1959,36 @@ mod tests {
     fn terminal_weakref_suppresses_callback_and_releases_transferred_edge() {
         let _lock = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
+            // A set is not callable: a call would leave its own evidence.
             let callback_ptr = crate::object::builders::alloc_set_with_entries(_py, &[]);
             let callback_bits = crate::bits_from_ptr(callback_ptr);
             let callback_header = unsafe { crate::header_from_obj_ptr(callback_ptr) };
-            crate::inc_ref_bits(_py, callback_bits);
-            assert_eq!(unsafe { (*callback_header).ref_count_snapshot() }, 2);
-            super::run_pending_weak_death(
-                _py,
-                super::PendingWeakDeath {
-                    weak_bits: None,
-                    callback_bits: Some(callback_bits),
-                    cookie: None,
-                },
-            );
+            let target_ptr = crate::object::builders::alloc_set_with_entries(_py, &[]);
+            let target_bits = crate::bits_from_ptr(target_ptr);
+            let reference_type =
+                crate::obj_from_bits(crate::builtins::classes::builtin_classes(_py).reference_type)
+                    .as_ptr()
+                    .expect("reference type");
+            let weak_bits = unsafe { crate::alloc_instance_for_class(_py, reference_type) };
+            let weak_ptr = crate::obj_from_bits(weak_bits)
+                .as_ptr()
+                .expect("weakref instance");
+            crate::molt_weakref_register_attached_body(_py, weak_bits, target_bits, callback_bits);
             assert!(!crate::exception_pending(_py));
+            assert_eq!(unsafe { (*callback_header).ref_count_snapshot() }, 2);
+
+            // The reference is inside its own destructor when its target dies.
+            let weak_header = unsafe { crate::header_from_obj_ptr(weak_ptr) };
+            unsafe { (*weak_header).fetch_or_flags(crate::object::HEADER_FLAG_DEALLOCATING) };
+            super::weakref_clear_for_ptr(_py, target_ptr);
+            assert!(super::weakref_is_dead(_py, weak_ptr));
+            assert_eq!(unsafe { (*callback_header).ref_count_snapshot() }, 2);
+            unsafe { (*weak_header).fetch_and_flags(!crate::object::HEADER_FLAG_DEALLOCATING) };
+
+            crate::dec_ref_bits(_py, weak_bits);
             assert_eq!(unsafe { (*callback_header).ref_count_snapshot() }, 1);
+            assert!(!crate::exception_pending(_py));
+            crate::dec_ref_bits(_py, target_bits);
             crate::dec_ref_bits(_py, callback_bits);
         });
     }

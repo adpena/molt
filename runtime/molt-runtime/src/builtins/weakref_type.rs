@@ -263,8 +263,7 @@ pub(crate) fn molt_weakref_call_attached_body(_py: &crate::PyToken<'_>, self_bit
         if weakref_receiver(_py, self_bits, NameId::DunderCall).is_none() {
             return MoltObject::none().bits();
         }
-        crate::object::weakref::weakref_peek_owned(_py, self_bits)
-            .unwrap_or_else(|| MoltObject::none().bits())
+        crate::object::weakref::molt_weakref_get_attached_body(_py, self_bits)
     })
 }
 
@@ -335,8 +334,19 @@ fn weakref_richcompare(
     if !other_is_weakref {
         return crate::builtins::methods::not_implemented_bits(_py);
     }
-    let left = crate::object::weakref::weakref_peek_owned(_py, self_bits);
-    let right = crate::object::weakref::weakref_peek_owned(_py, other_bits);
+    let left = match crate::object::weakref::weakref_peek_owned(_py, self_bits) {
+        Ok(left) => left,
+        Err(error) => return error,
+    };
+    let right = match crate::object::weakref::weakref_peek_owned(_py, other_bits) {
+        Ok(right) => right,
+        Err(error) => {
+            if let Some(left) = left {
+                dec_ref_bits(_py, left);
+            }
+            return error;
+        }
+    };
     let result = if let (Some(left), Some(right)) = (left, right) {
         let operation = if is_ne {
             molt_scalar::comparison::RichCompareOp::Ne
@@ -391,7 +401,10 @@ pub(crate) fn molt_weakref_repr_attached_body(_py: &crate::PyToken<'_>, self_bit
         let Some(self_ptr) = weakref_receiver(_py, self_bits, NameId::DunderRepr) else {
             return MoltObject::none().bits();
         };
-        let target = crate::object::weakref::weakref_peek_owned(_py, self_bits);
+        let target = match crate::object::weakref::weakref_peek_owned(_py, self_bits) {
+            Ok(target) => target,
+            Err(error) => return error,
+        };
         let text = if let Some(target_bits) = target {
             let target_ptr = obj_from_bits(target_bits)
                 .as_ptr()

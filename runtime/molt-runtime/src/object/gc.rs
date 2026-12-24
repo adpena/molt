@@ -31,19 +31,19 @@
 //!     `__del__`-bearing cycle is collectable). `DEBUG_SAVEALL` is the explicit
 //!     retention mode. These two steps collapse but their POSITION (before
 //!     weakrefs) is documented here so the surviving order matches CPython.
-//!   - `handle_weakrefs`: a two-pass batched protocol over the WHOLE unreachable
-//!     set — PASS 1 clears every weakref pointing into the set (so callbacks read
-//!     None) and enqueues a callback only if the weakref object itself is NOT in the
-//!     unreachable set (`gc_is_collecting`); PASS 2 invokes the enqueued callbacks.
-//!     This is NOT the acyclic per-object `weakref_clear_for_ptr` (which clears and
-//!     calls per target — wrong ordering for a cycle). Weakref clearing STRICTLY
-//!     precedes finalizers.
+//!   - `handle_weakref_callbacks`: over the WHOLE unreachable set, end every weak
+//!     reference that has a callback, then run the callbacks of the references
+//!     outside the set. Other references stay usable for the finalizers. Before
+//!     3.15 they end here too.
 //!   - `finalize_garbage`: run each object's `__del__` ONCE (set FINALIZER_RAN),
 //!     in unreachable-list order.
 //!   - `handle_resurrected_objects`: re-run `deduce_unreachable` over the
 //!     post-finalization set; anything a `__del__` resurrected (re-rooted) leaves
 //!     the collectable set. MANDATORY — omitting it is use-after-free on resurrected
 //!     objects.
+//!   - `clear_weakrefs`: end every remaining link to and from the final set, with no
+//!     callback. A finalizer may have made new references, and a clear can run
+//!     Python code that must not reach a half-cleared object.
 //!   - `delete_garbage`: `clear` (tp_clear) each still-unreachable object — drop its
 //!     children's refs IN PLACE without freeing the container. The RC cascade then
 //!     collapses the cycle through the normal `dec_ref` path.
@@ -80,6 +80,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Instant;
 
+use crate::object::weakref::{WeakClear, weakref_clear_before_death, weakref_clear_garbage};
 use crate::object::{
     HEADER_FLAG_FINALIZER_RAN, HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_COLLECTING,
     HEADER_FLAG_GC_PINNED, HEADER_FLAG_HAS_ABI_VIEW, PtrSlot, dec_ref_ptr, header_from_obj_ptr,
@@ -3917,9 +3918,16 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             // a stable destruction workspace and promotion cannot be rolled back.
             promote_collected_generations(py, generation, target_generation);
 
-            crate::object::weakref::weakref_handle_cycle_unreachable(
+            // CPython before 3.15 ends every weak reference here.
+            let weak_clear = if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+                WeakClear::Watched
+            } else {
+                WeakClear::All
+            };
+            weakref_clear_before_death(
                 py,
                 &scratch.first_unreachable_nodes,
+                weak_clear,
                 |wr_ptr| header_is_collecting(wr_ptr),
             );
 
@@ -3942,6 +3950,14 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             if scratch.final_unreachable.is_empty() {
                 return completed_collection(py, generation, started, 0, scanned, survivors);
             }
+
+            weakref_clear_garbage(
+                py,
+                scratch
+                    .final_unreachable
+                    .iter()
+                    .map(|&index| scratch.candidates[index].node),
+            );
 
             let collected = scratch.final_unreachable.len();
             if gc_trace_enabled() || debug_flags & DEBUG_STATS != 0 {
@@ -6169,6 +6185,7 @@ mod tests {
                 pin_node(node);
                 molt_cpython_abi::api::refcount::Py_DECREF(view);
                 let owned = crate::object::weakref::weakref_peek_owned(_py, weak)
+                    .unwrap()
                     .expect("registry upgrades the still-live physical collector owner");
                 assert_eq!(owned, bits);
                 assert_eq!(
@@ -6187,7 +6204,10 @@ mod tests {
                 dec_ref_bits(_py, owned);
                 assert!(!gc_is_tracked(ptr));
             }
-            assert_eq!(crate::object::weakref::weakref_peek_owned(_py, weak), None);
+            assert_eq!(
+                crate::object::weakref::weakref_peek_owned(_py, weak),
+                Ok(None)
+            );
             dec_ref_bits(_py, weak);
         });
     }
