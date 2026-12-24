@@ -1303,10 +1303,11 @@ The 2-to-4 sites are tests that feed one site several mapping classes on purpose
 state would serve 23 loads in 711,124. The count is not material, so `Generic` stays the
 second state.
 
-The census did not count Django, SQLGlot, Jinja2 or tinygrad. None is installed for
-CPython 3.15.2 on this host, and installing them would add packages outside the project
-environment, which needs owner approval. Four benchmarks did not run under CPython because
-they call Molt intrinsics, and `html5lib` and `sqlglot` benchmarks need those packages.
+The census did not count Django, SQLGlot, Jinja2 or tinygrad. None was installed for
+CPython 3.15.2 on that host when it ran. SQLGlot and Flask, with Jinja2, joined the
+project environment on 2026-12-23 with owner approval; tinygrad is still absent. Four
+benchmarks did not run under CPython because they call Molt intrinsics, and `html5lib`
+and `sqlglot` benchmarks need those packages.
 
 `molt_codegen_abi::method_site::generate_operator_item_get` composes the list item read,
 the class-edge test, the state check and `generate_special_site_call`, so both native

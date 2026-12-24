@@ -4661,7 +4661,7 @@ pytest = [
 
 [[rule]]
 name = "backend-protocol-schema-authority"
-toolchains = ["python", "rustfmt", "cargo"]
+toolchains = ["python", "rustfmt", "rustc", "cargo"]
 description = "One generated CLI-to-backend protocol serves discovery and owns held-link preparation and commit (HF-938, HF-981)."
 globs = [
   "runtime/backend_protocol.toml",
@@ -4682,6 +4682,7 @@ globs = [
 ]
 gates = [
   "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
+  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend --no-fail-fast -- backend_process::stdio::tests",
 ]
 pytest = [
   "tests/test_gen_backend_protocol.py",
@@ -6403,10 +6404,12 @@ name = "rust-clippy-changed"
 paths_from = "src/molt/cargo_workspace.py:workspace_build_input_paths"
 cargo_target_access = "shared-child"
 toolchains = ["python", "rustc", "cargo"]
-# Lint answers for the lane alone and replays cached crates, so `land` runs it
-# in the lane before it queues (HF-710), and the consumer gate runs it before
-# each commit (`commit = true`), so a lint never costs a landing attempt.
-precheck = true
+# The consumer gate runs it before each commit (`commit = true`) and
+# postsubmit runs every cell. A fast landing leaves it to postsubmit
+# (2026-12-23). In the lane's try run it ran 393 times for 93,842 s between
+# 2026-11-24 and 2026-12-23 and refused 4 times; each run was cold, in a
+# Cargo target made for that gate and deleted after it. A gate that main's
+# postsubmit failed is named first in the landing's main-health line.
 commit = true
 description = "Clippy with Cargo-owned warning denial and the proof plan's feature, target and profile cells for every Cargo package a change reaches; presubmit defers release-profile and feature-tier cells to postsubmit by name."
 globs = [

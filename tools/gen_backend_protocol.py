@@ -199,6 +199,12 @@ def load_schema(
     for row in data.get("enum", []):
         name = _string(row.get("name"), "enum.name")
         variants = row.get("variants")
+        if "include_variants" in row:
+            source = _string(row["include_variants"], f"{name}.include_variants")
+            base = next((item for item in enums if item.name == source), None)
+            if base is None or not isinstance(variants, list):
+                raise SchemaError(f"enum {name}: cannot include {source}")
+            variants = [*variants, *base.variants]
         if (
             not isinstance(variants, list)
             or not variants

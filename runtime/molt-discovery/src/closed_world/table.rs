@@ -162,12 +162,29 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
 /// Requires: `tree` is canonical and admitted for `target`. Ensures: one
 /// [`ScopeTable`] per scope of the module, in `ScopeId` order; pure in
 /// (`tree`, `target`).
+#[cfg(test)]
 pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
-    module_table_with_scopes(tree, Arc::new(source_scopes(tree, target)), None)
+    module_table_with_scopes(
+        tree,
+        Arc::new(source_scopes(
+            tree,
+            target,
+            tree.symbol_table().unwrap().clone(),
+        )),
+        None,
+    )
 }
 
-pub(super) fn source_scopes(tree: &Tree, target: TargetMinor) -> ScopeTree {
-    ScopeTree::build(tree, lexical::module_annotation_execution(tree, target))
+pub(super) fn source_scopes(
+    tree: &Tree,
+    target: TargetMinor,
+    symbols: Arc<crate::symtable::SymbolTable>,
+) -> ScopeTree {
+    ScopeTree::build(
+        tree,
+        symbols,
+        lexical::module_annotation_execution(tree, target),
+    )
 }
 
 pub(super) fn module_table_with_scopes(

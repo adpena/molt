@@ -642,10 +642,7 @@ impl<'a> Evaluator<'a> {
                                 keywords,
                             }) if args.as_slice() == [node]
                                 && keywords.is_empty()
-                                && !self
-                                    .table
-                                    .scopes
-                                    .binds(scope, named_text(self.tree, *func)?) =>
+                                && self.table.scopes.resolve(*func) == Storage::Global =>
                             {
                                 entries.push(named(*func)?);
                             }
@@ -778,12 +775,5 @@ impl<'a> Evaluator<'a> {
             });
         }
         refs
-    }
-}
-
-fn named_text(tree: &Tree, node: NodeId) -> Option<&str> {
-    match tree.node(node) {
-        Node::Name { id, .. } => Some(id),
-        _ => None,
     }
 }

@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from tools.landing_receipt import OwnerApproval
     from tools.molt_dev import Git
     from tools.molt_dev_queue import RedVerdict
-    from tools.molt_dev_precheck import PrecheckResult, Replay
+    from tools.molt_dev_precheck import GateRun, PrecheckResult, Replay
 
 
 class Outcome(StrEnum):
@@ -79,16 +79,24 @@ ResourceObservation = GateTimeout | GateMemoryStop
 
 
 @dataclass(frozen=True, slots=True)
+class CargoFailure:
+    rust_test: str
+
+
+Observation = str | ResourceObservation | CargoFailure | None
+
+
+@dataclass(frozen=True, slots=True)
 class FailureId:
     kind: FailureKind
     subject: str
     cell: str
     # None records a collected node whose setup failed before any call.
-    observation: str | ResourceObservation | None
+    observation: Observation
 
     def identity(
         self,
-    ) -> tuple[FailureKind, str, str, str | ResourceObservation | None]:
+    ) -> tuple[FailureKind, str, str, Observation]:
         """A closed pytest call is red by node and cell, independent of its traceback."""
         return (
             self.kind,
@@ -105,7 +113,7 @@ class FailureId:
                 subject,
                 cell,
                 asdict(evidence)
-                if isinstance(evidence, ResourceObservation)
+                if isinstance(evidence, ResourceObservation | CargoFailure)
                 else evidence,
             ],
             separators=(",", ":"),
@@ -142,6 +150,7 @@ class Unit:
     failures: frozenset[FailureId]
     passed_tests: frozenset[str]
     pytest_grant: PytestGrant | None = None
+    skipped_tests: frozenset[str] = frozenset()
 
     def covers(self, failure: FailureId) -> bool:
         if self.cell != failure.cell:
@@ -164,6 +173,11 @@ class Unit:
             for f in self.failures
         ):
             return True
+        if isinstance(observation, CargoFailure):
+            return (
+                failure.subject == gate_key(self.gate)
+                and observation.rust_test in self.passed_tests
+            )
         if failure.kind is FailureKind.TEST:
             return failure.subject in self.passed_tests
         return not self.failures and failure.subject == gate_key(self.gate)
@@ -585,12 +599,26 @@ def compare_selection(
         for part in _base_parts(parent, git.repo, cases, grant=grant):
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
-    # parent tests too, including parameter IDs no longer in a surviving file.
+    # parent tests too. A modified file replays through the candidate's own
+    # command, which the selection sized: `select_landing_gates` gives every
+    # modified test file a command, so any node of a file here means the
+    # selection sized that file. One that no candidate command names runs
+    # whole here.
+    named = {
+        argument.partition("::")[0]
+        for gate in trials
+        if gate.precheck
+        for argument in gate.argv
+        if argument.startswith("tests/")
+    }
     old = (
         []
         if approval
         else uncovered_red_failures(
-            [MainFailure(FailureKind.TEST, path) for path in sorted(changed("DM"))],
+            [
+                MainFailure(FailureKind.TEST, path)
+                for path in sorted(changed("D") | (changed("M") - named))
+            ],
             trials,
         )
     )
@@ -666,18 +694,44 @@ def compare_selection(
         if baseline.deferred:
             return Decision(Outcome.UNDECIDED, "incomplete base comparison")
     base_runs = tuple(run for result in baselines for run in result.runs)
-    before = tuple(u for run in base_runs for u in recorded_units(run.output_dir, base))
+
+    # A replay also runs a gate that its parts need (the backend build) on its
+    # own host. That run is no observation of the cell where the candidate ran
+    # the gate. Compare each paired gate in the candidate's cell only, and
+    # require a base run there.
+    def same_cell(run: GateRun, gate: SelectedGate) -> bool:
+        candidate = paired_gates.get(gate)
+        return candidate is None or (
+            candidate in placement and placement[candidate] == run.farm_host
+        )
+
+    executed = {g for run in base_runs for g in run.gates if same_cell(run, g)}
     for run in base_runs:
         for gate in run.gates:
-            candidate = paired_gates.get(gate)
-            if candidate is not None and (
-                candidate not in placement or placement[candidate] != run.farm_host
-            ):
-                return Decision(Outcome.UNDECIDED, "mismatched replay host")
+            if gate not in executed:
+                from tools.molt_dev_gates import display
+
+                return Decision(
+                    Outcome.UNDECIDED,
+                    f"mismatched replay host: the base ran {display(gate.command)} "
+                    f"on {run.farm_host}, the candidate on "
+                    f"{placement.get(paired_gates[gate])}",
+                )
+    before = tuple(
+        u
+        for run in base_runs
+        for u in recorded_units(run.output_dir, base)
+        if same_cell(run, u.gate)
+    )
     if advanced():
         return Decision(Outcome.UNDECIDED, "base changed during comparison")
-    executed = {g for run in base_runs for g in run.gates}
-    passed = {g for result in baselines for g in result.passed}
+    passed = {
+        g
+        for result in baselines
+        for run in result.runs
+        for g in run.gates
+        if g in result.passed and same_cell(run, g)
+    }
     if not set(replay) <= executed or {
         u.gate for u in before if u.failures
     } != executed.difference(passed):
@@ -783,6 +837,87 @@ def _approved_comparison(
     return Decision(Outcome.LANDED, forced=evidence)
 
 
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """The lost passes of one test file on one cell, and the gains that answer them."""
+
+    cell: str
+    path: str
+    lost: tuple[str, ...]
+    gained: tuple[str, ...]
+
+
+def _answered_passes(
+    git: Git,
+    base: str,
+    head: str,
+    pairs: Iterable[tuple[Unit, Sequence[Unit], Iterable[str]]],
+    after: Iterable[Unit],
+    outcomes: Mapping[str, Retirement | RetirementRefusal],
+) -> list[Answer]:
+    """The lost passes that new passes of their file answer.
+
+    A renamed or replaced test needs no ledger row (owner, 2026-12-23). The
+    rule is a count: a file answers its lost passes when, on the same cell,
+    the candidate gained at least as many passing tests of that file. A gain
+    is a pass whose test the base run did not report at all, as passed,
+    failed or skipped, or one that is itself a lost pass under the file's
+    new name. Git's rename detection gives a renamed file its base path. The
+    base replays a deleted path in its own command, so the gains come from
+    every candidate command of the cell. A file that lost more than it
+    gained deleted a test, and none of its losses is answered here. A new
+    test that a row names as a replacement answers that row only. A loss is
+    open when the head no longer collects it and no row with a reason
+    retires it.
+    """
+    claimed = {
+        proof.replacement
+        for proof in outcomes.values()
+        if isinstance(proof, Retirement) and proof.replacement
+    }
+    reported: dict[str, set[str]] = {}
+    lost: dict[tuple[str, str], set[str]] = {}
+    for prior, _, missing in pairs:
+        reported.setdefault(prior.cell, set()).update(
+            prior.passed_tests,
+            prior.skipped_tests,
+            (f.subject for f in prior.failures),
+        )
+        for name in missing:
+            proof = outcomes.get(name)
+            if (
+                not (proof.replacement or proof.mechanism)
+                if isinstance(proof, Retirement)
+                else proof is not None
+                and proof
+                not in (RetirementRefusal.BROKEN, RetirementRefusal.NOT_COMPARED)
+            ):
+                lost.setdefault((prior.cell, name.partition("::")[0]), set()).add(name)
+    if not lost:
+        return []
+    fields = git._run(
+        ["diff", "--name-status", "-M", "-z", "--diff-filter=R", base, head, "--"]
+    ).stdout.split("\0")
+    renamed = dict(zip(fields[2::3], fields[1::3]))
+    passed: dict[str, set[str]] = {}
+    for unit in after:
+        passed.setdefault(unit.cell, set()).update(unit.passed_tests)
+    answers: list[Answer] = []
+    for (cell, path), names in sorted(lost.items()):
+        gained = []
+        for name in sorted(passed.get(cell, set()) - claimed):
+            file, _, node = name.partition("::")
+            if renamed.get(file, file) != path:
+                continue
+            # The base knew a test of a renamed file under its base path.
+            known = f"{path}::{node}"
+            if known in names or known not in reported[cell]:
+                gained.append(name)
+        if len(gained) >= len(names):
+            answers.append(Answer(cell, path, tuple(sorted(names)), tuple(gained)))
+    return answers
+
+
 def _compare_observations(
     git: Git,
     base: str,
@@ -843,12 +978,23 @@ def _compare_observations(
         candidate_gate = paired_gates.get(prior.gate, prior.gate)
         paired = [u for u in after if u.gate == candidate_gate and u.cell == prior.cell]
         lost = prior.passed_tests.difference(*(u.passed_tests for u in paired))
+        if lost and _cargo_test(prior.gate):
+            return Decision(
+                Outcome.REFUSED, "lost Rust passes: " + ", ".join(sorted(lost))
+            )
         if lost and not prior.gate.pytest:
             return Decision(Outcome.UNDECIDED, "previously passing programs missing")
         missing.update(lost)
         pairs.append((prior, paired, lost))
     outcomes = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
-    accepted: list[str] = []
+    answers = _answered_passes(git, base, head, pairs, after, outcomes)
+    answered = {(answer.cell, name) for answer in answers for name in answer.lost}
+    accepted = [
+        f"{len(answer.lost)} lost pass(es) of {answer.path} on {answer.cell} "
+        f"answered by {len(answer.gained)} new passing test(s): "
+        f"lost {', '.join(answer.lost)}; gained {', '.join(answer.gained)}"
+        for answer in answers
+    ]
     refused: dict[str, RetirementRefusal] = {}
     for prior, paired, lost in pairs:
         for name in sorted(lost.union(f.subject for f in prior.failures)):
@@ -860,6 +1006,8 @@ def _compare_observations(
             ):
                 refused[name] = RetirementRefusal.REPLACEMENT
             elif name in lost:
+                if (prior.cell, name) in answered:
+                    continue
                 if not isinstance(proof, Retirement):
                     refused[name] = proof or RetirementRefusal.NO_ROW
                 elif not (proof.replacement or proof.mechanism):
@@ -906,9 +1054,13 @@ def _compare_observations(
             Outcome.UNDECIDED, "incomplete test comparison:\n" + "\n".join(reasons)
         )
 
+    # An answered pass is discharged. A red test of that name is not.
+    red = {f.subject for prior in before for f in prior.failures}
+    discharged = {name for _, name in answered} - red
     absent = {
         name: proof if isinstance(proof, Retirement) else None
         for name, proof in outcomes.items()
+        if name not in discharged
     }
     for prior, paired, _ in pairs:
         for failure in prior.failures:
@@ -1005,7 +1157,7 @@ def decide(
         if f.identity() == old.identity()
     )
     try:
-        change = FailureChange.compare(base_ids, candidate_ids, changes)
+        change = FailureChange.compare(base_ids, candidate_ids)
     except ValueError as error:
         return Decision(Outcome.REFUSED, str(error))
     return Decision(
@@ -1035,6 +1187,10 @@ def _digest(parts: Iterable[str], repo: Path, output: Path) -> str:
     return digest.hexdigest()
 
 
+def _cargo_test(gate: SelectedGate) -> bool:
+    return gate.argv[:2] == ("cargo", "test") and "--no-run" not in gate.argv
+
+
 def record_unit(
     gate: SelectedGate,
     ordinal: int,
@@ -1057,6 +1213,7 @@ def record_unit(
     name = f"gate-{ordinal:03d}"
     failures: list[tuple[str, str | dict[str, object] | None]] = []
     called: list[str] = []
+    skipped: list[str] = []
     if pytest:
         report = junit_path(directory, ordinal)
         try:
@@ -1068,16 +1225,15 @@ def record_unit(
         for node, result in results.items():
             if result.outcome is PytestOutcome.PASSED:
                 called.append(node)
+            elif result.outcome is PytestOutcome.SKIPPED:
+                skipped.append(node)
             elif result.outcome is PytestOutcome.FAILED:
                 if (call := result.failure) is None:
                     failures.append((node, None))
                     continue
-                failures.append(
-                    (
-                        node,
-                        _digest(("call", call.message, call.traceback), repo, output),
-                    )
-                )
+                # The traceback prints values of one run: a temporary path, a
+                # worker number. Two runs of one failure share only the message.
+                failures.append((node, _digest(("call", call.message), repo, output)))
     elif gate.differential:
         # Only a closed base attempt can create a timeout obligation.
         # A candidate timeout never supplies a matching observation.
@@ -1111,6 +1267,18 @@ def record_unit(
                 tuple(sorted(expired)), tuple(sorted(failed - expired))
             )
             failures.append((gate_key(gate), asdict(timeout)))
+    elif _cargo_test(gate):
+        from tools.libtest_results import cargo_cases
+
+        try:
+            with (directory / f"{name}.stdout.log").open(encoding="utf-8") as stream:
+                cases = cargo_cases(stream, gate.argv)
+        except (OSError, ValueError):
+            return
+        called = sorted(test for test, status in cases.items() if status == "pass")
+        for test, status in cases.items():
+            if status == "fail":
+                failures.append((gate_key(gate), asdict(CargoFailure(test))))
     elif not passed:
         try:
             streams = [
@@ -1124,7 +1292,8 @@ def record_unit(
         if not any(streams):
             return
         failures.append((gate_key(gate), _digest(streams, repo, output)))
-    if bool(failures) == passed or returncode != (0 if passed else 1):
+    expected_exit = 0 if passed else 101 if _cargo_test(gate) else 1
+    if bool(failures) == passed or returncode != expected_exit:
         return
     _write_unit(
         gate,
@@ -1134,6 +1303,7 @@ def record_unit(
         FailureKind.TEST if pytest else FailureKind.GATE,
         failures,
         called,
+        skipped=skipped,
         pytest_grant=pytest_grant,
     )
 
@@ -1161,6 +1331,7 @@ def _write_unit(
     failures: list[tuple[str, str | dict[str, object] | None]],
     called: list[str],
     *,
+    skipped: Sequence[str] = (),
     pytest_grant: PytestGrant | None = None,
 ) -> None:
     from molt.file_publication import atomic_write_bytes
@@ -1172,6 +1343,7 @@ def _write_unit(
         "kind": kind,
         "failed": failures,
         "passed": called,
+        "skipped": list(skipped),
         "pytest_grant": asdict(pytest_grant) if pytest_grant else None,
     }
     atomic_write_bytes(
@@ -1213,8 +1385,11 @@ def restore_unit(
     if record.get("cell") != execution_cell(gate):
         return False
     called = record.get("passed")
-    if not isinstance(called, list) or not all(
-        isinstance(node, str) for node in called
+    # A record from before the skipped list cannot answer a lost pass. Replay.
+    skipped = record.get("skipped")
+    if not all(
+        isinstance(nodes, list) and all(isinstance(node, str) for node in nodes)
+        for nodes in (called, skipped)
     ):
         return False
     try:
@@ -1229,7 +1404,14 @@ def restore_unit(
         for subject, observation in failed:
             if not isinstance(subject, str) or not subject:
                 return False
-            _read_observation(observation, kind)
+            observed = _read_observation(observation, kind)
+            if _cargo_test(gate) and not isinstance(
+                observed, CargoFailure | ResourceObservation
+            ):
+                return False
+        if _cargo_test(gate) and passed and not called:
+            # Older passes have only a command result. Replay for the names.
+            return False
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     atomic_write_bytes(
@@ -1241,12 +1423,14 @@ def restore_unit(
 
 def _read_observation(
     value: str | dict[str, object] | None, kind: FailureKind
-) -> str | ResourceObservation | None:
+) -> Observation:
     if value is None and kind is FailureKind.TEST:
         return None
     if isinstance(value, str):
         return value
     match value:
+        case {"rust_test": str(test)} if kind is FailureKind.GATE and test:
+            return CargoFailure(test)
         case {
             "first_peak_bytes": int(first),
             "replay_peak_bytes": int(replay),
@@ -1285,6 +1469,7 @@ def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
                 ),
                 frozenset(record["passed"]),
                 PytestGrant.read(record),
+                frozenset(record["skipped"]),
             )
 
 

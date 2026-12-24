@@ -52,7 +52,10 @@ impl Var {
         // (`_new_scope` puts class locals in the callback taint domain).
         matches!(
             self.storage,
-            Storage::Global | Storage::Cell(_) | Storage::ClassNamespace
+            Storage::Global
+                | Storage::Cell(_)
+                | Storage::TypeParameterCell(_)
+                | Storage::ClassNamespace
         )
     }
 }
@@ -73,43 +76,56 @@ pub enum EffectKind {
     Context,
 }
 
-/// What a write stores: the solve evaluates it to the written value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum WriteSource {
-    /// The value of an expression (an assignment's right side, a walrus or
-    /// annotated assignment value).
-    Value(NodeId),
-    /// One element of what is assigned to this tuple, list or starred target
-    /// node; [`Cfg::target_sources`] says what that is.
-    Element(NodeId),
-    /// The next item of this iterable expression (a `for` or comprehension).
-    Iteration(NodeId),
-    /// The `__enter__` result of this `with` item.
-    ContextEnter(NodeId),
-    /// A parameter of the scope's function.
-    Parameter(NodeId),
-    /// The function or class object a definition statement creates.
-    Definition(NodeId),
-    /// An alias. Its parent owns both the projection and the initialization policy.
-    Import(NodeId),
-    /// The exception an `except ... as` handler binds.
-    Exception(NodeId),
-    /// An augmented assignment's result (`x += v`, the target node).
-    Augmented(NodeId),
-    /// A capture of this match pattern.
-    Pattern(NodeId),
-    /// A `type` statement's alias object.
-    TypeAlias(NodeId),
-    /// A keyed method call on `globals()` that may store or delete this
-    /// global (`globals().pop("x")`, `globals().setdefault("x", v)`); the
-    /// transfer decides from the receiver whether it does.
-    NamespaceItem(NodeId),
-    /// A method call on this name's value (`name.method(...)`, the call
-    /// node): a builtin container method may change the value's contents,
-    /// which the transfer rebinds (`MethodShape::receiver_after`); otherwise
-    /// the binding keeps its value.
-    Receiver(NodeId),
+/// The binding sources shared by the solver and its exhaustive consumer proofs.
+#[macro_export]
+macro_rules! write_sources {
+    ($consumer:ident) => {
+        $consumer! {
+        /// The value of an expression (an assignment's right side, a walrus or
+        /// annotated assignment value).
+        Value(NodeId),
+        /// One element of what is assigned to this tuple, list or starred target
+        /// node; [`Cfg::target_sources`] says what that is.
+        Element(NodeId),
+        /// The next item of this iterable expression (a `for` or comprehension).
+        Iteration(NodeId),
+        /// The `__enter__` result of this `with` item.
+        ContextEnter(NodeId),
+        /// A parameter of the scope's function.
+        Parameter(NodeId),
+        /// The function or class object a definition statement creates.
+        Definition(NodeId),
+        /// An alias. Its parent owns both the projection and the initialization policy.
+        Import(NodeId),
+        /// The exception an `except ... as` handler binds.
+        Exception(NodeId),
+        /// An augmented assignment's result (`x += v`, the right operand, target in the write event).
+        Augmented(NodeId),
+        /// The subject of a match capture. The write event identifies the pattern.
+        Pattern(NodeId),
+        /// A `type` statement's alias object.
+        TypeAlias(NodeId),
+        /// A keyed method call on `globals()` that may store or delete this
+        /// global (`globals().pop("x")`, `globals().setdefault("x", v)`); the
+        /// transfer decides from the receiver whether it does.
+        NamespaceItem(NodeId),
+        /// A method call on this name's value (`name.method(...)`, the call
+        /// node): a builtin container method may change the value's contents,
+        /// which the transfer rebinds (`MethodShape::receiver_after`); otherwise
+        /// the binding keeps its value.
+        Receiver(NodeId),
+        }
+    };
 }
+
+macro_rules! declare_sources {
+    ($( $(#[$attr:meta])* $name:ident($ty:ty), )+) => {
+        /// What a write stores. The solve evaluates it to the written value.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum WriteSource { $( $(#[$attr])* $name($ty), )+ }
+    };
+}
+write_sources!(declare_sources);
 
 impl WriteSource {
     /// Whether the write may bind the name to another object; a receiver
@@ -270,8 +286,6 @@ struct Builder<'t> {
     handler: Option<BlockId>,
     loops: Vec<LoopTargets>,
     finals: Vec<FinallyFrame>,
-    /// Comprehensions built inline: their targets are isolated variables.
-    isolates: Vec<(NodeId, Vec<Box<str>>)>,
     target_sources: HashMap<NodeId, WriteSource>,
     returns: Vec<(NodeId, BlockId)>,
     import_suites: Vec<ImportSuite>,
@@ -296,7 +310,6 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut LocalS
         handler: None,
         loops: Vec::new(),
         finals: Vec::new(),
-        isolates: Vec::new(),
         target_sources: HashMap::new(),
         returns: Vec::new(),
         import_suites: Vec::new(),
@@ -460,31 +473,22 @@ impl Builder<'_> {
         self.event(Event::Effect { node, kind });
     }
 
-    fn var(&mut self, name: &str) -> Var {
-        let id = self.names.intern_str(name);
-        for (comprehension, targets) in self.isolates.iter().rev() {
-            if targets.iter().any(|target| &**target == name) {
-                let scope = self
-                    .scopes
-                    .scope_of(*comprehension)
-                    .expect("an inline comprehension has a lexical scope");
-                let storage = self.scopes.storage(scope, name);
-                return Var {
-                    name: id,
-                    storage,
-                    isolate: (storage == Storage::Fast).then_some(*comprehension),
-                };
-            }
-        }
+    fn occurrence(&mut self, name: &str, node: NodeId) -> Var {
+        let storage = self.scopes.resolve(node);
+        let isolate = if storage == Storage::Fast {
+            self.scopes.symbols().inline_owner(node)
+        } else {
+            None
+        };
         Var {
-            name: id,
-            storage: self.scopes.storage(self.scope, name),
-            isolate: None,
+            name: self.names.intern_str(name),
+            storage,
+            isolate,
         }
     }
 
     fn read(&mut self, name: &str, node: NodeId) {
-        let var = self.var(name);
+        let var = self.occurrence(name, node);
         self.event(Event::Read { var, node });
         // A semantic load observes the binding before it can run a deferred
         // initializer. Capturing the environment of a nested scope does not.
@@ -496,12 +500,12 @@ impl Builder<'_> {
     }
 
     fn write(&mut self, name: &str, node: NodeId, source: WriteSource) {
-        let var = self.var(name);
+        let var = self.occurrence(name, node);
         self.event(Event::Write { var, node, source });
     }
 
     fn delete(&mut self, name: &str, node: NodeId) {
-        let var = self.var(name);
+        let var = self.occurrence(name, node);
         self.event(Event::Delete { var, node });
     }
 
@@ -710,7 +714,7 @@ impl Builder<'_> {
                     let (pattern, guard, body) = (*pattern, *guard, body.clone());
                     let matched = self.new_block();
                     let next = self.new_block();
-                    self.pattern(pattern);
+                    self.pattern(pattern, subject);
                     // Matching has two possible outcomes until the transfer proves a match.
                     self.terminate(Terminator::Dispatch(vec![matched, next]));
                     self.start(matched);
@@ -853,8 +857,19 @@ impl Builder<'_> {
             // start the body from these values (`LOAD_NAME` falls back to the
             // globals; free names read the enclosing cells).
             let mut captured = Vec::new();
-            for name in self.scopes.names_used(self.tree, scope) {
-                let var = self.var(&name);
+            let scopes = self.scopes;
+            for (name, place) in scopes.uses(scope) {
+                // The class executes its own lookup. A namespace miss
+                // reads globals even if its definer has a same-name local.
+                let storage = match place {
+                    Storage::ClassNamespace => Storage::Global,
+                    storage => storage,
+                };
+                let var = Var {
+                    name: self.names.intern_str(name),
+                    storage,
+                    isolate: None,
+                };
                 captured.push(var);
                 self.event(Event::Read { var, node });
             }
@@ -862,7 +877,7 @@ impl Builder<'_> {
             // names from the body's entry too, where the solve reads them
             // from these captures.
             for var in self.outer_captures(scope) {
-                if !captured.iter().any(|known| known.name == var.name) {
+                if !captured.contains(&var) {
                     captured.push(var);
                     self.event(Event::Read { var, node });
                 }
@@ -899,7 +914,7 @@ impl Builder<'_> {
 
     /// The name whose value `call` calls a method of (`name.method(...)`),
     /// unless an operand rebinds that name first.
-    fn receiver_name(&self, call: NodeId) -> Option<Box<str>> {
+    fn receiver_name(&self, call: NodeId) -> Option<(NodeId, Box<str>)> {
         let tree = self.tree;
         let Node::Call {
             func,
@@ -921,14 +936,14 @@ impl Builder<'_> {
                     if matches!(tree.node(*target), Node::Name { id: bound, .. } if bound == id))
             })
         });
-        (!rebinds).then(|| id.clone())
+        (!rebinds).then(|| (*value, id.clone()))
     }
 
     /// The first positional parameter of this scope's `def` when `call` is a
     /// call with no operands whose value is an attribute's receiver: the
     /// shape of `super().name`, whose zero-argument form binds that
     /// parameter (`_super_receiver_origins`).
-    fn receiver_call_parameter(&self, call: NodeId) -> Option<Box<str>> {
+    fn receiver_call_parameter(&self, call: NodeId) -> Option<(NodeId, Box<str>)> {
         let tree = self.tree;
         let Node::Call { args, keywords, .. } = tree.node(call) else {
             return None;
@@ -956,7 +971,7 @@ impl Builder<'_> {
         };
         let first = posonlyargs.iter().chain(positional).next()?;
         match tree.node(*first) {
-            Node::Arg { arg, .. } => Some(arg.clone()),
+            Node::Arg { arg, .. } => Some((*first, arg.clone())),
             _ => None,
         }
     }
@@ -974,16 +989,17 @@ impl Builder<'_> {
             if scope == root && class_root {
                 continue;
             }
-            for name in self.scopes.names_used(self.tree, scope) {
-                let storage = self.scopes.storage(scope, &name);
+            for (name, storage) in self.scopes.uses(scope) {
                 let outside = match storage {
-                    Storage::Global => true,
+                    Storage::Global | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {
+                        true
+                    }
                     Storage::Cell(owner) => !subtree.contains(&owner.index()),
                     Storage::Fast | Storage::ClassNamespace => false,
                 };
                 if outside {
                     let var = Var {
-                        name: self.names.intern(name),
+                        name: self.names.intern_str(name),
                         storage,
                         isolate: None,
                     };
@@ -1247,7 +1263,7 @@ impl Builder<'_> {
                 self.read(&id, target);
                 self.expression(value);
                 self.effect(target, EffectKind::Operation);
-                self.write(&id, target, WriteSource::Augmented(target));
+                self.write(&id, target, WriteSource::Augmented(value));
             }
             Node::Attribute { value: object, .. } => {
                 let object = *object;
@@ -1330,7 +1346,7 @@ impl Builder<'_> {
         }
     }
 
-    fn pattern(&mut self, pattern: NodeId) {
+    fn pattern(&mut self, pattern: NodeId, subject: NodeId) {
         let tree = self.tree;
         match tree.node(pattern) {
             Node::MatchValue { value } => {
@@ -1342,7 +1358,7 @@ impl Builder<'_> {
             Node::MatchSequence { patterns } | Node::MatchOr { patterns } => {
                 self.effect(pattern, EffectKind::Operation);
                 for child in patterns.clone() {
-                    self.pattern(child);
+                    self.pattern(child, subject);
                 }
             }
             Node::MatchMapping {
@@ -1356,10 +1372,10 @@ impl Builder<'_> {
                 }
                 self.effect(pattern, EffectKind::Operation);
                 for child in patterns {
-                    self.pattern(child);
+                    self.pattern(child, subject);
                 }
                 if let Some(rest) = rest {
-                    self.write(&rest, pattern, WriteSource::Pattern(pattern));
+                    self.write(&rest, pattern, WriteSource::Pattern(subject));
                 }
             }
             Node::MatchClass {
@@ -1372,12 +1388,12 @@ impl Builder<'_> {
                 self.expression(cls);
                 self.effect(pattern, EffectKind::Operation);
                 for child in patterns.into_iter().chain(kwd_patterns) {
-                    self.pattern(child);
+                    self.pattern(child, subject);
                 }
             }
             Node::MatchStar { name } => {
                 if let Some(name) = name.clone() {
-                    self.write(&name, pattern, WriteSource::Pattern(pattern));
+                    self.write(&name, pattern, WriteSource::Pattern(subject));
                 }
             }
             Node::MatchAs {
@@ -1386,10 +1402,10 @@ impl Builder<'_> {
             } => {
                 let (inner, name) = (*inner, name.clone());
                 if let Some(inner) = inner {
-                    self.pattern(inner);
+                    self.pattern(inner, subject);
                 }
                 if let Some(name) = name {
-                    self.write(&name, pattern, WriteSource::Pattern(pattern));
+                    self.write(&name, pattern, WriteSource::Pattern(subject));
                 }
             }
             _ => {}
@@ -1415,20 +1431,6 @@ impl Builder<'_> {
             ),
             _ => return,
         };
-        let mut targets = Vec::new();
-        for &generator in &generators {
-            if let Node::Comprehension { target, .. } = tree.node(generator) {
-                for child in tree.walk(*target) {
-                    if let Node::Name {
-                        id,
-                        ctx: Ctx::Store,
-                    } = tree.node(child)
-                    {
-                        targets.push(id.clone());
-                    }
-                }
-            }
-        }
         if !nested {
             // The first iterable runs in the enclosing scope, before the
             // targets exist (PEP 709 keeps CPython's scoping): it reads the
@@ -1438,7 +1440,6 @@ impl Builder<'_> {
             {
                 self.expression(*iter);
             }
-            self.isolates.push((node, targets));
         }
         let after = self.new_block();
         let mut heads = Vec::new();
@@ -1486,9 +1487,6 @@ impl Builder<'_> {
             self.goto(innermost);
         }
         self.start(after);
-        if !nested {
-            self.isolates.pop();
-        }
     }
 
     fn expression(&mut self, node: NodeId) {
@@ -1609,16 +1607,16 @@ impl Builder<'_> {
                     }
                     return;
                 }
-                if let Some(parameter) = self.receiver_call_parameter(node) {
+                if let Some((site, parameter)) = self.receiver_call_parameter(node) {
                     // A zero-argument `super()` reads the frame's first
                     // argument when it runs: read it here, so the solve can
                     // bind it if the callee is the builtin.
-                    let var = self.var(&parameter);
+                    let var = self.occurrence(&parameter, site);
                     self.event(Event::Read { var, node });
                 }
                 self.effect(node, EffectKind::Operation);
-                if let Some(name) = self.receiver_name(node) {
-                    let var = self.var(&name);
+                if let Some((receiver, name)) = self.receiver_name(node) {
+                    let var = self.occurrence(&name, receiver);
                     self.event(Event::Write {
                         var,
                         node,

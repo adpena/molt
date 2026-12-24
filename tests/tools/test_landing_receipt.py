@@ -148,7 +148,7 @@ def test_red_push_checks_relation_against_both_failure_lists(
     }
     for invalid in (
         {"change": "reduced"},
-        {"diagnostic_changes": ["diagnostic changed"]},
+        {"diagnostic_changes": "diagnostic changed"},
         {"candidate_failures": ["a"]},
         {"candidate_failures": ["a", "c"]},
         {"candidate_failures": ["a", "a"]},
@@ -160,6 +160,8 @@ def test_red_push_checks_relation_against_both_failure_lists(
             repo, "push", "origin", "HEAD:refs/heads/main", check=False
         ).returncode
         assert _remote_main(remote) == base
+    # A changed diagnostic on an unchanged set is a note. It refuses nothing.
+    red["diagnostic_changes"] = ["diagnostic changed"]
     path.write_text(json.dumps(record), encoding="utf-8")
     _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     assert _remote_main(remote) == head
@@ -655,8 +657,16 @@ def test_each_split_gate_requires_its_own_replay_host(
     assert compare().outcome is verdicts.Outcome.LANDED
     outputs.reverse()
     assert compare().outcome is verdicts.Outcome.LANDED
+    # A replay also runs a gate that its parts need on its own host. That run
+    # is no observation of the other cell.
+    paired = runs[0]
+    runs[0] = GateRun(
+        "try-run", paired.output_dir, (fixed, mobile), farm_host=paired.farm_host
+    )
+    assert compare().outcome is verdicts.Outcome.LANDED
+    runs[0] = paired
     outputs[:] = [(outputs[0][0], "gate"), (outputs[1][0], "guest")]
-    assert compare().detail == "mismatched replay host"
+    assert compare().detail.startswith("mismatched replay host: ")
 
 
 def test_a_compiler_change_lands_only_with_an_admitting_review(
@@ -716,7 +726,41 @@ def test_the_frozen_python_front_end_takes_no_new_line(
     lr.refuse_donor_growth(frozen, shrunk, cwd=repo)
     (donor / "flow.py").write_text("a = 1\nc = 3\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "a line enters")
+    grown = _git(repo, "rev-parse", "HEAD").stdout.strip()
     with pytest.raises(ValueError, match="takes no new line"):
-        lr.refuse_donor_growth(
-            shrunk, _git(repo, "rev-parse", "HEAD").stdout.strip(), cwd=repo
-        )
+        lr.refuse_donor_growth(shrunk, grown, cwd=repo)
+    # The queue path wrote receipts without this check. The push decides.
+    _receipt(repo, base=frozen, commit=shrunk)
+    assert not lr.push_refusals([f"HEAD {shrunk} refs/heads/main {frozen}"], cwd=repo)
+    _receipt(repo, base=shrunk, commit=grown)
+    (refusal,) = lr.push_refusals([f"HEAD {grown} refs/heads/main {shrunk}"], cwd=repo)
+    assert "takes no new line" in refusal
+    # b6a3aa9c66 regenerated _protocol.py with +1 -2. Main's generator manifest
+    # names a generated file. Its spelling does not.
+    plain = repo.parent / "plain"
+    front = plain / "src" / "molt" / "frontend"
+    front.mkdir(parents=True)
+    run_guarded_test_process(
+        ["git", "init", "-q", "-b", "main", str(plain)], check=True
+    )
+    for key, value in (("user.name", "Molt Dev"), ("user.email", "dev@molt.test")):
+        _git(plain, "config", key, value)
+    (plain / "tools").mkdir()
+    (plain / "tools" / "generator_manifest.toml").write_text(
+        "[[generator]]\ncheck_mode = true\n"
+        'outputs = ["src/molt/frontend/_protocol.py"]\n',
+        encoding="utf-8",
+    )
+    for name in ("_protocol.py", "notes_generated.py"):
+        (front / name).write_text("a = 1\n", encoding="utf-8")
+    _git(plain, "add", ".")
+    _git(plain, "commit", "-q", "-m", "listed")
+    listed = _out(plain, "rev-parse", "HEAD")
+    (front / "_protocol.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    _git(plain, "commit", "-q", "-am", "regenerated")
+    regenerated = _out(plain, "rev-parse", "HEAD")
+    lr.refuse_donor_growth(listed, regenerated, cwd=plain)
+    (front / "notes_generated.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    _git(plain, "commit", "-q", "-am", "hand-written, named like a generated file")
+    with pytest.raises(ValueError, match="notes_generated.py"):
+        lr.refuse_donor_growth(regenerated, _out(plain, "rev-parse", "HEAD"), cwd=plain)

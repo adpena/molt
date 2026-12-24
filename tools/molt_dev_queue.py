@@ -52,6 +52,7 @@ from tools.venv_exec import venv_python
 from tools import finding_status, git_identity
 from tools.molt_dev_policy import (
     FAST_LANDING_BUDGET,
+    FailureKind,
     GateConfig,
     GateEnvironment,
     LandingClass,
@@ -425,7 +426,12 @@ def main_health_report(paths: QueuePaths) -> str | None:
     record = _last_decisive_red(paths)
     if record is None:
         return None
-    failing = [failure.name for failure in record_failures(record)]
+    # A failed gate stands before the failed tests: a fast landing leaves
+    # some gates to postsubmit, so this line is where their failure is seen.
+    failures = sorted(
+        record_failures(record), key=lambda failure: failure.kind is FailureKind.TEST
+    )
+    failing = [failure.name for failure in failures]
     shown = ", ".join(failing[:3]) + (
         f" and {len(failing) - 3} more" if len(failing) > 3 else ""
     )

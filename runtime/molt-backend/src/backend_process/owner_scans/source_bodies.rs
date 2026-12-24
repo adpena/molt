@@ -251,6 +251,15 @@ fn store_body_record(
     }))
 }
 
+fn provenance(origin: molt_backend::source_bodies::RefusalOrigin) -> wire::RefusalOrigin {
+    use molt_backend::source_bodies::RefusalOrigin;
+    match origin {
+        RefusalOrigin::Root => wire::RefusalOrigin::Root,
+        RefusalOrigin::Derived(_) => wire::RefusalOrigin::Derived,
+        RefusalOrigin::NotExamined(..) => wire::RefusalOrigin::NotExamined,
+    }
+}
+
 fn body_refusals(program: &ProgramSource, refused: &[RefusedBody]) -> Vec<wire::SourceBodyRefusal> {
     let tree = program.tree();
     refused
@@ -258,25 +267,132 @@ fn body_refusals(program: &ProgramSource, refused: &[RefusedBody]) -> Vec<wire::
         .map(|row| wire::SourceBodyRefusal {
             owner: source_key(row.owner),
             cause: refusal_kind(row.cause),
+            site: row.node.map(|id| source_key(tree.source_key(id))),
+            provenance: provenance(row.origin),
+            unopened_nodes: row.origin.unopened_nodes(),
+            origin: row
+                .origin
+                .source()
+                .map(|id| source_key(tree.source_key(id))),
             node: row.node.map(|id| node_kind(tree.node(id))),
         })
         .collect()
 }
 
+pub(super) fn module_refusal(
+    program: &ProgramSource,
+    reason: wire::BodyRefusalKind,
+) -> wire::ProgramModuleRefusal {
+    if reason == wire::BodyRefusalKind::SymbolReservation {
+        let refusal = molt_backend::source_bodies::ModuleInitializerRefusal::unopened(
+            program,
+            BodyRefusal::SymbolReservation,
+        );
+        return wire::ProgramModuleRefusal {
+            reason,
+            line: refusal.line,
+            sites: lowering_sites(program, &refusal),
+        };
+    }
+    let site = source_key(program.tree().source_key(molt_discovery::Tree::ROOT));
+    let sites = vec![wire::LoweringSite {
+        site: site.clone(),
+        reason,
+        provenance: wire::RefusalOrigin::Root,
+        unopened_nodes: None,
+        origin: None,
+    }];
+    wire::ProgramModuleRefusal {
+        reason,
+        line: site.line,
+        sites,
+    }
+}
+
+pub(super) fn lowering_sites(
+    program: &ProgramSource,
+    refusal: &molt_backend::source_bodies::ModuleInitializerRefusal,
+) -> Vec<wire::LoweringSite> {
+    let key = |id| source_key(program.tree().source_key(id));
+    std::iter::once(wire::LoweringSite {
+        site: source_key(refusal.source),
+        reason: refusal_kind(refusal.reason),
+        provenance: wire::RefusalOrigin::Root,
+        unopened_nodes: None,
+        origin: None,
+    })
+    .chain(refusal.remaining.iter().map(|site| wire::LoweringSite {
+        site: if site.origin.unopened_nodes().is_some() && site.node == molt_discovery::Tree::ROOT {
+            let mut span = key(site.node);
+            let children = program.tree().children(site.node);
+            if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
+                let start = key(first);
+                let end = key(last);
+                (span.line, span.col) = (start.line, start.col);
+                (span.end_line, span.end_col) = (end.end_line, end.end_col);
+            }
+            span
+        } else {
+            key(site.node)
+        },
+        reason: refusal_kind(site.cause),
+        provenance: provenance(site.origin),
+        unopened_nodes: site.origin.unopened_nodes(),
+        origin: site.origin.source().map(key),
+    }))
+    .collect()
+}
+
 pub(super) fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
     use wire::BodyRefusalKind as Kind;
-    match cause {
-        BodyRefusal::ExecutionKind => Kind::ExecutionKind,
-        BodyRefusal::DeclarationLayout => Kind::DeclarationLayout,
-        BodyRefusal::Statement => Kind::Statement,
-        BodyRefusal::Expression => Kind::Expression,
-        BodyRefusal::NonParameterRead => Kind::NonParameterRead,
-        BodyRefusal::CallBinding => Kind::CallBinding,
-        BodyRefusal::ImportDecision => Kind::ImportDecision,
-        BodyRefusal::Closure => Kind::Closure,
-        BodyRefusal::AmbiguousOwner => Kind::AmbiguousOwner,
-        BodyRefusal::ReservedNameWrite => Kind::ReservedNameWrite,
+    macro_rules! project {
+        ($($class:ident = $name:literal $(=> $family:ident $pattern:pat)?,)+) => {
+            match cause {
+                BodyRefusal::ExecutionKind => Kind::ExecutionKind,
+                BodyRefusal::ActivationDependency => unreachable!("unwind without a root"),
+                BodyRefusal::AnnotationSlot => Kind::AnnotationSlot,
+                BodyRefusal::AnnotationText => Kind::AnnotationText,
+                BodyRefusal::BindingStorage => Kind::BindingStorage,
+                BodyRefusal::UnresolvedOwner => Kind::UnresolvedOwner,
+                BodyRefusal::CallablePlan => Kind::CallablePlan,
+                BodyRefusal::CallableResult => Kind::CallableResult,
+                BodyRefusal::CellLayout => Kind::CellLayout,
+                BodyRefusal::ClassPlan => Kind::ClassPlan,
+                BodyRefusal::CodeEncoding => Kind::CodeEncoding,
+                BodyRefusal::ConditionalAnnotations => Kind::ConditionalAnnotations,
+                BodyRefusal::DuplicateDeclaration => Kind::DuplicateDeclaration,
+                BodyRefusal::EvaluatorPlan => Kind::EvaluatorPlan,
+                BodyRefusal::GlobalLayout => Kind::GlobalLayout,
+                BodyRefusal::IndexOverflow => Kind::IndexOverflow,
+                BodyRefusal::MissingActivation => Kind::MissingActivation,
+                BodyRefusal::MissingCell => Kind::MissingCell,
+                BodyRefusal::MissingCodeLayout => Kind::MissingCodeLayout,
+                BodyRefusal::MissingRegions => Kind::MissingRegions,
+                BodyRefusal::MissingScope => Kind::MissingScope,
+                BodyRefusal::MissingSymbol => Kind::MissingSymbol,
+                BodyRefusal::ModuleIdentity => Kind::ModuleIdentity,
+                BodyRefusal::ParameterLayout => Kind::ParameterLayout,
+                BodyRefusal::QualifiedName => Kind::QualifiedName,
+                BodyRefusal::ReservedParameter => Kind::ReservedParameter,
+                BodyRefusal::SignatureLayout => Kind::SignatureLayout,
+                BodyRefusal::SourcePosition => Kind::SourcePosition,
+                BodyRefusal::SymbolReservation => Kind::SymbolReservation,
+                BodyRefusal::TaskDispatch => Kind::TaskDispatch,
+                BodyRefusal::TaskLayout => Kind::TaskLayout,
+                BodyRefusal::TaskRegistration => Kind::TaskRegistration,
+                BodyRefusal::TaskSlot => Kind::TaskSlot,
+                BodyRefusal::TupleLayout => Kind::TupleLayout,
+                BodyRefusal::TypeParameterLayout => Kind::TypeParameterLayout,
+                BodyRefusal::CallBinding => Kind::CallBinding,
+                BodyRefusal::ImportDecision => Kind::ImportDecision,
+                BodyRefusal::Closure => Kind::Closure,
+                BodyRefusal::AmbiguousOwner => Kind::AmbiguousOwner,
+                BodyRefusal::ReservedNameWrite => Kind::ReservedNameWrite,
+                $($(BodyRefusal::$class(_) => { let _ = stringify!($family); Kind::$class },)?) +
+            }
+        };
     }
+    molt_discovery::source_classes!(project)
 }
 
 /// The typed wire projection of the discovery tree's CPython class.

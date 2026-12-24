@@ -926,3 +926,64 @@ fn a_lifetime_boundary_is_no_escape() {
         "{ops:?}"
     );
 }
+
+/// Nested tuples that every path builds stay where they are. Moving each
+/// one to its reader, block after block, took one whole-body plan and one
+/// whole-body rewrite per tuple: 35 s for a 20,014-operation body.
+#[test]
+fn tuples_that_every_path_builds_stay_put() {
+    const ROWS: u32 = 40;
+    let mut func = TirFunction::new(
+        "f".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    func.execution_context = ExecutionContextPolicy::Local;
+    func.next_value = 1000;
+    func.next_block = 1000;
+    let tuple = |operands: Vec<ValueId>, result: ValueId| {
+        let mut tuple = copy(OpKind::TupleNew, operands, vec![result]);
+        tuple.mark_proof(ProofKind::ReleaseUnobservable);
+        tuple
+    };
+    for row in 0..ROWS {
+        let ops = vec![
+            const_int(i64::from(row), ValueId(500 + row)),
+            tuple(vec![ValueId(500 + row)], ValueId(100 + row)),
+            check(),
+        ];
+        let terminator = Terminator::Branch {
+            target: BlockId(row + 1),
+            args: vec![],
+        };
+        if row == 0 {
+            let entry = func.block_mut(BlockId(0));
+            entry.ops = ops;
+            entry.terminator = terminator;
+        } else {
+            func.insert_block(block(row, vec![], ops, terminator));
+        }
+    }
+    let rows = (0..ROWS).map(|row| ValueId(100 + row)).collect();
+    let publish = op(OpCode::Call, vec![ValueId(200)], vec![ValueId(201)]);
+    func.insert_block(block(
+        ROWS,
+        vec![],
+        vec![tuple(rows, ValueId(200)), publish],
+        Terminator::Return { values: vec![] },
+    ));
+    let before = func.clone();
+    let (stats, declined) = run_recording(&mut func);
+    assert_eq!(stats.total_changes(), 0);
+    assert_eq!(func, before);
+    assert_eq!(declined.len(), ROWS as usize + 1);
+    assert!(
+        declined
+            .iter()
+            .all(|site| site.refusal == EscapeRefusal::NothingToDefer),
+        "{declined:?}"
+    );
+}
+
+mod judged;

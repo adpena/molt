@@ -14,43 +14,39 @@ impl Emitter<'_> {
         pos: Option<Position>,
     ) -> Lowered<Option<Operand>> {
         let tree = self.tree;
-        match tree.node(func) {
-            Node::Attribute { value, attr, .. } => {
-                let literal = if self.writable_frame {
-                    *value
-                } else {
-                    self.reaching_value(*value)
-                };
-                let (operation, needs_default) = match tree.node(literal) {
-                    Node::Dict { .. }
-                        if DictLookup::from_source(attr) == Some(DictLookup::Get)
-                            && matches!(args.len(), 1 | 2) =>
-                    {
-                        (OpKind::DictGet, args.len() == 1)
-                    }
-                    _ => return Ok(None),
-                };
-                let mut operands = vec![self.captured_expression(*value)?.name];
-                for &arg in args {
-                    operands.push(self.captured_expression(arg)?.name);
-                }
-                if needs_default {
-                    operands.push(self.literal(&Constant::None, pos).name);
-                }
-                Ok(Some(Operand::owned(
-                    self.emit_value(operation, operands, pos),
-                )))
-            }
-            _ => Ok(None),
+        let Node::Attribute { value, attr, .. } = tree.node(func) else {
+            return Ok(None);
+        };
+        let literal = if self.writable_frame {
+            *value
+        } else {
+            self.reaching_value(*value)
+        };
+        if !matches!(tree.node(literal), Node::Dict { .. })
+            || DictLookup::from_source(attr) != Some(DictLookup::Get)
+            || !matches!(args.len(), 1 | 2)
+        {
+            return Ok(None);
         }
+        let (operation, needs_default) = (OpKind::DictGet, args.len() == 1);
+        let mut operands = vec![self.captured_expression(*value)?.name];
+        for &arg in args {
+            operands.push(self.captured_expression(arg)?.name);
+        }
+        if needs_default {
+            operands.push(self.literal(&Constant::None, pos).name);
+        }
+        Ok(Some(Operand::owned(
+            self.emit_value(operation, operands, pos),
+        )))
     }
 
-    pub(super) fn guardable_builtin(&self, name: &str) -> bool {
+    pub(super) fn guardable_builtin(&self, site: NodeId, name: &str) -> bool {
         self.class_namespace.is_none()
             && self.stateful.is_none()
             && self.cells.is_empty()
             && self.type_names.is_empty()
-            && self.callable_storage(name) == Some(Storage::Global)
+            && self.source.lexical_scopes().resolve(site) == Storage::Global
             && !self
                 .source
                 .lexical_scopes()

@@ -7,6 +7,9 @@ from typing import Literal
 
 import msgspec
 
+# Why the initializer can replace an unenumerated namespace entry.
+type OpenNamespaceWrite = Literal["import_all", "computed_delete", "computed_store"]
+
 # Which target analysis refused a source.
 type SyntaxRefusalKind = Literal[
     "parse",
@@ -16,23 +19,129 @@ type SyntaxRefusalKind = Literal[
     "codegen_syntax",
 ]
 
-# Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
+# A syntax node's CPython class (`type(node).__name__`), in wire spelling.
+type SyntaxNodeKind = Literal[
+    "module",
+    "function_def",
+    "async_function_def",
+    "class_def",
+    "return",
+    "delete",
+    "assign",
+    "type_alias",
+    "aug_assign",
+    "ann_assign",
+    "for",
+    "async_for",
+    "while",
+    "if",
+    "with",
+    "async_with",
+    "match",
+    "raise",
+    "try",
+    "try_star",
+    "assert",
+    "import",
+    "import_from",
+    "global",
+    "nonlocal",
+    "expr",
+    "pass",
+    "break",
+    "continue",
+    "bool_op",
+    "named_expr",
+    "bin_op",
+    "unary_op",
+    "lambda",
+    "if_exp",
+    "dict",
+    "set",
+    "list_comp",
+    "set_comp",
+    "dict_comp",
+    "generator_exp",
+    "await",
+    "yield",
+    "yield_from",
+    "compare",
+    "call",
+    "formatted_value",
+    "interpolation",
+    "joined_str",
+    "template_str",
+    "constant",
+    "attribute",
+    "subscript",
+    "starred",
+    "name",
+    "list",
+    "tuple",
+    "slice",
+    "comprehension",
+    "except_handler",
+    "arguments",
+    "arg",
+    "keyword",
+    "alias",
+    "withitem",
+    "match_case",
+    "match_value",
+    "match_singleton",
+    "match_sequence",
+    "match_mapping",
+    "match_class",
+    "match_star",
+    "match_as",
+    "match_or",
+    "type_var",
+    "param_spec",
+    "type_var_tuple",
+]
+
+# Why Rust lowering refused a callable body: the mechanism or syntax at one site (`source_bodies::BodyRefusal`).
 type BodyRefusalKind = Literal[
     "execution_kind",
-    "declaration_layout",
+    "annotation_slot",
+    "annotation_text",
+    "binding_storage",
+    "unresolved_owner",
+    "callable_plan",
+    "callable_result",
+    "cell_layout",
+    "class_plan",
+    "code_encoding",
+    "conditional_annotations",
+    "duplicate_declaration",
+    "evaluator_plan",
+    "global_layout",
+    "index_overflow",
+    "missing_activation",
+    "missing_cell",
+    "missing_code_layout",
+    "missing_regions",
+    "missing_scope",
+    "missing_symbol",
+    "module_identity",
+    "parameter_layout",
+    "qualified_name",
+    "reserved_parameter",
+    "signature_layout",
+    "source_position",
+    "symbol_reservation",
+    "task_dispatch",
+    "task_layout",
+    "task_registration",
+    "task_slot",
+    "tuple_layout",
+    "type_parameter_layout",
     "app_callable_bindings",
-    "statement",
-    "expression",
-    "non_parameter_read",
     "call_binding",
     "import_decision",
     "closure",
     "ambiguous_owner",
     "reserved_name_write",
-]
-
-# A syntax node's CPython class (`type(node).__name__`), in wire spelling.
-type SyntaxNodeKind = Literal[
     "module",
     "function_def",
     "async_function_def",
@@ -133,6 +242,9 @@ type NamespaceWriteConstruct = Literal[
 # Why one source's facts came from the store or were computed (a build diagnostic).
 type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record"]
 
+# Whether a site failed itself, consumed a failed value, or could not be examined.
+type RefusalOrigin = Literal["root", "derived", "not_examined"]
+
 # Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
 type ProgramFrameLocals = Literal["stable", "may_write"]
 
@@ -141,7 +253,7 @@ type ProgramImportHook = Literal["canonical", "observe_frame"]
 
 # How the admitted module enters the program.
 type ProgramInitializerMode = Literal[
-    "script", "imported", "main", "main_unless_spawning"
+    "script", "script_unless_spawning", "imported", "main", "main_unless_spawning"
 ]
 
 # The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
@@ -470,10 +582,16 @@ class ModuleSyntaxFacts(
 class SourceBodyRefusal(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused."""
+    """One refusal under a callable owner."""
 
     owner: SourceKey
     cause: BodyRefusalKind
+    site: SourceKey | None
+    provenance: RefusalOrigin
+    # Statement and expression count within an unopened region only.
+    unopened_nodes: int | None
+    # Absent for a root, otherwise the root blocking this site.
+    origin: SourceKey | None
     # Absent when no statement or expression refused (an owner-level refusal).
     node: SyntaxNodeKind | None
 
@@ -854,11 +972,26 @@ class ProgramInitializerResult(
     refusal: ProgramModuleRefusal | None
 
 
+class LoweringSite(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An independent refusal, a dependent use or an unexamined site behind a refusal."""
+
+    site: SourceKey
+    reason: BodyRefusalKind
+    provenance: RefusalOrigin
+    # Statement and expression count within an unopened region only.
+    unopened_nodes: int | None
+    # Absent for a root.
+    origin: SourceKey | None
+
+
 class ProgramModuleRefusal(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The lowering's first refusal of a whole module: its kind and the refused node's line, 0 for the module itself (`ModuleInitializerRefusal`)."""
+    """The first refusal's kind and line, with roots followed by dependent and unexamined sites."""
 
+    sites: tuple[LoweringSite, ...]
     reason: BodyRefusalKind
     line: int
 

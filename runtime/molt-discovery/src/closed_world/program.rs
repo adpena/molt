@@ -22,6 +22,8 @@ use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_mod
 
 mod constants;
 pub use constants::{TupleConstant, TupleConstants, TupleId};
+mod binding_uses;
+pub use binding_uses::BindingFact;
 mod call_sites;
 mod demand;
 mod demand_flow;
@@ -53,11 +55,13 @@ pub struct ModuleId(pub usize);
 /// A single target's admitted source revision. Node and name IDs used by the
 /// program query are valid only in this tree and its own tables.
 pub struct ProgramSource {
+    symbols: Arc<symtable::SymbolTable>,
     target: TargetMinor,
     tree: Tree,
     code_metadata: symtable::CodeMetadata,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
+    binding_uses: OnceLock<HashMap<BindingFact, Vec<BindingFact>>>,
     owners: OnceLock<owners::OwnerIndex>,
     call_sites: OnceLock<call_sites::CallSites>,
     tuples: OnceLock<TupleConstants>,
@@ -81,7 +85,6 @@ pub struct ClassStatementPlan<'a> {
     pub first_line: u32,
     pub code: CodeNameLayout<'a>,
     pub static_attributes: &'a [Box<str>],
-    pub globals: &'a BTreeSet<Box<str>>,
 }
 
 /// One function definition's publication inputs. The executable body may
@@ -178,7 +181,7 @@ impl DocstringEncodingError {
 pub struct ProgramSyntax {
     target: TargetMinor,
     tree: Tree,
-    symbols: Result<symtable::SymbolTable, symtable::SymtableError>,
+    symbols: Result<std::sync::Arc<symtable::SymbolTable>, symtable::SymtableError>,
 }
 
 /// A source after canonical rewriting, before support selection or lowering.
@@ -369,7 +372,7 @@ impl ProgramSyntax {
 
     /// The same lexical result used by declarations and the canonical source.
     pub fn symbol_table(&self) -> Result<&symtable::SymbolTable, &symtable::SymtableError> {
-        self.symbols.as_ref()
+        self.symbols.as_deref()
     }
 
     pub fn into_canonical(mut self) -> CanonicalProgramSyntax {
@@ -433,12 +436,14 @@ impl CanonicalProgramSyntax {
             Ok(symbols) => Ok(ProgramSource {
                 target,
                 tree,
-                code_metadata: symbols.into_code_metadata(),
+                code_metadata: symbols.code_metadata(),
+                symbols,
                 scopes: OnceLock::new(),
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
                 call_sites: OnceLock::new(),
                 tuples: OnceLock::new(),
+                binding_uses: OnceLock::new(),
             }),
             Err(error) => Err(Box::new((tree, error))),
         }
@@ -587,8 +592,14 @@ impl ProgramSource {
                     parts.push(symtable::LAMBDA_NAME);
                     None
                 }
-                Node::GeneratorExp { .. } => {
-                    parts.push(symtable::GENERATOR_NAME);
+                _ if scope.kind == ScopeKind::Comprehension => {
+                    let index = scopes.symbols().block_for(scope.node, false)?;
+                    if scopes.symbols().code_owner(index) != Some(scope.node) {
+                        return None;
+                    }
+                    parts.push(symtable::comprehension_code_name(
+                        self.tree.node(scope.node),
+                    ));
                     None
                 }
                 _ => return None,
@@ -596,7 +607,7 @@ impl ProgramSource {
             let mut parent = self.enclosing_definition_scope(current)?;
             // PEP 709 targets have lexical scopes but no code object or
             // qualname segment. An enclosing generator remains a code owner.
-            if let Some(&host) = scopes.inline_chain(&self.tree, parent).last() {
+            if let Some(&host) = scopes.inline_chain(parent).last() {
                 parent = host;
                 if scopes.scope(parent).kind == ScopeKind::Annotation {
                     parent = self.enclosing_definition_scope(parent)?;
@@ -662,7 +673,7 @@ impl ProgramSource {
             binding,
             name: self.tree.definition_name(owner)?,
             qualname: self.definition_qualname(owner)?,
-            binding_storage: scopes.storage(enclosing, binding),
+            binding_storage: scopes.resolve(owner),
             bases,
             keywords,
             decorators: decorator_list,
@@ -670,7 +681,6 @@ impl ProgramSource {
             statements: body,
             first_line,
             code: self.code_name_layout(owner)?,
-            globals: &scopes.scope(scope).declarations.globals,
             static_attributes: self
                 .code_metadata
                 .static_attributes
@@ -730,7 +740,7 @@ impl ProgramSource {
             definition: named.get(&self.tree, owner)?,
             scope,
             enclosing,
-            binding: binding.map(|name| (name, scopes.storage(enclosing, name))),
+            binding: binding.map(|name| (name, scopes.resolve(owner))),
             name,
             qualname: self.definition_qualname(owner)?,
             arguments,
@@ -783,6 +793,16 @@ impl ProgramSource {
         self.tree
     }
 
+    /// Reverse def-use edges in stable event order. Build only when a
+    /// consumer asks for provenance, never once per callable owner.
+    pub fn binding_uses(&self, fact: BindingFact) -> &[BindingFact] {
+        self.binding_uses
+            .get_or_init(|| binding_uses::uses(self))
+            .get(&fact)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     pub fn table(&self) -> &ModuleTable {
         self.table.get_or_init(|| {
             module_table_with_scopes(
@@ -795,7 +815,7 @@ impl ProgramSource {
 
     fn scopes(&self) -> &Arc<ScopeTree> {
         self.scopes
-            .get_or_init(|| Arc::new(source_scopes(&self.tree, self.target)))
+            .get_or_init(|| Arc::new(source_scopes(&self.tree, self.target, self.symbols.clone())))
     }
 
     fn owner_index(&self) -> &owners::OwnerIndex {

@@ -32,7 +32,9 @@ impl<'a> Evaluator<'a> {
         let previous = self.resolve(results, value);
         let callback_writes = match var.storage {
             Storage::Global => self.callback.admits(var.name),
-            Storage::ClassNamespace => true,
+            Storage::ClassNamespace | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {
+                true
+            }
             Storage::Cell(_) => self.cell_exposed(var, at),
             Storage::Fast => false,
         };
@@ -307,7 +309,7 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                     (false, Storage::Global | Storage::Cell(_)) => {
-                        self.entries.get(&var.name).copied().unwrap_or(Resolution {
+                        self.entries.get(var).copied().unwrap_or(Resolution {
                             identities: UNBOUND_IDENTITY,
                             result: results.unknown,
                             clean: true,
@@ -827,15 +829,15 @@ impl<'a> Evaluator<'a> {
                 let member = *node;
                 self.element(results, container, member, at)
             }
-            WriteSource::Augmented(target) => {
-                let Some(Node::AugAssign { op, value, .. }) = self
+            WriteSource::Augmented(value) => {
+                let Some(Node::AugAssign { op, target, .. }) = self
                     .tree
-                    .parent(target)
+                    .parent(value)
                     .map(|statement| self.tree.node(statement))
                 else {
                     return identities(OTHER_IDENTITY);
                 };
-                let (op, value) = (*op, *value);
+                let (op, target) = (*op, *target);
                 let left = self.expression(results, target);
                 let right = self.expression(results, value);
                 if left.identities.is_empty() || right.identities.is_empty() {
@@ -1175,20 +1177,10 @@ impl<'a> Evaluator<'a> {
         let node = *node;
         let mut resolution = self.resolve(results, value);
         let class_local = var.storage == Storage::ClassNamespace;
-        let scope_info = self.table.scopes.scope(self.scope);
-        let name = self.table.names.get(var.name);
-        let class_lookup = scope_info.kind == ScopeKind::Class
-            && !scope_info.declarations.globals.contains(name)
-            && self.class_namespace_open(at);
-        let live_annotation_lookup =
-            self.table
-                .scopes
-                .annotation_class(self.scope)
-                .is_some_and(|class| {
-                    !scope_info.declarations.bound.contains(name)
-                        && !scope_info.declarations.globals.contains(name)
-                        && !class.declarations.globals.contains(name)
-                });
+        let lookup = self.table.scopes.symbols().resolve(node).lookup;
+        let class_lookup =
+            lookup == crate::symtable::Lookup::Class && self.class_namespace_open(at);
+        let live_annotation_lookup = lookup == crate::symtable::Lookup::ClassMapping;
         if class_lookup || live_annotation_lookup {
             // A dynamic class lookup, or a later read of the live annotation
             // namespace, may observe a value supplied after the class body ran.
@@ -1234,7 +1226,9 @@ impl<'a> Evaluator<'a> {
         let cell = self.cell_exposed(var, at);
         let admits = match var.storage {
             Storage::Global => self.callback.admits(var.name),
-            Storage::ClassNamespace => true,
+            Storage::ClassNamespace | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {
+                true
+            }
             Storage::Cell(_) => cell,
             Storage::Fast => false,
         };
@@ -1253,7 +1247,15 @@ impl<'a> Evaluator<'a> {
         if class_local && identities.intersects(UNBOUND_IDENTITY) {
             // LOAD_NAME: an unbound class-local name falls back to the
             // module's binding, not an enclosing class or cell.
-            let fallback = match self.entries.get(&var.name).copied() {
+            let fallback = match self
+                .entries
+                .get(&Var {
+                    storage: Storage::Global,
+                    isolate: None,
+                    ..var
+                })
+                .copied()
+            {
                 Some(global) => {
                     let global_var = Var {
                         storage: Storage::Global,

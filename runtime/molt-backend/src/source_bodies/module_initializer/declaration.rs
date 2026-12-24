@@ -20,11 +20,12 @@ use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,
 };
 
-pub(super) struct TypeBinding {
+#[derive(Clone)]
+pub(in crate::source_bodies) struct TypeBinding {
     pub(super) variadic: bool,
-    pub(super) name: String,
-    pub(super) value: String,
-    pub(super) cell: String,
+    pub(in crate::source_bodies) key: molt_discovery::symtable::BindingId,
+    pub(in crate::source_bodies) value: String,
+    pub(in crate::source_bodies) cell: String,
 }
 
 struct Annotations<'a> {
@@ -108,14 +109,14 @@ impl Emitter<'_> {
         let context = self
             .namespace
             .as_ref()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingActivation)?;
         let source = context.source;
         let input = context.input;
         let frame_locals_exposed = context.frame_locals_exposed;
         let tree = self.tree;
         let plan = source
             .callable_definition(id)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::CallablePlan)?;
         let source_declaration = plan.definition;
         let layout = &plan.code;
         let location = plan.position;
@@ -129,7 +130,7 @@ impl Emitter<'_> {
             .binding
             .is_some_and(|(_, storage)| !self.declaration_binding_valid(plan.enclosing, storage))
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::BindingStorage);
         }
         let (posonlyargs, args, vararg, kwonlyargs, kw_defaults, kwarg, defaults) =
             match plan.arguments.map(|id| tree.node(id)) {
@@ -151,10 +152,23 @@ impl Emitter<'_> {
                     defaults.as_slice(),
                 ),
                 None => (&[][..], &[][..], None, &[][..], &[][..], None, &[][..]),
-                _ => return Err(BodyRefusal::DeclarationLayout),
+                Some(
+                    Node::Module { .. }
+                    | statements!()
+                    | expressions!()
+                    | Node::Comprehension { .. }
+                    | Node::ExceptHandler { .. }
+                    | Node::Arg { .. }
+                    | Node::Keyword { .. }
+                    | Node::Alias { .. }
+                    | Node::WithItem { .. }
+                    | Node::MatchCase { .. }
+                    | patterns!()
+                    | type_parameters!(),
+                ) => return Err(BodyRefusal::ParameterLayout),
             };
         if kwonlyargs.len() != kw_defaults.len() {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::ParameterLayout);
         }
         let mut annotations = Vec::new();
         let annotated_positional = if source.target().minor() >= 15 {
@@ -170,7 +184,7 @@ impl Emitter<'_> {
             .chain(&kwarg)
         {
             let Node::Arg { arg, annotation } = tree.node(parameter) else {
-                return Err(BodyRefusal::DeclarationLayout);
+                return Err(BodyRefusal::ParameterLayout);
             };
             if let Some(annotation) = annotation {
                 annotations.push((arg.as_ref(), *annotation));
@@ -183,7 +197,7 @@ impl Emitter<'_> {
             .code_symbols
             .get(&CodeSite::Definition(source_declaration.owner))
             .filter(|symbol| !symbol.is_empty() && **symbol != input.symbol)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingSymbol)?;
         let poll_symbol;
         let symbol = if execution == CodeExecutionKind::Direct {
             reserved_symbol
@@ -197,7 +211,14 @@ impl Emitter<'_> {
             .and_then(|&stmt| tree.statement_docstring(stmt))
             .and_then(|value| match value {
                 Constant::Str(text) => Some(text),
-                _ => None,
+                Constant::Bytes(_)
+                | Constant::Int(_)
+                | Constant::Float(_)
+                | Constant::Complex(..)
+                | Constant::True
+                | Constant::False
+                | Constant::None
+                | Constant::Ellipsis => None,
             });
         // The source-level call solver sees no user argument for a
         // generator expression. Its code object takes the outer iterator.
@@ -206,24 +227,24 @@ impl Emitter<'_> {
         let (positional, rest) = layout
             .variables
             .split_at_checked(positional_count)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::ParameterLayout)?;
         let (keyword_only, rest) = rest
             .split_at_checked(kwonlyargs.len())
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::ParameterLayout)?;
         let mut variadic = rest.iter().copied();
         let vararg_name = vararg
             .is_some()
-            .then(|| variadic.next().ok_or(BodyRefusal::DeclarationLayout))
+            .then(|| variadic.next().ok_or(BodyRefusal::ParameterLayout))
             .transpose()?;
         let varkw_name = kwarg
             .is_some()
-            .then(|| variadic.next().ok_or(BodyRefusal::DeclarationLayout))
+            .then(|| variadic.next().ok_or(BodyRefusal::ParameterLayout))
             .transpose()?;
-        let count = |length| u32::try_from(length).map_err(|_| BodyRefusal::DeclarationLayout);
+        let count = |length| u32::try_from(length).map_err(|_| BodyRefusal::ParameterLayout);
         let (positional_or_keyword, keyword_parameters) = source_declaration
             .keywords
             .split_at_checked(args.len())
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::ParameterLayout)?;
         if !positional_or_keyword
             .iter()
             .map(|(name, _)| name.as_str())
@@ -233,7 +254,7 @@ impl Emitter<'_> {
                 .map(|(name, _)| name.as_str())
                 .eq(keyword_only.iter().copied())
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::ParameterLayout);
         }
         let has_default = |parameter| {
             source_declaration
@@ -261,7 +282,7 @@ impl Emitter<'_> {
             var_keyword: kwarg.is_some(),
         };
         if !shape.is_well_formed() {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::SignatureLayout);
         }
         let qualname = plan.qualname.as_ref();
         let declaration = CompiledDeclaration {
@@ -286,7 +307,7 @@ impl Emitter<'_> {
             cellvars: &layout.cellvars,
         }
         .encode()
-        .map_err(|_| BodyRefusal::DeclarationLayout)?;
+        .map_err(|_| BodyRefusal::CodeEncoding)?;
         let entry = ModuleCallableEntry::Body(plan.owner);
         let publication = CallablePublication {
             entry,
@@ -303,7 +324,7 @@ impl Emitter<'_> {
         let context = self
             .namespace
             .take()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingActivation)?;
         let frame = CallableFrameContract::new(&plan, &publication, frame_locals_exposed);
         let executable = self.lower_declared_callable(
             source,
@@ -312,10 +333,11 @@ impl Emitter<'_> {
             &publication,
             frame.clone(),
             context.declarations,
-        )?;
+        );
+        self.namespace = Some(context);
+        let executable = executable?;
         // Decorators and defaults run in this activation. They can publish
         // their own lambdas and generator expressions before the new binding.
-        self.namespace = Some(context);
         let task = if let Some(slots) = executable.task_locals {
             let variables = layout
                 .variables
@@ -383,49 +405,53 @@ impl Emitter<'_> {
         // The order is the child's co_freevars, irrespective of the
         // order in which the enclosing activation produced those cells.
         let mut captures = Vec::with_capacity(layout.freevars.len());
-        for &name in &layout.freevars {
-            let cell = if let Some(parameter) = type_params.iter().find(|param| param.name == name)
-            {
+        for &(key, storage) in &layout.captures {
+            let cell = if let Some(parameter) = type_params.iter().find(|param| param.key == key) {
                 Some(parameter.cell.clone())
             } else {
-                match source.lexical_scopes().storage(plan.scope, name) {
-                    molt_discovery::closed_world::scope::Storage::Cell(owner)
-                        if self
-                            .class_namespace
-                            .as_ref()
-                            .is_some_and(|class| class.scope == owner) =>
-                    {
-                        self.class_namespace
-                            .as_ref()
-                            .and_then(|class| class.cell.clone())
+                use molt_discovery::closed_world::scope::Storage;
+                match storage {
+                    Storage::Cell(_) | Storage::TypeParameterCell(_) => {
+                        self.capture_cell(key, Some(location))
                     }
-                    _ => self.binding_cell(name, Some(location)),
+                    Storage::UnresolvedOwner => return Err(BodyRefusal::UnresolvedOwner),
+                    Storage::ClassNamespace | Storage::Fast | Storage::Global => {
+                        return Err(BodyRefusal::BindingStorage);
+                    }
                 }
             };
-            captures.push(cell.ok_or(BodyRefusal::DeclarationLayout)?);
+            captures.push(cell.ok_or(BodyRefusal::MissingCell)?);
         }
         let context = self
             .namespace
             .take()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
-        let (mut function, closure) = self.publish_source_callable(
+            .ok_or(BodyRefusal::MissingActivation)?;
+        let published = self.publish_source_callable(
             publication,
             line_table,
             [defaults, keyword_defaults],
             captures,
             task.as_ref(),
             context.declarations,
-        )?;
-        context.declarations.functions.push(executable.body);
+        );
         self.namespace = Some(context);
+        let (mut function, closure) = published?;
+        self.namespace
+            .as_mut()
+            .expect("restored namespace")
+            .declarations
+            .functions
+            .push(executable.body);
         if let Node::GeneratorExp { generators, .. } = tree.node(id) {
             // This fresh function cannot be replaced by evaluating the
             // iterable. Construct its task directly with the admitted layout.
-            let task = task.ok_or(BodyRefusal::DeclarationLayout)?;
+            let task = task.ok_or(BodyRefusal::TaskLayout)?;
             let Node::Comprehension { iter, is_async, .. } = tree.node(generators[0]) else {
-                return Err(BodyRefusal::Expression);
+                return Err(BodyRefusal::syntax(tree, generators[0]));
             };
-            let pos = tree.position(*iter).ok_or(BodyRefusal::Expression)?;
+            let pos = tree
+                .position(*iter)
+                .ok_or_else(|| BodyRefusal::syntax(tree, *iter))?;
             let iterable = self.captured_expression(*iter)?;
             let mut words = vec![function];
             words.extend(closure);
@@ -478,7 +504,7 @@ impl Emitter<'_> {
             function = self.emit_value(OpKind::CallFunc, [decorator, function], position);
         }
         if let Some((name, _)) = plan.binding {
-            self.store_declaration(name, function, location)?;
+            self.store_declaration(id, name, function, location)?;
             Ok(None)
         } else {
             Ok(Some(function))
@@ -501,12 +527,12 @@ impl Emitter<'_> {
             variables: &plan.code.variables,
             module: input.module,
             global_layout: input.global_layout,
-            cellvars: &plan.code.cellvars,
-            freevars: &plan.code.freevars,
+            frame: &plan.code.frame,
+            captures: &plan.code.captures,
             imports: input.imports,
             reserved_code_symbols: self
                 .reserved_code_symbols
-                .ok_or(BodyRefusal::DeclarationLayout)?,
+                .ok_or(BodyRefusal::MissingSymbol)?,
         };
         let enclosing_regions = std::mem::take(&mut declarations.regions);
         let namespace = super::NamespaceEmission {
@@ -522,7 +548,7 @@ impl Emitter<'_> {
             self.used_module_imports.extend(imports);
             return Ok(executable);
         }
-        let has_closure = !context.freevars.is_empty();
+        let has_closure = !context.captures.is_empty();
         let body = Emitter::lower(
             source,
             plan.owner,
@@ -541,7 +567,7 @@ impl Emitter<'_> {
                 .chain(&body.locals)
                 .map(String::as_str))
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::ParameterLayout);
         }
         self.used_global_slots.append(&mut body.used_global_slots);
         self.used_module_imports
@@ -605,7 +631,7 @@ impl Emitter<'_> {
         let position = Some(location);
         let [defaults, keyword_defaults] = defaults;
         if captures.len() != freevars.len() {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::CellLayout);
         }
         let closure =
             (!captures.is_empty()).then(|| self.emit_value(OpKind::TupleNew, captures, position));
@@ -620,8 +646,7 @@ impl Emitter<'_> {
         };
         make.s_value = Some(symbol.to_owned());
         make.value = Some(
-            i64::try_from(signature.parameter_count())
-                .map_err(|_| BodyRefusal::DeclarationLayout)?,
+            i64::try_from(signature.parameter_count()).map_err(|_| BodyRefusal::IndexOverflow)?,
         );
         if execution == CodeExecutionKind::Direct {
             make.cold_mut().python_signature = Some(signature.clone());
@@ -654,7 +679,7 @@ impl Emitter<'_> {
             )
             .is_some()
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::DuplicateDeclaration);
         }
         let function = self.value(make, position).name;
         self.check(self.exception_label);
@@ -716,7 +741,7 @@ impl Emitter<'_> {
         let qualname = self
             .source
             .definition_qualname(parent)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::QualifiedName)?;
         Ok(if local {
             format!("{qualname}.<locals>.{name}")
         } else {
@@ -734,12 +759,12 @@ impl Emitter<'_> {
         let position = self.statement_line(site)?;
         let pos = Some(position);
         let Node::Name { id: binding, .. } = self.tree.node(target) else {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::BindingStorage);
         };
         let name = &self
             .source
             .type_evaluator(value)
-            .ok_or(BodyRefusal::DeclarationLayout)?
+            .ok_or(BodyRefusal::EvaluatorPlan)?
             .name;
         let factory = self.syntax_member(SyntaxMember::Alias, pos);
         let params = self.type_parameters(parameters, position)?;
@@ -756,7 +781,7 @@ impl Emitter<'_> {
             [factory, simple, evaluator, tuple, module, qualname],
             pos,
         );
-        self.store_declaration(binding, alias, position)
+        self.store_declaration(target, binding, alias, position)
     }
 
     pub(super) fn type_parameters(
@@ -787,7 +812,11 @@ impl Emitter<'_> {
                     name,
                     default_value,
                 } => (name, None, *default_value),
-                _ => return Err(BodyRefusal::DeclarationLayout),
+                Node::Module { .. }
+                | statements!()
+                | expressions!()
+                | auxiliary!()
+                | patterns!() => return Err(BodyRefusal::TypeParameterLayout),
             };
             let spelling = self.string(name);
             let kind = self.string(node.kind().as_str());
@@ -795,7 +824,7 @@ impl Emitter<'_> {
             let cell = self.runtime_call(RuntimeFn::CellNew, [value.clone()], pos);
             params.push(TypeBinding {
                 variadic: matches!(node, Node::TypeVarTuple { .. }),
-                name: name.to_string(),
+                key: self.binding(parameter)?,
                 value,
                 cell,
             });
@@ -861,13 +890,13 @@ impl Emitter<'_> {
         let ctx = self
             .namespace
             .as_ref()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingActivation)?;
         let source = ctx.source;
         let input = ctx.input;
         let exposed = ctx.frame_locals_exposed;
         let info = source
             .type_evaluator(expression)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::EvaluatorPlan)?;
         let location = if expression == molt_discovery::Tree::ROOT {
             // The module prologue and its evaluator start on line one,
             // even when the first annotation follows executable statements.
@@ -880,7 +909,7 @@ impl Emitter<'_> {
         } else {
             self.tree
                 .position(expression)
-                .ok_or(BodyRefusal::DeclarationLayout)?
+                .ok_or(BodyRefusal::SourcePosition)?
         };
         let pos = Some(location);
         let format = source.target().minor() >= 14;
@@ -912,19 +941,36 @@ impl Emitter<'_> {
             .iter()
             .map(AsRef::as_ref)
             .collect::<Vec<&str>>();
-        let globals = info
-            .globals
-            .iter()
-            .map(AsRef::as_ref)
+        // The ordinal check is emitted by the namespace evaluator. Its
+        // operand belongs in co_names, not in the child's source symbols.
+        let state = match &annotations {
+            Some(Annotations {
+                items: AnnotationItems::Namespace(layout),
+                ..
+            }) if layout.shared_annotation_state => {
+                Some(molt_discovery::symtable::CONDITIONAL_ANNOTATIONS)
+            }
+            _ => None,
+        };
+        let globals = state
+            .into_iter()
+            .chain(
+                info.globals
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .filter(|name| Some(*name) != state),
+            )
             .collect::<Vec<&str>>();
         let mut captures = Vec::with_capacity(freevars.len());
-        for &name in &freevars {
+        let frame = info.frame.as_ref().ok_or(BodyRefusal::UnresolvedOwner)?;
+        let ids = info.captures.as_ref().ok_or(BodyRefusal::UnresolvedOwner)?;
+        for &key in ids {
             let cell = parameters
                 .iter()
-                .find(|p| p.name == name)
+                .find(|p| p.key == key)
                 .map(|p| p.cell.clone())
-                .or_else(|| self.binding_cell(name, pos))
-                .ok_or(BodyRefusal::DeclarationLayout)?;
+                .or_else(|| self.capture_cell(key, pos))
+                .ok_or(BodyRefusal::MissingCell)?;
             captures.push(cell);
         }
         let mut variables = names.clone();
@@ -956,19 +1002,31 @@ impl Emitter<'_> {
             cellvars: &cells,
         }
         .encode()
-        .map_err(|_| BodyRefusal::DeclarationLayout)?;
+        .map_err(|_| BodyRefusal::CodeEncoding)?;
         let mut emit = Emitter::new(
             source,
             input.module,
             input.global_layout,
-            names.iter().map(|name| (name.to_string(), 0)).collect(),
+            frame
+                .format
+                .filter(|_| !names.is_empty())
+                .into_iter()
+                .map(|key| {
+                    source
+                        .lexical_scopes()
+                        .symbols()
+                        .home(frame.id(), key)
+                        .map(|home| (home, 0))
+                })
+                .collect::<Option<_>>()
+                .ok_or(BodyRefusal::MissingCodeLayout)?,
             input.imports,
         );
         emit.evaluating_type = true;
-        emit.namespace = self.namespace.take();
         emit.reserved_code_symbols = self.reserved_code_symbols;
-        for &name in &variables[names.len()..] {
-            emit.local_slot(name);
+        emit.frame = Some(frame.id());
+        for (&key, &name) in frame.variables.iter().zip(&variables[names.len()..]) {
+            emit.local_slot(emit.home(key).ok_or(BodyRefusal::MissingCodeLayout)?, name);
         }
         emit.writable_frame = exposed;
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
@@ -976,7 +1034,7 @@ impl Emitter<'_> {
         enter.value = Some(
             FrameShape {
                 homes: u32::try_from(variables.len() + freevars.len())
-                    .map_err(|_| BodyRefusal::DeclarationLayout)?,
+                    .map_err(|_| BodyRefusal::IndexOverflow)?,
                 descending: format,
             }
             .entry_value(),
@@ -990,32 +1048,54 @@ impl Emitter<'_> {
             let view = emit.value(store, None);
             emit.bind_parameter(0, view.name);
         }
-        for (index, &name) in freevars.iter().enumerate() {
+        // An evaluator's cells are inline variables. Its layout has no
+        // additional cell-only suffix before the captures.
+        if !emit.create_cells(frame, names.len())?.is_empty() {
+            return Err(BodyRefusal::CellLayout);
+        }
+        emit.mapping = crate::source_bodies::MappingFact::Absent;
+        for (index, &key) in ids.iter().enumerate() {
+            if frame.captures_mapping(key) {
+                emit.mapping = crate::source_bodies::MappingFact::Present(
+                    crate::source_bodies::MappingSource::Capture(key),
+                );
+            }
             let ordinal = emit.int(index as i64);
             let cell = emit.runtime_call(
                 RuntimeFn::ClosureCell,
                 [molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned(), ordinal],
                 None,
             );
-            emit.bind_cell_home(name, cell, index + variables.len(), cells.contains(&name));
+            emit.bind_cell_home(
+                key,
+                cell,
+                index + variables.len(),
+                frame.shadowed_capture(key),
+            );
         }
         if let Some(name) = names.first() {
             let arg = emit.load_local(0, name, pos);
             emit.check_annotation_format(arg.name, pos);
         }
-        let result = if let Some(annotation) = annotations {
-            match annotation.items {
-                AnnotationItems::Signature(items) => emit.annotation_mapping(items, pos, &[])?,
-                AnnotationItems::Namespace(layout) => {
-                    emit.namespace_annotation_mapping(layout, pos)?
+        emit.namespace = self.namespace.take();
+        let lowered = (|| {
+            let result = if let Some(annotation) = annotations {
+                match annotation.items {
+                    AnnotationItems::Signature(items) => {
+                        emit.annotation_mapping(items, pos, &[])?
+                    }
+                    AnnotationItems::Namespace(layout) => {
+                        emit.namespace_annotation_mapping(layout, pos)?
+                    }
                 }
-            }
-        } else {
-            emit.expression(expression)?
-        };
-        emit.exit(result, pos)?;
-        emit.append_callable_unwind();
+            } else {
+                emit.expression(expression)?
+            };
+            emit.exit(result, pos)
+        })();
         self.namespace = emit.namespace.take();
+        lowered?;
+        emit.append_callable_unwind();
         self.used_global_slots.append(&mut emit.used_global_slots);
         self.used_module_imports
             .append(&mut emit.used_module_imports);
@@ -1049,8 +1129,8 @@ impl Emitter<'_> {
         let ctx = self
             .namespace
             .take()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
-        let (function, _) = self.publish_source_callable(
+            .ok_or(BodyRefusal::MissingActivation)?;
+        let published = self.publish_source_callable(
             CallablePublication {
                 entry,
                 symbol: &symbol,
@@ -1068,21 +1148,27 @@ impl Emitter<'_> {
             captures,
             None,
             ctx.declarations,
-        )?;
-        ctx.declarations.functions.push(FunctionIR {
-            name: symbol,
-            module: Some(input.module.to_owned()),
-            source_file: Some(input.filename.to_owned()),
-            return_abi: FunctionReturnAbi::Value,
-            execution_context: ExecutionContextPolicy::Local,
-            frame_locals_exposed: exposed,
-            parameter_custody: custody,
-            param_types: (!params.is_empty()).then(|| vec!["i64".to_owned(); params.len()]),
-            params,
-            ops,
-            ..FunctionIR::default()
-        });
+        );
         self.namespace = Some(ctx);
+        let (function, _) = published?;
+        self.namespace
+            .as_mut()
+            .expect("restored namespace")
+            .declarations
+            .functions
+            .push(FunctionIR {
+                name: symbol,
+                module: Some(input.module.to_owned()),
+                source_file: Some(input.filename.to_owned()),
+                return_abi: FunctionReturnAbi::Value,
+                execution_context: ExecutionContextPolicy::Local,
+                frame_locals_exposed: exposed,
+                parameter_custody: custody,
+                param_types: (!params.is_empty()).then(|| vec!["i64".to_owned(); params.len()]),
+                params,
+                ops,
+                ..FunctionIR::default()
+            });
         Ok(function)
     }
 
@@ -1093,12 +1179,12 @@ impl Emitter<'_> {
         let ctx = self
             .namespace
             .as_ref()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::MissingActivation)?;
         ctx.input
             .code_symbols
             .get(&CodeSite::Evaluator(ctx.source.tree().source_key(owner)))
             .map(|symbol| (*symbol).to_owned())
-            .ok_or(BodyRefusal::DeclarationLayout)
+            .ok_or(BodyRefusal::MissingSymbol)
     }
 
     fn check_annotation_format(&mut self, format: String, pos: Option<Position>) {
@@ -1120,15 +1206,14 @@ impl Emitter<'_> {
     ) -> Lowered<Operand> {
         let mut args = Vec::with_capacity(items.len() * 2);
         let enclosing = self.type_names.len();
-        self.type_names
-            .extend(parameters.iter().map(|p| (p.name.clone(), p.value.clone())));
+        self.type_names.extend_from_slice(parameters);
         for &(key, expr) in items {
             args.push(self.string(key));
             let value = if self.source.future_annotations() {
                 let text = self
                     .tree
                     .annotation_text(expr)
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                    .ok_or(BodyRefusal::AnnotationText)?;
                 self.string(text)
             } else if let Node::Starred { value, .. } = self.tree.node(expr) {
                 // A variadic annotation unpacks exactly one item.

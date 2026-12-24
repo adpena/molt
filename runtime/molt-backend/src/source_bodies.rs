@@ -1,12 +1,109 @@
 //! Lower complete synchronous source bodies from their admitted, canonical tree.
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
+// These disjoint grammar groups let each dispatcher reject out-of-domain
+// nodes explicitly. Adding a node requires a lowering or a refusal.
+macro_rules! statements {
+    () => {
+        Node::FunctionDef { .. }
+            | Node::ClassDef { .. }
+            | Node::Return { .. }
+            | Node::Delete { .. }
+            | Node::Assign { .. }
+            | Node::TypeAlias { .. }
+            | Node::AugAssign { .. }
+            | Node::AnnAssign { .. }
+            | Node::For { .. }
+            | Node::While { .. }
+            | Node::If { .. }
+            | Node::With { .. }
+            | Node::Match { .. }
+            | Node::Raise { .. }
+            | Node::Try { .. }
+            | Node::Assert { .. }
+            | Node::Import { .. }
+            | Node::ImportFrom { .. }
+            | Node::Global { .. }
+            | Node::Nonlocal { .. }
+            | Node::Expr { .. }
+            | Node::Pass
+            | Node::Break
+            | Node::Continue
+    };
+}
+macro_rules! other_expressions {
+    () => {
+        Node::BoolOp { .. }
+            | Node::NamedExpr { .. }
+            | Node::BinOp { .. }
+            | Node::UnaryOp { .. }
+            | Node::Lambda { .. }
+            | Node::IfExp { .. }
+            | Node::Dict { .. }
+            | Node::Set { .. }
+            | Node::ListComp { .. }
+            | Node::SetComp { .. }
+            | Node::DictComp { .. }
+            | Node::GeneratorExp { .. }
+            | Node::Await { .. }
+            | Node::Yield { .. }
+            | Node::YieldFrom { .. }
+            | Node::Compare { .. }
+            | Node::Call { .. }
+            | Node::FormattedValue { .. }
+            | Node::Interpolation { .. }
+            | Node::TemplateStr { .. }
+            | Node::Constant { .. }
+            | Node::Attribute { .. }
+            | Node::Subscript { .. }
+            | Node::Starred { .. }
+            | Node::List { .. }
+            | Node::Tuple { .. }
+            | Node::Slice { .. }
+    };
+}
+macro_rules! expressions {
+    () => {
+        other_expressions!() | Node::Name { .. } | Node::JoinedStr { .. }
+    };
+}
+macro_rules! auxiliary {
+    () => {
+        Node::Comprehension { .. }
+            | Node::ExceptHandler { .. }
+            | Node::Arguments { .. }
+            | Node::Arg { .. }
+            | Node::Keyword { .. }
+            | Node::Alias { .. }
+            | Node::WithItem { .. }
+            | Node::MatchCase { .. }
+    };
+}
+macro_rules! patterns {
+    () => {
+        Node::MatchValue { .. }
+            | Node::MatchSingleton { .. }
+            | Node::MatchSequence { .. }
+            | Node::MatchMapping { .. }
+            | Node::MatchClass { .. }
+            | Node::MatchStar { .. }
+            | Node::MatchAs { .. }
+            | Node::MatchOr { .. }
+    };
+}
+macro_rules! type_parameters {
+    () => {
+        Node::TypeVar { .. } | Node::ParamSpec { .. } | Node::TypeVarTuple { .. }
+    };
+}
 mod calls;
 mod code_symbols;
 mod comprehensions;
 mod module_initializer;
 mod patterns;
 mod protected;
+mod recovery;
+pub use recovery::RefusalOrigin;
 mod publication;
 pub use code_symbols::{CodeSite, reserve_code_symbols};
 use module_initializer::ImportDependency;
@@ -30,6 +127,9 @@ use molt_discovery::catalog_generated::{ContainerMethod, DictLookup, SyntaxMembe
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use molt_discovery::facts::result::Kind as ResultKind;
+use molt_discovery::symtable::{
+    BindingId, DeclaredCell, FrameBindings, FrameHome, FrameId, Lookup, NameAccess,
+};
 use molt_discovery::{
     BoolOp, CmpOp, Constant, ConversionFlag, Ctx, Node, NodeId, Position, SourceKey, TargetMinor,
     Tree, UnaryOp,
@@ -50,28 +150,124 @@ pub(crate) fn kind_hint(kind: ResultKind) -> Option<String> {
     Some(kind.name().to_owned())
 }
 
-/// Only source nodes that introduced callable activations appear in the census.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum BodyRefusal {
-    ExecutionKind,
-    DeclarationLayout,
-    Statement,
-    Expression,
-    NonParameterRead,
-    CallBinding,
-    ImportDecision,
-    Closure,
-    AmbiguousOwner,
-    ReservedNameWrite,
+// The same grammar that classifies the discovery tree names syntax
+// refusals. Synthetic transfer sites have no grammar pattern.
+macro_rules! refusal_kinds {
+    ($($class:ident = $name:literal $(=> $family:ident $pattern:pat)?,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum BodyRefusal {
+            ExecutionKind,
+            ActivationDependency,
+            AnnotationSlot,
+            AnnotationText,
+            BindingStorage,
+            UnresolvedOwner,
+            CallablePlan,
+            CallableResult,
+            CellLayout,
+            ClassPlan,
+            CodeEncoding,
+            ConditionalAnnotations,
+            DuplicateDeclaration,
+            EvaluatorPlan,
+            GlobalLayout,
+            IndexOverflow,
+            MissingActivation,
+            MissingCell,
+            MissingCodeLayout,
+            MissingRegions,
+            MissingScope,
+            MissingSymbol,
+            ModuleIdentity,
+            ParameterLayout,
+            QualifiedName,
+            ReservedParameter,
+            SignatureLayout,
+            SourcePosition,
+            SymbolReservation,
+            TaskDispatch,
+            TaskLayout,
+            TaskRegistration,
+            TaskSlot,
+            TupleLayout,
+            TypeParameterLayout,
+            CallBinding,
+            ImportDecision,
+            Closure,
+            AmbiguousOwner,
+            ReservedNameWrite,
+            $($(#[doc = stringify!($family)] $class(NodeId),)?) +
+        }
+
+        impl BodyRefusal {
+            fn syntax(tree: &Tree, site: NodeId) -> Self {
+                match tree.node(site) { $($($pattern => Self::$class(site),)?) + }
+            }
+
+            // Helpers can reject a sub-node such as a target, clause or
+            // format specifier before its enclosing expression returns.
+            fn site(self, boundary: NodeId) -> NodeId {
+                match self {
+                    Self::ExecutionKind | Self::ActivationDependency |
+                    Self::AnnotationSlot |
+                    Self::AnnotationText |
+                    Self::BindingStorage |
+                    Self::UnresolvedOwner |
+                    Self::CallablePlan |
+                    Self::CallableResult |
+                    Self::CellLayout |
+                    Self::ClassPlan |
+                    Self::CodeEncoding |
+                    Self::ConditionalAnnotations |
+                    Self::DuplicateDeclaration |
+                    Self::EvaluatorPlan |
+                    Self::GlobalLayout |
+                    Self::IndexOverflow |
+                    Self::MissingActivation |
+                    Self::MissingCell |
+                    Self::MissingCodeLayout |
+                    Self::MissingRegions |
+                    Self::MissingScope |
+                    Self::MissingSymbol |
+                    Self::ModuleIdentity |
+                    Self::ParameterLayout |
+                    Self::QualifiedName |
+                    Self::ReservedParameter |
+                    Self::SignatureLayout |
+                    Self::SourcePosition |
+                    Self::SymbolReservation |
+                    Self::TaskDispatch |
+                    Self::TaskLayout |
+                    Self::TaskRegistration |
+                    Self::TaskSlot |
+                    Self::TupleLayout |
+                    Self::TypeParameterLayout |
+                    Self::CallBinding | Self::ImportDecision | Self::Closure |
+                    Self::AmbiguousOwner | Self::ReservedNameWrite => boundary,
+                    $($(Self::$class(site) => { let _ = stringify!($family); site },)?) +
+                }
+            }
+        }
+    };
+}
+molt_discovery::source_classes!(refusal_kinds);
+
+/// A dependency points straight to its independent source, never to another
+/// derived site. Node IDs live only as long as the admitted source tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefusalSite {
+    pub cause: BodyRefusal,
+    pub node: NodeId,
+    pub origin: RefusalOrigin,
 }
 
-/// One callable body lowering refused: its owner, the first refusal and the
-/// innermost statement or expression that met it (none for an owner-level refusal).
+/// One refusal under a callable owner. Owner-level failures have no node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefusedBody {
     pub owner: SourceKey,
     pub cause: BodyRefusal,
     pub node: Option<NodeId>,
+    pub origin: RefusalOrigin,
 }
 
 pub struct CallableBodies {
@@ -219,31 +415,78 @@ pub fn lower_callable_bodies(
         admitted: Vec::new(),
         refused: Vec::new(),
     };
+    let mut entered = recovery::Entered::default();
+    let mut observed = recovery::Entered::default();
+    let mut owners = HashMap::default();
+    let mut roots = Vec::new();
     for (owner, node) in source.callable_owners() {
         debug_assert!(owner.line > 0);
+        let mut declarations = module_initializer::NamespaceDeclarations::default();
+        std::mem::swap(&mut declarations.entered, &mut entered);
         let body = node
             .ok_or((BodyRefusal::AmbiguousOwner, None))
             .and_then(|node| {
-                let mut declarations = module_initializer::NamespaceDeclarations::default();
                 let context = module_initializer::NamespaceEmission {
                     source,
                     input,
                     frame_locals_exposed: live_frame,
                     declarations: &mut declarations,
                 };
-                let mut body = Emitter::lower(
+                Emitter::lower(
                     source,
                     node,
                     live_frame,
                     BodyContext::Ordinary(context, &reserved_symbols),
-                )?;
-                NestedBody::finish(&mut body, declarations);
-                Ok(body)
+                )
             });
-        match body {
-            Ok(body) => result.admitted.push(body),
-            Err((cause, node)) => result.refused.push(RefusedBody { owner, cause, node }),
+        entered = std::mem::take(&mut declarations.entered);
+        if let Err((cause, site)) = &body
+            && *cause != BodyRefusal::ActivationDependency
+        {
+            if let Some(id) = node {
+                declarations.refusals.push(RefusalSite {
+                    node: site.unwrap_or(id),
+                    cause: *cause,
+                    origin: RefusalOrigin::Root,
+                });
+            } else {
+                result.refused.push(RefusedBody {
+                    owner,
+                    cause: *cause,
+                    node: None,
+                    origin: RefusalOrigin::Root,
+                });
+            }
         }
+        let refused = !declarations.refusals.is_empty();
+        if refused {
+            for site in declarations.refusals {
+                owners.entry(site.node).or_insert(owner);
+                roots.push(site);
+            }
+        } else if let Ok(mut body) = body {
+            NestedBody::finish(&mut body, declarations);
+            result.admitted.push(body);
+        } else {
+            debug_assert!(node.is_none());
+        }
+        entered.clear(refused.then_some(&mut observed));
+    }
+    // A nested definition can be visited by several enclosing activations.
+    // Resolve their union once, retaining the owner of the first observation.
+    if !roots.is_empty() {
+        result
+            .refused
+            .extend(
+                recovery::resolve(source, &observed, roots)
+                    .into_iter()
+                    .map(|site| RefusedBody {
+                        owner: owners[&site.origin.source().unwrap_or(site.node)],
+                        cause: site.cause,
+                        node: Some(site.node),
+                        origin: site.origin,
+                    }),
+            );
     }
     result
 }
@@ -260,32 +503,94 @@ enum BodyContext<'a> {
 }
 
 struct ModuleCallableContext<'a> {
+    frame: &'a FrameBindings,
+    captures: &'a [(BindingId, Storage)],
     variables: &'a [&'a str],
     scopes: &'a ScopeTree,
     scope: ScopeId,
     module: &'a str,
     global_layout: &'a [String],
-    cellvars: &'a [&'a str],
-    freevars: &'a [&'a str],
     imports: ModuleImportPolicy<'a>,
     reserved_code_symbols: &'a BTreeSet<&'a str>,
 }
 
-struct ClassNamespace<'a> {
+struct ClassNamespace {
     scope: ScopeId,
     mapping: String,
-    cell: Option<String>,
-    globals: &'a BTreeSet<Box<str>>,
     // An enclosing cell may be relayed to a method even if the class
     // itself stores an attribute of the same name in its mapping.
-    inherited: Vec<(&'a str, String)>,
+    inherited: Vec<(BindingId, String)>,
 }
 
-impl ClassNamespace<'_> {
-    fn inherited_cell(&self, name: &str) -> Option<String> {
+/// Storage operation selected for a source occurrence. Namespace probes
+/// precede their fallback. A write never probes a class dictionary first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameOperation {
+    Fast,
+    Deref,
+    Name,
+    Global,
+    FromDictOrDeref,
+    FromDictOrGlobals,
+    Unresolved,
+}
+
+impl NameOperation {
+    pub fn lower(access: NameAccess, context: Ctx) -> Self {
+        use molt_discovery::symtable::Storage;
+        match access.storage {
+            Storage::Fast => NameOperation::Fast,
+            Storage::Cell(_) | Storage::TypeParameterCell(_) => {
+                if context == Ctx::Load
+                    && matches!(access.lookup, Lookup::Class | Lookup::ClassMapping)
+                {
+                    NameOperation::FromDictOrDeref
+                } else {
+                    NameOperation::Deref
+                }
+            }
+            Storage::ClassNamespace => NameOperation::Name,
+            Storage::Global => match access.lookup {
+                Lookup::Class | Lookup::Module => NameOperation::Name,
+                Lookup::ClassMapping if context == Ctx::Load => NameOperation::FromDictOrGlobals,
+                Lookup::ClassMapping | Lookup::Direct => NameOperation::Global,
+            },
+            Storage::UnresolvedOwner => NameOperation::Unresolved,
+        }
+    }
+}
+
+enum ClassBinding {
+    Global,
+    Cell(String),
+    Namespace,
+}
+
+impl ClassNamespace {
+    fn resolve_place(&self, scopes: &ScopeTree, site: NodeId) -> Lowered<ClassBinding> {
+        match NameOperation::lower(scopes.symbols().resolve(site), Ctx::Store) {
+            NameOperation::Unresolved => Err(BodyRefusal::UnresolvedOwner),
+            NameOperation::Fast
+            | NameOperation::FromDictOrDeref
+            | NameOperation::FromDictOrGlobals => Err(BodyRefusal::BindingStorage),
+            NameOperation::Deref => self
+                .inherited_cell(
+                    scopes
+                        .symbols()
+                        .binding_id(site)
+                        .ok_or(BodyRefusal::UnresolvedOwner)?,
+                )
+                .map(ClassBinding::Cell)
+                .ok_or(BodyRefusal::MissingCell),
+            NameOperation::Global => Ok(ClassBinding::Global),
+            NameOperation::Name => Ok(ClassBinding::Namespace),
+        }
+    }
+
+    fn inherited_cell(&self, id: BindingId) -> Option<String> {
         self.inherited
             .iter()
-            .find(|(key, _)| *key == name)
+            .find(|(key, _)| *key == id)
             .map(|(_, cell)| cell.clone())
     }
 }
@@ -313,7 +618,7 @@ enum FieldReceiver {
 /// A target after its receiver and key have been evaluated. Augmented
 /// assignments reuse those exact objects after the operation calls user code.
 enum Place<'a> {
-    Name(&'a str),
+    Name(&'a str, NodeId),
     Attribute {
         object: String,
         attr: &'a str,
@@ -342,10 +647,16 @@ struct PreparedCall {
     builder: CallBuilder,
 }
 
+#[derive(Clone, Copy)]
+enum Backing {
+    Owned,
+    Home,
+    Refused(NodeId),
+}
+
 struct Operand {
     name: String,
-    /// The frame home this operand reads in place: a binding view.
-    home: Option<usize>,
+    backing: Backing,
     /// The operand becomes a binding view if the frontend removes optional
     /// captures: a removable capture of a home read, or a phi that joins one.
     /// This is the frontend's `borrows_binding`. A return must capture it,
@@ -358,7 +669,7 @@ impl Operand {
     fn owned(name: String) -> Self {
         Self {
             name,
-            home: None,
+            backing: Backing::Owned,
             borrows: false,
         }
     }
@@ -381,7 +692,7 @@ enum Home {
     Bound,
     // A unique reaching RHS on the current straight-line path. A frame
     // writer invalidates exactness, never a speculative kernel's guard.
-    Stored(NodeId),
+    Stored(molt_discovery::symtable::BindingId, NodeId),
     // Every predecessor has a binding, but a handled exception can
     // bypass the SSA transport. Read the current value from the frame.
     Resident,
@@ -396,7 +707,7 @@ impl Home {
             (Self::Entry, Self::Entry) => Self::Entry,
             // A branch can leave one path without a transport definition.
             (Self::Entry, _) | (_, Self::Entry) => Self::Resident,
-            (Self::Stored(a), Self::Stored(b)) if a == b => self,
+            (Self::Stored(..), Self::Stored(..)) if self == other => self,
             _ => Self::Bound,
         }
     }
@@ -437,6 +748,7 @@ const NO_FRAME_FAILURE: i64 = 2;
 // body has a namespace rather than an optimized frame for its body locals.
 enum InlineTarget {
     Home,
+    BorrowedCell(String),
     Local(String),
     Cell(String),
 }
@@ -447,18 +759,49 @@ enum InlineTarget {
 #[derive(Clone, Copy)]
 enum ReboundCell {
     Frame(usize),
-    Task(i64),
+    Task {
+        closure: i64,
+        index: usize,
+        arity: usize,
+    },
+}
+
+/// Storage of the word before an inline region takes the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotValue {
+    Plain,
+    Cell,
+}
+
+#[derive(Clone, Copy)]
+enum MappingSource {
+    Suite,
+    Capture(BindingId),
+}
+
+#[derive(Clone, Copy)]
+enum MappingFact {
+    Unexamined,
+    Absent,
+    Present(MappingSource),
 }
 
 struct Emitter<'t> {
     target: TargetMinor,
     tree: &'t Tree,
-    slots: HashMap<String, usize>,
+    slots: HashMap<FrameHome, usize>,
+    frame: Option<FrameId>,
+    mapping: MappingFact,
+    slot_values: Vec<SlotValue>,
     operands: Vec<String>,
     locals: Vec<String>,
     homes: Vec<Home>,
     protected_homes: Vec<HomeJoin>,
-    inline_slots: Vec<(&'t str, InlineTarget)>,
+    inline_slots: Vec<(
+        molt_discovery::symtable::BindingId,
+        Option<usize>,
+        InlineTarget,
+    )>,
     writable_frame: bool,
     next_temp: usize,
     current_line: Option<u32>,
@@ -477,14 +820,14 @@ struct Emitter<'t> {
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
     initializer_branches: BTreeMap<NodeId, bool>,
     module_code: Option<&'t molt_discovery::closed_world::scope::CodeNameLayout<'t>>,
-    class_namespace: Option<ClassNamespace<'t>>,
+    class_namespace: Option<ClassNamespace>,
     // In code-object order, before the inherited closure cells. The
     // frame owns each handle. A rebound free cell has its own address.
-    cells: Vec<(&'t str, String)>,
-    rebound_cells: Vec<(&'t str, ReboundCell)>,
+    cells: Vec<(BindingId, String)>,
+    rebound_cells: Vec<(BindingId, DeclaredCell, ReboundCell)>,
     evaluating_type: bool,
-    type_names: Vec<(String, String)>,
-    stateful: Option<module_initializer::StatefulFrame<'t>>,
+    type_names: Vec<module_initializer::TypeBinding>,
+    stateful: Option<module_initializer::StatefulFrame>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     // Only the ordinary declaration owner can bind constructor and field sites.
     diagnose_class_facts: bool,
@@ -497,8 +840,6 @@ struct Emitter<'t> {
     /// Module-scope statements the program proves are own-namespace deletes.
     own_namespace_deletes: &'t [SourceKey],
     used_module_imports: Vec<ImportDependency>,
-    /// The innermost statement or expression whose lowering refused first.
-    refusal_node: Option<NodeId>,
 }
 
 fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<CaptureSite> {
@@ -533,7 +874,7 @@ impl<'t> Emitter<'t> {
         source: &'t ProgramSource,
         module_name: &'t str,
         global_layout: &'t [String],
-        slots: HashMap<String, usize>,
+        slots: HashMap<FrameHome, usize>,
         module_imports: ModuleImportPolicy<'t>,
     ) -> Self {
         Self {
@@ -542,6 +883,9 @@ impl<'t> Emitter<'t> {
             homes: vec![Home::MaybeUnbound; slots.len()],
             protected_homes: Vec::new(),
             inline_slots: Vec::new(),
+            frame: None,
+            mapping: MappingFact::Unexamined,
+            slot_values: Vec::new(),
             slots,
             operands: Vec::new(),
             locals: Vec::new(),
@@ -577,11 +921,10 @@ impl<'t> Emitter<'t> {
             global_layout,
             own_namespace_deletes: &[],
             used_module_imports: Vec::new(),
-            refusal_node: None,
         }
     }
 
-    /// Lower one callable, or name the refusal and the node that met it.
+    /// Lower one callable. Site failures remain in its namespace even on unwind.
     fn lower(
         source: &'t ProgramSource,
         owner: NodeId,
@@ -592,7 +935,7 @@ impl<'t> Emitter<'t> {
         let scopes = source.lexical_scopes();
         let scope = scopes
             .scope_of(owner)
-            .ok_or((BodyRefusal::DeclarationLayout, None))?;
+            .ok_or((BodyRefusal::MissingScope, None))?;
         // The declaration owns type parameters. They affect execution here
         // only when the body actually captures a cell from that scope.
         if source.callable_kind(owner)
@@ -600,10 +943,68 @@ impl<'t> Emitter<'t> {
         {
             return Err((BodyRefusal::ExecutionKind, None));
         }
-        let arguments = match tree.node(owner) {
-            Node::FunctionDef { args, .. } => *args,
-            Node::Lambda { args, .. } => *args,
-            _ => return Err((BodyRefusal::ExecutionKind, None)),
+        enum Suite<'a> {
+            Statements(&'a [NodeId]),
+            Expression(NodeId),
+        }
+        let (arguments, suite) = match tree.node(owner) {
+            Node::FunctionDef { args, body, .. } => (*args, Suite::Statements(body)),
+            Node::Lambda { args, body, .. } => (*args, Suite::Expression(*body)),
+            Node::Module { .. }
+            | Node::ClassDef { .. }
+            | Node::Return { .. }
+            | Node::Delete { .. }
+            | Node::Assign { .. }
+            | Node::TypeAlias { .. }
+            | Node::AugAssign { .. }
+            | Node::AnnAssign { .. }
+            | Node::For { .. }
+            | Node::While { .. }
+            | Node::If { .. }
+            | Node::With { .. }
+            | Node::Match { .. }
+            | Node::Raise { .. }
+            | Node::Try { .. }
+            | Node::Assert { .. }
+            | Node::Import { .. }
+            | Node::ImportFrom { .. }
+            | Node::Global { .. }
+            | Node::Nonlocal { .. }
+            | Node::Expr { .. }
+            | Node::Pass
+            | Node::Break
+            | Node::Continue
+            | Node::BoolOp { .. }
+            | Node::NamedExpr { .. }
+            | Node::BinOp { .. }
+            | Node::UnaryOp { .. }
+            | Node::IfExp { .. }
+            | Node::Dict { .. }
+            | Node::Set { .. }
+            | Node::ListComp { .. }
+            | Node::SetComp { .. }
+            | Node::DictComp { .. }
+            | Node::GeneratorExp { .. }
+            | Node::Await { .. }
+            | Node::Yield { .. }
+            | Node::YieldFrom { .. }
+            | Node::Compare { .. }
+            | Node::Call { .. }
+            | Node::FormattedValue { .. }
+            | Node::Interpolation { .. }
+            | Node::JoinedStr { .. }
+            | Node::TemplateStr { .. }
+            | Node::Constant { .. }
+            | Node::Attribute { .. }
+            | Node::Subscript { .. }
+            | Node::Starred { .. }
+            | Node::Name { .. }
+            | Node::List { .. }
+            | Node::Tuple { .. }
+            | Node::Slice { .. }
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => return Err((BodyRefusal::ExecutionKind, None)),
         };
         let parameters: Vec<String> = molt_discovery::lexical::parameter_names(tree, arguments)
             .into_iter()
@@ -613,13 +1014,8 @@ impl<'t> Emitter<'t> {
             .iter()
             .any(|name| name == molt_ir::MOLT_CLOSURE_PARAM_NAME)
         {
-            return Err((BodyRefusal::DeclarationLayout, None));
+            return Err((BodyRefusal::ReservedParameter, None));
         }
-        let slots = parameters
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.clone(), i))
-            .collect();
         let (context, namespace, reserved) = match context {
             BodyContext::Ordinary(namespace, reserved) => (None, namespace, reserved),
             BodyContext::Declared(declaration, namespace) => {
@@ -631,7 +1027,7 @@ impl<'t> Emitter<'t> {
             source,
             namespace.input.module,
             namespace.input.global_layout,
-            slots,
+            HashMap::default(),
             namespace.input.imports,
         );
         emitter.namespace = Some(namespace);
@@ -641,16 +1037,16 @@ impl<'t> Emitter<'t> {
         // Slots belong to the code object, including assignments after a
         // terminator and stores in cleanup suites entered on multiple edges.
         let layout;
-        let (variables, cellvars, freevars) = if let Some(context) = &context {
-            (context.variables, context.cellvars, context.freevars)
+        let (variables, frame, captures) = if let Some(context) = &context {
+            (context.variables, context.frame, context.captures)
         } else {
             layout = source
                 .code_name_layout(owner)
-                .ok_or((BodyRefusal::DeclarationLayout, None))?;
+                .ok_or((BodyRefusal::MissingCodeLayout, None))?;
             if !layout.cellvars.is_empty() || !layout.freevars.is_empty() {
                 return Err((BodyRefusal::Closure, None));
             }
-            (layout.variables.as_slice(), &[][..], &[][..])
+            (layout.variables.as_slice(), &layout.frame, &[][..])
         };
         if !variables
             .iter()
@@ -658,10 +1054,19 @@ impl<'t> Emitter<'t> {
             .copied()
             .eq(parameters.iter().map(String::as_str))
         {
-            return Err((BodyRefusal::DeclarationLayout, None));
+            return Err((BodyRefusal::ParameterLayout, None));
         }
-        for name in &variables[parameters.len()..] {
-            emitter.local_slot(name);
+        emitter.frame = Some(frame.id());
+        emitter.mapping = MappingFact::Absent;
+        for (slot, (&key, &name)) in frame.variables.iter().zip(variables).enumerate() {
+            let home = emitter
+                .home(key)
+                .ok_or((BodyRefusal::MissingCodeLayout, None))?;
+            emitter.slots.insert(home, slot);
+            emitter.homes.push(Home::MaybeUnbound);
+            if slot >= parameters.len() {
+                emitter.locals.push(name.to_owned());
+            }
         }
         emitter.diagnose_class_facts = context.is_none();
         emitter.writable_frame = load_live_parameters;
@@ -671,13 +1076,17 @@ impl<'t> Emitter<'t> {
             emitter.enter_exception_stack();
         }
         for (slot, name) in parameters.iter().enumerate() {
-            if cellvars.contains(&name.as_str()) {
+            let param_home = emitter
+                .home(frame.variables[slot])
+                .ok_or((BodyRefusal::MissingCodeLayout, None))?;
+            if frame.declared_cell(param_home).is_some() {
                 let cell = emitter.runtime_call(RuntimeFn::CellNew, [name.clone()], None);
                 let mut home = OpIR::new(OpKind::FrameHomeCell);
                 home.args = Some(vec![cell]);
                 home.value = Some(slot as i64);
                 let view = emitter.value(home, None).name;
-                emitter.cells.push((variables[slot], view.clone()));
+                emitter.mark_cell(slot);
+                emitter.cells.push((frame.variables[slot], view.clone()));
                 emitter.operands.push(view);
                 continue;
             }
@@ -690,24 +1099,10 @@ impl<'t> Emitter<'t> {
         // Captured parameters already occupy their lexical slots. Other
         // cells and the free-variable suffix follow all fast locals,
         // including any inline-comprehension slots allocated below.
-        let mut suffix = Vec::new();
-        for &name in cellvars {
-            let slot = emitter.slots.get(name).copied();
-            if slot.is_some_and(|slot| slot < parameters.len())
-                || freevars.contains(&name)
-                || (slot.is_some() && scopes.storage(scope, name) == Storage::Global)
-            {
-                continue;
-            }
-            let missing = emitter.value(OpIR::new(OpKind::Missing), None).name;
-            let cell = emitter.runtime_call(RuntimeFn::CellNew, [missing], None);
-            let home = slot.unwrap_or_else(|| {
-                suffix.push(emitter.ops.len());
-                variables.len() + suffix.len() - 1
-            });
-            emitter.bind_cell_home(name, cell, home, false);
-        }
-        for (index, &name) in freevars.iter().enumerate() {
+        let mut suffix = emitter
+            .create_cells(frame, parameters.len())
+            .map_err(|cause| (cause, None))?;
+        for (index, &(key, _)) in captures.iter().enumerate() {
             let index = emitter.int(index as i64);
             let cell = emitter.runtime_call(
                 RuntimeFn::ClosureCell,
@@ -716,38 +1111,41 @@ impl<'t> Emitter<'t> {
             );
             let slot = variables.len() + suffix.len();
             suffix.push(emitter.ops.len());
-            emitter.bind_cell_home(name, cell, slot, cellvars.contains(&name));
+            emitter.bind_cell_home(key, cell, slot, frame.shadowed_capture(key));
         }
+        let checkpoint = emitter.refusal_count();
         let walked = (|| -> Lowered<()> {
-            match tree.node(owner) {
-                Node::Lambda { body, .. } => {
-                    let result = emitter.expression(*body)?;
-                    emitter.exit(result, tree.position(*body))?;
+            match suite {
+                Suite::Expression(body) => {
+                    let result = emitter.expression(body)?;
+                    emitter.exit(result, tree.position(body))?;
                 }
-                Node::FunctionDef { body, .. } => {
+                Suite::Statements(body) => {
                     let exit = emitter.callable_suite(body)?;
                     if exit != StatementExit::Return {
                         let value = emitter.literal(&Constant::None, None);
                         emitter.exit(value, body.last().and_then(|id| tree.position(*id)))?;
                     }
                 }
-                _ => unreachable!(),
             }
             Ok(())
         })();
-        walked.map_err(|cause| (cause, emitter.refusal_node))?;
+        walked.map_err(|cause| (cause, Some(owner)))?;
+        if let Some(site) = emitter.failure_since(checkpoint) {
+            return Err((BodyRefusal::ActivationDependency, Some(site.node)));
+        }
         emitter.append_callable_unwind();
-        let locals = u32::try_from(emitter.slots.len())
-            .map_err(|_| (BodyRefusal::DeclarationLayout, None))?;
+        let locals =
+            u32::try_from(emitter.slots.len()).map_err(|_| (BodyRefusal::IndexOverflow, None))?;
         if !emitter.rebound_cells.is_empty() && emitter.slots.len() != variables.len() {
-            return Err((BodyRefusal::DeclarationLayout, None));
+            return Err((BodyRefusal::CellLayout, None));
         }
         let mut homes = locals;
         for op in suffix {
             emitter.ops[op].op.value = Some(i64::from(homes));
             homes = homes
                 .checked_add(1)
-                .ok_or((BodyRefusal::DeclarationLayout, None))?;
+                .ok_or((BodyRefusal::IndexOverflow, None))?;
         }
         let shape = FrameShape {
             homes,
@@ -792,13 +1190,39 @@ impl<'t> Emitter<'t> {
     }
 
     fn temp(&mut self) -> String {
-        loop {
-            let name = format!("v{}", self.next_temp);
-            self.next_temp += 1;
-            if !self.slots.contains_key(&name) {
-                return name;
-            }
+        // A temporary is not a Python identifier or a hidden parameter.
+        let name = format!(".v{}", self.next_temp);
+        self.next_temp += 1;
+        name
+    }
+
+    fn binding(&self, site: NodeId) -> Lowered<BindingId> {
+        self.source
+            .lexical_scopes()
+            .symbols()
+            .binding_id(site)
+            .ok_or(BodyRefusal::UnresolvedOwner)
+    }
+
+    fn home(&self, key: BindingId) -> Option<FrameHome> {
+        self.source
+            .lexical_scopes()
+            .symbols()
+            .home(self.frame?, key)
+    }
+
+    fn mark_cell(&mut self, slot: usize) {
+        if self.slot_values.len() <= slot {
+            self.slot_values.resize(slot + 1, SlotValue::Plain);
         }
+        self.slot_values[slot] = SlotValue::Cell;
+    }
+
+    fn take_slot_value(&mut self, slot: usize) -> SlotValue {
+        if self.slot_values.len() <= slot {
+            self.slot_values.resize(slot + 1, SlotValue::Plain);
+        }
+        std::mem::replace(&mut self.slot_values[slot], SlotValue::Plain)
     }
 
     fn push(&mut self, mut op: OpIR, pos: Option<Position>) {
@@ -897,7 +1321,7 @@ impl<'t> Emitter<'t> {
     }
 
     fn exit(&mut self, operand: Operand, pos: Option<Position>) -> Lowered<()> {
-        let value = if operand.home.is_some() || operand.borrows {
+        let value = if matches!(operand.backing, Backing::Home) || operand.borrows {
             let mut capture = OpIR::new(OpKind::BindingAlias);
             capture.args = Some(vec![operand.name]);
             self.value(capture, pos)
@@ -917,7 +1341,10 @@ impl<'t> Emitter<'t> {
     }
 
     fn statement_line(&mut self, id: NodeId) -> Lowered<Position> {
-        let pos = self.tree.position(id).ok_or(BodyRefusal::Statement)?;
+        let pos = self
+            .tree
+            .position(id)
+            .ok_or_else(|| BodyRefusal::syntax(self.tree, id))?;
         if self.current_line != Some(pos.line) {
             self.current_line = Some(pos.line);
             let mut line = OpIR::new(OpKind::Line);
@@ -946,6 +1373,7 @@ impl<'t> Emitter<'t> {
     }
 
     fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
+        self.enter_site(id);
         let lowered = if self.namespace.is_some()
             && matches!(
                 self.tree.node(id),
@@ -955,16 +1383,7 @@ impl<'t> Emitter<'t> {
         } else {
             self.statement_node(id)
         };
-        self.note_refusal(id, &lowered);
-        lowered
-    }
-
-    /// Remember the first node whose own lowering refused. Recursion returns
-    /// innermost first, so this is the deepest refused statement or expression.
-    fn note_refusal<T>(&mut self, id: NodeId, lowered: &Lowered<T>) {
-        if lowered.is_err() && self.refusal_node.is_none() {
-            self.refusal_node = Some(id);
-        }
+        self.finish_statement(id, lowered)
     }
 
     fn has_execution_frame(&self) -> bool {
@@ -1046,7 +1465,7 @@ impl<'t> Emitter<'t> {
                 simple: true,
             } if self.module.is_some() => {
                 let name = self.assignment_name(*target)?;
-                self.namespace_annotation(name, *annotation, *value, pos)?;
+                self.namespace_annotation(*target, name, *annotation, *value, pos)?;
                 Ok(StatementExit::Normal)
             }
             Node::If { test, body, orelse } => self.if_statement(*test, body, orelse, pos),
@@ -1056,9 +1475,10 @@ impl<'t> Emitter<'t> {
                 iter,
                 body,
                 orelse,
-            } if framed => self.for_loop(*is_async, *target, *iter, body, orelse, pos),
+            } if framed => self
+                .scoped(|emitter| emitter.for_loop(*is_async, *target, *iter, body, orelse, pos)),
             Node::While { test, body, orelse } if framed => {
-                self.while_loop(*test, body, orelse, pos)
+                self.scoped(|emitter| emitter.while_loop(*test, body, orelse, pos))
             }
             Node::Break | Node::Continue if framed => {
                 if !self
@@ -1066,7 +1486,7 @@ impl<'t> Emitter<'t> {
                     .iter()
                     .any(|r| matches!(r, Region::Loop { .. }))
                 {
-                    return Err(BodyRefusal::Statement);
+                    return Err(BodyRefusal::syntax(self.tree, id));
                 }
                 let exit = if matches!(self.tree.node(id), Node::Break) {
                     Exit::Break
@@ -1080,17 +1500,19 @@ impl<'t> Emitter<'t> {
                 is_async,
                 items,
                 body,
-            } if framed => self.with_items(items, body, *is_async, pos),
+            } if framed => self.scoped(|emitter| emitter.with_items(items, body, *is_async, pos)),
             Node::Try {
                 is_star,
                 body,
                 handlers,
                 orelse,
                 finalbody,
-            } if framed => self.try_statement(body, handlers, orelse, finalbody, *is_star, pos),
+            } if framed => self.scoped(|emitter| {
+                emitter.try_statement(body, handlers, orelse, finalbody, *is_star, pos)
+            }),
             Node::Return { value } => {
                 if self.module.is_some() {
-                    return Err(BodyRefusal::Statement);
+                    return Err(BodyRefusal::syntax(self.tree, id));
                 }
                 let result = match value {
                     Some(value) => self.expression(*value)?,
@@ -1120,7 +1542,27 @@ impl<'t> Emitter<'t> {
                 self.import_statement(id, pos)?;
                 Ok(StatementExit::Normal)
             }
-            _ => Err(BodyRefusal::Statement),
+            Node::Module { .. }
+            | Node::FunctionDef { .. }
+            | Node::ClassDef { .. }
+            | Node::Delete { .. }
+            | Node::TypeAlias { .. }
+            | Node::AugAssign { .. }
+            | Node::AnnAssign { .. }
+            | Node::For { .. }
+            | Node::While { .. }
+            | Node::With { .. }
+            | Node::Raise { .. }
+            | Node::Try { .. }
+            | Node::Assert { .. }
+            | Node::Global { .. }
+            | Node::Nonlocal { .. }
+            | Node::Break
+            | Node::Continue
+            | expressions!()
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => Err(BodyRefusal::syntax(self.tree, id)),
         }
     }
 
@@ -1247,14 +1689,14 @@ impl<'t> Emitter<'t> {
         pos: Position,
     ) -> Lowered<Vec<Home>> {
         if is_async {
-            let entry = self.begin_loop(pos);
+            let entry = self.begin_loop(pos)?;
             let value = self.await_iteration(iterator, pos)?;
             self.assign_target(target, value, pos)?;
             return Ok(entry);
         }
         let item = self.int(0);
         let done = self.int(1);
-        let entry = self.begin_loop(pos);
+        let entry = self.begin_loop(pos)?;
         let pair = self.emit_value(OpKind::IterNext, [iterator.to_owned()], Some(pos));
         let done = self.iteration_result(&pair, done, Some(pos));
         let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
@@ -1280,7 +1722,7 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        let entry = self.begin_loop(pos);
+        let entry = self.begin_loop(pos)?;
         let keep_going = self.condition(test)?;
         let mut done = OpIR::new(OpKind::LoopBreakIfFalse);
         done.args = Some(vec![keep_going.name]);
@@ -1342,18 +1784,18 @@ impl<'t> Emitter<'t> {
         }
     }
 
-    fn begin_loop(&mut self, pos: Position) -> Vec<Home> {
+    fn begin_loop(&mut self, pos: Position) -> Lowered<Vec<Home>> {
         // The backedge may rebind a parameter even when the first read in
         // source order precedes its store. HomeBindings can forward a
         // stable home after the predecessor set is complete.
-        self.join_unknown_predecessor();
+        self.join_unknown_predecessor()?;
         self.push(OpIR::new(OpKind::LoopStart), Some(pos));
-        self.homes.clone()
+        Ok(self.homes.clone())
     }
 
-    fn join_unknown_predecessor(&mut self) {
+    fn join_unknown_predecessor(&mut self) -> Lowered<()> {
         for slot in 0..self.homes.len() {
-            if matches!(self.homes[slot], Home::Stored(_)) {
+            if matches!(self.homes[slot], Home::Stored(..)) {
                 self.homes[slot] = Home::Bound;
             }
             if self.homes[slot] == Home::Entry {
@@ -1367,15 +1809,22 @@ impl<'t> Emitter<'t> {
         }
         if let Some((scopes, scope)) = self.callable_scope {
             for &site in &scopes.scope(scope).declarations.clears {
-                let name = match self.tree.node(site) {
-                    Node::Name { id, .. } | Node::ExceptHandler { name: Some(id), .. } => id,
-                    _ => unreachable!("lexical clear site"),
-                };
-                if let Some(&slot) = self.slots.get(name.as_ref()) {
-                    self.homes[slot] = Home::MaybeUnbound;
+                match scopes.resolve(site) {
+                    Storage::Fast => {
+                        let key = self.binding(site)?;
+                        let slot = self.fast_slot(key)?;
+                        self.homes[slot] = Home::MaybeUnbound;
+                    }
+                    Storage::UnresolvedOwner => return Err(BodyRefusal::UnresolvedOwner),
+                    // These names are never forwarded through a fast slot.
+                    Storage::Cell(_)
+                    | Storage::TypeParameterCell(_)
+                    | Storage::ClassNamespace
+                    | Storage::Global => {}
                 }
             }
         }
+        Ok(())
     }
 
     fn join_homes(&mut self, incoming: &[Home]) {
@@ -1432,38 +1881,93 @@ impl<'t> Emitter<'t> {
 
     // A PEP 709 target occupies a host slot even if the same name
     // outside this comprehension has global storage.
-    fn inline_target(&self, name: &str) -> Option<&InlineTarget> {
-        self.inline_slots
-            .iter()
-            .rev()
-            .find_map(|(key, target)| (*key == name).then_some(target))
-    }
-
-    fn callable_storage(&self, name: &str) -> Option<Storage> {
-        if self.inline_target(name).is_some() {
-            return Some(Storage::Fast);
+    fn inline_place(
+        &self,
+        site: NodeId,
+        operation: NameOperation,
+    ) -> Lowered<Option<&InlineTarget>> {
+        let Some(key) = self.source.lexical_scopes().symbols().binding_id(site) else {
+            return Ok(None);
+        };
+        let Some((_, _, place)) = self.inline_slots.iter().rev().find(|(id, _, _)| *id == key)
+        else {
+            return Ok(None);
+        };
+        // The operation describes the lexical target. A suspended frame
+        // publishes its physical cells even while a fast target borrows
+        // the slot. Both reads and writes must use that representation.
+        match (place, operation) {
+            (InlineTarget::Home, _)
+            | (InlineTarget::Local(_), NameOperation::Fast)
+            | (InlineTarget::Cell(_), NameOperation::Deref)
+            | (InlineTarget::BorrowedCell(_), NameOperation::Fast) => {}
+            _ => return Err(BodyRefusal::BindingStorage),
         }
-        self.callable_scope
-            .map(|(scopes, scope)| scopes.storage(scope, name))
+        Ok(Some(place))
     }
 
-    fn bind_cell_home(&mut self, name: &'t str, cell: String, slot: usize, rebound: bool) {
+    fn capture_cell(&mut self, key: BindingId, pos: Option<Position>) -> Option<String> {
+        if let Some((_, _, InlineTarget::Cell(cell))) =
+            self.inline_slots.iter().rev().find(|(id, _, _)| *id == key)
+        {
+            return Some(cell.clone());
+        }
+        self.binding_cell(key, pos)
+    }
+
+    /// CPython allocates the local cell before any inline region, even
+    /// when a free cell of the same spelling occupies a different slot.
+    /// The caller relocates the suffix after allocating inline fast slots.
+    fn create_cells(
+        &mut self,
+        frame: &FrameBindings,
+        parameter_count: usize,
+    ) -> Lowered<Vec<usize>> {
+        let mut suffix = Vec::new();
+        for &key in &frame.cells {
+            let home = self.home(key).ok_or(BodyRefusal::MissingCodeLayout)?;
+            let slot = self.slots.get(&home).copied();
+            if slot.is_some_and(|slot| slot < parameter_count) {
+                continue;
+            }
+            let missing = self.value(OpIR::new(OpKind::Missing), None).name;
+            let cell = self.runtime_call(RuntimeFn::CellNew, [missing], None);
+            let index = slot.unwrap_or_else(|| {
+                suffix.push(self.ops.len());
+                self.slots.len() + suffix.len() - 1
+            });
+            self.bind_cell_home(key, cell, index, None);
+        }
+        Ok(suffix)
+    }
+
+    fn bind_cell_home(
+        &mut self,
+        id: BindingId,
+        cell: String,
+        slot: usize,
+        rebound: Option<DeclaredCell>,
+    ) {
+        if slot < self.slots.len() {
+            self.mark_cell(slot);
+        }
         let mut home = OpIR::new(OpKind::FrameHomeCell);
         home.args = Some(vec![cell]);
         home.value = Some(slot as i64);
         let view = self.value(home, None);
-        if rebound {
-            self.rebound_cells.push((name, ReboundCell::Frame(slot)));
+        if let Some(shadow) = rebound {
+            self.rebound_cells
+                .push((id, shadow, ReboundCell::Frame(slot)));
             self.transport_view(slot, view.name, None);
         } else {
-            self.cells.push((name, view.name));
+            self.cells.push((id, view.name));
         }
     }
 
-    fn rebound_cell(&self, name: &str) -> Option<ReboundCell> {
+    fn rebound_cell(&self, id: BindingId) -> Option<ReboundCell> {
         self.rebound_cells
             .iter()
-            .find_map(|&(key, slot)| (key == name).then_some(slot))
+            .find_map(|&(key, _, slot)| (key == id).then_some(slot))
     }
 
     fn load_rebound_cell(&mut self, slot: ReboundCell, pos: Option<Position>) -> String {
@@ -1473,26 +1977,32 @@ impl<'t> Emitter<'t> {
                 load.var = Some(Self::transport_name(slot));
                 self.value(load, pos).name
             }
-            ReboundCell::Task(offset) => self.task_value(offset, pos).name,
+            ReboundCell::Task { closure, index, .. } => {
+                let tuple = self.task_value(closure, pos).name;
+                let ordinal = self.int(index as i64);
+                self.runtime_call(RuntimeFn::ClosureCell, [tuple, ordinal], pos)
+            }
         }
     }
 
-    fn binding_cell(&mut self, name: &str, pos: Option<Position>) -> Option<String> {
-        if let Some(InlineTarget::Cell(cell)) = self.inline_target(name) {
-            return Some(cell.clone());
+    fn binding_cell(&mut self, id: BindingId, pos: Option<Position>) -> Option<String> {
+        // The type-parameter scope is evaluated inside the enclosing frame.
+        // Its own cells are not inherited by the enclosing class.
+        if let Some(param) = self.type_names.iter().rev().find(|p| p.key == id) {
+            return Some(param.cell.clone());
         }
         if let Some(class) = &self.class_namespace {
-            return class.inherited_cell(name);
+            return class.inherited_cell(id);
         }
-        if let Some(slot) = self.rebound_cell(name) {
+        if let Some(slot) = self.rebound_cell(id) {
             return Some(self.load_rebound_cell(slot, pos));
         }
         if self.stateful.is_some() {
-            return self.task_cell(name, pos);
+            return self.task_cell(id, pos);
         }
         self.cells
             .iter()
-            .find(|(key, _)| *key == name)
+            .find(|(key, _)| *key == id)
             .map(|(_, cell)| cell.clone())
     }
 
@@ -1511,16 +2021,16 @@ impl<'t> Emitter<'t> {
             self.load_free_cell(name, cell, pos)
         }
     }
-    fn task_local_offset(&self, name: &str) -> Lowered<Option<i64>> {
+    fn task_local_offset(&self, key: BindingId) -> Lowered<Option<i64>> {
         let Some(frame) = &self.stateful else {
             return Ok(None);
         };
         self.slots
-            .get(name)
+            .get(&self.home(key).ok_or(BodyRefusal::BindingStorage)?)
             .and_then(|&slot| frame.lexical_offsets.get(slot))
             .copied()
             .map(Some)
-            .ok_or(BodyRefusal::DeclarationLayout)
+            .ok_or(BodyRefusal::TaskSlot)
     }
 
     fn clear_task_local(&mut self, offset: i64, pos: Option<Position>) {
@@ -1528,38 +2038,56 @@ impl<'t> Emitter<'t> {
         self.store_task_word(offset, missing, pos);
     }
 
-    fn store_callable_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
-        match self.callable_storage(name) {
-            Some(Storage::Global) => {
+    fn store_binding(
+        &mut self,
+        key: BindingId,
+        name: &str,
+        value: String,
+        pos: Position,
+        operation: NameOperation,
+    ) -> Lowered<()> {
+        match operation {
+            NameOperation::Global => {
                 self.store_global(name, value, Some(pos));
                 return Ok(());
             }
-            Some(Storage::Cell(_)) => {
+            NameOperation::Deref => {
                 let cell = self
-                    .binding_cell(name, Some(pos))
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                    .binding_cell(key, Some(pos))
+                    .ok_or(BodyRefusal::MissingCell)?;
                 self.runtime_call(RuntimeFn::CellSet, [cell, value], Some(pos));
                 return Ok(());
             }
-            Some(Storage::ClassNamespace) => {
-                return Err(BodyRefusal::DeclarationLayout);
+            NameOperation::Unresolved => return Err(BodyRefusal::UnresolvedOwner),
+            NameOperation::Name
+            | NameOperation::FromDictOrDeref
+            | NameOperation::FromDictOrGlobals => {
+                return Err(BodyRefusal::BindingStorage);
             }
-            Some(Storage::Fast) | None => {}
+            NameOperation::Fast => {}
         }
-        if let Some(offset) = self.task_local_offset(name)? {
+        if let Some(offset) = self.task_local_offset(key)? {
             self.store_task_word(offset, value, Some(pos));
         } else {
-            self.store_fast_name(name, value, Some(pos));
+            self.store_fast(self.fast_slot(key)?, value, Some(pos));
         }
         Ok(())
     }
 
-    fn local_slot(&mut self, name: &str) -> usize {
-        if let Some(&slot) = self.slots.get(name) {
+    fn fast_slot(&self, key: BindingId) -> Lowered<usize> {
+        let home = self.home(key).ok_or(BodyRefusal::BindingStorage)?;
+        self.slots
+            .get(&home)
+            .copied()
+            .ok_or(BodyRefusal::MissingCodeLayout)
+    }
+
+    fn local_slot(&mut self, key: FrameHome, name: &str) -> usize {
+        if let Some(&slot) = self.slots.get(&key) {
             return slot;
         }
         let slot = self.slots.len();
-        self.slots.insert(name.to_owned(), slot);
+        self.slots.insert(key, slot);
         self.locals.push(name.to_owned());
         self.homes.push(Home::MaybeUnbound);
         slot
@@ -1579,8 +2107,7 @@ impl<'t> Emitter<'t> {
         self.homes[slot] = Home::Entry;
     }
 
-    fn store_fast_name(&mut self, name: &str, value: String, pos: Option<Position>) {
-        let slot = self.local_slot(name);
+    fn store_fast(&mut self, slot: usize, value: String, pos: Option<Position>) {
         self.homes[slot] = Home::Bound;
         let mut store = OpIR::new(OpKind::FrameHomeStore);
         store.value = Some(slot as i64);
@@ -1620,64 +2147,95 @@ impl<'t> Emitter<'t> {
                     return Err(BodyRefusal::ReservedNameWrite);
                 }
                 if let Some(namespace) = &self.class_namespace {
-                    if namespace.globals.contains(name.as_ref()) {
-                        self.delete_global(name, pos);
-                    } else if matches!(
-                        self.source.lexical_scopes().storage(namespace.scope, name),
-                        Storage::Cell(_)
-                    ) {
-                        let cell = namespace
-                            .inherited_cell(name)
-                            .ok_or(BodyRefusal::DeclarationLayout)?;
-                        self.load_free_cell(name, cell.clone(), pos);
-                        let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
-                        self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
-                    } else {
-                        let mapping = namespace.mapping.clone();
-                        let key = self.string(name);
-                        self.runtime_call(RuntimeFn::NamespaceDel, [mapping, key], pos);
+                    match namespace.resolve_place(self.source.lexical_scopes(), target)? {
+                        ClassBinding::Global => self.delete_global(name, pos),
+                        ClassBinding::Cell(cell) => {
+                            self.load_free_cell(name, cell.clone(), pos);
+                            let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
+                            self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
+                        }
+                        ClassBinding::Namespace => {
+                            let mapping = namespace.mapping.clone();
+                            let key = self.string(name);
+                            self.runtime_call(RuntimeFn::NamespaceDel, [mapping, key], pos);
+                        }
                     }
                     return Ok(());
                 }
-                let (scopes, scope) = match self.callable_scope {
-                    Some(owner) => owner,
-                    None if self.module.is_some() => {
-                        (self.source.lexical_scopes(), ScopeId::MODULE)
-                    }
-                    None => return Err(BodyRefusal::DeclarationLayout),
-                };
-                match scopes.storage(scope, name) {
-                    Storage::Global => {
+                if self.callable_scope.is_none() && self.module.is_none() {
+                    return Err(BodyRefusal::MissingActivation);
+                }
+                let scopes = self.source.lexical_scopes();
+                match NameOperation::lower(scopes.symbols().resolve(target), Ctx::Del) {
+                    NameOperation::Global | NameOperation::Name => {
                         self.delete_global(name, pos);
                         return Ok(());
                     }
-                    Storage::Fast => {}
-                    Storage::Cell(owner) => {
+                    NameOperation::Fast => {}
+                    NameOperation::Deref => {
+                        let Storage::Cell(owner) = scopes.resolve(target) else {
+                            return Err(BodyRefusal::BindingStorage);
+                        };
                         let cell = self
-                            .binding_cell(name, pos)
-                            .ok_or(BodyRefusal::DeclarationLayout)?;
+                            .binding_cell(self.binding(target)?, pos)
+                            .ok_or(BodyRefusal::MissingCell)?;
                         self.cell_value(name, owner, cell.clone(), pos);
                         let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
                         self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
                         return Ok(());
                     }
-                    Storage::ClassNamespace => {
-                        return Err(BodyRefusal::DeclarationLayout);
+                    NameOperation::Unresolved => return Err(BodyRefusal::UnresolvedOwner),
+                    NameOperation::FromDictOrDeref | NameOperation::FromDictOrGlobals => {
+                        return Err(BodyRefusal::BindingStorage);
                     }
                 }
-                if let Some(offset) = self.task_local_offset(name)? {
+                if let Some(offset) = self.task_local_offset(self.binding(target)?)? {
                     // As with a local read, deletion must reject an already empty slot.
                     self.load_task_local(name, offset, pos);
                     self.clear_task_local(offset, pos);
                     return Ok(());
                 }
-                let slot = self.local_slot(name);
+                let slot = self.fast_slot(self.binding(target)?)?;
                 if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
                     self.load_local(slot, name, pos);
                 }
                 self.clear_local(slot, pos);
             }
-            _ => match self.place(target)? {
+            Node::Module { .. }
+            | statements!()
+            | Node::BoolOp { .. }
+            | Node::NamedExpr { .. }
+            | Node::BinOp { .. }
+            | Node::UnaryOp { .. }
+            | Node::Lambda { .. }
+            | Node::IfExp { .. }
+            | Node::Dict { .. }
+            | Node::Set { .. }
+            | Node::ListComp { .. }
+            | Node::SetComp { .. }
+            | Node::DictComp { .. }
+            | Node::GeneratorExp { .. }
+            | Node::Await { .. }
+            | Node::Yield { .. }
+            | Node::YieldFrom { .. }
+            | Node::Compare { .. }
+            | Node::Call { .. }
+            | Node::FormattedValue { .. }
+            | Node::Interpolation { .. }
+            | Node::JoinedStr { .. }
+            | Node::TemplateStr { .. }
+            | Node::Constant { .. }
+            | Node::Attribute { .. }
+            | Node::Subscript { .. }
+            | Node::Starred { .. }
+            | Node::Name {
+                ctx: Ctx::Load | Ctx::Store,
+                ..
+            }
+            | Node::Slice { .. }
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => match self.place(target)? {
                 Place::Subscript { object, key } => {
                     self.emit_value(OpKind::DelIndex, [object, key], pos);
                 }
@@ -1687,28 +2245,35 @@ impl<'t> Emitter<'t> {
                     op.args = Some(vec![object]);
                     self.value(op, pos);
                 }
-                Place::Name(_) => return Err(BodyRefusal::Statement),
+                Place::Name(..) => return Err(BodyRefusal::syntax(self.tree, target)),
             },
         }
         Ok(())
     }
 
-    fn fast_slot(&self, id: NodeId) -> Option<usize> {
+    fn reaching_home(&self, id: NodeId) -> Option<(molt_discovery::symtable::BindingId, usize)> {
         if self.class_namespace.is_some() || self.stateful.is_some() {
             return None;
         }
-        let Node::Name { id: name, .. } = self.tree.node(id) else {
+        let Node::Name { .. } = self.tree.node(id) else {
             return None;
         };
-        if self.callable_storage(name) != Some(Storage::Fast) {
+        if self.source.lexical_scopes().resolve(id) != Storage::Fast {
             return None;
         }
-        self.slots.get(name.as_ref()).copied()
+        // A frame home can be lent to several distinct lexical bindings.
+        // Its physical slot alone never proves a reaching definition.
+        let key = self.source.lexical_scopes().symbols().binding_id(id)?;
+        let slot = *self.slots.get(&self.home(key)?)?;
+        Some((key, slot))
     }
 
     fn reaching_value(&self, id: NodeId) -> NodeId {
-        match self.fast_slot(id).map(|slot| self.homes[slot]) {
-            Some(Home::Stored(value)) => value,
+        match self
+            .reaching_home(id)
+            .map(|(key, slot)| (key, self.homes[slot]))
+        {
+            Some((key, Home::Stored(writer, value))) if writer == key => value,
             _ => id,
         }
     }
@@ -1761,9 +2326,9 @@ impl<'t> Emitter<'t> {
             self.assign_target(target, result.name.clone(), pos)?;
         }
         if let [target] = targets
-            && let Some(slot) = self.fast_slot(*target)
+            && let Some((key, slot)) = self.reaching_home(*target)
         {
-            self.homes[slot] = Home::Stored(value);
+            self.homes[slot] = Home::Stored(key, value);
         }
         Ok(())
     }
@@ -1781,9 +2346,10 @@ impl<'t> Emitter<'t> {
             .position(|&elt| matches!(self.tree.node(elt), Node::Starred { .. }));
         let items = self.unpack_items(value, elts.len(), star, Some(pos));
         for (&elt, item) in elts.iter().zip(items) {
-            let inner = match self.tree.node(elt) {
-                Node::Starred { value, .. } => *value,
-                _ => elt,
+            let inner = if let Node::Starred { value, .. } = self.tree.node(elt) {
+                *value
+            } else {
+                elt
             };
             self.assign_target(inner, item, pos)?;
         }
@@ -1813,7 +2379,7 @@ impl<'t> Emitter<'t> {
 
     fn place(&mut self, id: NodeId) -> Lowered<Place<'t>> {
         match self.tree.node(id) {
-            Node::Name { .. } => Ok(Place::Name(self.assignment_name(id)?)),
+            Node::Name { .. } => Ok(Place::Name(self.assignment_name(id)?, id)),
             Node::Attribute { value, attr, .. } => Ok(Place::Attribute {
                 object: self.captured_expression(*value)?.name,
                 attr,
@@ -1823,7 +2389,37 @@ impl<'t> Emitter<'t> {
                 object: self.captured_expression(*value)?.name,
                 key: self.captured_expression(*slice)?.name,
             }),
-            _ => Err(BodyRefusal::Statement),
+            Node::Module { .. }
+            | statements!()
+            | Node::BoolOp { .. }
+            | Node::NamedExpr { .. }
+            | Node::BinOp { .. }
+            | Node::UnaryOp { .. }
+            | Node::Lambda { .. }
+            | Node::IfExp { .. }
+            | Node::Dict { .. }
+            | Node::Set { .. }
+            | Node::ListComp { .. }
+            | Node::SetComp { .. }
+            | Node::DictComp { .. }
+            | Node::GeneratorExp { .. }
+            | Node::Await { .. }
+            | Node::Yield { .. }
+            | Node::YieldFrom { .. }
+            | Node::Compare { .. }
+            | Node::Call { .. }
+            | Node::FormattedValue { .. }
+            | Node::Interpolation { .. }
+            | Node::JoinedStr { .. }
+            | Node::TemplateStr { .. }
+            | Node::Constant { .. }
+            | Node::Starred { .. }
+            | Node::List { .. }
+            | Node::Tuple { .. }
+            | Node::Slice { .. }
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => Err(BodyRefusal::syntax(self.tree, id)),
         }
     }
 
@@ -1833,11 +2429,13 @@ impl<'t> Emitter<'t> {
         if !self.diagnose_class_facts || !self.inline_slots.is_empty() {
             return None;
         }
-        let slot = self.fast_slot(receiver)?;
+        let (key, slot) = self.reaching_home(receiver)?;
         match self.homes[slot] {
             Home::Entry if slot == 0 => Some(FieldReceiver::FirstParameter),
-            Home::Stored(value)
-                if !self.writable_frame && matches!(self.tree.node(value), Node::Call { .. }) =>
+            Home::Stored(writer, value)
+                if key == writer
+                    && !self.writable_frame
+                    && matches!(self.tree.node(value), Node::Call { .. }) =>
             {
                 Some(FieldReceiver::Constructed)
             }
@@ -1862,7 +2460,7 @@ impl<'t> Emitter<'t> {
     fn read_place(&mut self, id: NodeId, place: &Place<'_>) -> Lowered<Operand> {
         let pos = self.tree.position(id);
         match place {
-            Place::Name(name) => self.read_name(id, name),
+            Place::Name(_, site) => self.read_name(*site),
             Place::Attribute {
                 object,
                 attr,
@@ -1885,8 +2483,12 @@ impl<'t> Emitter<'t> {
 
     fn write_place(&mut self, place: Place<'_>, value: String, pos: Position) -> Lowered<()> {
         match place {
-            Place::Name(name) => {
-                match self.inline_target(name) {
+            Place::Name(name, site) => {
+                let operation = NameOperation::lower(
+                    self.source.lexical_scopes().symbols().resolve(site),
+                    Ctx::Store,
+                );
+                match self.inline_place(site, operation)? {
                     Some(InlineTarget::Local(slot)) => {
                         let mut store = OpIR::new(OpKind::StoreVar);
                         store.var = Some(slot.clone());
@@ -1894,17 +2496,25 @@ impl<'t> Emitter<'t> {
                         self.push(store, Some(pos));
                         return Ok(());
                     }
-                    Some(InlineTarget::Cell(cell)) => {
+                    Some(InlineTarget::Cell(cell) | InlineTarget::BorrowedCell(cell)) => {
                         self.runtime_call(RuntimeFn::CellSet, [cell.clone(), value], Some(pos));
                         return Ok(());
                     }
-                    Some(InlineTarget::Home) => return self.store_callable_name(name, value, pos),
+                    Some(InlineTarget::Home) => {
+                        return self.store_binding(
+                            self.binding(site)?,
+                            name,
+                            value,
+                            pos,
+                            operation,
+                        );
+                    }
                     None => {}
                 }
                 if let Some(module) = self.module.clone() {
-                    self.store_source_name(&module, name, value, Some(pos));
+                    self.store_source_name(site, &module, name, value, Some(pos))?;
                 } else {
-                    return self.store_callable_name(name, value, pos);
+                    return self.store_binding(self.binding(site)?, name, value, pos, operation);
                 }
             }
             Place::Attribute {
@@ -1926,12 +2536,22 @@ impl<'t> Emitter<'t> {
     }
 
     fn assignment_name(&self, target: NodeId) -> Lowered<&'t str> {
-        let Node::Name {
-            id: name,
-            ctx: Ctx::Store,
-        } = self.tree.node(target)
-        else {
-            return Err(BodyRefusal::Statement);
+        let name = match self.tree.node(target) {
+            Node::Name {
+                id,
+                ctx: Ctx::Store,
+            } => id,
+            Node::Name {
+                ctx: Ctx::Del | Ctx::Load,
+                ..
+            }
+            | Node::JoinedStr { .. }
+            | other_expressions!()
+            | Node::Module { .. }
+            | statements!()
+            | patterns!()
+            | type_parameters!()
+            | auxiliary!() => return Err(BodyRefusal::syntax(self.tree, target)),
         };
         if molt_discovery::lexical::reserved_name_write(name, Ctx::Store).is_some() {
             return Err(BodyRefusal::ReservedNameWrite);
@@ -2009,14 +2629,14 @@ impl<'t> Emitter<'t> {
                 comparators,
             } if demand == Demand::Condition => {
                 return Ok(Selection {
-                    result: self.comparison(*left, ops, comparators, demand, pos)?,
+                    result: self.comparison(id, *left, ops, comparators, demand, pos)?,
                     observed: None,
                 });
             }
             Node::BoolOp { op, values }
                 if demand != Demand::Tested || self.target >= TargetMinor::Py314 =>
             {
-                return self.boolean(*op, values, demand, pos);
+                return self.boolean(id, *op, values, demand, pos);
             }
             Node::IfExp { test, body, orelse } if demand != Demand::Tested => {
                 let condition = self.condition(*test)?;
@@ -2041,7 +2661,12 @@ impl<'t> Emitter<'t> {
                     observed: None,
                 });
             }
-            _ => {}
+            Node::Module { .. }
+            | statements!()
+            | expressions!()
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!() => {}
         }
         // A comparison, conditional expression or pre-3.14 nested BoolOp
         // used as a tested value must finish before its value is retested.
@@ -2068,12 +2693,13 @@ impl<'t> Emitter<'t> {
 
     fn boolean(
         &mut self,
+        id: NodeId,
         op: BoolOp,
         values: &[NodeId],
         demand: Demand,
         pos: Option<Position>,
     ) -> Lowered<Selection> {
-        let (&last, prefix) = values.split_last().ok_or(BodyRefusal::Expression)?;
+        let (&last, prefix) = values.split_last().ok_or(BodyRefusal::BoolOp(id))?;
         let mut stops = Vec::with_capacity(prefix.len());
         let test = if demand == Demand::Condition {
             Demand::Condition
@@ -2138,6 +2764,7 @@ impl<'t> Emitter<'t> {
     // the final comparison. Conditional jumps consume the truth test once.
     fn comparison(
         &mut self,
+        id: NodeId,
         left: NodeId,
         operators: &[CmpOp],
         comparators: &[NodeId],
@@ -2180,7 +2807,7 @@ impl<'t> Emitter<'t> {
             self.push(OpIR::new(OpKind::Else), pos);
             lhs = rhs;
         }
-        Err(BodyRefusal::Expression)
+        Err(BodyRefusal::Compare(id))
     }
 
     fn compare_pair(
@@ -2227,8 +2854,18 @@ impl<'t> Emitter<'t> {
     }
 
     fn capture(&mut self, value: Operand, id: NodeId) -> Lowered<Operand> {
-        if value.home.is_none() {
-            return Ok(value);
+        match value.backing {
+            Backing::Home => {}
+            Backing::Owned => return Ok(value),
+            Backing::Refused(root) => {
+                debug_assert!(self.namespace.as_ref().is_some_and(|ns| {
+                    ns.declarations
+                        .refusals
+                        .iter()
+                        .any(|site| site.node == root)
+                }));
+                return Ok(value);
+            }
         }
         self.captures.push(CaptureSite {
             read: self.tree.source_key(id),
@@ -2244,9 +2881,9 @@ impl<'t> Emitter<'t> {
     }
 
     fn expression(&mut self, id: NodeId) -> Lowered<Operand> {
+        let before = self.enter_site(id);
         let lowered = self.expression_node(id);
-        self.note_refusal(id, &lowered);
-        lowered
+        self.finish_expression(id, before, lowered)
     }
 
     fn load_free_cell(&mut self, name: &str, cell: String, pos: Option<Position>) -> Operand {
@@ -2262,74 +2899,101 @@ impl<'t> Emitter<'t> {
         value
     }
 
-    fn read_name(&mut self, id: NodeId, name: &str) -> Lowered<Operand> {
+    fn read_name(&mut self, id: NodeId) -> Lowered<Operand> {
+        let Node::Name { id: name, .. } = self.tree.node(id) else {
+            return Err(BodyRefusal::BindingStorage);
+        };
+        let name = name.as_ref();
+        let key = self.binding(id)?;
         let pos = self.tree.position(id);
-        match self.inline_target(name) {
+        let scopes = self.source.lexical_scopes();
+        let storage = scopes.resolve(id);
+        let operation = NameOperation::lower(scopes.symbols().resolve(id), Ctx::Load);
+        if storage == Storage::UnresolvedOwner {
+            return Err(BodyRefusal::UnresolvedOwner);
+        }
+        match self.inline_place(id, operation)? {
             Some(InlineTarget::Local(slot)) => {
                 let mut load = OpIR::new(OpKind::LoadVar);
                 load.var = Some(slot.clone());
                 return Ok(self.value(load, pos));
             }
-            Some(InlineTarget::Cell(cell)) => {
+            Some(InlineTarget::Cell(cell) | InlineTarget::BorrowedCell(cell)) => {
                 let value =
                     Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell.clone()], pos));
                 self.check_local(&value, name, pos);
                 return Ok(value);
             }
-            None if !self.inline_slots.is_empty() && self.class_namespace.is_some() => {
-                // Class locals are visible in the outer iterable only.
-                if let Some(cell) = self.binding_cell(name, pos) {
-                    return Ok(self.load_free_cell(name, cell, pos));
-                }
-                let module = self.module.clone().expect("class activation");
-                return self.load_module_global(module, name, pos);
-            }
-            _ => {}
+            Some(InlineTarget::Home) | None => {}
         }
-        if self.inline_target(name).is_none()
-            && let Some((_, value)) = self.type_names.iter().rev().find(|(key, _)| key == name)
+        if operation == NameOperation::Fast
+            && storage == Storage::Fast
+            && let Some(param) = self.type_names.iter().rev().find(|p| p.key == key)
         {
-            return Ok(Operand::owned(value.clone()));
+            return Ok(Operand::owned(param.value.clone()));
         }
-        if let Some(module) = self.module.clone() {
-            return self.load_source_name(module, name, pos);
-        }
-        if self.evaluating_type && self.inline_target(name).is_none() {
-            let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
-            let free = self.binding_cell(name, pos);
-            if let Some(cell) = self.binding_cell(molt_discovery::symtable::CLASS_MAPPING_CELL, pos)
-            {
-                let mapping = self.runtime_call(RuntimeFn::CellGet, [cell], pos);
+        let slot = match operation {
+            NameOperation::FromDictOrGlobals | NameOperation::FromDictOrDeref => {
+                let mapping = match self.mapping {
+                    MappingFact::Present(MappingSource::Suite) => self
+                        .class_namespace
+                        .as_ref()
+                        .ok_or(BodyRefusal::MissingActivation)?
+                        .mapping
+                        .clone(),
+                    MappingFact::Present(MappingSource::Capture(id)) => {
+                        let cell = self.binding_cell(id, pos).ok_or(BodyRefusal::MissingCell)?;
+                        self.runtime_call(RuntimeFn::CellGet, [cell], pos)
+                    }
+                    MappingFact::Unexamined => return Err(BodyRefusal::MissingActivation),
+                    MappingFact::Absent => return Err(BodyRefusal::MissingCell),
+                };
+                let free = if operation == NameOperation::FromDictOrDeref {
+                    Some(
+                        self.binding_cell(key, pos)
+                            .ok_or(BodyRefusal::MissingCell)?,
+                    )
+                } else {
+                    None
+                };
+                let active = self
+                    .module
+                    .clone()
+                    .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
                 return self.lookup_class_mapping(mapping, active, name, free, pos);
             }
-            if let Some(cell) = free {
-                return Ok(self.load_free_cell(name, cell, pos));
+            NameOperation::Name => {
+                let module = self.module.clone().ok_or(BodyRefusal::MissingActivation)?;
+                if let Some(class) = self.class_namespace.as_ref() {
+                    return self.lookup_class_mapping(
+                        class.mapping.clone(),
+                        module,
+                        name,
+                        None,
+                        pos,
+                    );
+                }
+                return self.load_module_global(module, name, pos);
             }
-            return self.load_module_global(active, name, pos);
-        }
-        // A generic definition captures its parameters from the implicit
-        // parameter scope. The code object's free-variable layout records
-        // that scope even when it has no standalone source statement.
-        if matches!(self.callable_storage(name), Some(Storage::Global))
-            && let Some(cell) = self.binding_cell(name, pos)
-        {
-            return Ok(self.load_free_cell(name, cell, pos));
-        }
-        let slot = match self.callable_storage(name) {
-            Some(Storage::Fast) | None if self.slots.contains_key(name) => self.slots[name],
-            Some(Storage::Global) => {
-                // The active compiled frame supplies globals and captured builtins.
-                let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+            NameOperation::Fast => self.fast_slot(key)?,
+            NameOperation::Global => {
+                let active = self
+                    .module
+                    .clone()
+                    .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
                 return self.load_module_global(active, name, pos);
             }
-            Some(Storage::Cell(owner)) => {
+            NameOperation::Deref => {
                 let cell = self
-                    .binding_cell(name, pos)
-                    .ok_or(BodyRefusal::NonParameterRead)?;
-                return Ok(self.cell_value(name, owner, cell, pos));
+                    .binding_cell(key, pos)
+                    .ok_or(BodyRefusal::MissingCell)?;
+                return match storage {
+                    Storage::Cell(owner) => Ok(self.cell_value(name, owner, cell, pos)),
+                    Storage::TypeParameterCell(_) => Ok(self.load_free_cell(name, cell, pos)),
+                    _ => Err(BodyRefusal::BindingStorage),
+                };
             }
-            Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
-            _ => return Err(BodyRefusal::NonParameterRead),
+            NameOperation::Unresolved => return Err(BodyRefusal::UnresolvedOwner),
         };
         if let Some(frame) = &self.stateful {
             return Ok(self.load_task_local(name, frame.lexical_offsets[slot], pos));
@@ -2344,7 +3008,7 @@ impl<'t> Emitter<'t> {
             // Every reaching store published a view. Let SSA place the
             // loop and branch joins. A writer or an exceptional predecessor
             // instead requires the live home, including its missing sentinel.
-            Home::Bound | Home::Stored(_) if !self.writable_frame => {
+            Home::Bound | Home::Stored(..) if !self.writable_frame => {
                 let mut load = OpIR::new(OpKind::LoadVar);
                 load.var = Some(Self::transport_name(slot));
                 self.value(load, pos).name
@@ -2357,7 +3021,7 @@ impl<'t> Emitter<'t> {
         };
         let view = Operand {
             name: value,
-            home: Some(slot),
+            backing: Backing::Home,
             borrows: false,
         };
         // Lexical resolution alone cannot prove that a store ran.
@@ -2370,14 +3034,11 @@ impl<'t> Emitter<'t> {
     fn expression_node(&mut self, id: NodeId) -> Lowered<Operand> {
         let pos = self.tree.position(id);
         match self.tree.node(id) {
-            Node::Name {
-                id: name,
-                ctx: Ctx::Load,
-            } => self.read_name(id, name),
+            Node::Name { ctx: Ctx::Load, .. } => self.read_name(id),
             Node::Await { value } if self.stateful.is_some() => self.await_task(*value, pos),
             Node::Yield { value } if self.stateful.is_some() => self.yield_task(*value, pos),
             Node::YieldFrom { value } if self.stateful.is_some() => {
-                self.delegate_task(*value, pos.ok_or(BodyRefusal::Expression)?)
+                self.delegate_task(*value, pos.ok_or(BodyRefusal::YieldFrom(id))?)
             }
             Node::Constant { value } => Ok(self.literal(value, pos)),
             Node::BinOp { left, op, right } => {
@@ -2395,7 +3056,7 @@ impl<'t> Emitter<'t> {
                 left,
                 ops,
                 comparators,
-            } => self.comparison(*left, ops, comparators, Demand::Value, pos),
+            } => self.comparison(id, *left, ops, comparators, Demand::Value, pos),
             Node::UnaryOp { op, operand } => {
                 let value = self.captured_expression(*operand)?;
                 let kind = match op {
@@ -2447,24 +3108,23 @@ impl<'t> Emitter<'t> {
                 let place = self.place(id)?;
                 self.read_place(id, &place)
             }
-            Node::NamedExpr { target, value } if self.callable_scope.is_some() => {
-                let name = self.assignment_name(*target)?;
+            Node::NamedExpr { target, value } if self.has_execution_frame() => {
                 let result = self.captured_expression(*value)?;
-                self.store_callable_name(
-                    name,
+                self.assign_target(
+                    *target,
                     result.name.clone(),
-                    pos.ok_or(BodyRefusal::Expression)?,
+                    pos.ok_or(BodyRefusal::NamedExpr(id))?,
                 )?;
                 Ok(result)
             }
             Node::GeneratorExp { .. } | Node::Lambda { .. } => self
                 .emit_callable(id)?
                 .map(Operand::owned)
-                .ok_or(BodyRefusal::DeclarationLayout),
+                .ok_or(BodyRefusal::CallableResult),
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
                 if self.has_execution_frame() || self.evaluating_type =>
             {
-                self.comprehension(id)
+                self.scoped(|emitter| emitter.comprehension(id))
             }
             Node::JoinedStr { values } => self.joined_string(values, pos),
             Node::TemplateStr { values } => {
@@ -2511,10 +3171,12 @@ impl<'t> Emitter<'t> {
                 ctx: Ctx::Load,
             }
             | Node::Set { elts } => {
-                let kind = match self.tree.node(id) {
-                    Node::Tuple { .. } => OpKind::TupleNew,
-                    Node::List { .. } => OpKind::ListNew,
-                    _ => OpKind::SetNew,
+                let kind = if matches!(self.tree.node(id), Node::Tuple { .. }) {
+                    OpKind::TupleNew
+                } else if matches!(self.tree.node(id), Node::List { .. }) {
+                    OpKind::ListNew
+                } else {
+                    OpKind::SetNew
                 };
                 self.sequence_display(kind, elts, None, pos)
             }
@@ -2524,7 +3186,40 @@ impl<'t> Emitter<'t> {
                 args,
                 keywords,
             } => self.call(id, *func, args, keywords, pos),
-            _ => Err(BodyRefusal::Expression),
+            Node::Module { .. }
+            | statements!()
+            | Node::NamedExpr { .. }
+            | Node::ListComp { .. }
+            | Node::SetComp { .. }
+            | Node::DictComp { .. }
+            | Node::Await { .. }
+            | Node::Yield { .. }
+            | Node::YieldFrom { .. }
+            | Node::FormattedValue { .. }
+            | Node::Starred { .. }
+            | auxiliary!()
+            | patterns!()
+            | type_parameters!()
+            | Node::Name {
+                ctx: Ctx::Store | Ctx::Del,
+                ..
+            }
+            | Node::List {
+                ctx: Ctx::Store | Ctx::Del,
+                ..
+            }
+            | Node::Tuple {
+                ctx: Ctx::Store | Ctx::Del,
+                ..
+            }
+            | Node::Subscript {
+                ctx: Ctx::Store | Ctx::Del,
+                ..
+            }
+            | Node::Attribute {
+                ctx: Ctx::Store | Ctx::Del,
+                ..
+            } => Err(BodyRefusal::syntax(self.tree, id)),
         }
     }
 
@@ -2567,9 +3262,10 @@ impl<'t> Emitter<'t> {
             )
         };
         for &elt in &elts[prefix..] {
-            let (kind, value) = match self.tree.node(elt) {
-                Node::Starred { value, .. } => (extend, *value),
-                _ => (add, elt),
+            let (kind, value) = if let Node::Starred { value, .. } = self.tree.node(elt) {
+                (extend, *value)
+            } else {
+                (add, elt)
             };
             let item = self.captured_expression(value)?;
             self.emit_effect(kind, [collection.name.clone(), item.name], pos);
@@ -2666,7 +3362,13 @@ impl<'t> Emitter<'t> {
             None => Ok(self.literal(&Constant::Str("".into()), pos)),
             Some(spec) => match self.tree.node(spec) {
                 Node::JoinedStr { values } => self.joined_string(values, pos),
-                _ => Err(BodyRefusal::Expression),
+                Node::Name { .. }
+                | other_expressions!()
+                | Node::Module { .. }
+                | statements!()
+                | patterns!()
+                | type_parameters!()
+                | auxiliary!() => Err(BodyRefusal::syntax(self.tree, spec)),
             },
         }
     }
@@ -2715,7 +3417,49 @@ impl<'t> Emitter<'t> {
                     op.args = Some(vec![obj, spec.name]);
                     self.value(op, pos)
                 }
-                _ => return Err(BodyRefusal::Expression),
+                Node::Module { .. }
+                | statements!()
+                | Node::BoolOp { .. }
+                | Node::NamedExpr { .. }
+                | Node::BinOp { .. }
+                | Node::UnaryOp { .. }
+                | Node::Lambda { .. }
+                | Node::IfExp { .. }
+                | Node::Dict { .. }
+                | Node::Set { .. }
+                | Node::ListComp { .. }
+                | Node::SetComp { .. }
+                | Node::DictComp { .. }
+                | Node::GeneratorExp { .. }
+                | Node::Await { .. }
+                | Node::Yield { .. }
+                | Node::YieldFrom { .. }
+                | Node::Compare { .. }
+                | Node::Call { .. }
+                | Node::Interpolation { .. }
+                | Node::JoinedStr { .. }
+                | Node::TemplateStr { .. }
+                | Node::Constant {
+                    value:
+                        Constant::Bytes(_)
+                        | Constant::Int(_)
+                        | Constant::Float(_)
+                        | Constant::Complex(..)
+                        | Constant::True
+                        | Constant::False
+                        | Constant::None
+                        | Constant::Ellipsis,
+                }
+                | Node::Attribute { .. }
+                | Node::Subscript { .. }
+                | Node::Starred { .. }
+                | Node::Name { .. }
+                | Node::List { .. }
+                | Node::Tuple { .. }
+                | Node::Slice { .. }
+                | auxiliary!()
+                | patterns!()
+                | type_parameters!() => return Err(BodyRefusal::syntax(self.tree, *segment)),
             };
             parts.push(part);
         }
@@ -3031,8 +3775,38 @@ mod tests {
         lowered
             .refused
             .iter()
-            .filter(|row| row.cause == cause)
+            .filter(|row| row.origin == RefusalOrigin::Root && row.cause == cause)
             .count()
+    }
+
+    #[test]
+    fn unopened_callable_does_not_claim_to_have_examined_its_suite() {
+        let lowered = bodies("async def f():\n    return 1\n", 15);
+        assert!(lowered.admitted.is_empty());
+        let (owner, blocked) = lowered.refused.split_first().unwrap();
+        assert_eq!(owner.cause, BodyRefusal::ExecutionKind);
+        assert_eq!(owner.origin, RefusalOrigin::Root);
+        assert_eq!(blocked.len(), 1);
+        assert!(
+            blocked
+                .iter()
+                .all(|row| row.origin == RefusalOrigin::NotExamined(owner.node.unwrap(), 2))
+        );
+        let nested = bodies(
+            "async def outer():\n    async def inner():\n        return 42\n    return inner\n",
+            15,
+        );
+        let mut spans = BTreeSet::new();
+        for region in nested
+            .refused
+            .iter()
+            .filter(|row| row.origin.unopened_nodes().is_some())
+        {
+            assert_eq!(region.origin.unopened_nodes(), Some(2));
+            assert_eq!(region.node, region.origin.source());
+            assert!(spans.insert(region.owner.line));
+        }
+        assert_eq!(spans, BTreeSet::from([1, 2]));
     }
 
     #[test]
@@ -3316,7 +4090,12 @@ mod tests {
         .pop()
         .unwrap();
         let ops = &body.ops;
-        assert_eq!(ops[2].op.out.as_deref(), Some("v1"));
+        assert_eq!(ops[2].op.out.as_deref(), Some(".v0"));
+        assert!(
+            ops.iter()
+                .filter_map(|row| row.op.out.as_ref())
+                .all(|out| !body.parameters.contains(out))
+        );
         let truth = ops.iter().position(|s| s.op.kind == OpKind::Bool).unwrap();
         assert_eq!(
             ops[truth + 1].op.exception_edge,

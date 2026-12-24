@@ -9,13 +9,13 @@ use molt_ir::tir::lowering_model::{
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{OpIR, OpKind};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum HandlerName<'t> {
     Home(usize),
     Task(i64),
     Global(&'t str),
-    Namespace(&'t str),
-    Cell(&'t str),
+    Namespace(String, &'t str),
+    Cell(super::BindingId),
 }
 
 /// A resume reasserts the lexical label without acquiring a second level.
@@ -178,7 +178,7 @@ impl<'t> Emitter<'t> {
             optional_vars,
         } = *self.tree.node(item)
         else {
-            return Err(BodyRefusal::Statement);
+            return Err(BodyRefusal::syntax(self.tree, item));
         };
         let pos = Some(position);
         let manager = self.captured_expression(context_expr)?;
@@ -267,6 +267,18 @@ impl<'t> Emitter<'t> {
         result: Option<&str>,
         pos: Option<Position>,
     ) -> Lowered<bool> {
+        if self.regions.is_empty() {
+            return self.unwind_regions(exit, result, pos);
+        }
+        self.scoped(|emitter| emitter.unwind_regions(exit, result, pos))
+    }
+
+    fn unwind_regions(
+        &mut self,
+        exit: Exit,
+        result: Option<&str>,
+        pos: Option<Position>,
+    ) -> Lowered<bool> {
         use RegionAction as A;
         let saved = self.exception_label;
         'unwind: for index in (0..self.regions.len()).rev() {
@@ -321,7 +333,7 @@ impl<'t> Emitter<'t> {
                     bound,
                 } => {
                     self.exception_label = outer;
-                    self.end_handler(handler, bound, exit, pos);
+                    self.end_handler(handler, bound, exit, pos)?;
                 }
                 Region::With(manager) => {
                     self.exception_label = manager.outer;
@@ -485,10 +497,10 @@ impl<'t> Emitter<'t> {
         self.regions.pop();
         self.exception_label = outer;
         if cleanup == StatementExit::Normal {
-            self.end_handler(failed, None, Exit::Normal, pos);
+            self.end_handler(failed, None, Exit::Normal, pos)?;
             self.raise_prepared(original, pos);
         }
-        self.failed_handler(failed, None, pos);
+        self.failed_handler(failed, None, pos)?;
         if exit != StatementExit::Normal {
             return Ok(exit);
         }
@@ -504,13 +516,15 @@ impl<'t> Emitter<'t> {
         cleanup: i64,
         bound: Option<HandlerName<'t>>,
         pos: Option<Position>,
-    ) {
+    ) -> Lowered<()> {
         self.emit_label(OpKind::Label, cleanup, pos);
-        self.end_handler(cleanup, bound, Exit::Raise, pos);
+        self.end_handler(cleanup, bound, Exit::Raise, pos)?;
+        Ok(())
     }
 
     fn bind_handler(
         &mut self,
+        site: NodeId,
         name: Option<&'t str>,
         error: String,
         at: Position,
@@ -518,28 +532,36 @@ impl<'t> Emitter<'t> {
         Ok(if let Some(name) = name {
             // A handler binds through the same lexical place as assignment.
             // Remember its owner for every exceptional and nonlocal exit.
-            self.write_place(super::Place::Name(name), error, at)?;
+            self.write_place(super::Place::Name(name, site), error, at)?;
             if let Some(class) = &self.class_namespace {
-                let target = if class.globals.contains(name) {
-                    HandlerName::Global(name)
-                } else if matches!(
-                    self.source.lexical_scopes().storage(class.scope, name),
-                    super::Storage::Cell(_)
-                ) {
-                    HandlerName::Cell(name)
-                } else {
-                    HandlerName::Namespace(name)
+                let target = match class.resolve_place(self.source.lexical_scopes(), site)? {
+                    super::ClassBinding::Global => HandlerName::Global(name),
+                    super::ClassBinding::Cell(_) => HandlerName::Cell(self.binding(site)?),
+                    super::ClassBinding::Namespace => {
+                        HandlerName::Namespace(class.mapping.clone(), name)
+                    }
                 };
                 return Ok(Some(target));
             }
             if self.module.is_some() {
                 return Ok(Some(HandlerName::Global(name)));
             }
-            Some(match self.callable_storage(name) {
-                Some(super::Storage::Global) => HandlerName::Global(name),
-                Some(super::Storage::Cell(_)) => HandlerName::Cell(name),
-                _ => {
-                    let slot = self.slots[name];
+            Some(match self.source.lexical_scopes().resolve(site) {
+                super::Storage::Global => HandlerName::Global(name),
+                super::Storage::Cell(_) | super::Storage::TypeParameterCell(_) => {
+                    HandlerName::Cell(self.binding(site)?)
+                }
+                super::Storage::UnresolvedOwner => return Err(BodyRefusal::UnresolvedOwner),
+                super::Storage::ClassNamespace => return Err(BodyRefusal::BindingStorage),
+                super::Storage::Fast => {
+                    let slot = *self
+                        .slots
+                        .get(
+                            &self
+                                .home(self.binding(site)?)
+                                .ok_or(BodyRefusal::BindingStorage)?,
+                        )
+                        .ok_or(BodyRefusal::BindingStorage)?;
                     match &self.stateful {
                         Some(frame) => HandlerName::Task(frame.lexical_offsets[slot]),
                         None => HandlerName::Home(slot),
@@ -550,7 +572,11 @@ impl<'t> Emitter<'t> {
             None
         })
     }
-    fn clear_handler_name(&mut self, bound: Option<HandlerName<'t>>, pos: Option<Position>) {
+    fn clear_handler_name(
+        &mut self,
+        bound: Option<HandlerName<'t>>,
+        pos: Option<Position>,
+    ) -> Lowered<()> {
         match bound {
             // Publish None before releasing the old value. Its finalizer
             // can read the same activation in either storage layout.
@@ -567,20 +593,18 @@ impl<'t> Emitter<'t> {
                 self.value(store, pos);
                 self.clear_local(slot, pos);
             }
-            Some(HandlerName::Cell(name)) => {
-                let cell = self.binding_cell(name, pos).expect("bound handler cell");
+            Some(HandlerName::Cell(key)) => {
+                // An inline capture can replace this activation's cell
+                // after binding and before any of the handler exits.
+                let cell = self
+                    .binding_cell(key, pos)
+                    .ok_or(BodyRefusal::MissingCell)?;
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
                 self.runtime_call(RuntimeFn::CellSet, [cell.clone(), none], pos);
                 let missing = self.value(OpIR::new(OpKind::Missing), None).name;
                 self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
             }
-            Some(HandlerName::Namespace(name)) => {
-                let mapping = self
-                    .class_namespace
-                    .as_ref()
-                    .expect("class handler")
-                    .mapping
-                    .clone();
+            Some(HandlerName::Namespace(mapping, name)) => {
                 let key = self.string(name);
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
                 self.emit_effect(
@@ -603,6 +627,7 @@ impl<'t> Emitter<'t> {
             }
             None => {}
         }
+        Ok(())
     }
 
     fn try_except(
@@ -649,14 +674,14 @@ impl<'t> Emitter<'t> {
             self.exception_label = outer;
             self.forward_exception(outer, pos);
             self.emit_label(OpKind::Jump, done, pos);
-            self.failed_handler(failed, None, pos);
+            self.failed_handler(failed, None, pos)?;
             self.emit_label(OpKind::Label, done, pos);
             self.homes.fill(Home::MaybeUnbound);
             return Ok(StatementExit::Normal);
         }
         for &clause in handlers {
             let Node::ExceptHandler { type_, name, body } = self.tree.node(clause) else {
-                return Err(BodyRefusal::Statement);
+                return Err(BodyRefusal::syntax(self.tree, clause));
             };
             let at = self.tree.position(clause).unwrap_or(position);
             if let Some(kind) = type_ {
@@ -671,7 +696,7 @@ impl<'t> Emitter<'t> {
             let next = self.homes.clone();
             // Binding can raise through the dispatch guard. Only a completed
             // store gives the suite responsibility for clearing the name.
-            let bound = self.bind_handler(name.as_deref(), error.clone(), at)?;
+            let bound = self.bind_handler(clause, name.as_deref(), error.clone(), at)?;
             self.emit_label(OpKind::TryEnd, failed, pos);
             let cleanup = self.label();
             self.start_protected(cleanup, pos);
@@ -679,18 +704,18 @@ impl<'t> Emitter<'t> {
             self.regions.push(Region::Handler {
                 handler: cleanup,
                 outer,
-                bound,
+                bound: bound.clone(),
             });
             let matched = self.branch(body, at)?;
             self.regions.pop();
             self.exception_label = outer;
             if matched == StatementExit::Normal {
                 reaches_done = true;
-                self.end_handler(cleanup, bound, Exit::Normal, pos);
+                self.end_handler(cleanup, bound.clone(), Exit::Normal, pos)?;
                 resume.include(&self.homes);
                 self.emit_label(OpKind::Jump, done, pos);
             }
-            self.failed_handler(cleanup, bound, pos);
+            self.failed_handler(cleanup, bound, pos)?;
             self.exception_label = failed;
             if type_.is_some() {
                 self.push(OpIR::new(OpKind::EndIf), pos);
@@ -710,7 +735,7 @@ impl<'t> Emitter<'t> {
             self.push(OpIR::new(OpKind::ExceptionPop), pos);
             self.raise_prepared(error, pos);
         }
-        self.failed_handler(failed, None, pos);
+        self.failed_handler(failed, None, pos)?;
         if !reaches_done {
             return Ok(StatementExit::Return);
         }
@@ -739,7 +764,7 @@ impl<'t> Emitter<'t> {
                 body,
             } = self.tree.node(clause)
             else {
-                return Err(BodyRefusal::Statement);
+                return Err(BodyRefusal::syntax(self.tree, clause));
             };
             let at = self.tree.position(clause).unwrap_or(position);
             let here = Some(at);
@@ -753,7 +778,7 @@ impl<'t> Emitter<'t> {
             let hit = self.emit_value(OpKind::Not, [missing], here);
             self.begin_if(hit, here);
             self.emit_effect(OpKind::ExceptionContextSet, [matched.clone()], here);
-            let bound = self.bind_handler(name.as_deref(), matched, at)?;
+            let bound = self.bind_handler(clause, name.as_deref(), matched, at)?;
             let cleanup = self.label();
             let next = self.label();
             self.start_protected(cleanup, here);
@@ -762,14 +787,14 @@ impl<'t> Emitter<'t> {
             self.exception_label = failed;
             if completed == StatementExit::Normal {
                 self.emit_label(OpKind::TryEnd, cleanup, here);
-                self.end_star_handler(Exit::Normal, bound, None, &raised, here);
+                self.end_star_handler(Exit::Normal, bound.clone(), None, &raised, here)?;
                 self.emit_label(OpKind::Jump, next, here);
             }
             self.emit_label(OpKind::Label, cleanup, here);
             self.emit_label(OpKind::TryEnd, cleanup, here);
             let thrown = self.take_pending(here);
             self.push(OpIR::new(OpKind::ExceptionPop), here);
-            self.end_star_handler(Exit::Raise, bound, Some(thrown), &raised, here);
+            self.end_star_handler(Exit::Raise, bound, Some(thrown), &raised, here)?;
             self.emit_label(OpKind::Label, next, here);
             self.push(OpIR::new(OpKind::EndIf), here);
             self.homes.fill(Home::MaybeUnbound);
@@ -791,11 +816,11 @@ impl<'t> Emitter<'t> {
         thrown: Option<String>,
         raised: &str,
         pos: Option<Position>,
-    ) {
+    ) -> Lowered<()> {
         let mut thrown = thrown;
         for action in regions::region_exit(RegionKind::StarHandler, exit).actions {
             match action {
-                RegionAction::ClearHandlerName => self.clear_handler_name(bound, pos),
+                RegionAction::ClearHandlerName => self.clear_handler_name(bound.clone(), pos)?,
                 RegionAction::CollectRaised => self.emit_effect(
                     OpKind::ListAppend,
                     [raised.to_owned(), thrown.take().expect("raised clause")],
@@ -805,6 +830,7 @@ impl<'t> Emitter<'t> {
                 _ => unreachable!("star clause exit"),
             }
         }
+        Ok(())
     }
 
     pub(super) fn finally_pending(&mut self, pos: Option<Position>) -> String {
@@ -830,7 +856,7 @@ impl<'t> Emitter<'t> {
         bound: Option<HandlerName<'t>>,
         exit: Exit,
         pos: Option<Position>,
-    ) {
+    ) -> Lowered<()> {
         self.emit_label(OpKind::TryEnd, handler, pos);
         if exit == Exit::Raise {
             // The dispatch or suite guard opens a level only on failure.
@@ -847,7 +873,7 @@ impl<'t> Emitter<'t> {
                 HandlerName::Task(_)
                 | HandlerName::Cell(_)
                 | HandlerName::Global(_)
-                | HandlerName::Namespace(_),
+                | HandlerName::Namespace(..),
             ) => true,
         };
         let pending = (exit == Exit::Raise && checked).then(|| {
@@ -857,7 +883,7 @@ impl<'t> Emitter<'t> {
         });
         for action in regions::region_exit(RegionKind::Handler, exit).actions {
             match action {
-                RegionAction::ClearHandlerName => self.clear_handler_name(bound, pos),
+                RegionAction::ClearHandlerName => self.clear_handler_name(bound.clone(), pos)?,
                 RegionAction::RestoreCaught => self.push(OpIR::new(OpKind::ExceptionPop), pos),
                 RegionAction::PassOutward => {}
                 _ => unreachable!("synchronous handler exit"),
@@ -869,6 +895,7 @@ impl<'t> Emitter<'t> {
             self.forward_exception(self.exception_label, pos);
             self.emit_label(OpKind::Jump, self.exception_label, pos);
         }
+        Ok(())
     }
 
     fn call_manager_exit(

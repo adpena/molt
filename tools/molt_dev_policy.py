@@ -139,9 +139,9 @@ class GateRule:
 # gates in the lane before it queues the lane (molt_dev_precheck), with the
 # lane's try run: the dependency graph's test cohorts (changed tests and their
 # direct readers) and the gates of rules that declare `precheck = true`
-# (changed-crate Clippy). Other Cargo builds, compiled programs and the rules'
-# curated pytest cohorts wait for the queue's batch, which runs every selected
-# gate once.
+# (for example the runtime gate). Other Cargo builds, compiled programs and
+# the rules' curated pytest cohorts wait for the queue's batch, which runs
+# every selected gate once.
 PRECHECK_TOOLCHAINS = frozenset({"generators", "git", "python", "rustfmt", "uv"})
 
 
@@ -557,7 +557,6 @@ class GateConfig:
     # The revision the change applies to; with it, presubmit refines a touched
     # module to the definitions the change touches (``direct_readers``).
     change_base: str | None = None
-    comparison: bool = False
     # Mechanical repairs, in order; `land` applies them before its precheck.
     repair: list[str] = field(default_factory=list)
     # One graph selection per request: the gates it selects and the receipt
@@ -744,7 +743,6 @@ class GateConfig:
             mode,
             tuple(recent_failures),
             self.change_base,
-            self.comparison,
             self.selection,
         )
         if key not in self._graph_selections:
@@ -781,7 +779,6 @@ class GateConfig:
             foreign_cells=self.foreign_cells(*(self.selection or ())),
             controller_foreign=self.foreign_cells(),
             base=self.change_base,
-            comparison=self.comparison,
             observations=(
                 ObservedTestInputs(
                     observation_directory(
@@ -2086,6 +2083,27 @@ def changed_test_files(git: Git, base: str, head: str, status: str) -> set[str]:
     ) - {""}
 
 
+def modified_test_targets(
+    git: Git, base: str, head: str, selected: Iterable[str]
+) -> tuple[str, ...]:
+    """What a comparison runs of each test file ``head`` modified over ``base``.
+
+    ``selected`` is the dependency graph's selection for the change, and the
+    graph decides. It names single tests of a file only when the change is
+    the bodies of that file's own tests and nothing else the file reads
+    changed. Both revisions then collect the same IDs, so no case can leave
+    the file unseen. A file the graph names whole, or does not name, stands
+    whole."""
+    chosen: dict[str, list[str]] = {}
+    for target in selected:
+        chosen.setdefault(target.partition("::")[0], []).append(target)
+    targets: list[str] = []
+    for path in sorted(changed_test_files(git, base, head, "M")):
+        own = chosen.get(path, [path])
+        targets.extend([path] if path in own else own)
+    return tuple(targets)
+
+
 def red_failure_gates(
     failures: Sequence[MainFailure], config: GateConfig, *, upstream_commit: str
 ) -> list[SelectedGate]:
@@ -2229,7 +2247,6 @@ def select_landing_gates(
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
     config.fail_fast = fail_fast
-    config.comparison = comparison
     # Postsubmit (no upstream) selects every tracked input; nothing to refine.
     config.change_base = upstream
 
@@ -2282,13 +2299,19 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs, mode))
-    # A comparison replays each modified test file whole on the base. Run it
-    # on the candidate too, or every base pass in it lacks a partner.
+    # A comparison replays the candidate's commands on the base. Give each
+    # modified test file a command here, or a case that left it has no
+    # base run. The graph's own selection says how much of the file.
     if comparison and upstream is not None and trigger_paths is None:
+        selection = config.graph_selection(
+            touched, mode=mode, recent_failures=recent_failures
+        )
         modified = uncovered_red_failures(
             [
-                MainFailure(FailureKind.TEST, path)
-                for path in sorted(changed_test_files(git, upstream, commit, "M"))
+                MainFailure(FailureKind.TEST, target)
+                for target in modified_test_targets(
+                    git, upstream, commit, selection.selected if selection else ()
+                )
             ],
             gates,
         )

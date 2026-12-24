@@ -1626,6 +1626,24 @@ def _integrate_exclusive(
                 "markers — the integration is not what was intended."
             )
 
+    # --- step 4b: the frozen Python front end takes no new line -------------
+    # The push refuses this too. Refuse it here, before the gates, so that a
+    # batch bisects to the one request and the queue does not retry the push.
+    donor_base = upstream_before
+    if not git.is_ancestor(upstream_before, selected_commit):
+        # A dry run does not rebase. Compare from the fork point: a donor line
+        # that main deleted since then is not this change's addition.
+        donor_base = git._run(
+            ["merge-base", upstream_before, selected_commit]
+        ).stdout.strip()
+    try:
+        landing_receipt.refuse_donor_growth(donor_base, selected_commit, cwd=repo)
+    except landing_receipt.DonorGrowth as exc:
+        raise CandidateFailure(f"landing refused: {exc}") from exc
+    except ValueError as exc:
+        # Not the candidate's fault: the queue must not fail the request.
+        raise DriverError(f"cannot check the frozen front end: {exc}") from exc
+
     # --- step 5: gates (hazard 10) ------------------------------------------
     from tools.landing_verdicts import (
         DifferentialChanges,

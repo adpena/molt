@@ -284,14 +284,16 @@ def render_runtime_calls(data: dict, abi: dict) -> str:
         ),
         "} }\n",
         "    /// Explicit references to the canonical effect matrix, never inert Copy.\n",
-        "    pub fn effects(self) -> crate::tir::op_kinds_generated::OpcodeEffects {\n",
+        "    pub const fn effect_opcode(self) -> crate::tir::ops::OpCode {\n",
         "        use crate::tir::ops::OpCode;\n",
-        "        (match self {\n",
+        "        match self {\n",
         *(
             f"Self::{variant(row['kind'])} => OpCode::{row.get('tir_opcode', row.get('effects_from'))},\n"
             for row in rows
         ),
-        "        }).definition().effects\n    }\n",
+        "        }\n    }\n",
+        "    pub fn effects(self) -> crate::tir::op_kinds_generated::OpcodeEffects {\n",
+        "        self.effect_opcode().definition().effects\n    }\n",
         "    pub const fn exception_protocol(self) -> RuntimeExceptionProtocol { match self {\n",
         *(
             f"Self::{variant(row['kind'])} => RuntimeExceptionProtocol::PendingException,\n"

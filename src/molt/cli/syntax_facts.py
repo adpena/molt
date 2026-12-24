@@ -565,11 +565,31 @@ class SyntaxFactsStats:
     def _initializer_refusals(self) -> dict[str, object]:
         by_reason: dict[str, int] = {}
         for _, refusal in self.initializer_refusals:
-            by_reason[refusal.reason] = by_reason.get(refusal.reason, 0) + 1
+            for site in refusal.sites:
+                if site.provenance == "root":
+                    by_reason[site.reason] = by_reason.get(site.reason, 0) + 1
         return {
             "initializers_owned": self.initializers_owned,
             "initializer_refusals": [
-                {"module": module, "reason": refusal.reason, "line": refusal.line}
+                {
+                    "module": module,
+                    "reason": refusal.reason,
+                    "line": refusal.line,
+                    "sites": [
+                        {
+                            "site": _source_key(site.site),
+                            "reason": site.reason,
+                            "provenance": site.provenance,
+                            "unopened_nodes": site.unopened_nodes,
+                            "origin": (
+                                _source_key(site.origin)
+                                if site.origin is not None
+                                else None
+                            ),
+                        }
+                        for site in refusal.sites
+                    ],
+                }
                 for module, refusal in self.initializer_refusals
             ],
             "initializer_refusals_by_reason": dict(sorted(by_reason.items())),
@@ -578,7 +598,14 @@ class SyntaxFactsStats:
     def _source_body_refusals(self) -> dict[str, object]:
         by_cause: dict[str, int] = {}
         by_cause_node: dict[str, dict[str, int]] = {}
-        for _, row in self.source_body_refusals:
+        seen: set[tuple[str, SourceKey, str]] = set()
+        for module, row in self.source_body_refusals:
+            if row.provenance != "root":
+                continue
+            identity = (module, row.site or row.owner, row.cause)
+            if identity in seen:
+                continue
+            seen.add(identity)
             by_cause[row.cause] = by_cause.get(row.cause, 0) + 1
             nodes = by_cause_node.setdefault(row.cause, {})
             node = row.node or "owner"
@@ -590,6 +617,12 @@ class SyntaxFactsStats:
                     "owner": _source_key(row.owner),
                     "cause": row.cause,
                     "node": row.node,
+                    "site": _source_key(row.site) if row.site is not None else None,
+                    "provenance": row.provenance,
+                    "unopened_nodes": row.unopened_nodes,
+                    "origin": _source_key(row.origin)
+                    if row.origin is not None
+                    else None,
                 }
                 for module, row in self.source_body_refusals
             ],

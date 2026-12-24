@@ -5,9 +5,11 @@ mod temp;
 mod worker;
 
 pub(crate) use application::compile_native_application_artifact_to_path;
+#[cfg(test)]
+pub(crate) use archive::write_native_archive_bytes;
 pub(crate) use archive::{
     MappedObject, validate_native_archive_file, validate_native_object_bytes,
-    write_native_archive_bytes, write_native_archive_objects,
+    write_native_archive_objects,
 };
 pub(crate) use batching::{
     NativeApplicationArtifactOptions, NativeApplicationArtifactResult, NativeBatchInput,

@@ -1178,9 +1178,8 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
     # Every always gate and the frontend type check read files only.
     assert {display(command) for command in _presubmit_always(cfg)} <= pre
     assert "python -m ty check src" in pre
-    # Changed-crate Clippy and the runtime gate run in the lane: their rules
-    # declare `precheck` (the runtime gate since HF-937, when a fast landing
-    # had waived it to a batch that never ran).
+    # The runtime gate runs in the lane: its rule declares `precheck` (since
+    # HF-937, when a fast landing had waived it to a batch that never ran).
     clippy = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     crate_tests = (
         "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}"
@@ -1193,12 +1192,12 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
         "python tools/run_runtime_test_gate.py --profile dev-fast "
         "--build-timeout-seconds 6300 --child-timeout-seconds 120"
     )
-    lane_gates = {clippy, runtime}
+    lane_gates = {runtime}
     for lane_gate in lane_gates:
         assert lane_gate in pre and "cargo" in shown[lane_gate].toolchains
-    # Clippy and the runtime gate also run before each commit, so a lint fails
-    # there, not in a landing attempt; the landing reuses that receipt.
-    assert shown[clippy].commit
+    # Changed-crate Clippy runs before each commit and in postsubmit. It left
+    # the lane's try run on 2026-12-23: 393 cold runs, 93,842 s, 4 refusals.
+    assert shown[clippy].commit and clippy not in pre
     assert shown[runtime].commit
     closed_domain_gate = next(
         name for name, gate in shown.items() if "rust-closed-domains" in gate.rules

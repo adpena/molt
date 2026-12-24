@@ -10,8 +10,10 @@ use crate::{Node, NodeId, TargetMinor, Tree};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CodeNameLayout<'a> {
+    pub frame: crate::symtable::FrameBindings,
     pub variables: Vec<&'a str>,
     pub names: Vec<&'a str>,
+    pub captures: Vec<(crate::symtable::BindingId, Storage)>,
     pub freevars: Vec<&'a str>,
     pub cellvars: Vec<&'a str>,
     pub class_cells: ClassCells,
@@ -29,13 +31,13 @@ impl ScopeTree {
         owner: ScopeId,
         target: TargetMinor,
         class_cells: ClassCells,
-        freevars: &'a [Box<str>],
+        freevars: &'a [crate::symbol::LocalSymbol],
         cellvars: &'a [Box<str>],
     ) -> Option<CodeNameLayout<'a>> {
         let scope = self.scope(owner);
         let (namespace, body, parameters) = match (scope.kind, tree.node(scope.node)) {
             (ScopeKind::Module, Node::Module { body }) => (true, body.as_slice(), &[][..]),
-            (ScopeKind::Comprehension, Node::GeneratorExp { .. }) => {
+            (ScopeKind::Comprehension, _) if !self.symbols.inline_comprehension(scope.node) => {
                 (false, scope.regions.as_ref()?.body.as_slice(), &[][..])
             }
             (ScopeKind::Class | ScopeKind::Function, _) => {
@@ -51,16 +53,16 @@ impl ScopeTree {
         let mut layout = Layout {
             tree,
             scopes: self,
-            owner,
+            unresolved: false,
+            regions: Vec::new(),
             namespace,
             freevars,
-            inlined: Vec::new(),
             variables: parameters.iter().map(Box::as_ref).collect(),
             names: IndexSet::new(),
             namespace_annotations: false,
             deferred_annotations: IndexMap::new(),
         };
-        if matches!(tree.node(scope.node), Node::GeneratorExp { .. }) {
+        if scope.kind == ScopeKind::Comprehension {
             layout.variables.insert(crate::symtable::OUTER_ITERATOR);
         }
         let class_scope = scope.kind == ScopeKind::Class;
@@ -118,17 +120,29 @@ impl ScopeTree {
         if shared_annotation_state && !cells.contains(&crate::symtable::CONDITIONAL_ANNOTATIONS) {
             cells.push(crate::symtable::CONDITIONAL_ANNOTATIONS);
         }
-        cells.sort_unstable_by_key(|name| {
-            (
-                layout.variables.get_index_of(name).unwrap_or(usize::MAX),
-                *name,
-            )
-        });
+        cells.sort_by_key(|name| layout.variables.get_index_of(name).unwrap_or(usize::MAX));
+        if layout.unresolved {
+            return None;
+        }
         Some(CodeNameLayout {
+            frame: self.symbols.frame_bindings(
+                self.symbols.block_for(scope.node, false)?,
+                layout.variables.iter().copied(),
+                cells.iter().copied(),
+            )?,
             variables: layout.variables.into_iter().collect(),
             names: layout.names.into_iter().collect(),
             class_cells,
-            freevars: freevars.iter().map(Box::as_ref).collect(),
+            captures: self
+                .symbols
+                .capture_layout(scope.node, freevars)?
+                .into_iter()
+                .map(|(key, storage)| (key, self.project(storage)))
+                .collect(),
+            freevars: freevars
+                .iter()
+                .map(|&id| self.symbols.writes.names.get(id))
+                .collect(),
             cellvars: cells,
             setup_annotations: layout.namespace_annotations
                 && self.annotation_execution != AnnotationExecution::Deferred,
@@ -138,13 +152,18 @@ impl ScopeTree {
     }
 }
 
+enum Region<'a> {
+    Loop,
+    Finally(&'a [NodeId]),
+}
+
 struct Layout<'a> {
+    regions: Vec<Region<'a>>,
     tree: &'a Tree,
     scopes: &'a ScopeTree,
-    owner: ScopeId,
+    unresolved: bool,
     namespace: bool,
-    freevars: &'a [Box<str>],
-    inlined: Vec<&'a [Box<str>]>,
+    freevars: &'a [crate::symbol::LocalSymbol],
     variables: IndexSet<&'a str>,
     names: IndexSet<&'a str>,
     namespace_annotations: bool,
@@ -152,37 +171,36 @@ struct Layout<'a> {
 }
 
 impl<'a> Layout<'a> {
-    fn binding(&mut self, name: &'a str) {
-        if self
-            .inlined
-            .iter()
-            .any(|locals| locals.iter().any(|local| local.as_ref() == name))
-        {
-            self.variables.insert(name);
-        } else {
-            let storage = self.scopes.storage(self.owner, name);
-            // The class frame can pass an outer cell to a method while the
-            // class body uses a same-name namespace or global binding.
-            let has_name_storage = matches!(storage, Storage::Global | Storage::ClassNamespace);
-            let is_free = self
-                .freevars
-                .binary_search_by(|free| free.as_ref().cmp(name))
-                .is_ok();
-            if is_free && !(self.namespace && has_name_storage) {
-                return;
+    fn binding(&mut self, site: NodeId, name: &'a str) {
+        self.record_binding(name, self.scopes.resolve(site));
+    }
+
+    fn record_binding(&mut self, name: &'a str, storage: Storage) {
+        if storage == Storage::UnresolvedOwner {
+            self.unresolved = true;
+            return;
+        }
+        // The class frame can pass an outer cell to a method while the
+        // class body uses a same-name namespace or global binding.
+        let has_name_storage = matches!(storage, Storage::Global | Storage::ClassNamespace);
+        let is_free = self
+            .freevars
+            .binary_search_by(|&free| self.scopes.symbols.writes.names.get(free).cmp(name))
+            .is_ok();
+        if is_free && !(self.namespace && has_name_storage) {
+            return;
+        }
+        match storage {
+            Storage::Fast => {
+                self.variables.insert(name);
             }
-            match storage {
-                Storage::Fast => {
-                    self.variables.insert(name);
-                }
-                Storage::Global | Storage::ClassNamespace => {
-                    self.names.insert(name);
-                }
-                Storage::Cell(_) if self.namespace => {
-                    self.names.insert(name);
-                }
-                Storage::Cell(_) => {}
+            Storage::Global | Storage::ClassNamespace => {
+                self.names.insert(name);
             }
+            Storage::Cell(_) if self.namespace => {
+                self.names.insert(name);
+            }
+            Storage::Cell(_) | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {}
         }
     }
 
@@ -192,11 +210,44 @@ impl<'a> Layout<'a> {
         }
     }
 
+    // CPython codegen_unwind_fblock_stack emits cleanup on the first
+    // transfer through a finally, which can allocate its slots before
+    // later statements in the try. Only that first emission adds names.
+    fn unwind(&mut self, through_loops: bool) {
+        for index in (0..self.regions.len()).rev() {
+            match &mut self.regions[index] {
+                Region::Loop if !through_loops => break,
+                Region::Loop => {}
+                Region::Finally(body) => {
+                    let body = std::mem::take(body);
+                    if !body.is_empty() {
+                        let pending = self.regions.split_off(index);
+                        self.visit_all(body);
+                        self.regions.extend(pending);
+                    }
+                }
+            }
+        }
+    }
+
+    fn visit_loop(&mut self, body: &[NodeId], orelse: &[NodeId]) {
+        self.regions.push(Region::Loop);
+        self.visit_all(body);
+        self.regions.pop();
+        self.visit_all(orelse);
+    }
+
     fn visit(&mut self, id: NodeId) {
         let tree = self.tree;
         let scopes = self.scopes;
         match tree.node(id) {
-            Node::Name { id, .. } => self.binding(id),
+            Node::Name { id: name, .. } => {
+                // Inline targets already own their save slots. A nested
+                // code object can capture one without making it a local.
+                if scopes.symbols().inline_owner(id).is_none() {
+                    self.record_binding(name, scopes.resolve(id));
+                }
+            }
             Node::Attribute { value, attr, .. } => {
                 self.visit(*value);
                 self.names.insert(attr);
@@ -259,9 +310,19 @@ impl<'a> Layout<'a> {
             } => {
                 self.visit(*iter);
                 self.visit(*target);
-                self.visit_all(body);
-                self.visit_all(orelse);
+                self.visit_loop(body, orelse);
             }
+            Node::While { test, body, orelse } => {
+                self.visit(*test);
+                self.visit_loop(body, orelse);
+            }
+            Node::Return { value } => {
+                if let Some(value) = value {
+                    self.visit(*value);
+                }
+                self.unwind(true);
+            }
+            Node::Continue | Node::Break => self.unwind(false),
             Node::Try {
                 body,
                 handlers,
@@ -269,8 +330,12 @@ impl<'a> Layout<'a> {
                 finalbody,
                 ..
             } => {
-                for statements in [body, orelse, handlers, finalbody] {
+                self.regions.push(Region::Finally(finalbody));
+                for statements in [body, orelse, handlers] {
                     self.visit_all(statements);
+                }
+                if let Some(Region::Finally(cleanup)) = self.regions.pop() {
+                    self.visit_all(cleanup);
                 }
             }
             Node::ExceptHandler { type_, name, body } => {
@@ -278,7 +343,7 @@ impl<'a> Layout<'a> {
                     self.visit(*type_);
                 }
                 if let Some(name) = name {
-                    self.binding(name);
+                    self.binding(id, name);
                 }
                 self.visit_all(body);
             }
@@ -290,9 +355,10 @@ impl<'a> Layout<'a> {
                     return;
                 };
                 self.visit_all(&regions.enclosing);
-                self.inlined.push(&regions.parameters);
-                self.visit_all(&regions.body);
-                self.inlined.pop();
+                if scopes.symbols().inline_comprehension(id) {
+                    self.variables.extend(scopes.symbols().inline_locals(id));
+                    self.visit_all(&regions.body);
+                }
             }
             Node::FunctionDef { .. }
             | Node::ClassDef { .. }
@@ -306,7 +372,7 @@ impl<'a> Layout<'a> {
                 }
                 if let Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } = tree.node(id)
                 {
-                    self.binding(name);
+                    self.binding(id, name);
                 }
             }
             Node::TypeAlias { name, .. } => self.visit(*name),
@@ -315,12 +381,12 @@ impl<'a> Layout<'a> {
                     self.visit(*pattern);
                 }
                 if let Some(name) = name {
-                    self.binding(name);
+                    self.binding(id, name);
                 }
             }
             Node::MatchStar { name } => {
                 if let Some(name) = name {
-                    self.binding(name);
+                    self.binding(id, name);
                 }
             }
             Node::MatchMapping {
@@ -331,7 +397,7 @@ impl<'a> Layout<'a> {
                 self.visit_all(keys);
                 self.visit_all(patterns);
                 if let Some(rest) = rest {
-                    self.binding(rest);
+                    self.binding(id, rest);
                 }
             }
             Node::Import { names, .. } => {
@@ -341,7 +407,7 @@ impl<'a> Layout<'a> {
                         if asname.is_some() {
                             self.names.extend(name.split('.').skip(1));
                         }
-                        self.binding(tree.import_binding(alias));
+                        self.binding(alias, tree.import_binding(alias));
                     }
                 }
             }
@@ -352,7 +418,7 @@ impl<'a> Layout<'a> {
                         && name.as_ref() != "*"
                     {
                         self.names.insert(name);
-                        self.binding(tree.import_binding(alias));
+                        self.binding(alias, tree.import_binding(alias));
                     }
                 }
             }

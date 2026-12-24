@@ -382,7 +382,8 @@ mod tests {
                         "context": {
                             "module": "sample", "symbol": "pyinit.sample",
                             "function_prefix": "py.sample.", "filename": "sample.py",
-                            "mode": "imported", "global_layout": [],
+                            "mode": "imported", "requires_app_bindings": false,
+                            "global_layout": [],
                             "import_hook": "canonical", "frame_locals": "stable",
                             "own_namespace_deletes": []
                         }
@@ -392,17 +393,28 @@ mod tests {
         }));
         assert_eq!(publication["ok"], true, "{publication}");
         let rows = &publication["program_revision"]["callables"][0]["refusals"];
-        assert_eq!(
-            rows[0]["owner"]["kind"], "AsyncFunctionDef",
-            "{publication}"
-        );
-        assert_eq!(rows[0]["cause"], "execution_kind");
-        assert_eq!(rows[0].get("node"), Some(&serde_json::Value::Null));
-        assert_eq!(rows[1]["owner"]["kind"], "FunctionDef");
-        // A generator is not a synchronous body, so it refuses at its
-        // declaration before any node is read.
-        assert_eq!(rows[1]["cause"], "execution_kind", "{publication}");
-        assert_eq!(rows[1].get("node"), Some(&serde_json::Value::Null));
+        // A refusal to enter a callable names the declaration. The
+        // untouched suite is reported separately against the same root.
+        let rows = rows.as_array().expect("callable refusals");
+        assert_eq!(rows.len(), 4, "{publication}");
+        for (index, (owner, node, unopened)) in [
+            ("AsyncFunctionDef", "async_function_def", 1),
+            ("FunctionDef", "function_def", 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = &rows[index];
+            assert_eq!(root["owner"]["kind"], owner, "{publication}");
+            assert_eq!(root["cause"], "execution_kind");
+            assert_eq!(root["node"], node);
+            assert_eq!(root["provenance"], "root");
+            assert_eq!(root["site"], root["owner"]);
+            let region = &rows[index + 2];
+            assert_eq!(region["provenance"], "not_examined");
+            assert_eq!(region["origin"], root["site"]);
+            assert_eq!(region["unopened_nodes"], unopened);
+        }
     }
 
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
@@ -622,6 +634,7 @@ mod tests {
                     "function_prefix": "py.helper.",
                     "filename": "helper.py",
                     "mode": "imported",
+                    "requires_app_bindings": false,
                     "global_layout": [],
                     "import_hook": "observe_frame",
                     "frame_locals": "may_write",

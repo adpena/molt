@@ -535,6 +535,7 @@
 {"expect_molt_fail": false, "file": "tests/differential/basic/inline_callee_raises_caught.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/inline_callee_raises_custom_exc.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/inline_callee_raises_propagates.py", "raw_status": "pass"}
+{"expect_molt_fail": false, "file": "tests/differential/basic/inline_cell_restore.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/inline_floordiv_preserved_op_in_try.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/inline_indirect_bigint_param_abi.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/inline_llvm_module_phase_activation.py", "raw_status": "pass"}

@@ -65,20 +65,20 @@ impl TaskLayout {
                     && size % SEQUENCE_STORAGE_WORD_BYTES as i64 == 0
                     && switches.next().is_none()
             })
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+            .ok_or(BodyRefusal::TaskDispatch)?;
         let constructor = Self::constructor(kind)?;
         let has_closure = !free.is_empty();
         let control = constructor.payload_base_offset() as u64;
         let closure_offset = has_closure.then_some(control);
         let base = constructor.required_closure_size(0, has_closure) as u64;
         let minimum = constructor.required_closure_size(parameters.len(), has_closure) as u64;
-        let extent = u64::try_from(size).map_err(|_| BodyRefusal::DeclarationLayout)?;
+        let extent = u64::try_from(size).map_err(|_| BodyRefusal::IndexOverflow)?;
         if extent < minimum
             || !slots
                 .get(..parameters.len())
                 .is_some_and(|prefix| prefix.iter().map(|slot| &slot.name).eq(parameters))
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::ParameterLayout);
         }
         if let Some(offset) = prepared_iterator
             && (parameters.len() != 1
@@ -86,7 +86,7 @@ impl TaskLayout {
                 || offset as u64 >= extent
                 || slots.iter().any(|slot| slot.offset == offset as u64))
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::TaskSlot);
         }
         let known: BTreeSet<_> = variables.iter().map(String::as_str).collect();
         let mut names = BTreeSet::new();
@@ -102,7 +102,7 @@ impl TaskLayout {
                 || (index < parameters.len()
                     && slot.offset != base + index as u64 * SEQUENCE_STORAGE_WORD_BYTES as u64)
             {
-                return Err(BodyRefusal::DeclarationLayout);
+                return Err(BodyRefusal::TaskLayout);
             }
             previous = Some(slot.offset);
             cells.extend(slot.cell);
@@ -114,7 +114,7 @@ impl TaskLayout {
             .map(u64::from)
             .ne(0..cells.len() as u64)
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::CellLayout);
         }
         Ok(Self {
             prepared_iterator,
@@ -128,7 +128,7 @@ impl TaskLayout {
             {
                 Some(
                     u32::try_from(signature.positional.len())
-                        .map_err(|_| BodyRefusal::DeclarationLayout)?,
+                        .map_err(|_| BodyRefusal::IndexOverflow)?,
                 )
             } else {
                 None
@@ -163,7 +163,7 @@ impl TaskLayout {
         ops: &mut Vec<OpIR>,
     ) -> Lowered<()> {
         let Some([initial_names, initial_layout]) = register.args.as_deref() else {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err(BodyRefusal::TaskRegistration);
         };
         let name_base = format!("__task_locals_{initial_names}_{initial_layout}");
         let mut next = 0_usize;

@@ -51,6 +51,16 @@ pub struct IndexedDominance {
 
 impl IndexedDominance {
     pub fn compute(successors: &[Vec<usize>], entry: usize) -> Self {
+        Self::compute_observing_cycles(successors, entry, None)
+    }
+
+    /// Reuse the reachable reverse postorder and its transpose while they
+    /// are live. A client that only needs dominance pays no SCC walk.
+    pub(super) fn compute_observing_cycles(
+        successors: &[Vec<usize>],
+        entry: usize,
+        mut cyclic: Option<&mut dyn FnMut(usize)>,
+    ) -> Self {
         let order = if entry < successors.len() {
             crate::tir::traversal::indexed_reverse_postorder(successors, entry)
         } else {
@@ -65,6 +75,36 @@ impl IndexedDominance {
             for &next in &successors[node] {
                 if let Some(next) = rpo_indices[next] {
                     predecessors[next].push(index);
+                }
+            }
+        }
+        if let Some(visit) = cyclic.as_mut() {
+            // Kosaraju's second pass. In RPO the next unvisited root
+            // reaches exactly its component through unvisited predecessors.
+            let mut seen = vec![false; order.len()];
+            let mut component = Vec::new();
+            for (root, incoming) in predecessors.iter().enumerate() {
+                if std::mem::replace(&mut seen[root], true) {
+                    continue;
+                }
+                if incoming.iter().all(|&other| other < root) {
+                    continue;
+                }
+                component.clear();
+                component.push(root);
+                let mut cursor = 0;
+                while let Some(&node) = component.get(cursor) {
+                    for &source in &predecessors[node] {
+                        if !std::mem::replace(&mut seen[source], true) {
+                            component.push(source);
+                        }
+                    }
+                    cursor += 1;
+                }
+                if component.len() > 1 || incoming.contains(&root) {
+                    for &node in &component {
+                        visit(order[node]);
+                    }
                 }
             }
         }
@@ -292,10 +332,23 @@ mod tests {
                     bit += 1;
                 }
             }
-            let tree = IndexedDominance::compute(&graph, 0);
+            let mut repeated = [false; 4];
+            let tree = IndexedDominance::compute_observing_cycles(
+                &graph,
+                0,
+                Some(&mut |node| repeated[node] = true),
+            );
             for usage in 0..4 {
                 let reachable = reachable_without(&graph, 0, None, usage);
                 assert_eq!(tree.is_reachable(usage), reachable);
+                assert_eq!(
+                    repeated[usage],
+                    reachable
+                        && graph[usage]
+                            .iter()
+                            .any(|&next| reachable_without(&graph, next, None, usage)),
+                    "mask={mask} repeated={usage}",
+                );
                 for definition in 0..4 {
                     assert_eq!(
                         tree.dominates(definition, usage),

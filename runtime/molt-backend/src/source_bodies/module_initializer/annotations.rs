@@ -19,8 +19,12 @@ impl<'t> Emitter<'t> {
             if layout.shared_annotation_state {
                 // Each expression can run arbitrary code, including changing
                 // the module's executed ordinals before the next read.
-                let state =
-                    self.read_name(expr, molt_discovery::symtable::CONDITIONAL_ANNOTATIONS)?;
+                let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                let state = self.load_module_global(
+                    active,
+                    molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
+                    pos,
+                )?;
                 let index = self.int(ordinal as i64);
                 let present = self.emit_value(OpKind::Contains, [state.name, index], pos);
                 self.begin_if(present, pos);
@@ -60,23 +64,24 @@ impl<'t> Emitter<'t> {
 
     pub(in crate::source_bodies) fn namespace_annotation(
         &mut self,
+        site: NodeId,
         name: &'t str,
         annotation: NodeId,
         value: Option<NodeId>,
         position: Position,
     ) -> Lowered<()> {
         let pos = Some(position);
-        let module = self.module.clone().ok_or(BodyRefusal::Statement)?;
+        let module = self.module.clone().ok_or(BodyRefusal::MissingActivation)?;
         if let Some(value) = value {
             let value = self.expression(value)?;
-            self.store_source_name(&module, name, value.name, pos);
+            self.store_source_name(site, &module, name, value.name, pos)?;
         }
         let result = match self.source.lexical_scopes().annotation_execution {
             AnnotationExecution::Stringized => {
                 let text = self
                     .tree
                     .annotation_text(annotation)
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                    .ok_or(BodyRefusal::AnnotationText)?;
                 self.string(text)
             }
             AnnotationExecution::Eager => self.captured_expression(annotation)?.name,
@@ -85,8 +90,8 @@ impl<'t> Emitter<'t> {
                     let ordinal = self
                         .module_code
                         .and_then(|layout| layout.deferred_annotations.get_index_of(&annotation))
-                        .ok_or(BodyRefusal::DeclarationLayout)?;
-                    let state = self.load_source_name(
+                        .ok_or(BodyRefusal::AnnotationSlot)?;
+                    let state = self.load_module_global(
                         module,
                         molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
                         pos,
@@ -97,13 +102,13 @@ impl<'t> Emitter<'t> {
                 return Ok(());
             }
         };
-        let annotations = self
-            .load_source_name(
-                module,
-                molt_codegen_abi::NameId::DunderAnnotations.as_str(),
-                pos,
-            )?
-            .name;
+        let key = molt_codegen_abi::NameId::DunderAnnotations.as_str();
+        let annotations = if let Some(class) = &self.class_namespace {
+            self.lookup_class_mapping(class.mapping.clone(), module, key, None, pos)?
+        } else {
+            self.load_module_global(module, key, pos)?
+        }
+        .name;
         let key = self.string(name);
         self.emit_effect(OpKind::StoreIndex, [annotations, key, result], pos);
         Ok(())

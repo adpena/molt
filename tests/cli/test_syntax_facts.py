@@ -17,7 +17,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from molt.backend_protocol_generated import SyntaxFactsSource
+from molt.backend_protocol_generated import (
+    SourceBodyRefusal,
+    SourceKey,
+    SyntaxFactsSource,
+)
 from molt.cli import syntax_facts
 from molt.cli.module_source import PythonSourceSnapshot
 from molt.cli.syntax_facts import (
@@ -456,3 +460,42 @@ def test_compact_owner_record_checks_coordinate_and_transfer(tmp_path: Path) -> 
             source, path, PY315, "darwin", "module", False, "", open_policy, request
         )
         assert reply.answers[0].transfer is None
+
+
+def test_callable_census_counts_sites_across_owners_and_preserves_region_size() -> None:
+    stats = syntax_facts.SyntaxFactsStats()
+    outer = SourceKey(line=1, col=0, end_line=4, end_col=9, kind="FunctionDef")
+    inner = SourceKey(line=2, col=4, end_line=4, end_col=9, kind="FunctionDef")
+    for module, owner in [("a", outer), ("a", inner), ("b", inner)]:
+        stats.source_body_refusals.append(
+            (
+                module,
+                SourceBodyRefusal(
+                    owner=owner,
+                    site=inner,
+                    cause="closure",
+                    node=None,
+                    provenance="root",
+                    origin=None,
+                    unopened_nodes=None,
+                ),
+            )
+        )
+    stats.source_body_refusals.append(
+        (
+            "a",
+            SourceBodyRefusal(
+                owner=inner,
+                site=inner,
+                cause="closure",
+                node=None,
+                provenance="not_examined",
+                origin=inner,
+                unopened_nodes=9,
+            ),
+        )
+    )
+    report = stats.payload()
+    assert report["source_body_refusals_by_cause"] == {"closure": 2}
+    rows = report["source_body_refusals"]
+    assert isinstance(rows, list) and rows[-1]["unopened_nodes"] == 9
