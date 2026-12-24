@@ -5717,6 +5717,42 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
     history = molt_dev_gates.recorded_gate_history(
         tmp_path.glob("*.heavy.json")
     ).seconds
+
+    # A build that failed by itself is a demand. A killed run is not: the
+    # second record is the receipt of 2026-12-23 in every field history reads.
+    def failed(
+        name: str, scope: str, code: int, *, timed_out: bool = False
+    ) -> dict[str, object]:
+        return {
+            "argv": ["python", f"tools/{name}.py"],
+            "status": "failure",
+            "failure_scope": scope,
+            "returncode": code,
+            "peak_rss_bytes": 75_538_456_576,
+            "build_growth_bytes": 7_396_851_712,
+            "guard_outcome": {
+                "descendants_closed": True,
+                "memory_violation": None,
+                "timed_out": timed_out,
+            },
+        }
+
+    (tmp_path / "stops.gates.heavy.json").write_text(
+        json.dumps(
+            {
+                "commands": [
+                    failed("grew", "partition", 1),
+                    failed("ran_away", "global", 137),
+                    failed("looped", "partition", 124, timed_out=True),
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    demands = molt_dev_gates.recorded_gate_history(
+        tmp_path.glob("stops.*.heavy.json")
+    ).resources
+    assert [key.rsplit("/", 1)[-1] for key, _ in demands] == ["grew.py"]
     declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
     assert [
         g

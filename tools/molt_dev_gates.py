@@ -1398,8 +1398,8 @@ def recorded_gate_history(
             if not record.get("argv"):
                 continue
             key = gate_cost_key(record["argv"])
-            # Timing history is advisory and never admits a pass. It has
-            # only command status, without an executor failure scope.
+            # Timing history is advisory and never admits a pass, so a
+            # passing status alone orders it.
             try:
                 outcome = GateVerdict(record.get("status"))
             except ValueError:
@@ -1410,6 +1410,16 @@ def recorded_gate_history(
                 outcome is GateVerdict.FAILED
                 and (record.get("guard_outcome") or {}).get("descendants_closed")
                 is True
+                # Only a command that ended by itself measures its demand.
+                # A killed run has global scope, and a deadline stop keeps
+                # the command's own scope: both measure a fault. On
+                # 2026-12-23 a nested guard killed one runaway program at
+                # 75.5 GB (return code 137, no violation record on the gate):
+                # its command then asked 94.4 GB on a host that can free 91
+                # and held the head of the queue for 16 minutes. Such a run's
+                # partial disk growth is dropped with it.
+                and record.get("failure_scope") == "partition"
+                and (record.get("guard_outcome") or {}).get("timed_out") is not True
                 and type(record.get("build_growth_bytes")) is int
                 and record["build_growth_bytes"] > 0
             ):
