@@ -186,7 +186,6 @@ molt build app.py  # where app.py uses `import math`
 | Crate | CPython Equivalent | Contents | Size |
 |-------|-------------------|----------|------|
 | `molt-runtime-core` | `libpython3.*.a` core | Shared runtime core; not yet the complete object-model authority | live leaf |
-| `molt-runtime-collections` | list/dict/set/tuple clusters | Container helpers and collection-facing intrinsics | live leaf |
 | `molt-runtime-math` | `_math` module | math intrinsics and numeric helpers | live leaf |
 | `molt-stdlib-text` | str/bytes/codecs clusters | Text and codec helpers | live leaf |
 | `molt-runtime-serial` | `_json`, `_csv`, `_struct` target area | Serialization/deserialization helpers | live leaf |

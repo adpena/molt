@@ -2,9 +2,7 @@
 //! ordinary managed object's traversal and retirement.
 
 use super::NativeDescriptorSelector;
-use super::native_descriptors::{
-    NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
-};
+use super::native_descriptors::{AttributeCallbacks, NativeDescriptorFlavor, publish_attribute};
 use super::{
     ClassSemanticPolicy, RuntimeClassLayout, RuntimeClassMethodSpec as Method,
     configure_runtime_class_methods, init_cached_runtime_class_configured, types_state,
@@ -41,42 +39,19 @@ fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: SentinelM
         SentinelMember::Name => NameId::DunderName,
         SentinelMember::Module => NameId::DunderModule,
     };
-    let key = name.bits(py);
-    if key == 0 {
-        return false;
-    }
-    let mut callbacks = [MoltObject::none().bits(); 3];
-    callbacks[0] = crate::builtins::methods::alloc_builtin_function(py, fn_ref!(sentinel_get), 2);
-    if matches!(member, SentinelMember::Module) && !exception_pending(py) {
-        callbacks[1] =
-            crate::builtins::methods::alloc_builtin_function(py, fn_ref!(sentinel_set), 3);
-        if !exception_pending(py) {
-            callbacks[2] =
-                crate::builtins::methods::alloc_builtin_function(py, fn_ref!(sentinel_delete), 2);
-        }
-    }
-    let mut installed = false;
-    if !exception_pending(py) && !callbacks.contains(&0) {
-        let value = alloc_native_descriptor(
-            py,
-            NativeDescriptorSpec {
-                flavor: NativeDescriptorFlavor::Member,
-                operation: NativeDescriptorSelector::Sentinel(member),
-                owner,
-                name: key,
-                doc: MoltObject::none().bits(),
-                getter: callbacks[0],
-                setter: callbacks[1],
-                deleter: callbacks[2],
-            },
-        );
-        installed = !exception_pending(py) && unsafe { dict_set_in_place(py, dict, key, value) };
-        dec_ref_bits(py, value);
-    }
-    for callback in callbacks {
-        dec_ref_bits(py, callback);
-    }
-    installed
+    publish_attribute(
+        py,
+        owner,
+        dict,
+        name,
+        NativeDescriptorFlavor::Member,
+        NativeDescriptorSelector::Sentinel(member),
+        AttributeCallbacks {
+            getter: fn_ref!(sentinel_get),
+            writers: matches!(member, SentinelMember::Module)
+                .then_some([fn_ref!(sentinel_set), fn_ref!(sentinel_delete)]),
+        },
+    )
 }
 
 pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {

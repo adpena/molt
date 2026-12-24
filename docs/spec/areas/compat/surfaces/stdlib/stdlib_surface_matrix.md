@@ -357,7 +357,7 @@ Scope is based on the compatibility matrix and current stubs in `src/molt/stdlib
 - Goal: Implement `deque`, `Counter`, `defaultdict`.
 - Scope: Basic operations and methods; omit advanced views initially.
 - Semantics: `deque` append/pop/iter plus rotate/index/insert/remove; `Counter` arithmetic/in-place ops + `most_common`/`total` + keys/values/items + clear/pop/popitem/setdefault; `defaultdict` default factories.
-- Runtime/IR: Current shim uses list-backed `deque` + dict-subclass parity for `Counter`/`defaultdict`; top-level `_collections.OrderedDict` now routes through runtime intrinsics.
+- Runtime/IR: `deque`, `defaultdict`, `OrderedDict` and `_tuplegetter` are native types in `runtime/molt-runtime/src/builtins/collections/`; `Counter`, `ChainMap` and `namedtuple` are pinned CPython source.
 - Tests: Unit + differential tests; deterministic iteration and repr.
 - Docs: Matrix update: `collections` Partial/SL1.
 - Acceptance: Behavior parity for common methods; deterministic iteration.
@@ -450,7 +450,6 @@ This mechanism does not qualify the remaining JSON parity matrix.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:planned): `functools` fast paths (`lru_cache`, `partial`, `reduce`).
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:planned): `itertools` + `operator` core-adjacent intrinsics.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:partial): fill out remaining `math` intrinsics (determinism policy).
-- TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:planned): `collections` runtime `deque` type + O(1) ops + view parity.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P2, status:planned): `heapq` randomized stress + perf tracking.
 - TODO(stdlib-compat, owner:runtime, milestone:SL1, priority:P2, status:planned): `array` deterministic layout + buffer protocol.
 - TODO(stdlib-compat, owner:stdlib, milestone:SL1, priority:P1, status:partial): `struct` alignment + full format table parity.

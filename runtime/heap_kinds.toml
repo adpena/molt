@@ -1265,3 +1265,61 @@ family = "io"
 resource_slot0 = "none"
 class_fields = true
 object_new = true
+
+[[object_shape]]
+name = "COLLECTIONS_TUPLE_GETTER"
+id = 120
+family = "collections"
+resource_slot0 = "none"
+class_fields = false
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEQUE"
+id = 121
+family = "collections"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEQUE_ITERATOR"
+id = 122
+family = "collections"
+resource_slot0 = "none"
+class_fields = false
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEQUE_REVERSE_ITERATOR"
+id = 123
+family = "collections"
+resource_slot0 = "none"
+class_fields = false
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_DEFAULT_DICT"
+id = 124
+family = "dict_subclass"
+extends = "DICT_SUBCLASS"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_ORDERED_DICT"
+id = 125
+family = "dict_subclass"
+extends = "DICT_SUBCLASS"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "COLLECTIONS_ORDERED_DICT_ITERATOR"
+id = 126
+family = "collections"
+resource_slot0 = "none"
+class_fields = false
+object_new = false

@@ -1,6 +1,7 @@
 //! Runtime-owned object/type data descriptors, installed in every builtin cohort.
 //! Managed receivers never cross the C ABI. Foreign receivers delegate storage.
 use crate::BuiltinExc;
+use crate::builtins::classes::class_tp_name_text;
 use crate::object::foreign::NativeObjectOwner;
 use molt_cpython_abi::abi_types::PyObject;
 use molt_cpython_abi::api::refcount::ProtectedPyObject;
@@ -358,7 +359,7 @@ unsafe fn write_namespace_metadata(
                 &format!(
                     "cannot delete '{}' attribute of immutable type '{}'",
                     field.name(),
-                    class_name_for_error(MoltObject::from_ptr(class).bits())
+                    class_tp_name_text(py, MoltObject::from_ptr(class).bits())
                 ),
             );
             return Err(());
@@ -670,7 +671,7 @@ pub(crate) unsafe fn write_type_metadata(
                 BuiltinExc::TypeError,
                 &format!(
                     "cannot set '{attr_name}' attribute of immutable type '{}'",
-                    class_name_for_error(class_bits)
+                    class_tp_name_text(py, class_bits)
                 ),
             );
             return Err(());
@@ -712,7 +713,7 @@ pub(crate) unsafe fn write_type_metadata(
                 BuiltinExc::TypeError,
                 &format!(
                     "can only assign string to {}.{attr_name}, not '{}'",
-                    class_name_for_error(class_bits),
+                    class_tp_name_text(py, class_bits),
                     type_name(py, obj_from_bits(value))
                 ),
             );

@@ -206,7 +206,6 @@ def test_workspace_dev_dependency_wildcard_preserves_workspace_policy() -> None:
         "molt-runtime": {"opt-level": 2, "debug": 0},
         "molt-runtime-core": {"opt-level": 2, "debug": 0},
         "molt-lang-obj-model": {"opt-level": 2, "debug": 0},
-        "molt-runtime-collections": {"opt-level": 2, "debug": 0},
         # The maintained vendor patches are members only so their upstream
         # tests resolve; they keep the dependency debug policy, not a hot
         # override.
@@ -309,7 +308,6 @@ def test_shipping_profiles_use_measured_target_codegen_policy() -> None:
         "molt-runtime",
         "molt-runtime-core",
         "molt-lang-obj-model",
-        "molt-runtime-collections",
     }
     for name, level in (
         ("release", 3),
@@ -584,7 +582,6 @@ def test_runtime_micro_profile_includes_core_non_network_intrinsics() -> None:
 
     assert micro_features == [
         "stdlib_asyncio",
-        "stdlib_collections",
         "stdlib_fs_extra",
         "stdlib_logging_ext",
     ]
@@ -600,7 +597,7 @@ def test_cli_micro_base_mirror_does_not_drift_from_cargo_stdlib_micro() -> None:
     mirror omits a feature ``stdlib_micro`` pulls in, the compile-time
     profile-availability gate falsely refuses any import graph that statically
     reaches that feature's intrinsics.  That exact drift (the mirror omitted
-    ``stdlib_collections``) silently broke ``import pprint`` / ``import asyncio``
+    the collections feature) silently broke ``import pprint`` / ``import asyncio``
     the moment P0 #50 made class-body control flow execute.  This guard turns
     the drift into a CI failure instead of a latent silent refusal (task #85).
     """

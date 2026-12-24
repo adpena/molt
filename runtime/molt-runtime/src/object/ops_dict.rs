@@ -953,20 +953,54 @@ fn allocate_dict_view(py: &PyToken<'_>, dict_bits: u64, kind: DictionaryViewKind
     if !is_dict_storage_type(unsafe { object_type_id(dict) }) {
         return invalid_dictionary();
     }
+    allocate_view(py, dictionary, 0, kind, 0)
+}
+
+/// A view of `dictionary`. `owner` is the mapping that gave it and `class` its
+/// type; zero stands for the exact dict and the builtin view type.
+pub(crate) fn allocate_view(
+    py: &PyToken<'_>,
+    dictionary: u64,
+    owner: u64,
+    kind: DictionaryViewKind,
+    class: u64,
+) -> u64 {
     let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<DictionaryViewPayload>();
     let view = super::alloc_object_zeroed_unpublished_with_aux(
         py,
         total,
         kind as u32,
-        super::ObjectAuxPreselection::Default,
+        if class == 0 {
+            super::ObjectAuxPreselection::Default
+        } else {
+            super::ObjectAuxPreselection::ClassInline
+        },
     );
     if view.is_null() {
         return MoltObject::none().bits();
     }
     inc_ref_bits(py, dictionary);
+    if owner != 0 {
+        inc_ref_bits(py, owner);
+    }
     unsafe {
         view.cast::<DictionaryViewPayload>()
-            .write(DictionaryViewPayload { dictionary });
+            .write(DictionaryViewPayload { dictionary, owner });
+        if class != 0
+            && !super::object_init_class_edge_unpublished(
+                py,
+                view,
+                class,
+                super::ClassEdgeOwnership::Owned,
+            )
+        {
+            dec_ref_bits(py, MoltObject::from_ptr(view).bits());
+            return raise_exception(
+                py,
+                BuiltinExc::SystemError,
+                "dictionary view class publication failed",
+            );
+        }
         super::gc::gc_publish_initialized(py, view);
     }
     MoltObject::from_ptr(view).bits()

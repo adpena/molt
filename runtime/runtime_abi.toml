@@ -269,7 +269,7 @@ dict_payload = ["keys", "live", "usable", "slots", "structure_epoch", "layout_ep
 dict_payload_max_words = 8
 key_kinds = ["unicode", "general"]
 view_kinds = ["keys", "values", "items"]
-view_fields = ["dictionary"]
+view_fields = ["dictionary", "owner"]
 
 [iterator_storage]
 prefix = ["target", "index"]
@@ -1745,7 +1745,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "a34ab1a47af40797"
+fingerprint = "39e5319d0bbbc345"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -10671,9 +10671,6 @@ boundary_entries = [
   "molt_vfs_inject_finish",
   "molt_cpython_abi_cext_call_trampoline",
   "__molt_asyncio_to_i64",
-  "__molt_collections_object_type_id",
-  "__molt_collections_string_obj_to_owned",
-  "__molt_collections_to_i64",
   "__molt_crypto_fill_os_random",
   "__molt_crypto_list_len",
   "__molt_crypto_object_type_id",
@@ -10830,6 +10827,366 @@ boundary_entries = [
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
 [[runtime_callable]]
+name = "defaultdict_copy"
+path = "crate::builtins::collections::default_dict::defaultdict_copy"
+
+[[runtime_callable]]
+name = "defaultdict_delete_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_delete_factory"
+
+[[runtime_callable]]
+name = "defaultdict_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_factory"
+
+[[runtime_callable]]
+name = "defaultdict_init"
+path = "crate::builtins::collections::default_dict::defaultdict_init"
+
+[[runtime_callable]]
+name = "defaultdict_missing"
+path = "crate::builtins::collections::default_dict::defaultdict_missing"
+
+[[runtime_callable]]
+name = "defaultdict_or"
+path = "crate::builtins::collections::default_dict::defaultdict_or"
+
+[[runtime_callable]]
+name = "defaultdict_reduce"
+path = "crate::builtins::collections::default_dict::defaultdict_reduce"
+
+[[runtime_callable]]
+name = "defaultdict_repr"
+path = "crate::builtins::collections::default_dict::defaultdict_repr"
+
+[[runtime_callable]]
+name = "defaultdict_ror"
+path = "crate::builtins::collections::default_dict::defaultdict_ror"
+
+[[runtime_callable]]
+name = "defaultdict_set_factory"
+path = "crate::builtins::collections::default_dict::defaultdict_set_factory"
+
+[[runtime_callable]]
+name = "deque_add"
+path = "crate::builtins::collections::deque::deque_add"
+
+[[runtime_callable]]
+name = "deque_append"
+path = "crate::builtins::collections::deque::deque_append"
+
+[[runtime_callable]]
+name = "deque_appendleft"
+path = "crate::builtins::collections::deque::deque_appendleft"
+
+[[runtime_callable]]
+name = "deque_clear"
+path = "crate::builtins::collections::deque::deque_clear"
+
+[[runtime_callable]]
+name = "deque_contains"
+path = "crate::builtins::collections::deque::deque_contains"
+
+[[runtime_callable]]
+name = "deque_copy"
+path = "crate::builtins::collections::deque::deque_copy"
+
+[[runtime_callable]]
+name = "deque_count"
+path = "crate::builtins::collections::deque::deque_count"
+
+[[runtime_callable]]
+name = "deque_delitem"
+path = "crate::builtins::collections::deque::deque_delitem"
+
+[[runtime_callable]]
+name = "deque_eq"
+path = "crate::builtins::collections::deque::deque_eq"
+
+[[runtime_callable]]
+name = "deque_extend"
+path = "crate::builtins::collections::deque::deque_extend"
+
+[[runtime_callable]]
+name = "deque_extendleft"
+path = "crate::builtins::collections::deque::deque_extendleft"
+
+[[runtime_callable]]
+name = "deque_ge"
+path = "crate::builtins::collections::deque::deque_ge"
+
+[[runtime_callable]]
+name = "deque_getitem"
+path = "crate::builtins::collections::deque::deque_getitem"
+
+[[runtime_callable]]
+name = "deque_gt"
+path = "crate::builtins::collections::deque::deque_gt"
+
+[[runtime_callable]]
+name = "deque_iadd"
+path = "crate::builtins::collections::deque::deque_iadd"
+
+[[runtime_callable]]
+name = "deque_imul"
+path = "crate::builtins::collections::deque::deque_imul"
+
+[[runtime_callable]]
+name = "deque_index"
+path = "crate::builtins::collections::deque::deque_index"
+
+[[runtime_callable]]
+name = "deque_init"
+path = "crate::builtins::collections::deque::deque_init"
+
+[[runtime_callable]]
+name = "deque_insert"
+path = "crate::builtins::collections::deque::deque_insert"
+
+[[runtime_callable]]
+name = "deque_iter"
+path = "crate::builtins::collections::deque::deque_iter"
+
+[[runtime_callable]]
+name = "deque_iterator_iter"
+path = "crate::builtins::collections::deque::deque_iterator_iter"
+
+[[runtime_callable]]
+name = "deque_iterator_length_hint"
+path = "crate::builtins::collections::deque::deque_iterator_length_hint"
+
+[[runtime_callable]]
+name = "deque_iterator_new"
+path = "crate::builtins::collections::deque::deque_iterator_new"
+
+[[runtime_callable]]
+name = "deque_iterator_next"
+path = "crate::builtins::collections::deque::deque_iterator_next"
+
+[[runtime_callable]]
+name = "deque_iterator_reduce"
+path = "crate::builtins::collections::deque::deque_iterator_reduce"
+
+[[runtime_callable]]
+name = "deque_le"
+path = "crate::builtins::collections::deque::deque_le"
+
+[[runtime_callable]]
+name = "deque_len"
+path = "crate::builtins::collections::deque::deque_len"
+
+[[runtime_callable]]
+name = "deque_lt"
+path = "crate::builtins::collections::deque::deque_lt"
+
+[[runtime_callable]]
+name = "deque_maxlen"
+path = "crate::builtins::collections::deque::deque_maxlen"
+
+[[runtime_callable]]
+name = "deque_mul"
+path = "crate::builtins::collections::deque::deque_mul"
+
+[[runtime_callable]]
+name = "deque_ne"
+path = "crate::builtins::collections::deque::deque_ne"
+
+[[runtime_callable]]
+name = "deque_new"
+path = "crate::builtins::collections::deque::deque_new"
+
+[[runtime_callable]]
+name = "deque_pop"
+path = "crate::builtins::collections::deque::deque_pop"
+
+[[runtime_callable]]
+name = "deque_popleft"
+path = "crate::builtins::collections::deque::deque_popleft"
+
+[[runtime_callable]]
+name = "deque_reduce"
+path = "crate::builtins::collections::deque::deque_reduce"
+
+[[runtime_callable]]
+name = "deque_remove"
+path = "crate::builtins::collections::deque::deque_remove"
+
+[[runtime_callable]]
+name = "deque_repr"
+path = "crate::builtins::collections::deque::deque_repr"
+
+[[runtime_callable]]
+name = "deque_reverse"
+path = "crate::builtins::collections::deque::deque_reverse"
+
+[[runtime_callable]]
+name = "deque_reverse_iterator_new"
+path = "crate::builtins::collections::deque::deque_reverse_iterator_new"
+
+[[runtime_callable]]
+name = "deque_reverse_iterator_next"
+path = "crate::builtins::collections::deque::deque_reverse_iterator_next"
+
+[[runtime_callable]]
+name = "deque_reversed"
+path = "crate::builtins::collections::deque::deque_reversed"
+
+[[runtime_callable]]
+name = "deque_rotate"
+path = "crate::builtins::collections::deque::deque_rotate"
+
+[[runtime_callable]]
+name = "deque_setitem"
+path = "crate::builtins::collections::deque::deque_setitem"
+
+[[runtime_callable]]
+name = "ordered_dict_clear"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_clear"
+
+[[runtime_callable]]
+name = "ordered_dict_copy"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_copy"
+
+[[runtime_callable]]
+name = "ordered_dict_delitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_delitem"
+
+[[runtime_callable]]
+name = "ordered_dict_eq"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_eq"
+
+[[runtime_callable]]
+name = "ordered_dict_fromkeys"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_fromkeys"
+
+[[runtime_callable]]
+name = "ordered_dict_init"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_init"
+
+[[runtime_callable]]
+name = "ordered_dict_ior"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ior"
+
+[[runtime_callable]]
+name = "ordered_dict_items"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_items"
+
+[[runtime_callable]]
+name = "ordered_dict_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_next"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_next"
+
+[[runtime_callable]]
+name = "ordered_dict_iterator_reduce"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_iterator_reduce"
+
+[[runtime_callable]]
+name = "ordered_dict_keys"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_keys"
+
+[[runtime_callable]]
+name = "ordered_dict_move_to_end"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_move_to_end"
+
+[[runtime_callable]]
+name = "ordered_dict_ne"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ne"
+
+[[runtime_callable]]
+name = "ordered_dict_or"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_or"
+
+[[runtime_callable]]
+name = "ordered_dict_pop"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_pop"
+
+[[runtime_callable]]
+name = "ordered_dict_popitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_popitem"
+
+[[runtime_callable]]
+name = "ordered_dict_reduce"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_reduce"
+
+[[runtime_callable]]
+name = "ordered_dict_repr"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_repr"
+
+[[runtime_callable]]
+name = "ordered_dict_reversed"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_reversed"
+
+[[runtime_callable]]
+name = "ordered_dict_ror"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_ror"
+
+[[runtime_callable]]
+name = "ordered_dict_setdefault"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_setdefault"
+
+[[runtime_callable]]
+name = "ordered_dict_setitem"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_setitem"
+
+[[runtime_callable]]
+name = "ordered_dict_update"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_update"
+
+[[runtime_callable]]
+name = "ordered_dict_values"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_values"
+
+[[runtime_callable]]
+name = "ordered_dict_view_iter"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_view_iter"
+
+[[runtime_callable]]
+name = "ordered_dict_view_reversed"
+path = "crate::builtins::collections::ordered_dict::ordered_dict_view_reversed"
+
+[[runtime_callable]]
+name = "tuplegetter_delete"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_delete"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_delete"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_delete"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_get"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_get"
+
+[[runtime_callable]]
+name = "tuplegetter_doc_set"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_doc_set"
+
+[[runtime_callable]]
+name = "tuplegetter_get"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_get"
+
+[[runtime_callable]]
+name = "tuplegetter_new"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_new"
+
+[[runtime_callable]]
+name = "tuplegetter_reduce"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_reduce"
+
+[[runtime_callable]]
+name = "tuplegetter_repr"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_repr"
+
+[[runtime_callable]]
+name = "tuplegetter_set"
+path = "crate::builtins::collections::tuplegetter::tuplegetter_set"
+
+[[runtime_callable]]
 name = "molt_copyreg_reduce_ex"
 runtime_roots = ["copyreg"]
 
@@ -10910,6 +11267,10 @@ path = "crate::object::ops_iter::builtin_iter_slot"
 [[runtime_callable]]
 name = "builtin_next_slot"
 path = "crate::object::ops_iter::builtin_next_slot"
+
+[[runtime_callable]]
+name = "builtin_reversed_slot"
+path = "crate::object::ops_iter::builtin_reversed_slot"
 
 [[runtime_callable]]
 name = "bytearray_iadd_slot"
