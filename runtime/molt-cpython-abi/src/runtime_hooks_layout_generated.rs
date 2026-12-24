@@ -1654,10 +1654,6 @@ pub struct RuntimeHooks {
     /// Snapshot storage without a user callback or owned edge transfer.
     pub memoryview_snapshot:
         unsafe extern "C" fn(u64, *mut MemoryViewSnapshot) -> MemoryViewSnapshotStatus,
-    /// Read-only membership in the existing source-buffer pointer registry.
-    /// These pointers have private storage, never a CPython PyObject prefix.
-    /// The callback releases all locks before returning and invokes no Python.
-    pub private_c_heap_contains: unsafe extern "C" fn(pointer: usize) -> std::os::raw::c_int,
     /// Construct the exact runtime slice from three borrowed, opaque values.
     /// No __index__ call, coercion, or bounds normalization occurs here.
     pub slice_new: unsafe extern "C" fn(start: u64, stop: u64, step: u64) -> OwnedHandleResult,
@@ -1693,7 +1689,7 @@ pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([
-        0x57651deccea1973c,
+        0x808b0acb8f08c232,
         molt_codegen_abi::NameId::ABI_FINGERPRINT,
         molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint(),
         molt_codegen_abi::MOLT_REFCOUNT_ATOMIC as u64,
@@ -2055,7 +2051,6 @@ macro_rules! with_runtime_hook_fields {
                 memoryview_release,
                 memoryview_from_buffer,
                 memoryview_snapshot,
-                private_c_heap_contains,
                 slice_new,
                 slice_item,
                 object_contains,

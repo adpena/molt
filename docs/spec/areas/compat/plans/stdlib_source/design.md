@@ -239,7 +239,7 @@ defect of method. This section is the plan for that ruling.
 **End state.** Molt has one C-API: the bridge in `runtime/molt-cpython-abi`.
 A stdlib C module is a statically linked client of it, the same as a
 third-party extension. It compiles from its unmodified pinned source, native
-and WASM, through the one producer. The change that admits a module deletes
+and WASM, in the runtime build. The change that admits a module deletes
 its hand-written provider and its Python glue. No glue imports its client,
 because no glue remains: `Lib/struct.py` imports `_struct`, and `_struct` is
 the object that `Modules/_struct.c` built. That removes the cycle class of
@@ -253,26 +253,24 @@ module that reads `ob_type`, `ob_item` or PEP 393 data cannot read those, and
 the Rust exports that the sheet counted as existing all take bridge views. B
 was a second C-API.
 
-**One route.** C can enter an image four ways today. This design keeps one.
+**One link.** C can enter an image four ways today. This design keeps one link and one start, with two builders: the runtime build for the stdlib's C, the producer for packages.
 
 | Route | Where | State after this design |
 | --- | --- | --- |
 | 1. `dlopen` of an allowlisted `.so` | `molt-cpython-abi/src/loader.rs` (278 lines), feature `extension-loader` | Deleted with route 2 |
 | 2. The runtime's dynamic extension loader | `platform_importlib_ffi/bootstrap_loader.rs`, feature `cext_loader` | Deleted in the change that admits the first stdlib C module |
-| 3. Producer archives, started by address | `source_extension_producer` (`.molt.a`, `.molt.wasm`, manifest with initializer symbol and object closure), `run_static_extension_init` | The one route |
-| 4. A recipe of its own in the runtime build | The first version of this section | Withdrawn here. Never built |
+| 3. Producer archives, started by address | `source_extension_producer` (`.molt.a`, `.molt.wasm`, manifest with initializer symbol and object closure), `run_static_extension_init` | The one route for packages |
+| 4. The runtime build | `molt-stdlib-c`, beside the bridge's own C shim | The stdlib's own C enters here. Its archive takes route 3's link and start; see "The pinned C archive" |
 
 No product build sets `cext_loader`: `src/molt` names it nowhere. Its other
 consumer is the `molt-cext-discovery` crate; inventory that crate's readers
 before the deletion. The tests of routes 1 and 2 leave with them, by ledger
 row with their exact IDs.
 
-A stdlib module is one more row for the producer: (pinned revision, module
-path, Git blob id, clinic header blob id, target, header digest, compiler
-identity, flags). The producer's archive member enters the program link only
-when discovery reaches the module. The initializer table is generated from
-the admitted rows. Each entry is the address of `PyInit_<module>`, a constant
-of the link. Nothing is loaded or found by name at run time. A compiled call
+The archive's member enters the program link only
+when discovery reaches the module. There is no table of admitted modules.
+Each program's module registry has one row per reached module, and the row's
+`init_symbol` is the address of `PyInit_<module>`, a constant of the link. Nothing is loaded or found by name at run time. A compiled call
 site that discovery binds to a C function converts each argument to its view,
 places the views in the fast-call array and makes one direct call. It builds
 no tuple and no keyword dict, and it does no lookup.
@@ -412,7 +410,7 @@ bridge over CPython, both in instructions per call.
 | --- | --- |
 | R at or under 1.0 | The module is admitted. Its Rust intrinsic and glue leave in that change |
 | R over 1.0 | The Rust intrinsic stays and the module is not admitted. The profile splits the excess into Molt-to-C steps, C-to-Molt steps, call entry and the C body. The bridge change that removes the largest part lands for every client, and the case is measured again |
-| No Rust intrinsic passes its tests (`_collections`: 1 of 4 differentials) | R has no meaning. The module is admitted on its tests. P decides the ledger row |
+| No Rust intrinsic passes its tests (`_collections`: 1 of 4 differentials) | R has no meaning. The module is admitted on its tests and one kill number for P that its change names. P decides the ledger row |
 | P at or under 1.0 | No row |
 | P over 1.0 | The module's ledger row stays open with the excess per call, its split, and me as owner |
 
@@ -432,13 +430,14 @@ from the table).
 must still work.
 
 - Isolates. A static C extension raises `RuntimeError` in an isolated runtime
-  today (`cpython_abi_hooks.rs:5655`), and `struct`, `random` and `csv` work
+  today (`cpython_abi_hooks.rs:5745`), and `struct`, `random` and `csv` work
   there. All four sources declare `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`, as
-  do 81 of the 101 top-level `Modules/*.c` files at the pin. A module is admitted only
-  when its tests pass in an isolate. That needs per-isolate module instances,
-  heap types and view tables in a bridge whose state is one per process
-  today. This is not designed here. It is open, mine, and it comes before the
-  first admission. A module without the declaration is not admitted.
+  do 81 of the 101 top-level `Modules/*.c` files at the pin. A module that
+  replaces a working provider is admitted only when its tests pass in an
+  isolate. That needs per-isolate module instances, heap types and view tables
+  in a bridge whose state is one per process today. This is not designed here.
+  It is open, mine, and it comes before the first module that replaces a
+  working provider. A module without the declaration is not admitted.
 - Locks. Molt serializes runtime entry with its own lock on native targets
   (`gil_declarations.rs:19`). The first version of this section said that
   Molt has no GIL; that was wrong. So the SDK's empty
@@ -462,13 +461,185 @@ must still work.
   parsed form. Any other writable
   static stops the build and names the symbol.
 
+**The pinned C archive.** Status: design, December 24, second version, not
+built. The first version made each module a row of the package producer. Its
+fresh critic (`c_producer_row_critic_20261224.md`, 11 findings) refused it:
+that producer has no content key to reuse, and the row's key left out six
+inputs.
+
+End state. The standard library's C is Molt's own runtime code, so the runtime
+build compiles it, as it compiles `pyarg_variadic.c` today. Packages of other
+people go through the package producer. Both give a static archive, both enter
+the same link, and both start by the address of `PyInit_<module>`. An
+installed Molt can then ship the archive, and a user's build needs neither the
+C source nor a C compiler. The measurement that refutes this version: a
+program that does not reach a pinned module starts a C compiler or links one
+more byte.
+
+*One crate, one key.* `runtime/molt-stdlib-c` is a static library that holds
+every admitted module, one object for each. There is one archive per cell, so
+an installed Molt ships one file and no feature selects a module. The crate is
+no dependency of `molt-runtime`, so admitting a module does not rebuild the
+runtime. A program that reaches no pinned C module does not ask for the
+archive. A program that reaches one gets that object and nothing of the
+others, because only its registry row names the `PyInit`. The key is a
+`RuntimeBuildIdentity`, the type that the standalone CPython-ABI archive
+already has. Its inputs, and where each one is captured today:
+
+| Input | Captured by |
+| --- | --- |
+| Module sources, clinic header, the `Include` closure | The pin digest that names their directory, checked by `verify_member` |
+| Private-header generator, `pyconfig.h`, bridge headers | The crate's declared `build-inputs`, hashed as one source tree |
+| Compiler, its content, sysroot, linker tools | The toolchain content manifest |
+| `CFLAGS` and the other names that `cc` reads | `ambient_c_build_environment` |
+| Target, profile, features | The family configuration |
+| Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target that reaches the module stops with a message that names the module and the release |
+| libc | The target triple and the sysroot content on WASM. New on native: the libc name and its floor. The floor is the highest `GLIBC_` version that the archive's undefined symbols need, read from the build host's libc. A shipped archive states it, and a link against an older libc is refused with both versions |
+| Bridge exports | New: the digest of the generated export list |
+
+The input digest is that identity. The archive digest is the output hash in
+its receipt. They are two types already, and neither can stand in for the
+other.
+
+*An undeclared read fails.* The build script compiles with `-MD` and reports
+each file of the depfile as a build input. `uncovered_build_inputs`
+(`cargo_build_reads.py:621`) already refuses to publish a Cargo product that
+read a file outside its declared tree, and it names the file. A depfile also
+lists the system headers, and the native build passes no toolchain root today
+(`runtime_native_build.py:1059`), so it would refuse `stdio.h`. The native
+plan therefore passes two roots, both from the compiler that it already
+records: the compiler's resource directory and its system include directories.
+`-MMD` is not used, because it would hide those reads.
+
+*Where the sources are.* `molt setup` owns them. They are in the repository's
+toolchain store, `cpython-stdlib/<revision>/c-<pins>/`, and
+`upstream_c_sources` (`stdlib_sources.py`) is the one function that names the
+place. The store belongs to the repository and not to a checkout, so every
+linked worktree reads the same files, and they are outside the worktree. The
+build admits that directory as one declared root whose identity is the pin
+digest in its name. `verify_member` checks each file against its Git blob id
+before the build and again before publication, so bytes that change during the
+compile are not published. The test of this build runs in a linked worktree.
+
+*The compiler.* The one that the runtime's Cargo plan selects and records. On
+WASM that is the pinned wasi-sdk clang. On native it is the `cc` crate's
+choice; the first version of this section said that the build never uses the
+system `cc`, and that was false. The content of that compiler is part of the
+key. A missing compiler fails the archive build with the name of the module
+that needs it. The compiler must be Clang or GCC 11 or newer; the build script
+asks it and refuses any other.
+
+*The row.* One entry in one table names the module, its sources and its
+releases. The generated `c_sources` pins of `molt setup` are then derived from
+it. Discovery gets a new typed provider, `PinnedC`, with two generated facts.
+`RuntimeOnly` cannot serve: it is a bare variant without facts, and it means
+that no body is linked.
+
+| Fact | Producer | Check |
+| --- | --- | --- |
+| Public names | `dir()` of the module in the pinned CPython 3.15.2, recorded on the farm, as the module surfaces are | A differential prints `sorted(vars(module))` from the initialized module and must equal CPython |
+| Modules that the C code imports | The import calls with a literal name in the preprocessed source | A call without a literal refuses the row and names file and line |
+
+`_sre` has one such import, `re._compile_template` (`sre.c:1175`). It becomes
+a typed root of the row.
+
+*One provider per module.* Generation refuses a row if the same name has a
+file under `src/molt/stdlib`, a manifest entry or another provider row, and
+names both. So a change that admits `_struct` must delete `_struct.py` and its
+intrinsics, or it does not generate.
+
+*Slots.* All four probed modules and `_sre` start with `_Py_ABI_SLOT`, and
+`PyModule_ExecDef` refuses that slot today. The bridge gets `Py_mod_abi`
+(109 at the pin) in `[cpython_module]` with CPython's check
+(`PyABIInfo_Check`, `Python/modsupport.c`): a wrong version, both internal and
+stable flags, or a wrong free-threading bit raises `ImportError`. Its test initializes a module with a
+right record and one with a wrong record.
+
+**The first module is `_sre`.** Not `_struct` and not `_collections`. Both have
+a provider that works or is on its way, so the rule for R decides them, and
+the forecast says that they fail it at first. `_sre` has no provider, `import
+re` fails in every program today, and 10 of the 48 imports in the December 23
+table stop on it. The risk that a large first module hides defects of the
+producer is smaller now, because this version adds no producer.
+
+| Question | Answer |
+| --- | --- |
+| Target | aarch64 Linux, Cranelift dev, Python 3.15.2 |
+| Slice 1 | `import _sre`, `sorted(vars(_sre))`, and one direct `_sre.compile` call with a code list taken from CPython, whose pattern then matches. Linked, run and equal to CPython 3.15.2 |
+| Slice 2 | `import re`, one `search`, one `sub` with a template and one `finditer`. It needs HF-1408: `re` imports `functools`, which calls `namedtuple` at import, and that call fails at 3.15.2 |
+| Refusing case | One changed byte in the fetched `sre.c`: the build stops and names the file and `molt setup` |
+| Bar and kill number | Per match, in retired instructions: CPython's count is the bar. Over 2.0 times it, in either match case below, the module does not ship |
+
+One long scan measures the C text, which is the same on both sides. Matches
+measure the boundary. So the kill number is per match, as the difference of
+two input lengths under valgrind.
+
+| Case | Crossings per match | Prediction against CPython |
+| --- | --- | --- |
+| `finditer` over 1 MB with 100,000 short matches | One call of `scanner.search`, one new C object to Molt | 1.5 to 3 |
+| `sub` with a Python callable, same input | One C object to Molt, one call from C, one string back | 1.5 to 2.5 |
+| One `search` over 1 MB without a match | None in the loop | 1.0 to 1.05. Over 1.10 is a defect of the compile or of the string view |
+| `match(text, pos)` in a loop, text of 10,000 and of 1,000,000 characters | One call, one new C object | The cost per call is the same at both lengths. A cost that grows with the text is a copy of the subject, and the module does not ship |
+
+CPython is the floor, so the bar is 1.0. At or under it the module ships
+clean. Between 1.0 and 2.0 it ships with an open release-blocking ledger row
+that names the boundary cost per call and the mechanism that removes it. Over
+2.0 it does not ship, and the word in the view comes first. The prediction
+allows that.
+
+*Isolates.* A static C extension raises `RuntimeError` in an isolated runtime
+(`cpython_abi_hooks.rs:5745`). `_sre` works in no runtime today, so that named
+refusal takes nothing away, and a differential fixes its text. The condition
+"tests pass in an isolate" stays for each module that replaces a working
+provider. The design for it is owed before `_struct`, `_random` or `_csv`, not
+before `_sre`.
+
+*Cells.* A cell is qualified by a run, or refused by name when the program
+reaches the module.
+
+| Cell | State at the first landing |
+| --- | --- |
+| aarch64 Linux, Cranelift | Qualified by the differential |
+| x86-64 Linux; aarch64 macOS; LLVM release on each | Same archive. Qualified by the same differential in the postsubmit cell; refused until it passed once |
+| wasm32-wasip1, linked | Qualified in the same change: no linked WASM program has run a pinned module yet |
+| wasm32-unknown-unknown | Refused. `_sre` calls `tolower` and `isalnum`, and no libc is there |
+| Windows | Refused. No run of the bridge's C shim there is on record in this design |
+| Free-threaded | Refused. The headers stop with `#error` on `Py_GIL_DISABLED` |
+| Python 3.12, 3.13, 3.14 | Refused. The archive holds 3.15.2 |
+
+*Size.* Prediction: `_sre` adds 90 to 160 KB of text, and the bridge entries
+it names add under 400 KB to a program that used no C before. The link takes
+archive members by undefined symbol, so no export list enters a program that
+loads nothing. Refused: a growth over 1 MB, which means that the whole bridge
+came in.
+
+*Speed at a proven site.* The first form makes one direct call of the C
+function with boxed arguments. The trigger for the next form is a number:
+crossings are over 10 percent of the retired instructions, under valgrind, of
+the SQLGlot flagship program once it runs. Its path is typed and needs no LLVM. The unit that the archive
+compiles is a generated file that includes the unmodified source and then
+defines one exported function per clinic `_impl`, with the C types that the
+clinic file declares. A site with proven argument types calls it with raw
+integers and pointers from Cranelift, LLVM or WASM. 10 of 15 `_struct`
+functions have such an `_impl`.
+
+*Not chosen.* A mechanical C-to-Rust translation keeps the same boundary and
+adds a source that Molt must maintain.
+
+Two more conditions hold before the first landing: a layout check compiles
+once per cell and compares the size and offsets of each C struct that the
+module reads with the linked header tier, and the licence text of the pinned
+source ships with the archive. The writable-static gate above reads the
+archive's symbols.
+
 **Lifetime of each built thing.**
 
 | Thing | Owner | Bound | Ends when |
 | --- | --- | --- | --- |
-| Fetched source file | `molt setup` source store | The admitted rows for one revision | The pin changes; setup removes the old revision |
-| Private-name header, `pyconfig.h`, initializer table | The producer's build action | One per target and runtime generation | The generation is evicted |
-| Object in the producer's archive | The producer's build action | One per admitted module and target | The generation is evicted |
+| Fetched source file | `molt setup` source store | The admitted rows for one revision | The pin changes: the setup run that writes the new tree deletes the old one. Not built; setup deletes no old tree today (HF-1474) |
+| Private-name header, `pyconfig.h` | The archive's build | One per archive generation | The generation is evicted |
+| Registry row with `PyInit_<module>` | The program's build | One per reached module | The program's object is evicted |
+| Object in the archive | The archive's build | One per admitted module and target | The generation is evicted |
 | Box of an inline int or float | The bridge's word table | One per live word; the free list is bounded | Its count reaches zero: the entry and the box leave together |
 | String projection | The string's view | One per published non-ASCII string | The view ends |
 | Type view | The bridge, per isolate | One per runtime type that C has seen, plus one per C-defined type | The isolate ends; a heap type's view ends with the type |
@@ -478,14 +649,11 @@ must still work.
 
 No object file has a cache entry of its own, so nothing is left to sweep.
 
-**Compilers and libc.** The compiler is an input of the row's key: path,
-version and target. Native objects use the provider driver that
-`molt-cpython-abi/build.rs:116` already selects for the bridge's own C shim,
-never the system `cc`. WASM objects use the pinned wasi-sdk clang (34.0,
-LLVM 23.1.0 on the guest). The program link owns libc on WASM: wasi-libc from
-that sysroot, linked once. The symbol gate admits four sets and refuses any
+**Libc.** The program link owns libc on WASM: wasi-libc from
+that sysroot, linked once. The symbol gate admits five sets and refuses any
 other undefined symbol by name: the bridge's exports, a listed freestanding
-set (`memcpy`, `memset`, `strlen`, the `math.h` functions), the compiler's
+set (`memcpy`, `memset`, `strlen`, the `math.h` functions), `tolower` and
+`isalnum` from the target's libc, which `_sre` calls, the compiler's
 own helpers from its builtins library, and the WASM linker's symbols
 (`__stack_pointer`, `__memory_base`, `__table_base`,
 `__indirect_function_table`). The `_collections` object has no undefined libc
@@ -520,10 +688,9 @@ build and names the file and the `molt setup` command.
 The next farm step: link the object against the bridge, and run CPython's
 `test_deque` and `test_defaultdict` in a Molt program.
 
-**Order.** `_collections` first, as the proof. Then `_struct`, `_random` and
-`_csv`, each by the measurement's rule. Then `_sre` by match throughput
-against CPython (HF-1350; 10 of 48 imports in the December 23 table stop on
-it).
+**Order.** `_sre` first, by its differential and its kill number (HF-1350).
+Then the isolate design. Then `_collections`, `_struct`, `_random` and `_csv`,
+each by the measurement's rule.
 
 **The oracle, and what each admission deletes.** CPython's own `test_deque`,
 `test_defaultdict`, `test_struct`, `test_random` and `test_csv` at the pin,
@@ -574,8 +741,8 @@ call cost, it cannot repair a representation, and it does nothing for the
 Cranelift development backend. It follows the word in the view if a named
 case still misses its bar. (c) Call Argument Clinic's typed `_impl` functions
 past argument parsing: 10 of 15 `_struct`, 1 of 6 `_random` and 0 of 4 `_csv`
-functions take an unboxed C argument, so it is a later gain for `_struct` and
-not the mechanism. (d) Representation B, a Molt address as the pointer:
+functions take an unboxed C argument, so it is a later gain, with
+the trigger that "Speed at a proven site" states, and not the mechanism. (d) Representation B, a Molt address as the pointer:
 withdrawn above. (e) A word bijection in the pointer on 64-bit targets: a
 wasm32 pointer has 32 bits, so it needs a second scheme.
 

@@ -160,7 +160,10 @@ pub(crate) unsafe fn native_lookup_attr(
 ) -> AttributeLookup<OwnedPyObject> {
     let _object = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(o) };
     let _name = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(attr_name) };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
+    if tp.is_null() && exception_already_pending() {
+        return AttributeLookup::Error;
+    }
     let _type = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(tp.cast()) };
     if !tp.is_null() {
         if let Some(getattro) = unsafe { (*tp).tp_getattro } {
@@ -229,7 +232,10 @@ pub unsafe extern "C" fn PyObject_GetAttrString(
         return ptr::null_mut();
     }
     let _object = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(o) };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
+    if tp.is_null() && exception_already_pending() {
+        return ptr::null_mut();
+    }
     let _type = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(tp.cast()) };
     // CPython's C-string API gives the legacy slot first refusal. Every other
     // case uses the object-name protocol and its single managed/native boundary.
@@ -742,7 +748,7 @@ pub(crate) unsafe fn generic_lookup_with_optional_dict(
         };
         return unsafe { attribute_result_from_handle(result) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return AttributeLookup::Error;
     }
@@ -818,7 +824,7 @@ pub unsafe extern "C" fn PyObject_GenericGetDict(
     if o.is_null() {
         return ptr::null_mut();
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -861,7 +867,7 @@ pub unsafe extern "C" fn PyObject_GenericSetDict(
     if o.is_null() {
         return -1;
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return -1;
     }
@@ -905,7 +911,7 @@ pub unsafe extern "C" fn _PyObject_GetDictPtr(o: *mut PyObject) -> *mut *mut PyO
     if o.is_null() {
         return ptr::null_mut();
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -944,7 +950,7 @@ pub unsafe extern "C" fn _PyObject_ClearManagedDict(o: *mut PyObject) {
     if o.is_null() {
         return;
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return;
     }
@@ -971,7 +977,7 @@ pub unsafe extern "C" fn _PyObject_VisitManagedDict(
     let Some(visit) = visit else {
         return 0;
     };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return 0;
     }
@@ -1566,7 +1572,7 @@ unsafe fn foreign_generic_setattr(
     name: *mut PyObject,
     value: *mut PyObject,
 ) -> c_int {
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return -1;
     }
@@ -2422,7 +2428,7 @@ pub unsafe extern "C" fn PyObject_GetIter(o: *mut PyObject) -> *mut PyObject {
         let result = unsafe { (hooks_or_stubs().object_get_iter)(value.bits()) };
         return unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -2471,7 +2477,7 @@ pub unsafe extern "C" fn PyIter_Check(o: *mut PyObject) -> c_int {
         };
         return unsafe { (hooks_or_stubs().iter_check)(value.bits()) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::object_type(o) };
     if tp.is_null() {
         return 0;
     }
@@ -2493,7 +2499,7 @@ pub unsafe extern "C" fn PyIter_Next(iter: *mut PyObject) -> *mut PyObject {
         unsafe { crate::api::refcount::Py_XDECREF(result) };
         return ptr::null_mut();
     }
-    let tp = unsafe { (*iter).ob_type };
+    let tp = unsafe { crate::bridge::native_type(iter) };
     if !tp.is_null()
         && let Some(iternext) = unsafe { (*tp).tp_iternext }
     {
@@ -2629,9 +2635,11 @@ unsafe fn iter_send(
     {
         return unsafe { managed_iter_advance(iter, result) };
     }
-    let tp = unsafe { (*iter).ob_type };
+    let tp = unsafe { crate::bridge::native_type(iter) };
     if tp.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        if !exception_already_pending() {
+            unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        }
         return CIterSendStatus::Error;
     }
     let async_methods = unsafe { (*tp).tp_as_async };
@@ -2901,12 +2909,12 @@ pub unsafe extern "C" fn PyObject_Call(
     // `tp_call`. This is what makes the documented `tp_call = PyVectorcall_Call`
     // pattern TERMINATE: the object's own slot is read directly here, so we never
     // fall into `tp_call → PyVectorcall_Call → PyObject_Call → tp_call → …`.
-    if let Some(func) = unsafe { vectorcall_function(callable) } {
-        return unsafe { vectorcall_call_with_tuple(func, callable, args, kwargs) };
-    }
-    let tp = unsafe { (*callable).ob_type };
+    let tp = unsafe { crate::bridge::native_type(callable) };
     if tp.is_null() {
         return ptr::null_mut();
+    }
+    if let Some(func) = unsafe { vectorcall_slot(callable, tp, true) } {
+        return unsafe { vectorcall_call_with_tuple(func, callable, args, kwargs) };
     }
     if let Some(call) = unsafe { (*tp).tp_call } {
         type Call =
@@ -3371,7 +3379,10 @@ unsafe fn tuple_from_vectorcall_args(args: *const *mut PyObject, nargs: isize) -
 /// under-aligned relative to `align_of::<*const ()>()` (the `bridge.rs`
 /// wasm32-alignment class). `read_unaligned` is correct on every target.
 unsafe fn vectorcall_function(callable: *mut PyObject) -> Option<AdmittedVectorcall> {
-    unsafe { vectorcall_slot(callable, true) }
+    if callable.is_null() {
+        return None;
+    }
+    unsafe { vectorcall_slot(callable, crate::bridge::native_type(callable), true) }
 }
 
 #[derive(Clone, Copy)]
@@ -3417,26 +3428,22 @@ fn declaring_vectorcall_thunk(tp: *mut PyTypeObject) -> Option<PyVectorcallFunc>
 
 /// Resolve storage once for both the flag-gated accessor and PyVectorcall_Call,
 /// whose documented tp_call entry deliberately does not require the flag.
+/// `tp` is the admitted type of `callable`, NULL after a refusal.
 unsafe fn vectorcall_slot(
     callable: *mut PyObject,
+    tp: *mut PyTypeObject,
     require_flag: bool,
 ) -> Option<AdmittedVectorcall> {
-    if callable.is_null() {
+    if tp.is_null() {
         return None;
     }
-    if std::ptr::eq(
-        unsafe { (*callable).ob_type },
-        &raw mut crate::abi_types::MoltManaged_Type,
-    ) && let Some(function) = GLOBAL_BRIDGE.runtime_vectorcall(callable)
+    if std::ptr::eq(tp, &raw const crate::abi_types::MoltManaged_Type)
+        && let Some(function) = GLOBAL_BRIDGE.runtime_vectorcall(callable)
     {
         return Some(AdmittedVectorcall::from_slot(
             function,
             Some(molt_runtime_vectorcall),
         ));
-    }
-    let tp = unsafe { (*callable).ob_type };
-    if tp.is_null() {
-        return None;
     }
     if require_flag && unsafe { (*tp).tp_flags } & Py_TPFLAGS_HAVE_VECTORCALL == 0 {
         return None;
@@ -3739,7 +3746,9 @@ pub unsafe extern "C" fn PyVectorcall_Call(
     // support. A missing offset or NULL slot raises `TypeError`; it NEVER
     // re-enters `PyObject_Call`, so `tp_call = PyVectorcall_Call` TERMINATES
     // instead of `tp_call → PyVectorcall_Call → PyObject_Call → tp_call → …`.
-    let Some(func) = (unsafe { vectorcall_slot(callable, false) }) else {
+    let Some(func) =
+        (unsafe { vectorcall_slot(callable, crate::bridge::native_type(callable), false) })
+    else {
         if !exception_already_pending() {
             let type_name = unsafe { type_name_lossy(callable) };
             crate::capi_trace::record_silent_failure("PyVectorcall_Call", Some(&type_name));

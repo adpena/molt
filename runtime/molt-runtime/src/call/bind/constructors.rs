@@ -5,6 +5,7 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::builtins::native_arguments::{KeywordOnlyCall, NativeKeywords, bind_keyword_only};
 use crate::runtime_flags::{self, RuntimeFlag};
 
 pub(crate) unsafe fn dispatch_init_subclass_hooks(
@@ -337,56 +338,31 @@ pub(super) unsafe fn call_type_with_arguments(
             }
 
             if class_bits == builtins.enumerate {
-                if pos_args.len() > 2 {
-                    let msg = format!(
-                        "enumerate expected at most 2 arguments, got {}",
-                        pos_args.len()
-                    );
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-                let mut iterable_opt = pos_args.first().copied();
-                let mut start_opt = pos_args.get(1).copied();
-                for (&name_bits, &val_bits) in kw_names.iter().zip(kw_values.iter()) {
-                    let name = string_obj_to_owned(obj_from_bits(name_bits))
-                        .unwrap_or_else(|| "<name>".to_string());
-                    let target = match name.as_str() {
-                        "iterable" => &mut iterable_opt,
-                        "start" => &mut start_opt,
-                        _ => {
-                            let msg =
-                                format!("enumerate() got an unexpected keyword argument '{name}'");
-                            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                        }
-                    };
-                    if target.is_some() {
-                        let msg = format!("enumerate() got multiple values for argument '{name}'");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
-                    *target = Some(val_bits);
-                }
-                let Some(iterable_bits) = iterable_opt else {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "enumerate() missing required argument 'iterable' (pos 1)",
-                    );
+                let Some((iterable_bits, start_opt)) =
+                    super::builtin_args::enumerate_operands(_py, pos_args, kw_names, kw_values)
+                else {
+                    return MoltObject::none().bits();
                 };
                 return crate::object::ops::enumerate_new_impl(_py, iterable_bits, start_opt);
             }
 
             if class_bits == builtins.zip {
-                let mut strict = false;
-                for (&name_bits, &val_bits) in kw_names.iter().zip(kw_values.iter()) {
-                    let name = string_obj_to_owned(obj_from_bits(name_bits))
-                        .unwrap_or_else(|| "<name>".to_string());
-                    if name != "strict" {
-                        let msg = format!("zip() got an unexpected keyword argument '{name}'");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
-                    strict = is_truthy(_py, obj_from_bits(val_bits));
-                    if exception_pending(_py) {
-                        return MoltObject::none().bits();
-                    }
+                let Some(bound) = bind_keyword_only::<1>(
+                    _py,
+                    "zip",
+                    // CPython parses the keywords of zip() with no positional arguments.
+                    KeywordOnlyCall::NoPositional(0),
+                    NativeKeywords::vector(kw_names, kw_values),
+                    &["strict"],
+                ) else {
+                    return MoltObject::none().bits();
+                };
+                let strict = match bound[0] {
+                    Some(bits) => is_truthy(_py, obj_from_bits(bits)),
+                    None => false,
+                };
+                if exception_pending(_py) {
+                    return MoltObject::none().bits();
                 }
                 return crate::object::ops::zip_new_impl(_py, pos_args, strict);
             }

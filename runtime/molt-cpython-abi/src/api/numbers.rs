@@ -325,6 +325,22 @@ pub(crate) fn is_cached_small_int_handle(bits: u64) -> bool {
         .is_some_and(|value| (CPYTHON_LONG_SMALL_MIN..=CPYTHON_LONG_SMALL_MAX).contains(&value))
 }
 
+/// True when the type word of `op` is `base` or a subtype of it.
+///
+/// The exact comparison reads the word but not what it points to. Private
+/// storage has no type there, so the hierarchy walk asks admission first.
+#[inline]
+unsafe fn has_layout_of(op: *mut PyObject, base: *mut crate::abi_types::PyTypeObject) -> bool {
+    if op.is_null() {
+        return false;
+    }
+    if std::ptr::eq(unsafe { (*op).ob_type }, base) {
+        return true;
+    }
+    let ob_type = unsafe { crate::bridge::object_type(op) };
+    !ob_type.is_null() && unsafe { crate::api::typeobj::PyType_IsSubtype(ob_type, base) } != 0
+}
+
 /// True when `op` carries the public CPython long layout directly.
 ///
 /// Molt numeric carriers, bool singletons, and foreign int subclasses all own
@@ -332,34 +348,16 @@ pub(crate) fn is_cached_small_int_handle(bits: u64) -> bool {
 /// consulting the bridge maps; generic managed views use `MoltManaged_Type`
 /// and therefore cannot enter this path.
 pub(crate) unsafe fn has_layout_long(op: *mut PyObject) -> bool {
-    if op.is_null() {
-        return false;
-    }
-    let ob_type = unsafe { (*op).ob_type };
-    if ob_type.is_null() {
-        return false;
-    }
-    std::ptr::eq(ob_type, &raw const crate::abi_types::PyLong_Type)
-        || std::ptr::eq(ob_type, &raw const crate::abi_types::PyBool_Type)
-        || unsafe {
-            crate::api::typeobj::PyType_IsSubtype(ob_type, &raw mut crate::abi_types::PyLong_Type)
-                != 0
-        }
+    let is_bool = !op.is_null()
+        && std::ptr::eq(
+            unsafe { (*op).ob_type },
+            &raw const crate::abi_types::PyBool_Type,
+        );
+    is_bool || unsafe { has_layout_of(op, &raw mut crate::abi_types::PyLong_Type) }
 }
 
 unsafe fn has_layout_float(op: *mut PyObject) -> bool {
-    if op.is_null() {
-        return false;
-    }
-    let ob_type = unsafe { (*op).ob_type };
-    if ob_type.is_null() {
-        return false;
-    }
-    std::ptr::eq(ob_type, &raw const crate::abi_types::PyFloat_Type)
-        || unsafe {
-            crate::api::typeobj::PyType_IsSubtype(ob_type, &raw mut crate::abi_types::PyFloat_Type)
-                != 0
-        }
+    unsafe { has_layout_of(op, &raw mut crate::abi_types::PyFloat_Type) }
 }
 
 unsafe fn layout_float_value(op: *mut PyObject) -> Option<f64> {
@@ -373,20 +371,7 @@ unsafe fn layout_float_value(op: *mut PyObject) -> Option<f64> {
 }
 
 unsafe fn has_layout_complex(op: *mut PyObject) -> bool {
-    if op.is_null() {
-        return false;
-    }
-    let ob_type = unsafe { (*op).ob_type };
-    if ob_type.is_null() {
-        return false;
-    }
-    std::ptr::eq(ob_type, &raw const crate::abi_types::PyComplex_Type)
-        || unsafe {
-            crate::api::typeobj::PyType_IsSubtype(
-                ob_type,
-                &raw mut crate::abi_types::PyComplex_Type,
-            ) != 0
-        }
+    unsafe { has_layout_of(op, &raw mut crate::abi_types::PyComplex_Type) }
 }
 
 unsafe fn layout_complex_value(op: *mut PyObject) -> Option<Py_complex> {
@@ -2874,8 +2859,19 @@ pub unsafe extern "C" fn PyNumber_Check(op: *mut PyObject) -> c_int {
     {
         return 1;
     }
-    if unsafe { has_layout_long(op) || has_layout_float(op) || has_layout_complex(op) } {
-        return 1;
+    // The comparisons above follow no pointer. The rest does.
+    let tp = unsafe { crate::bridge::object_type(op) };
+    if tp.is_null() {
+        return 0;
+    }
+    for base in [
+        &raw mut crate::abi_types::PyLong_Type,
+        &raw mut crate::abi_types::PyFloat_Type,
+        &raw mut crate::abi_types::PyComplex_Type,
+    ] {
+        if unsafe { crate::api::typeobj::PyType_IsSubtype(tp, base) } != 0 {
+            return 1;
+        }
     }
     // Membership is sufficient for classification; observing a value would
     // needlessly adopt fresh carriers or commit mutable payloads.
@@ -2890,10 +2886,6 @@ pub unsafe extern "C" fn PyNumber_Check(op: *mut PyObject) -> c_int {
                 Err(_) => return 0,
             }
         }
-        return 0;
-    }
-    let tp = unsafe { (*op).ob_type };
-    if tp.is_null() {
         return 0;
     }
     let num = unsafe { (*tp).tp_as_number };

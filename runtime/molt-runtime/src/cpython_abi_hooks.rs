@@ -6329,7 +6329,6 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 object_length_hint: hook_object_length_hint,
                 tuple_uses_length_hint: hook_tuple_uses_length_hint,
                 exception_group_admit: hook_exception_group_admit,
-                private_c_heap_contains: crate::c_api::molt_c_heap_contains,
                 bytes_join: hook_bytes_join,
                 call_iter_new: hook_call_iter_new,
                 object_bytes: hook_object_bytes,

@@ -10,7 +10,7 @@ fn name_text(name: &[u8]) -> String {
     crate::api::typeobj::native_name_bytes_with_precision(name, 200)
 }
 
-fn type_error(message: &str) {
+pub(super) fn type_error(message: &str) {
     let message = unsafe { crate::api::strings::unicode_from_python_bytes(message.as_bytes()) };
     let message = unsafe { OwnedPyObject::from_owned(message) };
     if !message.as_ptr().is_null() {
