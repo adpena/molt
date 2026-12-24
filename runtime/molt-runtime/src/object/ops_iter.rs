@@ -632,26 +632,27 @@ pub(crate) extern "C" fn builtin_reversed_slot(__context: u64, seq_bits: u64) ->
     })
 }
 
+/// `type(value).__reversed__(value)`. None when the type has no such method.
+unsafe fn call_reversed_method(py: &PyToken<'_>, value: u64) -> Option<u64> {
+    let name = crate::NameId::DunderReversed;
+    let method = match unsafe { crate::builtins::attr::lookup_special_method(py, value, name) }
+        .into_result()
+    {
+        Ok(method) => method?,
+        Err(()) => return Some(MoltObject::none().bits()),
+    };
+    let result = unsafe { call_callable0(py, method) };
+    dec_ref_bits(py, method);
+    Some(result)
+}
+
 unsafe fn reversed_impl(_py: &PyToken<'_>, seq_bits: u64, builtin_only: bool) -> u64 {
     unsafe {
         let obj = obj_from_bits(seq_bits);
         if let Some(ptr) = obj.as_ptr() {
-            if !builtin_only
-                && crate::object::ops_list::list_storage_ptr(seq_bits).is_some()
-                && !crate::object::iterable::builtin_receiver(_py, ptr)
-                && let Some(method) = match crate::builtins::attr::lookup_special_method(
-                    _py,
-                    seq_bits,
-                    crate::NameId::DunderReversed,
-                )
-                .into_result()
-                {
-                    Ok(value) => value,
-                    Err(()) => return MoltObject::none().bits(),
-                }
-            {
-                let result = call_callable0(_py, method);
-                dec_ref_bits(_py, method);
+            // Only an exact builtin receiver is reversed on its own payload.
+            let own_payload = builtin_only || crate::object::iterable::builtin_receiver(_py, ptr);
+            if !own_payload && let Some(result) = call_reversed_method(_py, seq_bits) {
                 return result;
             }
             let type_id = object_type_id(ptr);
@@ -730,18 +731,8 @@ unsafe fn reversed_impl(_py: &PyToken<'_>, seq_bits: u64, builtin_only: bool) ->
                 }
                 return MoltObject::from_ptr(rev_ptr).bits();
             }
-            if let Some(name_bits) = crate::NameId::DunderReversed.owned_bits(_py) {
-                let lookup = attr_lookup_ptr(_py, ptr, name_bits).into_result();
-                dec_ref_bits(_py, name_bits);
-                let lookup = match lookup {
-                    Ok(value) => value,
-                    Err(()) => return MoltObject::none().bits(),
-                };
-                if let Some(call_bits) = lookup {
-                    let res = call_callable0(_py, call_bits);
-                    dec_ref_bits(_py, call_bits);
-                    return res;
-                }
+            if own_payload && let Some(result) = call_reversed_method(_py, seq_bits) {
+                return result;
             }
         }
         let msg = format!("'{}' object is not reversible", type_name(_py, obj));

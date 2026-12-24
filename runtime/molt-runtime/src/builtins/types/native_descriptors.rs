@@ -493,10 +493,12 @@ fn descriptor_ptr(
     Some((ptr, flavor))
 }
 
-unsafe fn descriptor_text(ptr: *mut u8) -> (String, String) {
+unsafe fn descriptor_text(py: &PyToken<'_>, ptr: *mut u8) -> (String, String) {
     let name = string_obj_to_owned(obj_from_bits(unsafe { native_descriptor_name_bits(ptr) }))
         .unwrap_or_else(|| "?".to_owned());
-    let owner = class_name_for_error(unsafe { native_descriptor_owner_bits(ptr) });
+    let owner = crate::builtins::classes::class_tp_name_text(py, unsafe {
+        native_descriptor_owner_bits(ptr)
+    });
     (name, owner)
 }
 
@@ -551,7 +553,7 @@ unsafe fn validate_receiver(py: &PyToken<'_>, ptr: *mut u8, instance: u64) -> bo
         }
         Ok(false) => {}
     }
-    let (name, owner_name) = unsafe { descriptor_text(ptr) };
+    let (name, owner_name) = unsafe { descriptor_text(py, ptr) };
     raise_exception::<bool>(
         py,
         BuiltinExc::TypeError,
@@ -597,7 +599,7 @@ unsafe fn managed_slot_location(
         let instance_ptr = obj_from_bits(instance).as_ptr();
         let actual = instance_ptr.map_or(0, |ptr| object_class_bits(ptr));
         if actual == 0 || !crate::object::class_layout::is_real_subtype(py, actual, owner) {
-            let (name, owner_name) = descriptor_text(descriptor);
+            let (name, owner_name) = descriptor_text(py, descriptor);
             raise_exception::<()>(
                 py,
                 BuiltinExc::TypeError,
@@ -623,7 +625,7 @@ unsafe fn managed_slot_location(
 }
 
 unsafe fn managed_slot_missing(py: &PyToken<'_>, descriptor: *mut u8, instance: u64) -> u64 {
-    let (name, _) = unsafe { descriptor_text(descriptor) };
+    let (name, _) = unsafe { descriptor_text(py, descriptor) };
     crate::builtins::attr::attr_error_with_obj(
         py,
         type_name(py, obj_from_bits(instance)),
@@ -678,7 +680,7 @@ unsafe fn missing_accessor(
     if flavor == NativeDescriptorFlavor::Member && !readable {
         return raise_exception::<_>(py, BuiltinExc::AttributeError, "readonly attribute");
     }
-    let (name, owner) = unsafe { descriptor_text(ptr) };
+    let (name, owner) = unsafe { descriptor_text(py, ptr) };
     let operation = if readable { "readable" } else { "writable" };
     raise_exception::<_>(
         py,
@@ -996,7 +998,7 @@ pub(crate) unsafe fn native_descriptor_repr(py: &PyToken<'_>, descriptor: u64) -
     let Some((ptr, flavor)) = descriptor_ptr(py, descriptor, NameId::DunderRepr.as_str()) else {
         return MoltObject::none().bits();
     };
-    let (name, owner) = unsafe { descriptor_text(ptr) };
+    let (name, owner) = unsafe { descriptor_text(py, ptr) };
     let names_owner = descriptor_repr_names_owner(py, unsafe { native_descriptor_owner_bits(ptr) });
     let label = match flavor {
         NativeDescriptorFlavor::Member
