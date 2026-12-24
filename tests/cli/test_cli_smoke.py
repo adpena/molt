@@ -946,6 +946,74 @@ def test_cli_run_exec_eval_raise_not_implemented_error(
     assert "NameError" not in res.stdout
 
 
+@pytest.mark.long_pole
+def test_cli_run_refuses_each_text_the_build_did_not_compile(tmp_path: Path) -> None:
+    script = tmp_path / "texts.py"
+    script.write_text(
+        """\
+import collections
+
+
+class Text(str):
+    pass
+
+
+class Mapping(dict):
+    pass
+
+
+def show(name, call):
+    try:
+        print(name, call(), sep=": ")
+    except NotImplementedError as error:
+        print(name, error, sep=": ")
+
+
+def fixed():
+    return collections.namedtuple("Fixed", "a b")(1, 2)
+
+
+def through(source):
+    return eval(source, {})
+
+
+show("fixed", fixed)
+show("literal", lambda: eval("1 + 1", {}))
+fields = " ".join(["c", "d"] + [str()]).strip()
+show("computed", lambda: collections.namedtuple("Computed", fields)(1, 2))
+show("subclass", lambda: eval(Text("1 + 1"), {}))
+show("locals", lambda: eval("p", {}, {"p": 1}))
+show("mapping", lambda: eval("1 + 1", Mapping()))
+show("program function", lambda: through("1 + 2"))
+collections.len = lambda names: 1
+show("changed", fixed)
+""",
+        encoding="utf-8",
+    )
+    run = [sys.executable, "-I", "-S", "-B", str(script)]
+    oracle = subprocess.run(run, capture_output=True, text=True, check=True).stdout
+    res = _run_cli(["run", str(script)])
+    assert res.returncode == 0, res.stderr
+    refused = {
+        "computed": "The build compiled no such text for the call at line",
+        "subclass": "The source is not an exact str.",
+        "locals": "The call has locals of its own.",
+        "mapping": "The globals are not an exact dict.",
+        "program function": "The build compiled no such text for the call at line",
+        "changed": "The build compiled no such text for the call at line",
+    }
+    answers = dict(line.split(": ", 1) for line in oracle.splitlines())
+    lines = [line for line in res.stdout.splitlines() if ": " in line]
+    assert len(lines) == len(answers) == 8, res.stdout
+    for line in lines:
+        name, answer = line.split(": ", 1)
+        if name in refused:
+            assert answer.startswith("MOLT_COMPAT_ERROR: eval() is unsupported"), line
+            assert refused[name] in answer
+        else:
+            assert answer == answers[name]
+
+
 def test_cli_vendor_dry_run_json() -> None:
     res = _run_cli(
         ["vendor", "--dry-run", "--allow-non-tier-a", "--deterministic-warn", "--json"]

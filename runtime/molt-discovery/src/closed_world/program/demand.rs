@@ -3,6 +3,7 @@
 //! must never turn a normal-exit candidate into proof of an actual import.
 
 use crate::SourceKind;
+use crate::closed_world::transfer::SourceOrigin;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
@@ -694,7 +695,7 @@ struct SourceDemands {
     /// admissible when an ordinary call supplies another literal.
     awaiting_literal: BTreeSet<(Callable, usize, Binding, usize)>,
     initialized: HashSet<ModuleId>,
-    /// The functions whose own body calls `eval` or `exec`.
+    /// The pinned library's functions whose own body calls `eval` or `exec`.
     evaluating: BTreeSet<Callable>,
     /// Retain only the inputs of the late shadow check. A new class
     /// origin can reach these receivers after the scan is gone.
@@ -1560,12 +1561,14 @@ impl SourceDemands {
             }
             arrived.insert(id);
             let source = inputs[&id].source;
-            self.evaluating.extend(
-                source
-                    .text_sites()
-                    .iter()
-                    .filter_map(|site| Some((id, source.tree().source_key(site.function?)))),
-            );
+            if inputs[&id].policy.entry.origin() == SourceOrigin::PinnedLibrary {
+                self.evaluating.extend(
+                    source
+                        .text_sites()
+                        .iter()
+                        .filter_map(|site| Some((id, source.tree().source_key(site.function()?)))),
+                );
+            }
             let batch = frontier.units.entry(id).or_default();
             batch.push((
                 Arc::new(DemandInput::project(&module.initializer.scan)),

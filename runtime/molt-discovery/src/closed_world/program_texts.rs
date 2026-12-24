@@ -11,18 +11,56 @@ use super::evaluated_text::{
     InitialNames, Miss, MissCause, TextArguments, TextMode, evaluated_texts,
 };
 use super::program::{DemandDiscovery, ModuleId, ProgramSource, SourceIdentity};
+use super::transfer::SourceOrigin;
 use crate::PythonString;
+use crate::catalog_generated::canonical_import_identity;
 use crate::facts::result::Results;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
+use molt_python_identity::PythonIdentity;
 
 /// One `eval` or `exec` call in a source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextSite {
     pub call: NodeId,
     pub mode: TextMode,
-    /// The function whose own body holds the call.
-    pub function: Option<NodeId>,
+    pub owner: TextOwner,
+}
+
+/// The body that holds the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextOwner {
+    Function(NodeId),
+    Lambda,
+    /// The body of a module or of a class.
+    Module,
+}
+
+impl TextSite {
+    pub fn function(&self) -> Option<NodeId> {
+        match self.owner {
+            TextOwner::Function(function) => Some(function),
+            TextOwner::Lambda | TextOwner::Module => None,
+        }
+    }
+
+    /// Why the build evaluates nothing for a call whose text is no literal.
+    fn unevaluated(&self, origin: SourceOrigin) -> Option<MissCause> {
+        match (self.owner, origin) {
+            (TextOwner::Function(_), SourceOrigin::PinnedLibrary) => None,
+            (TextOwner::Function(_), SourceOrigin::Program) => Some(MissCause::ProgramFunction),
+            (TextOwner::Lambda, _) => Some(MissCause::Lambda),
+            (TextOwner::Module, _) => Some(MissCause::ModuleBody),
+        }
+    }
+}
+
+/// A module or a text of the program.
+#[derive(Clone, Copy)]
+pub struct TextSource<'s> {
+    pub identity: SourceIdentity<&'s str>,
+    pub origin: SourceOrigin,
+    pub source: &'s ProgramSource,
 }
 
 /// Every call that names the `eval` or `exec` builtin when the module starts.
@@ -59,10 +97,86 @@ pub(super) fn text_sites(tree: &Tree) -> Vec<TextSite> {
             Some(TextSite {
                 call,
                 mode,
-                function: owner.filter(|&id| matches!(tree.node(id), Node::FunctionDef { .. })),
+                owner: match owner {
+                    Some(id) if matches!(tree.node(id), Node::FunctionDef { .. }) => {
+                        TextOwner::Function(id)
+                    }
+                    Some(id) if matches!(tree.node(id), Node::Lambda { .. }) => TextOwner::Lambda,
+                    _ => TextOwner::Module,
+                },
             })
         })
         .collect()
+}
+
+/// Every other read of `eval` or `exec` that the source spells: the name as a
+/// value, an attribute of `builtins`, and an import from it. A name that a
+/// program computes, as in `getattr(builtins, "ex" + "ec")`, is not here.
+fn indirect_reads(tree: &Tree, sites: &[TextSite]) -> Vec<(NodeId, TextMode)> {
+    let mode = |name: &str| match name {
+        "eval" => Some(TextMode::Eval),
+        "exec" => Some(TextMode::Exec),
+        _ => None,
+    };
+    let nodes = tree.walk(Tree::ROOT);
+    let spelled = nodes.iter().any(|&id| match tree.node(id) {
+        Node::Name { id, .. } => mode(id).is_some(),
+        Node::Attribute { attr, .. } => mode(attr).is_some(),
+        Node::Alias { name, .. } => mode(name).is_some(),
+        _ => false,
+    });
+    if !spelled {
+        return Vec::new();
+    }
+    let called: BTreeSet<NodeId> = sites
+        .iter()
+        .filter_map(|site| match tree.node(site.call) {
+            Node::Call { func, .. } => Some(*func),
+            _ => None,
+        })
+        .collect();
+    let mut builtins = BTreeSet::from(["__builtins__"]);
+    for &id in &nodes {
+        if let Node::Import { names, .. } = tree.node(id) {
+            builtins.extend(names.iter().filter_map(|&alias| {
+                let Node::Alias { name, .. } = tree.node(alias) else {
+                    return None;
+                };
+                (canonical_import_identity(name) == Some(PythonIdentity::BUILTINS_MODULE))
+                    .then(|| tree.import_binding(alias))
+            }));
+        }
+    }
+    let names = InitialNames::of(tree);
+    let mut reads = Vec::new();
+    for id in nodes {
+        match tree.node(id) {
+            Node::Name { id: name, ctx }
+                if *ctx == crate::tree::Ctx::Load && !called.contains(&id) =>
+            {
+                reads.extend(names.text_builtin(name).map(|mode| (id, mode)));
+            }
+            Node::Attribute { value, attr, .. } => {
+                if let Node::Name { id: owner, .. } = tree.node(*value)
+                    && builtins.contains(&**owner)
+                {
+                    reads.extend(mode(attr).map(|mode| (id, mode)));
+                }
+            }
+            Node::ImportFrom { module, names, .. }
+                if module.as_deref().and_then(canonical_import_identity)
+                    == Some(PythonIdentity::BUILTINS_MODULE) =>
+            {
+                for &alias in names {
+                    if let Node::Alias { name, .. } = tree.node(alias) {
+                        reads.extend(mode(name).map(|mode| (alias, mode)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    reads
 }
 
 /// What the build predicts for one site.
@@ -91,19 +205,30 @@ impl ProgramTexts {
     pub fn extend<'s>(
         &mut self,
         demand: &DemandDiscovery,
-        source: impl Fn(ModuleId) -> (SourceIdentity<&'s str>, &'s ProgramSource),
+        source: impl Fn(ModuleId) -> TextSource<'s>,
     ) {
         let mut results = Results::default();
+        let mut names: BTreeMap<ModuleId, InitialNames> = BTreeMap::new();
         for &id in demand.modules.keys() {
-            // A call inside a text has no stable owner yet: every text has the
-            // file name `<string>`, so the runtime cannot tell two apart.
-            let (SourceIdentity::Module(_), source) = source(id) else {
-                continue;
-            };
             if !self.modules.insert(id) {
                 continue;
             }
+            let TextSource {
+                identity,
+                origin,
+                source,
+            } = source(id);
             let tree = source.tree();
+            for (read, mode) in indirect_reads(tree, source.text_sites()) {
+                let span = tree.source_key(read);
+                let cause = MissCause::Indirect;
+                let row = SiteTexts {
+                    mode,
+                    texts: BTreeSet::new(),
+                    misses: BTreeSet::from([(id, Miss { span, cause })]),
+                };
+                self.sites.insert((id, span), row);
+            }
             for site in source.text_sites() {
                 let mut row = SiteTexts {
                     mode: site.mode,
@@ -113,18 +238,28 @@ impl ProgramTexts {
                 let Node::Call { args, .. } = tree.node(site.call) else {
                     unreachable!("a text site is a call")
                 };
-                if source.future_annotations() {
-                    // The runtime has no body with the flag of the caller.
-                    let span = tree.source_key(site.call);
-                    let cause = MissCause::InheritedFuture;
-                    row.misses.insert((id, Miss { span, cause }));
-                } else if let Some(&text) = args.first() {
+                let literal = args.first().and_then(|&text| {
                     let text = results.expression(tree, text, None);
-                    if let Some(Scalar::Str(text)) =
-                        results.get(text).value.as_ref().map(|text| &text.0)
-                    {
-                        row.texts.insert(text.clone());
+                    match results.get(text).value.as_ref().map(|text| &text.0) {
+                        Some(Scalar::Str(text)) => Some(text.clone()),
+                        _ => None,
                     }
+                });
+                let cause = match (identity, literal) {
+                    // Every text has the file name `<string>`, so the runtime
+                    // cannot tell the calls of two texts apart.
+                    (SourceIdentity::Text(_), _) => Some(MissCause::InText),
+                    // The runtime has no body with the flag of the caller.
+                    _ if source.future_annotations() => Some(MissCause::InheritedFuture),
+                    (SourceIdentity::Module(_), Some(text)) => {
+                        row.texts.insert(text);
+                        None
+                    }
+                    (SourceIdentity::Module(_), None) => site.unevaluated(origin),
+                };
+                if let Some(cause) = cause {
+                    let span = tree.source_key(site.call);
+                    row.misses.insert((id, Miss { span, cause }));
                 }
                 self.sites.insert((id, tree.source_key(site.call)), row);
             }
@@ -141,7 +276,11 @@ impl ProgramTexts {
             }
         }
         for (caller, calls) in fresh {
-            let (identity, caller_source) = source(caller);
+            let TextSource {
+                identity,
+                source: caller_source,
+                ..
+            } = source(caller);
             let caller_tree = caller_source.tree();
             let nodes: HashMap<SourceKey, NodeId> = caller_tree
                 .walk(Tree::ROOT)
@@ -150,6 +289,10 @@ impl ProgramTexts {
                 .map(|id| (caller_tree.source_key(id), id))
                 .collect();
             for (call, module, function) in calls {
+                let body = source(module).source;
+                let names = names
+                    .entry(module)
+                    .or_insert_with(|| InitialNames::of(body.tree()));
                 self.evaluate(
                     &mut results,
                     (
@@ -159,7 +302,7 @@ impl ProgramTexts {
                         nodes.get(&call).copied(),
                         call,
                     ),
-                    (module, source(module).1, function),
+                    (module, body, names, function),
                 );
             }
         }
@@ -175,7 +318,7 @@ impl ProgramTexts {
             Option<NodeId>,
             SourceKey,
         ),
-        (module, source, function): (ModuleId, &ProgramSource, SourceKey),
+        (module, source, names, function): (ModuleId, &ProgramSource, &InitialNames, SourceKey),
     ) {
         let tree = source.tree();
         let arguments = match caller_identity {
@@ -194,7 +337,7 @@ impl ProgramTexts {
         let sites = source
             .text_sites()
             .iter()
-            .filter(|site| site.function == Some(owner))
+            .filter(|site| site.function() == Some(owner))
             .map(|site| (module, tree.source_key(site.call)));
         let arguments = match arguments {
             Ok(arguments) => arguments,
@@ -205,7 +348,7 @@ impl ProgramTexts {
                 return;
             }
         };
-        let found = evaluated_texts(results, tree, &InitialNames::of(tree), owner, &arguments);
+        let found = evaluated_texts(results, tree, names, owner, &arguments);
         for (site, _, text) in found.texts {
             if let Some(row) = self.sites.get_mut(&(module, tree.source_key(site))) {
                 row.texts.insert(text);

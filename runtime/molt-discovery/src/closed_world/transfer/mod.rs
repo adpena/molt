@@ -114,33 +114,61 @@ pub struct UnitPolicy<'p> {
     pub code_rebinding: CodeRebinding<'p>,
 }
 
+/// Who wrote the source of a module. The build evaluates a function of the
+/// pinned library to predict a text, and never a function of a program
+/// (`docs/design/rust_compiler_pipeline.md`, "Text that a call evaluates").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceOrigin {
+    /// A listed file of the pinned CPython library, admitted by its digest.
+    PinnedLibrary,
+    /// Every other source.
+    Program,
+}
+
 /// The globals a unit's first statement finds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnitEntry<'p> {
     /// A new module namespace, with the `__name__` of a known import.
-    Module { imported_as: Option<&'p str> },
+    Module {
+        imported_as: Option<&'p str>,
+        origin: SourceOrigin,
+    },
     /// A mapping the caller passes to `eval` or `exec`. Each name may be bound
     /// or not, to any value, `__builtins__` included.
     PassedGlobals,
 }
 
 impl UnitEntry<'_> {
-    /// A module entered under a name the build does not know.
-    pub const MODULE: Self = Self::Module { imported_as: None };
+    /// A program's module entered under a name the build does not know.
+    pub const MODULE: Self = Self::Module {
+        imported_as: None,
+        origin: SourceOrigin::Program,
+    };
+
+    pub fn origin(self) -> SourceOrigin {
+        match self {
+            Self::Module { origin, .. } => origin,
+            Self::PassedGlobals => SourceOrigin::Program,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
 enum UnitEntryInputs {
-    Module(Option<Box<str>>),
+    Module(Option<Box<str>>, SourceOrigin),
     PassedGlobals,
 }
 
 impl UnitEntryInputs {
     fn holds_under(&self, entry: UnitEntry<'_>) -> bool {
         match (self, entry) {
-            (Self::Module(name), UnitEntry::Module { imported_as }) => {
-                name.as_deref() == imported_as
-            }
+            (
+                Self::Module(name, written),
+                UnitEntry::Module {
+                    imported_as,
+                    origin,
+                },
+            ) => name.as_deref() == imported_as && *written == origin,
             (Self::PassedGlobals, UnitEntry::PassedGlobals) => true,
             _ => false,
         }
@@ -150,7 +178,10 @@ impl UnitEntryInputs {
 impl From<UnitEntry<'_>> for UnitEntryInputs {
     fn from(entry: UnitEntry<'_>) -> Self {
         match entry {
-            UnitEntry::Module { imported_as } => Self::Module(imported_as.map(Into::into)),
+            UnitEntry::Module {
+                imported_as,
+                origin,
+            } => Self::Module(imported_as.map(Into::into), origin),
             UnitEntry::PassedGlobals => Self::PassedGlobals,
         }
     }

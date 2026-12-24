@@ -28,6 +28,8 @@ impl TextBuiltin {
 enum TextMiss {
     /// The source is not an exact `str`: bytes, a subclass or a code object.
     NotText,
+    /// The globals are a subclass of dict, which can answer a read itself.
+    NotDict,
     /// The text would run in a namespace that a module owns.
     ModuleNamespace,
     /// The call gives locals that are not its globals.
@@ -42,6 +44,7 @@ impl TextMiss {
     fn raise(self, py: &PyToken<'_>, builtin: TextBuiltin) -> u64 {
         let reason = match self {
             TextMiss::NotText => "The source is not an exact str.".to_owned(),
+            TextMiss::NotDict => "The globals are not an exact dict.".to_owned(),
             TextMiss::ModuleNamespace => "The globals belong to a module.".to_owned(),
             TextMiss::SeparateLocals => "The call has locals of its own.".to_owned(),
             TextMiss::NoSite => "The call has no source position.".to_owned(),
@@ -196,11 +199,12 @@ fn find_text(
         return Err(Some(TextMiss::NotText));
     }
     // Without globals the text runs in the namespace of its caller's module.
-    let own_globals = obj_from_bits(globals_bits)
+    let globals = obj_from_bits(globals_bits)
         .as_ptr()
-        .is_some_and(|ptr| !unsafe { crate::builtins::binding_guards::is_module_namespace(ptr) });
-    if !own_globals {
-        return Err(Some(TextMiss::ModuleNamespace));
+        .filter(|&ptr| !unsafe { crate::builtins::binding_guards::is_module_namespace(ptr) })
+        .ok_or(Some(TextMiss::ModuleNamespace))?;
+    if !unsafe { crate::object::object_is_exact_builtin_dict(py, globals) } {
+        return Err(Some(TextMiss::NotDict));
     }
     if !obj_from_bits(locals_bits).is_none() && locals_bits != globals_bits {
         return Err(Some(TextMiss::SeparateLocals));

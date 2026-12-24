@@ -1,12 +1,12 @@
 //! Compile the admitted texts and report every `eval` and `exec` call.
 
-use super::{DiscoveredSources, Input, SourceIdentity, TextId, TextRefusal};
+use super::{DiscoveredSources, Input, TextId, TextRefusal};
 use crate::backend_process::owner_scans::application_entries::CompiledTexts;
 use crate::backend_process::owner_scans::source_bodies::refusal_kind;
 use molt_backend::source_bodies::{
     TextBody, TextInput, TextRow, emit_text_table, lower_text, reserve_code_symbols,
 };
-use molt_discovery::closed_world::evaluated_text::Miss;
+use molt_discovery::closed_world::evaluated_text::{Miss, MissCause};
 use molt_discovery::closed_world::program::ModuleId;
 use molt_ir::content_digest::bytes_to_lower_hex;
 use std::collections::BTreeMap;
@@ -47,10 +47,8 @@ impl DiscoveredSources {
         next: &mut usize,
     ) -> CompiledTexts {
         let mut compiled = CompiledTexts::default();
-        let modules: BTreeMap<ModuleId, &Input> = self
-            .sources
-            .values()
-            .map(|source| (source.input.id, &*source.input))
+        let modules: BTreeMap<ModuleId, &Input> = super::inputs(&self.sources, &self.texts.inputs)
+            .map(|input| (input.id, input))
             .collect();
         let mut bodies = Vec::new();
         let mut indices = BTreeMap::new();
@@ -65,11 +63,10 @@ impl DiscoveredSources {
         }
         let mut rows = Vec::new();
         for (&(module, site), texts) in self.texts.predicted.sites() {
-            let SourceIdentity::Module(name) = modules[&module].identity.borrowed() else {
-                unreachable!("a text call belongs to a module")
-            };
+            // A text gives no texts, so its rows never look for its file.
+            let name = modules[&module].name();
             let mut misses: Vec<String> = texts.misses.iter().map(|miss| self.miss(miss)).collect();
-            let mut count = 0;
+            let mut compiled_texts = Vec::new();
             for text in &texts.texts {
                 let key = (texts.mode, text.clone());
                 let body = self.texts.admitted[&key]
@@ -77,7 +74,7 @@ impl DiscoveredSources {
                     .and_then(|id| indices[id].as_ref());
                 match (body, files.get(name)) {
                     (Ok(&body), Some(file)) => {
-                        count += 1;
+                        compiled_texts.push(text);
                         rows.push(TextRow {
                             file,
                             site,
@@ -90,14 +87,19 @@ impl DiscoveredSources {
                     (Err(refusal), _) => misses.push(format!("text refused: {refusal}")),
                 }
             }
-            if count == 0 && misses.is_empty() {
-                misses.push("no reached call gives a text".to_owned());
+            if compiled_texts.is_empty() && misses.is_empty() {
+                misses.push(format!("{:?}", MissCause::NoCall));
             }
             let mut line = format!(
-                "{name}:{} {}(): {count} compiled text(s)",
+                "{name}:{} {}(): {} compiled text(s)",
                 site.line,
-                texts.mode.name()
+                texts.mode.name(),
+                compiled_texts.len()
             );
+            for text in compiled_texts {
+                let text = text.as_utf8().expect("a compiled text has a UTF-8 form");
+                line.push_str(&format!("; {text:?}"));
+            }
             for miss in misses {
                 line.push_str("; ");
                 line.push_str(&miss);

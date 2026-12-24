@@ -115,6 +115,29 @@ fn an_unknown_test_keeps_both_texts_up_to_the_limit() {
     assert_eq!(found.misses.first().unwrap().cause, MissCause::Texts);
 }
 
+/// Each construct that visits elements pays for them, nested ones too.
+#[test]
+fn work_over_known_elements_is_bounded() {
+    for body in [
+        "[[[a for a in s] for b in s] for c in s]",
+        "[list(map(str, s)) for b in s for c in s]",
+        "[[list(map(str, s)) for b in s] for c in s]",
+        "[[len(list(enumerate(s))) for b in s] for c in s]",
+    ] {
+        let module = format!("def build(s):\n x = {body}\n eval(s)\n");
+        let call = format!("build({:?})", "x".repeat(400));
+        let found = texts_of(&module, &call);
+        let causes: Vec<_> = found.misses.iter().map(|miss| miss.cause).collect();
+        if body.contains("for b in s for c") {
+            // Two generators are one unknown value, so nothing is visited.
+            assert!(causes.is_empty(), "{body}: {causes:?}");
+        } else {
+            assert_eq!(causes, [MissCause::Steps], "{body}");
+            assert!(found.texts.is_empty(), "{body}");
+        }
+    }
+}
+
 /// An unknown argument, a callee that may change a list and a loop without an
 /// end give no text, and each names its cause.
 #[test]

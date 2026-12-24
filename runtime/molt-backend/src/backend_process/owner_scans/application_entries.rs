@@ -378,6 +378,11 @@ impl super::OwnerSession {
             )?);
         }
         self.held_application = input.hold_for_link.then_some(program);
+        // The daemon's log keeps the report without a request for diagnostics.
+        // The Python driver keeps a copy only when they are on.
+        for row in &texts.report {
+            eprintln!("MOLT_BACKEND: text {row}");
+        }
         let texts = wire::ProgramTexts {
             bodies: bodies.split_off(entries),
             report: texts.report,

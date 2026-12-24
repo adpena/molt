@@ -29,11 +29,6 @@ def doubled(value):
 print(doubled(1), doubled(1), doubled(2), doubled.cache_info())
 
 
-def run(source, mapping):
-    exec(source, mapping)
-    return mapping
-
-
 # The free names of a text are the names of the mapping, not of this module.
 size = len("module")
 print(eval("len(p) + size", {"p": "four", "size": 3}))
@@ -63,7 +58,6 @@ print(made["total"], made["__doc__"], made["kept"], made["add"](5), made["calls"
 print(made["Kind"]().read(), made["Kind"].__module__, made["add"].__module__)
 print(made["add"].__globals__ is made, "__builtins__" in made, "total" in globals())
 print(made["add"].__code__.co_filename, made["add"].__code__.co_name)
-print(run("answer = 6 * 7", {})["answer"])
 
 try:
     exec("value = 1\nvalue.missing", {})

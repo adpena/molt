@@ -2649,6 +2649,83 @@ ref()",
         assert_eq!(reached(TEXT), [true, true, false]);
     }
 
+    /// The build evaluates a function only when the pinned library holds it.
+    /// Every other site is a row with the cause of its refusal.
+    #[test]
+    fn only_a_library_function_gives_a_computed_text() {
+        use crate::closed_world::evaluated_text::MissCause;
+        use crate::closed_world::program_texts::{ProgramTexts, TextSource};
+        use crate::closed_world::transfer::SourceOrigin;
+
+        let entry = "from library import build\nbuild('1 + 1')\n";
+        let library = concat!(
+            "import builtins\n",
+            "def build(text):\n",
+            "    eval(text, {})\n",
+            "later = lambda text: eval(text, {})\n",
+            "eval(later, {})\n",
+            "eval('2', {})\n",
+            "alias = exec\n",
+            "builtins.exec('3', {})\n",
+        );
+        let rows = |origin| {
+            let callback = closed_callback();
+            let policy = premise_policy(&callback);
+            let held = UnitPolicy {
+                entry: UnitEntry::Module {
+                    imported_as: None,
+                    origin,
+                },
+                ..premise_policy(&callback)
+            };
+            let sources = [entry, library]
+                .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+            let names = ["entry", "library"];
+            let modules: [_; 2] = std::array::from_fn(|index| ProgramModule {
+                identity: SourceIdentity::Module(names[index]),
+                source: &sources[index],
+                context: ModuleContext {
+                    module_name: Some(names[index]),
+                    is_package: false,
+                },
+                policy: [&policy, &held][index],
+                opaque_activation_sources: None,
+            });
+            let demand = ProgramScanCache::default()
+                .discover_demands(&modules, &[ENTRY])
+                .unwrap();
+            let mut texts = ProgramTexts::default();
+            texts.extend(&demand, |id| TextSource {
+                identity: modules[id.0].identity,
+                origin: modules[id.0].policy.entry.origin(),
+                source: modules[id.0].source,
+            });
+            texts
+                .sites()
+                .iter()
+                .map(|((_, site), row)| {
+                    let texts: Vec<_> = row.texts.iter().filter_map(|t| t.as_utf8()).collect();
+                    let causes: Vec<_> = row.misses.iter().map(|(_, miss)| miss.cause).collect();
+                    (site.line, texts.join(","), causes)
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = |line, text: &str, causes: &[MissCause]| (line, text.to_owned(), causes.to_vec());
+        let shared = [
+            row(4, "", &[MissCause::Lambda]),
+            row(5, "", &[MissCause::ModuleBody]),
+            row(6, "2", &[]),
+            row(7, "", &[MissCause::Indirect]),
+            row(8, "", &[MissCause::Indirect]),
+        ];
+        let mut library = vec![row(3, "1 + 1", &[])];
+        library.extend(shared.clone());
+        assert_eq!(rows(SourceOrigin::PinnedLibrary), library);
+        let mut program = vec![row(3, "", &[MissCause::ProgramFunction])];
+        program.extend(shared);
+        assert_eq!(rows(SourceOrigin::Program), program);
+    }
+
     #[test]
     fn decorator_activation_follows_the_function_argument() {
         let texts = [

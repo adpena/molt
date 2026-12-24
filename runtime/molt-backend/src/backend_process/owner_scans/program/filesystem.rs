@@ -8,9 +8,9 @@ mod qualified;
 mod text_bodies;
 use molt_discovery::closed_world::evaluated_text::TextMode;
 use molt_discovery::closed_world::program::ProgramSyntax;
-use molt_discovery::closed_world::program_texts::ProgramTexts;
+use molt_discovery::closed_world::program_texts::{ProgramTexts, TextSource};
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
-use molt_discovery::closed_world::transfer::UnitEntry;
+use molt_discovery::closed_world::transfer::{SourceOrigin, UnitEntry};
 use molt_discovery::namespace_graph::ImportRedirects;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1029,8 +1029,13 @@ impl UpstreamStdlib {
             .map(|index| &self.members[index])
     }
 
+    /// [`Self::expected`] checked the digest of each source it gives this root.
+    fn owns(&self, source: &AdmittedSource) -> bool {
+        source.capture.root() == Some(self.lib.as_path())
+    }
+
     fn runtime_imports(&self, source: &AdmittedSource) -> &'static [&'static str] {
-        if source.capture.root() != Some(self.lib.as_path()) {
+        if !self.owns(source) {
             return &[];
         }
         self.member(source.input.name())
@@ -1157,7 +1162,6 @@ impl ProviderSelection {
     }
 }
 
-/// Every source of the solve that has a tree.
 /// The texts that the program evaluates, and the calls that evaluate them.
 #[derive(Default)]
 struct ProgramTextSources {
@@ -1188,6 +1192,7 @@ impl std::fmt::Display for TextRefusal {
     }
 }
 
+/// Every source of the solve that has a tree.
 fn inputs<'a>(
     sources: &'a BTreeMap<String, AdmittedSource>,
     texts: &'a BTreeMap<TextId, Arc<Input>>,
@@ -1251,8 +1256,25 @@ impl DiscoveryStage<'_> {
         match input.identity {
             SourceIdentity::Module(_) => UnitEntry::Module {
                 imported_as: self.loader_name(input),
+                origin: self.origin(input),
             },
             SourceIdentity::Text(_) => UnitEntry::PassedGlobals,
+        }
+    }
+
+    fn origin(&self, input: &Input) -> SourceOrigin {
+        let pinned = self.admission.upstream.as_ref().is_some_and(|upstream| {
+            input
+                .identity
+                .borrowed()
+                .module()
+                .and_then(|name| self.sources.get(name))
+                .is_some_and(|source| upstream.owns(source))
+        });
+        if pinned {
+            SourceOrigin::PinnedLibrary
+        } else {
+            SourceOrigin::Program
         }
     }
 
@@ -1303,11 +1325,17 @@ impl DiscoveryStage<'_> {
             .chain(self.texts.inputs.values())
             .map(|input| (input.id, Arc::clone(input)))
             .collect();
-        let texts = &mut self.texts;
-        texts.predicted.extend(demand, |id| {
+        let mut predicted = std::mem::take(&mut self.texts.predicted);
+        predicted.extend(demand, |id| {
             let input = &by_id[&id];
-            (input.identity.borrowed(), &input.source)
+            TextSource {
+                identity: input.identity.borrowed(),
+                origin: self.origin(input),
+                source: &input.source,
+            }
         });
+        self.texts.predicted = predicted;
+        let texts = &mut self.texts;
         let mut fresh = Vec::new();
         for (&(module, _), row) in texts.predicted.sites() {
             for text in &row.texts {
@@ -1927,7 +1955,7 @@ impl DiscoveryStage<'_> {
         let upstream_closed = self.admission.upstream.as_ref().is_none_or(|upstream| {
             upstream.import_members.iter().all(|&name| {
                 self.sources.get(name).is_none_or(|source| {
-                    source.capture.root() != Some(upstream.lib.as_path())
+                    !upstream.owns(source)
                         || self.closed_upstream_imports.contains(&source.input.id)
                 })
             })

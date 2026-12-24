@@ -315,6 +315,7 @@ impl<'a> Evaluator<'a> {
                         if var.name.catalog() == Some(crate::symbol::sym::DUNDER_NAME)
                             && let UnitEntry::Module {
                                 imported_as: Some(name),
+                                ..
                             } = self.policy.entry =>
                     {
                         Resolution {

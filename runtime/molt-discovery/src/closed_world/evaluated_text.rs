@@ -23,7 +23,8 @@ use crate::facts::truth::FactLookup;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 use crate::value::{PyInt, Scalar};
 
-const MAX_STEPS: u32 = 20_000;
+/// Expressions and sequence elements that one call may produce, on all paths.
+const MAX_STEPS: usize = 50_000;
 const MAX_PATHS: usize = 256;
 const MAX_TEXTS: usize = 8;
 
@@ -44,12 +45,13 @@ impl TextMode {
     }
 }
 
-/// Why the build has no text for a call.
+/// Why the build has no text for a call. A site whose text the build knows can
+/// still miss: another call of its function, or a body the compiler refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MissCause {
     /// The text depends on a value the build does not know.
     UnknownValue,
-    /// The body took more than [`MAX_STEPS`] steps.
+    /// The call produced more than [`MAX_STEPS`] values.
     Steps,
     /// The body has more than [`MAX_PATHS`] paths.
     Paths,
@@ -61,6 +63,18 @@ pub enum MissCause {
     InheritedFuture,
     /// A text makes the call. Each such text could make another.
     InText,
+    /// A function outside the pinned library computes the text. The build
+    /// never evaluates such a function.
+    ProgramFunction,
+    /// The text of a call in a lambda is not a literal.
+    Lambda,
+    /// The text of a call outside a function is not a literal.
+    ModuleBody,
+    /// `eval` or `exec` is read as a value: an alias, an argument or an
+    /// attribute of `builtins`. The build does not follow the value.
+    Indirect,
+    /// No reached call gives the function its arguments.
+    NoCall,
 }
 
 /// A miss and the source range that caused it.
@@ -157,7 +171,12 @@ impl InitialNames {
         let Node::Name { id, .. } = tree.node(*func) else {
             return None;
         };
-        text_mode(self.identity(id))
+        self.text_builtin(id)
+    }
+
+    /// The builtin that `name` holds when the module starts.
+    pub(super) fn text_builtin(&self, name: &str) -> Option<TextMode> {
+        text_mode(self.identity(name))
     }
 
     fn identity(&self, name: &str) -> Option<PythonIdentity> {
@@ -217,7 +236,8 @@ struct Path<'a> {
     /// Choices replayed so far, then the points where this path chose first.
     taken: usize,
     opened: Vec<usize>,
-    steps: u32,
+    /// What the call may still produce. [`Path::spend`] is the one reader.
+    budget: &'a mut usize,
     found: &'a mut EvaluatedTexts,
 }
 
@@ -237,14 +257,18 @@ pub fn evaluated_texts(
     let locals = local_names(tree, *args, body);
     let mut pending = vec![Vec::new()];
     let mut paths = 0;
+    let mut budget = MAX_STEPS;
+    let gives_up = |found: &mut EvaluatedTexts, cause| {
+        found.texts.clear();
+        found.misses.insert(Miss {
+            span: tree.source_key(function),
+            cause,
+        });
+    };
     while let Some(choices) = pending.pop() {
         paths += 1;
         if paths > MAX_PATHS {
-            found.texts.clear();
-            found.misses.insert(Miss {
-                span: tree.source_key(function),
-                cause: MissCause::Paths,
-            });
+            gives_up(&mut found, MissCause::Paths);
             break;
         }
         let mut path = Path {
@@ -257,7 +281,7 @@ pub fn evaluated_texts(
             choices,
             taken: 0,
             opened: Vec::new(),
-            steps: 0,
+            budget: &mut budget,
             found: &mut found,
         };
         let stop = path
@@ -268,15 +292,15 @@ pub fn evaluated_texts(
             other.push(true);
             pending.push(other);
         }
+        if budget == 0 {
+            gives_up(&mut found, MissCause::Steps);
+            break;
+        }
         if let Err(Stop::Miss(miss)) = stop {
             found.misses.insert(miss);
         }
         if found.texts.len() > MAX_TEXTS {
-            found.texts.clear();
-            found.misses.insert(Miss {
-                span: tree.source_key(function),
-                cause: MissCause::Texts,
-            });
+            gives_up(&mut found, MissCause::Texts);
             break;
         }
     }
@@ -329,12 +353,26 @@ impl<'a> Path<'a> {
         })
     }
 
+    /// Pay for `count` values. An empty budget stays empty and ends the call.
+    fn spend(&mut self, count: usize) -> bool {
+        let paid = count < *self.budget;
+        *self.budget = if paid { *self.budget - count } else { 0 };
+        paid
+    }
+
     fn step(&mut self, node: NodeId) -> Result<(), Stop> {
-        self.steps += 1;
-        if self.steps > MAX_STEPS {
-            return Err(self.miss(node, MissCause::Steps));
+        if self.spend(1) {
+            Ok(())
+        } else {
+            Err(self.miss(node, MissCause::Steps))
         }
-        Ok(())
+    }
+
+    /// The elements of a sequence, each paid for. Every loop over the elements
+    /// of a value reads them here.
+    fn elements(&mut self, results: &mut Results, sequence: ResultId) -> Option<Vec<ResultId>> {
+        let elements = results.known_elements(sequence)?;
+        self.spend(elements.len()).then_some(elements)
     }
 
     /// The next choice of this path. A new choice opens the other one.
@@ -579,7 +617,7 @@ impl<'a> Path<'a> {
         orelse: &'a [NodeId],
     ) -> Result<Flow, Stop> {
         let iterable = self.value(results, iter);
-        let Some(elements) = results.known_elements(iterable) else {
+        let Some(elements) = self.elements(results, iterable) else {
             // Any iteration may have run: forget what the loop binds.
             for name in local_names(self.tree, target, body) {
                 self.bind(results, name, results.unknown);
@@ -649,8 +687,8 @@ impl<'a> Path<'a> {
         match self.tree.node(target) {
             Node::Name { id, .. } => self.bind(results, id, value),
             Node::Tuple { elts, .. } | Node::List { elts, .. } => {
-                let elements = results
-                    .known_elements(value)
+                let elements = self
+                    .elements(results, value)
                     .filter(|elements| elements.len() == elts.len());
                 for (index, &element) in elts.iter().enumerate() {
                     let value = elements
@@ -758,7 +796,11 @@ impl<'a> Path<'a> {
                 && &**attr == "append"
                 && let [element] = values[..]
             {
-                self.objects[object] = results.appended(self.objects[object], element);
+                let list = self.objects[object];
+                self.objects[object] = match self.elements(results, list) {
+                    Some(_) => results.appended(list, element),
+                    None => results.unknown,
+                };
                 return results.scalar(Scalar::None, true);
             }
             let owner = self.value(results, *value);
@@ -832,19 +874,19 @@ impl<'a> Path<'a> {
             (Operation::Intern, [text]) => (results.get(*text).kind == Kind::Str).then_some(*text),
             (Operation::Native(Id::BUILTIN_STR), [value]) => results.display_string(*value),
             (Operation::Native(Id::BUILTIN_LEN), [value]) => {
-                let length = results.known_elements(*value)?.len();
+                let length = self.elements(results, *value)?.len();
                 Some(results.scalar(integer(length), true))
             }
             (Operation::Native(Id::BUILTIN_LIST), [value]) => {
-                let elements = results.known_elements(*value)?;
+                let elements = self.elements(results, *value)?;
                 Some(results.sequence(Kind::List, &elements))
             }
             (Operation::Native(Id::BUILTIN_TUPLE), [value]) => {
-                let elements = results.known_elements(*value)?;
+                let elements = self.elements(results, *value)?;
                 Some(results.sequence(Kind::Tuple, &elements))
             }
             (Operation::Native(Id::BUILTIN_ENUMERATE), [value]) => {
-                let elements = results.known_elements(*value)?;
+                let elements = self.elements(results, *value)?;
                 let pairs: Vec<ResultId> = elements
                     .into_iter()
                     .enumerate()
@@ -857,7 +899,7 @@ impl<'a> Path<'a> {
             }
             (Operation::Native(Id::BUILTIN_MAP), [_, iterable]) => {
                 let function = self.operation(results, args[0])?;
-                let elements = results.known_elements(*iterable)?;
+                let elements = self.elements(results, *iterable)?;
                 let mapped: Vec<ResultId> = elements
                     .into_iter()
                     .map(|element| {
@@ -903,7 +945,7 @@ impl<'a> Path<'a> {
             return None;
         };
         let iterable = self.value(results, *iter);
-        let elements = results.known_elements(iterable)?;
+        let elements = self.elements(results, iterable)?;
         let outside = self.names.clone();
         let mut produced = Vec::with_capacity(elements.len());
         let mut known = true;
@@ -976,7 +1018,11 @@ fn reads_arguments_only(identity: PythonIdentity) -> bool {
 }
 
 impl FactLookup for Path<'_> {
+    /// Every expression, nested ones too, asks here first.
     fn fact(&mut self, results: &mut Results, node: NodeId) -> Option<ResultId> {
+        if !self.spend(1) {
+            return Some(results.unknown);
+        }
         let tree = self.tree;
         match tree.node(node) {
             Node::Name { id, .. } => Some(match self.names.get(&**id) {

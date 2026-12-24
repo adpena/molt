@@ -3228,7 +3228,8 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
 ### The evaluator
 
 - **Input.** One function body from the pinned library capture, and arguments that are constants or displays of constants (`"x y"`, `["x", "y"]`, `("x",)`).
-  A body from a user module or a package is never input. A user module gives literals only.
+  A body from a user module or a package is never input. A user module gives literals only. The capture decides this, not a name: a source has the origin `PinnedLibrary`
+  when its root is the pinned library, whose files are admitted by digest (`SourceOrigin` on `UnitEntry`). Every other source has the origin `Program`.
 - **One algebra.** `Results::expression` (`molt-discovery/src/facts/truth.rs`) already folds expressions over this tree, and `value.rs` owns the scalars. The new part is a
   walker over statements that answers its `FactLookup` for names and calls. There is no second fold.
 - **One owner of string operations.** The kernels of `replace`, whitespace `split` and `isidentifier` are pure functions in `molt-obj-model`, beside the Unicode tables of the target. Both the
@@ -3243,7 +3244,7 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
   These calls have a rule, and no other call does: `str`, `len`, `list`, `tuple`, `map` over `str` or `sys.intern`, `sys.intern`, `isinstance`, `type`, `enumerate`, and the string operations above. `reversed`,
   `zip`, `dict`, `set` and `sorted` read their arguments and give *unknown*. "Reads only" is a column of this one table in the evaluator. HF-1445 owns the effects of all natives, and the
   column goes when that table exists. The rules are typed ids. None names a library function.
-- **Limits.** 20,000 steps, 256 paths and 8 texts for each call. Over a limit the call gives no text, and the build says so. `rename=True` doubts every field: three fields give 8 texts, four
+- **Limits.** 50,000 values, 256 paths and 8 texts for each call. All paths of a call share the values: each statement, each expression and each element that a construct visits is one. Over a limit the call gives no text, and the build says so. `rename=True` doubts every field: three fields give 8 texts, four
   give 16 and refuse.
 - **Admission is a fixed analysis.** It runs in discovery. No backend, profile or optimization level changes it.
 
@@ -3294,11 +3295,15 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
 - `eval` parses an expression after leading blanks. `exec` parses a suite. `co_filename` is `<string>`, the first line is 1, the name is `<lambda>`, and `__module__` is the
   mapping's `__name__`, or `None` without one. A missing `__builtins__` is inserted. Each run makes new functions.
 - **Slice 1 admits** explicit globals in an exact dict, no locals and no closure. The dict must not be a module's namespace. The runtime marks these when it makes them
-  (`alloc_namespace_dict`), so the test is one load. HF-1296 is an open edge: a loader can run a module on a dict without the mark.
+  (`alloc_namespace_dict`), so the test is one load. A subclass of `dict` refuses, because its own methods can answer a read. HF-1296 is an open edge: a loader can run a module on a dict without the mark.
 - **The body owns no source constant.** A tuple of constants in a text is built at each use. CPython builds it once, so the identity of such a tuple differs. It is an open difference.
 - **Three things in a text are still a miss:** a `__future__` flag that the calling module gives, an `eval` or `exec` inside the text, and `from m import *`.
-- **A miss** is one closed Rust enum: no site, no text for this site, a limit, an unknown argument, a module's namespace, separate locals, a text that does not parse. It holds the span of the call. The build
-  reports it in `closed_world_binding_fallbacks`, beside the other closed-world refusals, and never fails. No reporter of import sites exists yet (HF-717). At run time the same enum gives the message of `NotImplementedError`.
+- **A miss has a closed Rust type at each of its three deciders.** `MissCause`: discovery has no text for the call. `TextRefusal`: the compiler has no body for a text. `TextMiss`: the
+  running program refuses, and this gives the message of `NotImplementedError`. The three know different facts, so one enum for all would hold cases that its reader can never see. A build miss holds the span of the call.
+- **The site report** has one row for each site in the reached modules: the texts themselves, then each miss with its cause. A site is a call of `eval` or `exec`, or another read of one that the source
+  spells: an alias, an argument, `builtins.exec`, or `from builtins import exec`. A name that a program computes, as in `getattr(builtins, "ex" + "ec")`, is not in the report, and it refuses at run time. The compiler writes the
+  rows to its log as `MOLT_BACKEND: text ...` when it seals a program. The daemon keeps that log. A compiler that runs without the daemon loses it. The Python driver also puts the rows in
+  `closed_world_binding_fallbacks`, only when build diagnostics are on.
 - A text that does not parse gets no body. At run time it is a miss and raises `NotImplementedError`, as the owner ruled. CPython raises `SyntaxError`.
 
 ### What the solver must know
@@ -3368,6 +3373,7 @@ bodies comes from Molt's own module set, which is larger than CPython's: I count
 
 - **One kill line is crossed:** `P(1, 2)` is about 9 times slower than CPython. The text is not the cause, because `H` holds no text and costs the same. The cost belongs to
   each call of a tuple subclass (HF-1406), and stays open.
+- **A hit still allocates** a string for the mode, a tuple of seven for the key, and a function. The target is one hash and one compare, with no allocation before the body runs. HF-1408 holds this.
 - **Build time of a `functools` program: not decided.** The `module_graph` phase, which holds the solve, took 15.2 to 26.8 s in the lane (two runs) and 17.8 to 28.8 s in main
   `9ab9947d76` (four runs), five warm builds in each run. The lane shows no loss, but the shared guest moves more than the limit of 5 %. A count of solver work must decide it, not a clock.
 
@@ -3377,8 +3383,9 @@ bodies comes from Molt's own module set, which is larger than CPython's: I count
 
 1. **Decided by the integrator, 2026-12-24:** step 4b may touch today's discovery, and only 4b. HF-1408 stays open after slice 1 until the owner decides otherwise.
 2. **For the owner:** the words of contract 0216, section 4, and the pages that state the old rule. The answers of 2026-12-23 give the rule, and not the text.
-3. **Still refused after slice 1:** fields that a program computes, `rename=True` with more than three fields, `NamedTuple` classes, and dataclasses of the library (HF-1479).
-4. **Not checked:** LLVM, the JIT, x86, the census on Linux and WASM, and a real application. `typing` and `traceback` have
+3. **For the owner:** a literal that a program passes to its own function, as in `def run(source): exec(source, {})`. The build would have to evaluate the program's function. Today the site refuses, and the report says `ProgramFunction`.
+4. **Still refused after slice 1:** fields that a program computes, `rename=True` with more than three fields, `NamedTuple` classes, and dataclasses of the library (HF-1479).
+5. **Not checked:** LLVM, the JIT, x86, the census on Linux and WASM, and a real application. `typing` and `traceback` have
    other stops (`_typing`, `_sre`, HF-1350) that this page does not remove.
 
 **End state, after the compare.** A call whose text arguments are build-time constants is specialized at build. The program then builds no text at run time, and the code that
