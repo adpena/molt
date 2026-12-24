@@ -495,9 +495,11 @@ has both, so its cell differs and the rename is undecided. A `renamed to`
 row does not help: its replacement is looked up in the paired units, and
 the deleted path has none. Today a renamed file lands without rows only
 when a rule's `pytest` list runs the new path and the file has no slow
-case. The open slice replays a renamed file through the candidate's own
-command with the new path mapped to the base path, so command, options and
-cell match.
+case. The open slice (HF-1439) replays a renamed file through the
+candidate's own command with the new path mapped to the base path, so
+command, options and cell match. No commit renamed a test file on main in
+the 30 days to 2026-12-23 (4,824 commits), so the slice waits for its first
+client.
 A previously passing pytest case that no gain answers requires the same
 evidence as a red test and an explicit
 reason approved by the integrator (owner, 2026-12-21). Follow its quoted ID
