@@ -11193,8 +11193,10 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
 
     Its base failed one differential program by mismatch and recorded
     nothing, so the comparison could not tell a repair from a hole. A closed
-    run names each red program. The candidate must pass it or fail it again,
-    and a program that passed on the base stays a pass.
+    base run names each red program, and the candidate must pass it. A
+    candidate mismatch still records nothing: its program is changed source,
+    which can be red for a new reason. A base program that passes against an
+    expected failure is no observation.
     """
     from dataclasses import replace
 
@@ -11209,12 +11211,19 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
         backend=True,
     ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
 
-    def attempt(commit: str, first: str, second: str) -> admission.Unit:
+    def attempt(
+        commit: str, first: str, second: str, reason: str | None = None
+    ) -> admission.Unit | None:
         directory = tmp_path / commit
         directory.mkdir()
         passed = "fail" not in (first, second)
         rows = [
-            {"record_type": "test", "file": "a.py", "resolved_status": first},
+            {
+                "record_type": "test",
+                "file": "a.py",
+                "resolved_status": first,
+                "reason_tag": reason,
+            },
             {"record_type": "test", "file": "b.py", "resolved_status": second},
         ]
         (directory / "gate-001.stdout.jsonl").write_text(
@@ -11231,12 +11240,14 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
             returncode=0 if passed else 1,
             pytest=False,
             mode=LandingMode.PRESUBMIT,
-            base_replay=commit == "base",
+            base_replay=commit.startswith("base"),
         )
-        (unit,) = admission.recorded_units(directory, commit)
-        return unit
+        return next(iter(admission.recorded_units(directory, commit)), None)
 
+    assert attempt("base-xpass", "fail", "pass", "xpass") is None
+    assert attempt("same", "fail", "pass") is None
     base = attempt("base", "fail", "pass")
+    assert base is not None
     (failure,) = base.failures
     assert failure.observation == admission.ProgramFailure("a.py")
     assert base.passed_tests == {"b.py"}
@@ -11245,39 +11256,22 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
         (MainFailure(failure.kind, failure.subject, gate),),
         (failure,),
     )
-    wanted = {
-        "repaired": admission.Outcome.LANDED,
-        "same": admission.Outcome.LANDED,
-        "other": admission.Outcome.REFUSED,
-        "both": admission.Outcome.REFUSED,
-    }
-    runs = {
-        "repaired": ("pass", "pass"),
-        "same": ("fail", "pass"),
-        "other": ("pass", "fail"),
-        "both": ("fail", "fail"),
-    }
-    for name, outcome in wanted.items():
-        unit = attempt(name, *runs[name])
+    repaired = attempt("repaired", "pass", "pass")
+    assert repaired is not None
+    # A candidate that did not run the red program on its cell proves no repair.
+    for unit, outcome in (
+        (repaired, admission.Outcome.LANDED),
+        (replace(repaired, cell="another cell"), admission.Outcome.UNDECIDED),
+    ):
         result = admission.decide(
             base="base",
             verdict=verdict,
-            failed=(gate,) if unit.failures else (),
+            failed=(),
             uncovered=(),
             absent={},
             observations=(unit,),
         )
-        assert result.outcome is outcome, (name, result.detail)
-    # A candidate that did not run the red program proves no repair.
-    absent = admission.decide(
-        base="base",
-        verdict=verdict,
-        failed=(),
-        uncovered=(),
-        absent={},
-        observations=(replace(attempt("ok", "pass", "pass"), cell="another cell"),),
-    )
-    assert absent.outcome is admission.Outcome.UNDECIDED
+        assert result.outcome is outcome, result.detail
 
 
 def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sources(

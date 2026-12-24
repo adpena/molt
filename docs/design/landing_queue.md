@@ -551,12 +551,15 @@ The replacement must pass on the original command and execution cell.
 The comparison prints each accepted absence. A renamed pass never counts
 as a repaired failure.
 
-A closed differential run names each program that did not match
+A closed base differential run names each program that did not match
 (2026-12-23). The record holds one failure per red program and the
 programs that passed, as a `cargo test` record does. A candidate lands when
-it passes each red program or fails the same one, and loses no pass. Before
-this a base mismatch recorded nothing: land92 passed 31 gates and was
-undecided.
+it passes each red program and loses no pass. Before this a base mismatch
+recorded nothing: land92 passed 31 gates and was undecided. A candidate
+mismatch still records nothing and is undecided: a presubmit gate holds only
+changed programs, and changed source can be red for a new reason. A base
+program that passes against an expected failure is no observation. Open: an
+expected-failure mark counts as a pass, so marking a red program repairs it.
 A closed differential with a recorded program timeout creates
 a base obligation for that gate on its actual execution cell. A repeat
 timeout is undecided. The same gate must pass there and report a pass

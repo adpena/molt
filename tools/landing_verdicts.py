@@ -1373,7 +1373,7 @@ def record_unit(
             return
         if not outcomes or any(
             result.status == "errors"
-            or result.reason in {"resources", "infrastructure", "no_oracle"}
+            or result.reason in {"resources", "infrastructure", "no_oracle", "xpass"}
             for result in outcomes.values()
         ):
             return
@@ -1393,8 +1393,13 @@ def record_unit(
                     tuple(sorted(expired)), tuple(sorted(failed - expired))
                 )
                 failures.append((gate_key(gate), asdict(timeout)))
+            elif not base_replay:
+                # A presubmit differential gate holds only programs the
+                # candidate changed. Its red program is new source, which
+                # can be red for a new reason: it matches no base failure.
+                return
             else:
-                # A complete result set names each red program, as libtest
+                # A complete base result names each red program, as libtest
                 # names each red Rust test. Land92 passed 31 gates and was
                 # undecided: its base failed one program and recorded nothing.
                 called = sorted(
