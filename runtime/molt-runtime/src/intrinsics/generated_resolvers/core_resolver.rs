@@ -91,7 +91,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
             Some(crate::molt_async_work_poll_and_exception_last_pending as *const ())
         }
         "molt_exception_clear" => Some(crate::molt_exception_clear as *const ()),
-        "molt_exception_lost_stderr" => Some(crate::molt_exception_lost_stderr as *const ()),
+        "molt_exception_display" => Some(crate::molt_exception_display as *const ()),
         "molt_unraisable_hook_args_is_exact" => {
             Some(crate::molt_unraisable_hook_args_is_exact as *const ())
         }

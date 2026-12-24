@@ -2822,6 +2822,40 @@ pub(crate) fn molt_traceback_format_exception_only_attached_body(
     })
 }
 
+/// The lines `traceback.print_exception` prints for these arguments, or `None`
+/// with an exception pending. An absent type or traceback is the value's own.
+pub(crate) fn traceback_exception_lines(
+    _py: &PyToken<'_>,
+    exc_type_bits: u64,
+    value_bits: u64,
+    tb_bits: u64,
+    limit: Option<usize>,
+    chain: bool,
+) -> Option<Vec<Vec<u8>>> {
+    let value = ExceptionValue::pin(_py, value_bits);
+    let effective_exc_type = if obj_from_bits(exc_type_bits).is_none() {
+        traceback_exception_type(_py, value.bits())?
+    } else {
+        ExceptionValue::pin(_py, exc_type_bits)
+    };
+    let effective_tb = if obj_from_bits(tb_bits).is_none() {
+        traceback_exception_trace(_py, value.bits())?
+    } else {
+        ExceptionValue::pin(_py, tb_bits)
+    };
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    traceback_append_exception_chain_lines(
+        _py,
+        effective_exc_type.bits(),
+        value.bits(),
+        effective_tb.bits(),
+        limit,
+        chain,
+        &mut lines,
+    );
+    (!exception_pending(_py)).then_some(lines)
+}
+
 pub(crate) fn molt_traceback_format_exception_attached_body(
     _py: &crate::PyToken<'_>,
     exc_type_bits: u64,
@@ -2839,33 +2873,11 @@ pub(crate) fn molt_traceback_format_exception_attached_body(
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
-        let value = ExceptionValue::pin(_py, value_bits);
-        let effective_exc_type = if obj_from_bits(exc_type_bits).is_none() {
-            let Some(class) = traceback_exception_type(_py, value.bits()) else {
-                return MoltObject::none().bits();
-            };
-            class
-        } else {
-            ExceptionValue::pin(_py, exc_type_bits)
+        let Some(lines) =
+            traceback_exception_lines(_py, exc_type_bits, value_bits, tb_bits, limit, chain)
+        else {
+            return MoltObject::none().bits();
         };
-        let effective_tb = if obj_from_bits(tb_bits).is_none() {
-            let Some(traceback) = traceback_exception_trace(_py, value.bits()) else {
-                return MoltObject::none().bits();
-            };
-            traceback
-        } else {
-            ExceptionValue::pin(_py, tb_bits)
-        };
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        traceback_append_exception_chain_lines(
-            _py,
-            effective_exc_type.bits(),
-            value.bits(),
-            effective_tb.bits(),
-            limit,
-            chain,
-            &mut lines,
-        );
         traceback_lines_to_list(_py, &lines)
     })
 }
