@@ -1688,11 +1688,13 @@ fn importlib_import_cold_parent(
     }
     let return_plan = match import_mode {
         ImportlibImportMode::Python => ImportlibTransactionReturn::Leaf,
-        ImportlibImportMode::Builtin => ImportlibTransactionReturn::Dunder {
-            requested_name: parent_name,
-            level: 0,
-            fromlist_bits: MoltObject::none().bits(),
-        },
+        ImportlibImportMode::Builtin | ImportlibImportMode::ChildProbe => {
+            ImportlibTransactionReturn::Dunder {
+                requested_name: parent_name,
+                level: 0,
+                fromlist_bits: MoltObject::none().bits(),
+            }
+        }
     };
     let (_store, parent_modules) = match registry {
         ImportlibColdRegistry::Retained(ptr) => (None, ptr),
@@ -1871,6 +1873,10 @@ fn importlib_import_via_spec_locked(
                     crate::BuiltinExc::AttributeError,
                 ) {
                     return Err(MoltObject::none().bits());
+                }
+                if matches!(import_mode, ImportlibImportMode::ChildProbe) {
+                    crate::clear_exception(_py);
+                    return Ok(None);
                 }
                 let saved = Some(take_raised(_py));
                 let child_repr =

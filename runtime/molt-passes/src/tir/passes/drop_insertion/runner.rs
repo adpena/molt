@@ -1018,8 +1018,9 @@ fn run_planned(
     // A return that frame teardown could invalidate returns the frontend's
     // owned capture (`binding_alias`), taken before the teardown starts; a read
     // after the returned root's own release is malformed, and nothing here
-    // repairs it. A frame binding view is such a return, and one that would
-    // need a retain here fails the producer contract. Mixed block-arg phis are
+    // repairs it. A heap view of a home has no reference to give the caller,
+    // whether the body or its caller owns the frame, so its return fails the
+    // producer contract. Mixed block-arg phis are
     // made uniformly owned by §5 below, so they likewise need no second return
     // retain.
     //
@@ -1042,6 +1043,20 @@ fn run_planned(
         let Terminator::Return { values } = &block.terminator else {
             continue;
         };
+        // The frontend returns an owned capture (`binding_alias`), never a frame
+        // binding view. A body that owns its frame releases the homes before it
+        // returns, so the lifetime check above already refused its view. A body
+        // with an `Inherited` context has no exit, so its view is still fresh
+        // here. Refuse it too: one source body must not pass split and fail
+        // whole.
+        if let Some(refusal) = crate::tir::passes::ownership_lattice_min::ViewRefusal::returned(
+            func,
+            &aliases,
+            &drop_eligibility,
+            bid,
+        ) {
+            panic!("DropInsertion: {}", refusal.describe(func));
+        }
         let mut retained_roots = HashSet::default();
         let mut retained_values = Vec::new();
         for &value in values {
@@ -1049,20 +1064,6 @@ fn run_planned(
             if drop_eligibility.return_requires_owned_publication(value)
                 && retained_roots.insert(root)
             {
-                // A frame binding view names what only its home owns, and the
-                // frame's exit, which immediately precedes every normal return
-                // of a framed body, releases the homes before this retain could
-                // run. No placement keeps it: the frontend returns an owned
-                // capture (`binding_alias`) taken before the exit. The retain
-                // would be a use-after-free, and nothing after this pass knows
-                // views, so the producer contract fails here, before any backend
-                // sees the body.
-                assert!(
-                    !ownership_root_facts.is_binding_view_root(root),
-                    "{}: return of frame binding view {value:?} after the frame's exit; \
-                     the frontend must return an owned capture taken before `trace_exit`",
-                    func.name
-                );
                 retained_values.push(value);
             }
         }

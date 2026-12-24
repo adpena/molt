@@ -1394,9 +1394,6 @@ unsafe extern "C" fn stub_object_classinfo_match(
 ) -> std::os::raw::c_int {
     -1
 }
-unsafe extern "C" fn stub_private_c_heap_contains(_pointer: usize) -> std::os::raw::c_int {
-    0
-}
 unsafe extern "C" fn stub_foreign_new(_c_ptr: usize) -> u64 {
     0
 }
@@ -1876,7 +1873,6 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     object_length_hint: stub_object_length_hint,
     tuple_uses_length_hint: stub_tuple_uses_length_hint,
     exception_group_admit: stub_exception_group_admit,
-    private_c_heap_contains: stub_private_c_heap_contains,
     bytes_join: stub_bytes_join,
     call_iter_new: stub_call_iter_new,
     object_bytes: stub_object_bytes,

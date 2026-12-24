@@ -55,7 +55,7 @@ mod replacement;
 mod view_lifetime;
 
 pub(crate) use replacement::{Replacements, owned_alias};
-pub(crate) use view_lifetime::expired_binding_view_read;
+pub(crate) use view_lifetime::{ViewRefusal, expired_binding_view_read};
 
 pub(crate) fn original_kind(op: &TirOp) -> Option<molt_ir::OpKind> {
     op.origin
@@ -660,8 +660,8 @@ impl OwnershipRootFacts {
     /// Frame binding views, and the block arguments that carry only them: no
     /// reference of their own, valid until their slot's next write. Nothing
     /// releases one, and an operation that takes one receives a retained
-    /// reference. A `Return` of one would need that retain after the frame's
-    /// exit has released its home, so DropInsertion refuses it.
+    /// reference. A `Return` of one has no reference to give the caller, so
+    /// DropInsertion refuses it (`ViewRefusal`).
     pub(crate) fn is_binding_view_root(&self, root: ValueId) -> bool {
         self.binding_view_roots.contains(&root)
     }
@@ -799,6 +799,13 @@ impl<'a> DropEligibility<'a> {
                 || self.root_facts.is_non_owning_copy_result_root(root)
                 || self.root_facts.is_binding_view_root(root)
                 || self.root_facts.is_held_view_root(root))
+    }
+
+    /// A return of this value would need a reference that a binding view does
+    /// not hold (`ViewRefusal`). A raw scalar view may return.
+    pub(crate) fn returns_heap_view(&self, value: ValueId) -> bool {
+        self.return_requires_owned_publication(value)
+            && self.root_facts.is_binding_view_root(self.root(value))
     }
 
     pub(crate) fn is_droppable(&self, value: ValueId) -> bool {

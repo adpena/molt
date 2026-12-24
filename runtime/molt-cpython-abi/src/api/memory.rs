@@ -391,7 +391,7 @@ pub unsafe extern "C" fn PyObject_GC_Track(op: *mut c_void) {
         }
         return;
     }
-    let ty = unsafe { (*object).ob_type };
+    let ty = unsafe { crate::bridge::object_type(object) };
     if let Some(reason) = unsafe { native_gc_type_admission_error(ty) } {
         eprintln!("PyObject_GC_Track: {reason}");
         unsafe { Py_FatalError(c"PyObject_GC_Track rejected native GC admission".as_ptr()) };

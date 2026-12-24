@@ -3039,6 +3039,56 @@ proven sites; differential tests over every typed member on native and LLVM (mis
 `del`, a user subclass that overrides a member, errno promotion, `characters_written`); an
 instruction A/B, interleaved, median of 3, output identical. Ledger rows HF-561 and HF-847.
 
+#### Proven instance layouts through a loop (HF-1476, 2026-12-23)
+
+Follow the bound result and its storage through one shared late-TIR region.
+Stage 3 resolves binding, stage 4 guards facts a writer can change, stage 7
+exposes the initializer and reads, and stage 6 carries values in SSA. Each
+backend selects the resulting ordinary operations. Land the sites separately,
+in the following order, with their own instruction slopes.
+
+| Site | Proof and operation | Possible writer or observer |
+| --- | --- | --- |
+| Read | The receiver has an initialized slot of known representation. Resolve ordinary lookup, descriptor, owner and offset. Tuple payloads require a proven index and length. Emit a load or forward the dominating store. | Instance overrides, slot deletion, aliased stores, assignment to `__class__`, changes to the MRO, descriptor or `__getattribute__`. |
+| Construct | Resolve the class value, metaclass call, C3-selected new and init, arguments, defaults and result class. Prove a fresh fixed layout and ordered stores without interception or escape. Allocate, initialize the header and emit N ownership-correct stores. Preserve evaluation, factories, validation, post-init, OOM, unwind and partial destruction in order. | Rebinding, class or base writes including `__bases__`, metaclass hooks, new returning a different type, initializer or descriptor mutation, callbacks publishing self. |
+| Loop cell | Prove no observer between module writes. Carry the value and its owner in a loop phi. Publish before visibility and on normal, break and exceptional exits, preserving zero trips and unbound state. | Globals, frames, tracing, imports, concurrent readers and reentrant decrefs can observe intermediate values. Calls and dictionary aliases can write. Flush before observers and reload after writers. Retain every visible write and finalization. |
+
+Use a stable fact directly. Otherwise guard the actual binding or layout epoch
+before its first dependent operation under the runtime's mutation protocol.
+Without synchronization keep generic access. On a miss resume at that operation
+with live values and committed effects. Never replay arguments or construction.
+Scalar replacement separately requires unobservable allocation, identity,
+lifetime, GC and failure.
+
+`ClassReach` and C3 for definition, construction and escape eligibility exist
+only in 2d5665aea0, which is not on main: derive them again from the value-flow
+solver's class facts, not from that commit. Eligibility alone cannot prove the result class. Use the initializer
+effects in `InitPlan` and `InitStore` (cdbb8636df, 1d5006e218), including frozen
+stores, and the epoch and offset validity in `field_sites.rs` (43, 112, 164, 254).
+A cache hit still pays dispatch. Use 7a4b2cbc58 for guarded calls and
+760c8a2385 and e000b88ee6 for module cell and slot facts.
+
+**Measure pointer custody first.** In `runtime/molt-obj-model/src/lib.rs`,
+`from_ptr` (376) gates `register_ptr` on debug assertions. Reboxing can repeat the
+counter, lock and shard lookup (137). Ordinary `as_ptr` (435) decodes directly.
+When the registry exists, `release_ptr` (263) probes `OpaqueShard.by_ptr` before
+the ordinary shard. Dev self costs of 6.9k for registration, 10.9k for
+`DefaultHasher` and 7.2k for `hash_one` are loop-wide. Count release call edges
+per construction. If ordinary destruction probes the opaque map each time, land
+that repair separately before Construct. Route destruction by proven ownership
+kind. Only exported opaque handles need reverse lookup and generation. Keep
+ordinary owned references in SSA, record diagnostic provenance once per
+allocation where required, and preserve raw clients and stale-handle rejection
+(be1155ce30, 72c07bf1be; d43dab3cbf is not on main).
+
+**Acceptance.** Measure the matched release LLVM and clang `-O2` instruction
+slopes again first. The earlier figures (33,172 vs 4.0 per iteration, run
+79159190) have no kept receipt and are a prediction, not a baseline. Then show identical results and
+escaping work. Hold out a plain `__slots__` class and a frozen dataclass. Count
+allocations, stores, attribute dispatch, module publications and registry probes
+separately. Check CPython parity after each mutation above, reentrancy, exceptions
+and zero trips. Attribute each residual gap to its observable.
+
 ### 4.6 Reference counts
 
 - Values whose TIR type is an immediate carrier (`I64` within the tagged range, `Bool`, `None`,

@@ -957,6 +957,7 @@ mod tests {
     use crate::tir::ops::OpPayload;
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
+    use molt_codegen_abi::inline_refcount::RefcountOperation;
 
     const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
@@ -1253,7 +1254,7 @@ mod tests {
     const BOXED_NONE: u64 = molt_codegen_abi::box_none_bits() as u64;
 
     #[test]
-    fn split_frame_publishes_location_and_returns_the_borrowed_binding() {
+    fn split_frame_publishes_location_and_returns_an_owned_capture() {
         let mut func = TirFunction::new(
             "chunk".into(),
             vec![],
@@ -1261,17 +1262,15 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         func.execution_context = molt_ir::ir::ExecutionContextPolicy::Inherited;
-        let result = func.fresh_value();
+        let (view, result) = (func.fresh_value(), func.fresh_value());
         let block = func.block_mut(func.entry_block);
         block.ops.push(TirOp::publish_location(13));
-        let mut load = op(
-            OpCode::Copy,
-            &[],
-            &[result.0],
-            Some(OpPayload::FrameHome(0)),
-        );
+        let mut load = op(OpCode::Copy, &[], &[view.0], Some(OpPayload::FrameHome(0)));
         load.origin = Some(molt_ir::OpKind::FrameHomeLoad);
         block.ops.push(load);
+        let mut capture = op(OpCode::Copy, &[view.0], &[result.0], None);
+        capture.origin = Some(molt_ir::OpKind::BindingAlias);
+        block.ops.push(capture);
         block.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -1298,11 +1297,11 @@ mod tests {
                 OBJECT
             ]
         );
-        assert!(run.runtime_calls.is_empty());
+        assert_eq!(run.refcounts, [(RefcountOperation::Retain, OBJECT)]);
         let missing = walk(&func, &[]);
         assert_eq!(missing.fact, Ok(()));
         assert_eq!(missing.results, [Value::Word(BOXED_NONE)]);
-        assert!(missing.runtime_calls.is_empty());
+        assert!(missing.refcounts.is_empty());
     }
 
     /// The boxed bool `bit`.

@@ -690,6 +690,10 @@ pub(super) fn importlib_none_in_modules_error(
 pub(crate) enum ImportlibImportMode {
     Python,
     Builtin,
+    /// A from-import asks whether its name is a submodule. Only a package has
+    /// submodules, so a parent without `__path__` is a miss here. An explicit
+    /// import of the same dotted name raises.
+    ChildProbe,
 }
 
 impl ImportlibImportMode {
@@ -697,7 +701,7 @@ impl ImportlibImportMode {
         use crate::builtins::module_table::ModuleImportPolicy;
         match self {
             Self::Python => ModuleImportPolicy::Python,
-            Self::Builtin => ModuleImportPolicy::CImport,
+            Self::Builtin | Self::ChildProbe => ModuleImportPolicy::CImport,
         }
     }
 }
@@ -840,7 +844,7 @@ pub(crate) fn importlib_import_resolved_attempt(
             }
         }
     }
-    if matches!(import_mode, ImportlibImportMode::Builtin) && interpreter_sys_module(_py).is_some()
+    if !matches!(import_mode, ImportlibImportMode::Python) && interpreter_sys_module(_py).is_some()
     {
         return importlib_import_public_attempt(_py, resolved, resolved_key_bits, import_mode);
     }
