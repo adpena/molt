@@ -7,6 +7,9 @@ from typing import Literal
 
 import msgspec
 
+# Why the initializer can replace an unenumerated namespace entry.
+type OpenNamespaceWrite = Literal["import_all", "computed_delete", "computed_store"]
+
 # Which target analysis refused a source.
 type SyntaxRefusalKind = Literal[
     "parse",
@@ -103,6 +106,7 @@ type BodyRefusalKind = Literal[
     "annotation_slot",
     "annotation_text",
     "binding_storage",
+    "unresolved_owner",
     "callable_plan",
     "callable_result",
     "cell_layout",
@@ -133,7 +137,6 @@ type BodyRefusalKind = Literal[
     "tuple_layout",
     "type_parameter_layout",
     "app_callable_bindings",
-    "non_parameter_read",
     "call_binding",
     "import_decision",
     "closure",
@@ -250,7 +253,7 @@ type ProgramImportHook = Literal["canonical", "observe_frame"]
 
 # How the admitted module enters the program.
 type ProgramInitializerMode = Literal[
-    "script", "imported", "main", "main_unless_spawning"
+    "script", "script_unless_spawning", "imported", "main", "main_unless_spawning"
 ]
 
 # The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.

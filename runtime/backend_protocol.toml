@@ -17,7 +17,12 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 56
+version = 60
+
+[[enum]]
+name = "OpenNamespaceWrite"
+doc = "Why the initializer can replace an unenumerated namespace entry."
+variants = ["import_all", "computed_delete", "computed_store"]
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -126,6 +131,7 @@ variants = [
   "annotation_slot",
   "annotation_text",
   "binding_storage",
+  "unresolved_owner",
   "callable_plan",
   "callable_result",
   "cell_layout",
@@ -156,7 +162,6 @@ variants = [
   "tuple_layout",
   "type_parameter_layout",
   "app_callable_bindings",
-  "non_parameter_read",
   "call_binding",
   "import_decision",
   "closure",
@@ -747,7 +752,7 @@ variants = ["canonical", "observe_frame"]
 [[enum]]
 name = "ProgramInitializerMode"
 doc = "How the admitted module enters the program."
-variants = ["script", "imported", "main", "main_unless_spawning"]
+variants = ["script", "script_unless_spawning", "imported", "main", "main_unless_spawning"]
 
 [[struct]]
 name = "ProgramFixedImport"

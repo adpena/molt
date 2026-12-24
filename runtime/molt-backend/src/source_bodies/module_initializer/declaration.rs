@@ -20,11 +20,12 @@ use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,
 };
 
-pub(super) struct TypeBinding {
+#[derive(Clone)]
+pub(in crate::source_bodies) struct TypeBinding {
     pub(super) variadic: bool,
-    pub(super) name: String,
-    pub(super) value: String,
-    pub(super) cell: String,
+    pub(in crate::source_bodies) key: molt_discovery::symtable::BindingId,
+    pub(in crate::source_bodies) value: String,
+    pub(in crate::source_bodies) cell: String,
 }
 
 struct Annotations<'a> {
@@ -404,23 +405,19 @@ impl Emitter<'_> {
         // The order is the child's co_freevars, irrespective of the
         // order in which the enclosing activation produced those cells.
         let mut captures = Vec::with_capacity(layout.freevars.len());
-        for &name in &layout.freevars {
-            let cell = if let Some(parameter) = type_params.iter().find(|param| param.name == name)
-            {
+        for &(key, storage) in &layout.captures {
+            let cell = if let Some(parameter) = type_params.iter().find(|param| param.key == key) {
                 Some(parameter.cell.clone())
             } else {
-                match source.lexical_scopes().storage(plan.scope, name) {
-                    molt_discovery::closed_world::scope::Storage::Cell(owner)
-                        if self
-                            .class_namespace
-                            .as_ref()
-                            .is_some_and(|class| class.scope == owner) =>
-                    {
-                        self.class_namespace
-                            .as_ref()
-                            .and_then(|class| class.cell.clone())
+                use molt_discovery::closed_world::scope::Storage;
+                match storage {
+                    Storage::Cell(_) | Storage::TypeParameterCell(_) => {
+                        self.capture_cell(key, Some(location))
                     }
-                    _ => self.binding_cell(name, Some(location)),
+                    Storage::UnresolvedOwner => return Err(BodyRefusal::UnresolvedOwner),
+                    Storage::ClassNamespace | Storage::Fast | Storage::Global => {
+                        return Err(BodyRefusal::BindingStorage);
+                    }
                 }
             };
             captures.push(cell.ok_or(BodyRefusal::MissingCell)?);
@@ -507,7 +504,7 @@ impl Emitter<'_> {
             function = self.emit_value(OpKind::CallFunc, [decorator, function], position);
         }
         if let Some((name, _)) = plan.binding {
-            self.store_declaration(name, function, location)?;
+            self.store_declaration(id, name, function, location)?;
             Ok(None)
         } else {
             Ok(Some(function))
@@ -530,8 +527,8 @@ impl Emitter<'_> {
             variables: &plan.code.variables,
             module: input.module,
             global_layout: input.global_layout,
-            cellvars: &plan.code.cellvars,
-            freevars: &plan.code.freevars,
+            frame: &plan.code.frame,
+            captures: &plan.code.captures,
             imports: input.imports,
             reserved_code_symbols: self
                 .reserved_code_symbols
@@ -551,7 +548,7 @@ impl Emitter<'_> {
             self.used_module_imports.extend(imports);
             return Ok(executable);
         }
-        let has_closure = !context.freevars.is_empty();
+        let has_closure = !context.captures.is_empty();
         let body = Emitter::lower(
             source,
             plan.owner,
@@ -784,7 +781,7 @@ impl Emitter<'_> {
             [factory, simple, evaluator, tuple, module, qualname],
             pos,
         );
-        self.store_declaration(binding, alias, position)
+        self.store_declaration(target, binding, alias, position)
     }
 
     pub(super) fn type_parameters(
@@ -827,7 +824,7 @@ impl Emitter<'_> {
             let cell = self.runtime_call(RuntimeFn::CellNew, [value.clone()], pos);
             params.push(TypeBinding {
                 variadic: matches!(node, Node::TypeVarTuple { .. }),
-                name: name.to_string(),
+                key: self.binding(parameter)?,
                 value,
                 cell,
             });
@@ -944,18 +941,35 @@ impl Emitter<'_> {
             .iter()
             .map(AsRef::as_ref)
             .collect::<Vec<&str>>();
-        let globals = info
-            .globals
-            .iter()
-            .map(AsRef::as_ref)
+        // The ordinal check is emitted by the namespace evaluator. Its
+        // operand belongs in co_names, not in the child's source symbols.
+        let state = match &annotations {
+            Some(Annotations {
+                items: AnnotationItems::Namespace(layout),
+                ..
+            }) if layout.shared_annotation_state => {
+                Some(molt_discovery::symtable::CONDITIONAL_ANNOTATIONS)
+            }
+            _ => None,
+        };
+        let globals = state
+            .into_iter()
+            .chain(
+                info.globals
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .filter(|name| Some(*name) != state),
+            )
             .collect::<Vec<&str>>();
         let mut captures = Vec::with_capacity(freevars.len());
-        for &name in &freevars {
+        let frame = info.frame.as_ref().ok_or(BodyRefusal::UnresolvedOwner)?;
+        let ids = info.captures.as_ref().ok_or(BodyRefusal::UnresolvedOwner)?;
+        for &key in ids {
             let cell = parameters
                 .iter()
-                .find(|p| p.name == name)
+                .find(|p| p.key == key)
                 .map(|p| p.cell.clone())
-                .or_else(|| self.binding_cell(name, pos))
+                .or_else(|| self.capture_cell(key, pos))
                 .ok_or(BodyRefusal::MissingCell)?;
             captures.push(cell);
         }
@@ -993,13 +1007,26 @@ impl Emitter<'_> {
             source,
             input.module,
             input.global_layout,
-            names.iter().map(|name| (name.to_string(), 0)).collect(),
+            frame
+                .format
+                .filter(|_| !names.is_empty())
+                .into_iter()
+                .map(|key| {
+                    source
+                        .lexical_scopes()
+                        .symbols()
+                        .home(frame.id(), key)
+                        .map(|home| (home, 0))
+                })
+                .collect::<Option<_>>()
+                .ok_or(BodyRefusal::MissingCodeLayout)?,
             input.imports,
         );
         emit.evaluating_type = true;
         emit.reserved_code_symbols = self.reserved_code_symbols;
-        for &name in &variables[names.len()..] {
-            emit.local_slot(name);
+        emit.frame = Some(frame.id());
+        for (&key, &name) in frame.variables.iter().zip(&variables[names.len()..]) {
+            emit.local_slot(emit.home(key).ok_or(BodyRefusal::MissingCodeLayout)?, name);
         }
         emit.writable_frame = exposed;
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
@@ -1021,14 +1048,30 @@ impl Emitter<'_> {
             let view = emit.value(store, None);
             emit.bind_parameter(0, view.name);
         }
-        for (index, &name) in freevars.iter().enumerate() {
+        // An evaluator's cells are inline variables. Its layout has no
+        // additional cell-only suffix before the captures.
+        if !emit.create_cells(frame, names.len())?.is_empty() {
+            return Err(BodyRefusal::CellLayout);
+        }
+        emit.mapping = crate::source_bodies::MappingFact::Absent;
+        for (index, &key) in ids.iter().enumerate() {
+            if frame.captures_mapping(key) {
+                emit.mapping = crate::source_bodies::MappingFact::Present(
+                    crate::source_bodies::MappingSource::Capture(key),
+                );
+            }
             let ordinal = emit.int(index as i64);
             let cell = emit.runtime_call(
                 RuntimeFn::ClosureCell,
                 [molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned(), ordinal],
                 None,
             );
-            emit.bind_cell_home(name, cell, index + variables.len(), cells.contains(&name));
+            emit.bind_cell_home(
+                key,
+                cell,
+                index + variables.len(),
+                frame.shadowed_capture(key),
+            );
         }
         if let Some(name) = names.first() {
             let arg = emit.load_local(0, name, pos);
@@ -1163,8 +1206,7 @@ impl Emitter<'_> {
     ) -> Lowered<Operand> {
         let mut args = Vec::with_capacity(items.len() * 2);
         let enclosing = self.type_names.len();
-        self.type_names
-            .extend(parameters.iter().map(|p| (p.name.clone(), p.value.clone())));
+        self.type_names.extend_from_slice(parameters);
         for &(key, expr) in items {
             args.push(self.string(key));
             let value = if self.source.future_annotations() {

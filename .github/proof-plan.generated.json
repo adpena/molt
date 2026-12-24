@@ -9670,6 +9670,7 @@
       "local.backend-llvm.0": "shared",
       "local.backend-native.0": "shared",
       "local.backend-protocol-schema-authority.0": "shared",
+      "local.backend-protocol-schema-authority.1": "shared",
       "local.backend-protocol-schema-authority.pytest": "shared",
       "local.backend-source-path-admission.0": "none",
       "local.browser-loader-deployment.pytest": "none",
@@ -9843,6 +9844,7 @@
       "local.backend-llvm.0": "cargo test --locked --profile release-fast -p molt-backend-native -p molt-backend --features molt-backend/native-backend,molt-backend/llvm --lib --test ir_contract_validation --no-fail-fast",
       "local.backend-native.0": "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
       "local.backend-protocol-schema-authority.0": "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
+      "local.backend-protocol-schema-authority.1": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend --no-fail-fast -- backend_process::stdio::tests",
       "local.backend-protocol-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.25 tests/test_gen_backend_protocol.py tests/cli/test_link_preparation.py tests/cli/test_syntax_facts.py",
       "local.backend-source-path-admission.0": "python -m pytest -q -n 0 tests/cli/test_runtime_source_closure.py::test_backend_source_paths_are_feature_aware",
       "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py",
@@ -10399,11 +10401,13 @@
       {
         "command_ids": [
           "local.backend-protocol-schema-authority.0",
+          "local.backend-protocol-schema-authority.1",
           "local.backend-protocol-schema-authority.pytest"
         ],
         "description": "One generated CLI-to-backend protocol serves discovery and owns held-link preparation and commit (HF-938, HF-981).",
         "gates": [
-          "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib"
+          "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
+          "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend --no-fail-fast -- backend_process::stdio::tests"
         ],
         "globs": [
           "runtime/backend_protocol.toml",
@@ -10429,6 +10433,7 @@
         "toolchains": [
           "python",
           "rustfmt",
+          "rustc",
           "cargo"
         ]
       },
@@ -13783,16 +13788,24 @@
       "local.backend-protocol-schema-authority.0": [
         "python",
         "rustfmt",
-        "cargo",
         "rustc",
+        "cargo",
+        "git",
+        "kache"
+      ],
+      "local.backend-protocol-schema-authority.1": [
+        "python",
+        "rustfmt",
+        "rustc",
+        "cargo",
         "git",
         "kache"
       ],
       "local.backend-protocol-schema-authority.pytest": [
         "python",
         "rustfmt",
-        "cargo",
         "rustc",
+        "cargo",
         "git",
         "kache"
       ],

@@ -764,6 +764,10 @@ impl Node {
 
 /// One module's tree.
 pub struct Tree {
+    pub(crate) target: crate::TargetMinor,
+    pub(crate) symbols: std::sync::OnceLock<
+        Result<std::sync::Arc<crate::symtable::SymbolTable>, crate::symtable::SymtableError>,
+    >,
     pub(crate) nodes: Vec<Node>,
     pub(crate) positions: Vec<Option<Position>>,
     pub(crate) parents: Vec<Option<NodeId>>,

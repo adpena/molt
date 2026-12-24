@@ -5,7 +5,7 @@ use molt_discovery::{CmpOp, Node, NodeId, Position};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{OpIR, OpKind};
 
-type Captures<'t> = Vec<(&'t str, String)>;
+type Captures<'t> = Vec<(&'t str, NodeId, String)>;
 
 impl<'t> Emitter<'t> {
     pub(super) fn match_statement(
@@ -36,8 +36,8 @@ impl<'t> Emitter<'t> {
             let mut captures = Vec::new();
             self.pattern(*pattern, &value, next, &mut captures)?;
             let pattern_pos = self.tree.position(*pattern).unwrap_or(pos);
-            for (name, binding) in captures {
-                self.write_place(Place::Name(name), binding, pattern_pos)?;
+            for (name, site, binding) in captures {
+                self.write_place(Place::Name(name, site), binding, pattern_pos)?;
             }
             if let Some(test) = guard {
                 let truth = self.condition(*test)?.name;
@@ -84,12 +84,12 @@ impl<'t> Emitter<'t> {
                     self.pattern(*child, value, fail, bindings)?;
                 }
                 if let Some(name) = name {
-                    bindings.push((name, value.to_owned()));
+                    bindings.push((name, id, value.to_owned()));
                 }
             }
             Node::MatchStar { name } => {
                 if let Some(name) = name {
-                    bindings.push((name, value.to_owned()));
+                    bindings.push((name, id, value.to_owned()));
                 }
             }
             Node::MatchSingleton { value: constant } => {
@@ -114,16 +114,24 @@ impl<'t> Emitter<'t> {
                     // The symbol table requires equal capture sets. Join
                     // values by the first alternative's order before publishing.
                     if index == 0 {
-                        slots.extend(values.iter().map(|(name, _)| (*name, self.temp())));
+                        slots.extend(
+                            values
+                                .iter()
+                                .map(|(name, site, _)| (*name, *site, self.temp())),
+                        );
                     }
-                    for &(name, ref slot) in &slots {
+                    for &(_, site, ref slot) in &slots {
+                        let key = self.binding(site)?;
                         let offset = values
                             .iter()
-                            .position(|&(candidate, _)| candidate == name)
+                            .position(|&(_, candidate, _)| {
+                                self.source.lexical_scopes().symbols().binding_id(candidate)
+                                    == Some(key)
+                            })
                             .ok_or_else(|| BodyRefusal::syntax(self.tree, id))?;
                         let mut store = OpIR::new(OpKind::StoreVar);
                         store.var = Some(slot.clone());
-                        store.args = Some(vec![values.swap_remove(offset).1]);
+                        store.args = Some(vec![values.swap_remove(offset).2]);
                         self.push(store, pos);
                     }
                     if !values.is_empty() {
@@ -135,10 +143,10 @@ impl<'t> Emitter<'t> {
                     }
                 }
                 self.emit_label(OpKind::Label, join, pos);
-                for (name, slot) in slots {
+                for (name, site, slot) in slots {
                     let mut load = OpIR::new(OpKind::LoadVar);
                     load.var = Some(slot);
-                    bindings.push((name, self.value(load, pos).name));
+                    bindings.push((name, site, self.value(load, pos).name));
                 }
             }
             Node::MatchSequence { patterns } => {
@@ -220,7 +228,7 @@ impl<'t> Emitter<'t> {
                     for key in keys {
                         self.emit_value(OpKind::DelIndex, [copy.clone(), key], pos);
                     }
-                    bindings.push((name, copy));
+                    bindings.push((name, id, copy));
                 }
             }
             Node::MatchClass {

@@ -52407,9 +52407,9 @@ pub mod runtime_calls {
             }
         }
         /// Explicit references to the canonical effect matrix, never inert Copy.
-        pub fn effects(self) -> crate::tir::op_kinds_generated::OpcodeEffects {
+        pub const fn effect_opcode(self) -> crate::tir::ops::OpCode {
             use crate::tir::ops::OpCode;
-            (match self {
+            match self {
                 Self::Abs => OpCode::CallRuntime,
                 Self::DictSet => OpCode::StoreIndex,
                 Self::FrameLocals => OpCode::CallRuntime,
@@ -52431,9 +52431,10 @@ pub mod runtime_calls {
                 Self::OrdAt => OpCode::OrdAt,
                 Self::RangeNew => OpCode::CallBuiltin,
                 Self::StringFormat => OpCode::CallRuntime,
-            })
-            .definition()
-            .effects
+            }
+        }
+        pub fn effects(self) -> crate::tir::op_kinds_generated::OpcodeEffects {
+            self.effect_opcode().definition().effects
         }
         pub const fn exception_protocol(self) -> RuntimeExceptionProtocol {
             match self {

@@ -64,6 +64,8 @@ pub fn lower_module(module: &ast::ModModule, source: &str, target: TargetMinor) 
         target,
         lines: LineIndex::new(source),
         tree: Tree {
+            target,
+            symbols: Default::default(),
             nodes: Vec::new(),
             positions: Vec::new(),
             parents: Vec::new(),

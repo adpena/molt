@@ -3,6 +3,15 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Why the initializer can replace an unenumerated namespace entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OpenNamespaceWrite {
+    ImportAll,
+    ComputedDelete,
+    ComputedStore,
+}
+
 /// Which target analysis refused a source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +114,7 @@ pub(crate) enum BodyRefusalKind {
     AnnotationSlot,
     AnnotationText,
     BindingStorage,
+    UnresolvedOwner,
     CallablePlan,
     CallableResult,
     CellLayout,
@@ -135,7 +145,6 @@ pub(crate) enum BodyRefusalKind {
     TupleLayout,
     TypeParameterLayout,
     AppCallableBindings,
-    NonParameterRead,
     CallBinding,
     ImportDecision,
     Closure,
@@ -280,6 +289,7 @@ pub(crate) enum ProgramImportHook {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProgramInitializerMode {
     Script,
+    ScriptUnlessSpawning,
     Imported,
     Main,
     MainUnlessSpawning,

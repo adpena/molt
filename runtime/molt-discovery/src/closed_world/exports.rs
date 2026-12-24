@@ -84,8 +84,12 @@ pub(super) fn project(
     let reached = reachable_blocks(cfg, evaluation);
     let effects = evaluation.namespace_effects(&scopes, &executed);
     let annotation = table.scopes.annotation_execution;
-    let export_name =
-        |target| matches!(tree.node(target), Node::Name { id, .. } if id.as_ref() == "__all__");
+    let symbols = table.scopes.symbols();
+    let writes = &symbols.writes.module;
+    let export_name = |target| {
+        symbols.resolve(target).storage == crate::symtable::Storage::Global
+            && matches!(tree.node(target), Node::Name { id, .. } if id.as_ref() == "__all__")
+    };
     let mut proof = SourceAllExports::Absent;
     let mut syntax = Results::new();
     for (&statement, entry) in body.iter().zip(&cfg.module_statements) {
@@ -114,9 +118,7 @@ pub(super) fn project(
             }
             NonliteralOrObservableAssignment
         } else if export.is_some()
-            && crate::lexical::scope_declarations(tree, &[statement], [], annotation)
-                .bound
-                .contains("__all__")
+            && writes.get(&statement).is_some_and(|names| symbols.writes.names.find("__all__").is_some_and(|id| names.contains(&id)))
         {
             NonliteralOrConditionalBinding
         } else if observed {

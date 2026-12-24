@@ -651,6 +651,8 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         ),
         SourceInitializerAssembly(
             module_object_index=1,
+            deletes=frozenset(),
+            open_write=None,
             stores=(SourceInitializerStore(4, "value", "v2", None, True, producer),),
         ),
     )
