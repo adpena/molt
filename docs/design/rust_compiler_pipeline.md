@@ -4475,10 +4475,12 @@ The acceptance of each slice is measured bytes of hello and of a `compile`
 program, before and after.
 
 **The `ast` module.** `compile` with `PyCF_ONLY_AST` must return `_ast`
-node objects. `_ast` has no provider. It is a separate row. With this
-design the grammar actions already name each `_PyAST_*` constructor, so
-the node objects come from the same generated actions and the pinned
-`Parser/Python.asdl`.
+node objects. Molt's `_ast` provider (`src/molt/stdlib/_ast.py`) names 17
+of CPython 3.15's 130 public names (HF-1289) and imports them back from
+`ast`, a cycle with the pinned `Lib/ast.py` (HF-1336). Those two rows own
+the node objects. This design gives them their source: the grammar
+actions already name each `_PyAST_*` constructor, so the node objects can
+come from the same generated actions and the pinned `Parser/Python.asdl`.
 
 **Pins.** The grammar is already pinned on main, with no fetch.
 `config/cpython_stdlib_snapshot.json` holds the full text of
