@@ -710,6 +710,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_exception_frame_origin",
     "molt_exception_last",
     "molt_exception_last_pending",
+    "molt_exception_lost_stderr",
     "molt_exception_match_handler",
     "molt_exception_new_builtin_kw",
     "molt_exception_pending",

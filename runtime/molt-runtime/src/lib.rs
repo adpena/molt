@@ -666,14 +666,14 @@ pub(crate) use crate::builtins::exceptions::{
     molt_exception_active, molt_exception_clear, molt_exception_clear_attached_body,
     molt_exception_frame_origin, molt_exception_kind_attached_body, molt_exception_last,
     molt_exception_last_attached_body, molt_exception_last_pending,
-    molt_exception_last_pending_attached_body, molt_exception_match_handler,
-    molt_exception_new_builtin_kw, molt_exception_pending, molt_exception_set_last_attached_body,
-    molt_exception_trace_prepend_attached_body, molt_raise_attached_body,
-    molt_unraisable_hook_args_is_exact, raise_exception, raise_key_error_with_key,
-    raise_not_iterable, raise_unicode_decode_error, raise_unicode_encode_error, record_exception,
-    record_memory_error_without_allocation, set_generator_raise, set_task_raise_active,
-    sync_current_exception_pending, task_last_exception_contains_valid, task_last_exception_drop,
-    task_raise_active,
+    molt_exception_last_pending_attached_body, molt_exception_lost_stderr,
+    molt_exception_match_handler, molt_exception_new_builtin_kw, molt_exception_pending,
+    molt_exception_set_last_attached_body, molt_exception_trace_prepend_attached_body,
+    molt_raise_attached_body, molt_unraisable_hook_args_is_exact, raise_exception,
+    raise_key_error_with_key, raise_not_iterable, raise_unicode_decode_error,
+    raise_unicode_encode_error, record_exception, record_memory_error_without_allocation,
+    set_generator_raise, set_task_raise_active, sync_current_exception_pending,
+    task_last_exception_contains_valid, task_last_exception_drop, task_raise_active,
 };
 #[cfg(test)]
 pub(crate) use crate::builtins::exceptions::{exception_args_bits, exception_args_payload_bits};

@@ -831,7 +831,9 @@ fn retain_after_frame_exit_names_a_released_view() {
 /// SimpleIR frame-lifecycle rule checks only that `trace_exit` precedes the
 /// return. The capture is the frontend's obligation (pass INTERFACE §9.13).
 #[test]
-#[should_panic(expected = "return of frame binding view")]
+#[should_panic(
+    expected = "of home slot(s) [0] after a write to that slot or the frame's exit; retain it first with binding_alias"
+)]
 fn view_returned_without_a_capture_is_refused() {
     let mut func = function("returns_an_uncaptured_local", &[TRANSFERRED]);
     let param = parameter(&func, 0);
@@ -847,7 +849,9 @@ fn view_returned_without_a_capture_is_refused() {
 /// A loop-carried view returned after the loop is a view too, through its
 /// block argument, and is refused the same way.
 #[test]
-#[should_panic(expected = "return of frame binding view")]
+#[should_panic(
+    expected = "of home slot(s) [0] after a write to that slot or the frame's exit; retain it first with binding_alias"
+)]
 fn joined_view_returned_without_a_capture_is_refused() {
     let mut func = function("returns_a_loop_local", &[TRANSFERRED]);
     let param = parameter(&func, 0);

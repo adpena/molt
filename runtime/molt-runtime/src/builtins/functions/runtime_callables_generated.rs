@@ -2320,6 +2320,7 @@ macro_rules! attached_word_targets {
         ExceptionKind(a0) -> u64 = "molt_exception_kind__molt_context_b975588d9db84349",
         ExceptionLast() -> u64 = "molt_exception_last__molt_context_b975588d9db84349",
         ExceptionLastPending() -> u64 = "molt_exception_last_pending__molt_context_b975588d9db84349",
+        ExceptionLostStderr(a0) -> u64 = "molt_exception_lost_stderr__molt_context_b975588d9db84349",
         ExceptionMatchHandler(a0, a1) -> u64 = "molt_exception_match_handler__molt_context_b975588d9db84349",
         ExceptionMessage(a0) -> u64 = "molt_exception_message__molt_context_b975588d9db84349",
         ExceptionNew(a0, a1) -> u64 = "molt_exception_new__molt_context_b975588d9db84349",

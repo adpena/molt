@@ -16,7 +16,10 @@ from molt._wasm_abi_generated import (
     WASM_EXTERNAL_NATIVE_ARTIFACT_IMPORT_SHAPES,
     WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES,
 )
-from molt._wasm_runtime_exports import wasm_static_link_runtime_symbols_for_imports
+from molt._wasm_runtime_exports import (
+    cpython_abi_link_exports,
+    wasm_static_link_runtime_symbols_for_imports,
+)
 
 
 @typed_cache(maxsize=1)
@@ -39,6 +42,7 @@ def runtime_owned_link_symbol(
     return (
         _molt_runtime_namespace_symbol(symbol)
         or is_cpython_abi_link_symbol(symbol)
+        or symbol in cpython_abi_link_exports()
         or (
             surface is not None
             and is_c_api_symbol(symbol)
@@ -1024,6 +1028,7 @@ class _ExtensionScanSurface:
         return self.accepted | self.fail_fast
 
     def status_for(self, symbol: str) -> str:
+        """What the headers declare. This does not say that the symbol links."""
         if symbol in self.fail_fast:
             return "fail_fast"
         if symbol in self.runtime_backed:
@@ -1033,10 +1038,10 @@ class _ExtensionScanSurface:
         return "missing"
 
     def link_status_for(self, symbol: str) -> str:
-        """The bridge's generated export list decides, never a header's words."""
+        """Whether the symbol links. The bridge's export list decides."""
         if symbol in self.fail_fast:
             return "fail_fast"
-        if symbol in WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES:
+        if symbol in cpython_abi_link_exports():
             return "runtime_backed"
         return "missing"
 
