@@ -535,7 +535,6 @@ fn a_function_without_eligible_ops_is_left_untouched() {
 
 #[test]
 fn a_fast_path_pays_in_loops_and_in_ordinary_blocks_of_hot_code() {
-    use crate::tir::analysis::{Analysis, LoopForest};
     use crate::tir::blocks::TirBlock;
     // entry -> body <-> body, body -> exit; a raise in body enters `retry`,
     // which goes back to body, or `handler`, whose own loop is `scan`.
@@ -585,13 +584,66 @@ fn a_fast_path_pays_in_loops_and_in_ordinary_blocks_of_hot_code() {
     let entry = func.entry_block;
     func.block_mut(entry).terminator = branch(body);
     let placed = |func: &TirFunction| {
-        let loops = LoopForest::compute(func);
-        let placement = super::FastPathBlocks::of(func, || &loops);
+        let placement = super::FastPathBlocks::of(func);
         [entry, body, exit, retry, handler, scan].map(|block| placement.contains(block))
     };
     assert_eq!(placed(&func), [true, true, true, true, false, true]);
     func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
     assert_eq!(placed(&func), [false, true, false, true, false, true]);
+}
+
+/// `while True: try: yield; except: pass`: each path of the loop suspends, so
+/// the CFG has no cycle. The resume closes it, and the handler is loop code.
+#[test]
+fn a_loop_that_suspends_on_each_path_is_a_loop() {
+    use crate::tir::blocks::TirBlock;
+    let mut func = TirFunction::new(
+        "g_poll".into(),
+        vec![TirType::DynBox],
+        TirType::DynBox,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let task = func.block(func.entry_block).args[0].id;
+    let [body, resumed, handler] = [(); 3].map(|()| func.fresh_block());
+    func.has_exception_handling = true;
+    func.label_id_map.insert(handler.0, 1);
+    let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
+    check.set_exception_label(Some(1));
+    let mut suspend = TirOp::new(OpCode::StateYield, vec![task], vec![]);
+    suspend.payload = crate::tir::ops::OpPayload::ResumeState(9);
+    let to_body = || Terminator::Branch {
+        target: body,
+        args: vec![],
+    };
+    for (id, ops, terminator) in [
+        (body, vec![suspend], Terminator::Unreachable),
+        (resumed, vec![check], to_body()),
+        (handler, vec![], to_body()),
+    ] {
+        func.insert_block(TirBlock {
+            id,
+            args: vec![],
+            ops,
+            terminator,
+        });
+    }
+    let entry = func.entry_block;
+    func.block_mut(entry).terminator = Terminator::StateDispatch {
+        cases: vec![(9, resumed, vec![])],
+        default: body,
+        default_args: vec![],
+    };
+    for (temperature, entered_once) in [
+        (molt_ir::ir::CodeTemperature::Hot, true),
+        (molt_ir::ir::CodeTemperature::Cold, false),
+    ] {
+        func.code_temperature = temperature;
+        let placement = super::FastPathBlocks::of(&func);
+        assert_eq!(
+            [entry, body, resumed, handler].map(|block| placement.contains(block)),
+            [entered_once, true, true, true],
+        );
+    }
 }
 
 #[test]

@@ -683,12 +683,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
     let rpo = executable_reverse_postorder(func);
     let exception_targets = exception_labels_to_blocks(&func.label_id_map);
     let predecessors = std::cell::LazyCell::new(|| build_pred_map(func));
-    let loops = std::cell::OnceCell::new();
-    let inline_blocks = crate::tir::passes::fast_path_expansion::FastPathBlocks::of(func, || {
-        loops.get_or_init(|| {
-            <crate::tir::analysis::LoopForest as crate::tir::analysis::Analysis>::compute(func)
-        })
-    });
+    let inline_blocks = crate::tir::passes::fast_path_expansion::FastPathBlocks::of(func);
     b.set_inline_fast_paths(inline_blocks.contains(entry_id));
     let exceptional_entry = exception_targets.values().any(|&target| target == entry_id);
     let entry_has_predecessor = rpo.iter().any(|id| {

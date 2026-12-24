@@ -32,7 +32,7 @@ pub(in crate::llvm_backend) struct LlvmFunctionState<'ctx> {
     thread_record: Cell<Option<PointerValue<'ctx>>>,
     /// The refcount admission word, read once in the entry.
     refcount_admission: Cell<Option<IntValue<'ctx>>>,
-    /// Refcount sites emitted in this function
+    /// Inline refcount sites emitted in this function
     /// (`INLINE_REFCOUNT_SITES_PER_FUNCTION`).
     refcount_sites: Cell<usize>,
     /// Whether the block being lowered inlines fast paths (`FastPathBlocks`).
@@ -171,7 +171,7 @@ impl<'ctx> LlvmCodegen<'_, 'ctx> {
 
     /// One refcount site of this function: the admission word, read once in
     /// the entry, and the inline transition, or its one out-of-line copy once
-    /// the function holds `INLINE_REFCOUNT_SITES_PER_FUNCTION` sites.
+    /// the function holds `INLINE_REFCOUNT_SITES_PER_FUNCTION` inline sites.
     pub(in crate::llvm_backend) fn llvm_refcount_site(
         &self,
         operation: RefcountOperation,
@@ -185,9 +185,9 @@ impl<'ctx> LlvmCodegen<'_, 'ctx> {
             }
         };
         let sites = self.state.refcount_sites.get();
-        self.state.refcount_sites.set(sites + 1);
         let function =
             if self.state.inline_fast_paths.get() && sites < INLINE_REFCOUNT_SITES_PER_FUNCTION {
+                self.state.refcount_sites.set(sites + 1);
                 self.backend.ensure_refcount_helper(operation)
             } else {
                 self.backend.ensure_outlined_refcount_helper(operation)

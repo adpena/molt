@@ -113,7 +113,7 @@ pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStat
     for _ in 0..MAX_UNROLLS {
         refusals.clear();
         let facts = StepLoopFacts::compute(func);
-        let placement = FastPathBlocks::of(func, || &facts.loops);
+        let placement = FastPathBlocks::of(func);
         let mut unrolled = false;
         for step in facts.step_loops(func) {
             let Some(items) = tuple_items(func, &facts, &step) else {

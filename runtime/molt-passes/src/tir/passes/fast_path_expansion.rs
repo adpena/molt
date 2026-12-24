@@ -147,13 +147,10 @@ pub enum FastPathBlocks {
 }
 
 impl FastPathBlocks {
-    /// The rule for `func`; `loops` is read only when the answer needs it.
-    pub fn of<'a>(
-        func: &TirFunction,
-        loops: impl FnOnce() -> &'a crate::tir::analysis::LoopForestResult,
-    ) -> Self {
+    /// The rule for `func`.
+    pub fn of(func: &TirFunction) -> Self {
         if !func.code_temperature.inline_fast_paths() {
-            return Self::Only(loops().bodies.values().flatten().copied().collect());
+            return Self::Only(crate::tir::dominators::repeated_blocks(func));
         }
         let ordinary = crate::tir::dominators::reachable_blocks_with(
             func,
@@ -164,8 +161,8 @@ impl FastPathBlocks {
             .filter(|block| !ordinary.contains(block))
             .collect();
         if !exceptional.is_empty() {
-            for block in loops().bodies.values().flatten() {
-                exceptional.remove(block);
+            for block in crate::tir::dominators::repeated_blocks(func) {
+                exceptional.remove(&block);
             }
         }
         Self::Except(exceptional)
@@ -251,12 +248,7 @@ pub fn expand_iter_steps(environment: &BackendEnvironment, func: &mut TirFunctio
         return stats;
     }
     sites.sort_unstable();
-    let loops = std::cell::OnceCell::new();
-    let placement = FastPathBlocks::of(func, || {
-        loops.get_or_init(|| {
-            <crate::tir::analysis::LoopForest as crate::tir::analysis::Analysis>::compute(func)
-        })
-    });
+    let placement = FastPathBlocks::of(func);
     if environment.enabled(BackendEnv::TIR_OPT_STATS) {
         report_iter_steps(func, &sites, &placement);
     }
@@ -553,7 +545,7 @@ pub fn run(
 
     let facts = super::value_identity::ScalarFacts::new(func);
     let placement = if hot || pending.iter().any(|&(_, _, optional)| optional) {
-        FastPathBlocks::of(func, || facts.loops())
+        FastPathBlocks::of(func)
     } else {
         FastPathBlocks::Only(HashSet::default())
     };
