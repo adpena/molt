@@ -3541,3 +3541,106 @@ fn attached_binary_dict_union_copy_and_update_admission_are_distinct() {
         assert_eq!(crate::c_api::PyDict_GetItem(plain, int(2)), int(42));
     });
 }
+
+/// The word at `ob_type` in registered private storage is no type. An entry
+/// that follows it reads address 0xa5a5…; every entry refuses instead.
+#[test]
+fn object_entries_refuse_registered_private_storage() {
+    use molt_cpython_abi::abi_types::PyExc_TypeError;
+    use molt_cpython_abi::api::{abstract_number, errors, memory, numbers, object, strings};
+    unsafe extern "C" fn visit(_: *mut PyObject, _: *mut std::ffi::c_void) -> std::ffi::c_int {
+        unreachable!("private storage has no managed dictionary")
+    }
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    with_gil(|_py| unsafe {
+        let mut storage = [0xa5a5_a5a5_a5a5_a5a5_u64; 8];
+        let private = storage.as_mut_ptr().cast::<PyObject>();
+        let name = molt_cpython_abi::api::strings::PyUnicode_FromString(c"name".as_ptr());
+        let args = molt_cpython_abi::api::sequences::PyTuple_New(0);
+        let null = std::ptr::null_mut::<PyObject>();
+        let mut sent = null;
+        assert_eq!(crate::c_api::molt_c_heap_register(private.addr()), 0);
+        let mut accepted = Vec::new();
+        let mut refuse = |entry: &'static str, failed: bool| {
+            let matched =
+                errors::PyErr_ExceptionMatches((&raw mut PyExc_TypeError).cast::<PyObject>()) == 1;
+            errors::PyErr_Clear();
+            if !(failed && matched) {
+                accepted.push(entry);
+            }
+        };
+        let context = std::ptr::null_mut();
+        refuse("GetAttr", object::PyObject_GetAttr(private, name).is_null());
+        refuse(
+            "GetAttrString",
+            object::PyObject_GetAttrString(private, c"name".as_ptr()).is_null(),
+        );
+        refuse(
+            "GenericGetAttr",
+            object::PyObject_GenericGetAttr(private, name).is_null(),
+        );
+        refuse(
+            "GenericSetAttr",
+            object::PyObject_GenericSetAttr(private, name, name) == -1,
+        );
+        refuse(
+            "GenericGetDict",
+            object::PyObject_GenericGetDict(private, context).is_null(),
+        );
+        refuse(
+            "GenericSetDict",
+            object::PyObject_GenericSetDict(private, null, context) == -1,
+        );
+        refuse(
+            "GetDictPtr",
+            object::_PyObject_GetDictPtr(private).is_null(),
+        );
+        object::_PyObject_ClearManagedDict(private);
+        refuse("ClearManagedDict", true);
+        refuse(
+            "VisitManagedDict",
+            object::_PyObject_VisitManagedDict(private, Some(visit), context) == 0,
+        );
+        refuse("BytesJoin", strings::PyBytes_Join(private, args).is_null());
+        refuse(
+            "UnicodeCompare",
+            strings::PyUnicode_Compare(private, name) == -1,
+        );
+        refuse(
+            "ExceptionTraceback",
+            errors::PyException_GetTraceback(private).is_null(),
+        );
+        refuse("GetIter", object::PyObject_GetIter(private).is_null());
+        refuse("IterNext", object::PyIter_Next(private).is_null());
+        refuse(
+            "IterSend",
+            object::PyIter_Send(private, name, &raw mut sent) == -1,
+        );
+        refuse("Call", object::PyObject_Call(private, args, null).is_null());
+        refuse(
+            "VectorcallFunction",
+            object::PyVectorcall_Function(private).is_none(),
+        );
+        refuse(
+            "CallFinalizer",
+            memory::PyObject_CallFinalizerFromDealloc(private) == 0,
+        );
+        // A classifier always succeeds: it answers no, and it raises nothing.
+        for (entry, answer) in [
+            ("NumberCheck", numbers::PyNumber_Check(private)),
+            ("IndexCheck", abstract_number::PyIndex_Check(private)),
+            ("IterCheck", object::PyIter_Check(private)),
+        ] {
+            if answer != 0 || !errors::PyErr_Occurred().is_null() {
+                accepted.push(entry);
+            }
+            errors::PyErr_Clear();
+        }
+        // Revoke the stack pointer before an assertion can unwind the frame.
+        assert_eq!(crate::c_api::molt_c_heap_unregister(private.addr()), 0);
+        molt_cpython_abi::api::refcount::Py_DECREF(args);
+        molt_cpython_abi::api::refcount::Py_DECREF(name);
+        assert_eq!(accepted, Vec::<&str>::new());
+        assert_eq!(storage, [0xa5a5_a5a5_a5a5_a5a5_u64; 8]);
+    });
+}
