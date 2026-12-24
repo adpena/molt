@@ -34,6 +34,16 @@ pub enum TextMode {
     Exec,
 }
 
+impl TextMode {
+    /// The builtin that parses a text this way.
+    pub fn name(self) -> &'static str {
+        match self {
+            TextMode::Eval => "eval",
+            TextMode::Exec => "exec",
+        }
+    }
+}
+
 /// Why the build has no text for a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MissCause {
@@ -47,6 +57,10 @@ pub enum MissCause {
     Texts,
     /// The body holds a statement the walker does not follow.
     Statement,
+    /// The text inherits `from __future__ import annotations` of its caller.
+    InheritedFuture,
+    /// A text makes the call. Each such text could make another.
+    InText,
 }
 
 /// A miss and the source range that caused it.
@@ -133,6 +147,17 @@ impl InitialNames {
             }
         }
         Self { names }
+    }
+
+    /// How `call` parses its text, when it names `eval` or `exec`.
+    pub(super) fn text_call(&self, tree: &Tree, call: NodeId) -> Option<TextMode> {
+        let Node::Call { func, .. } = tree.node(call) else {
+            return None;
+        };
+        let Node::Name { id, .. } = tree.node(*func) else {
+            return None;
+        };
+        text_mode(self.identity(id))
     }
 
     fn identity(&self, name: &str) -> Option<PythonIdentity> {

@@ -4,8 +4,10 @@
 //! docs/design/rust_compiler_pipeline.md, "Text that a call evaluates").
 
 use super::*;
-use crate::BuiltinExc;
+use crate::object::ops::dict_get_in_place;
+use crate::{BuiltinExc, TYPE_ID_DICT, runtime_state};
 use molt_codegen_abi::code_location::CodeLocation;
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextBuiltin {
@@ -127,7 +129,8 @@ fn check_text_namespaces(
     }
 }
 
-/// The checks of `eval` and `exec` in CPython's order, then the miss.
+/// The checks of `eval` and `exec` in CPython's order, then the compiled body
+/// or the miss.
 fn run_text(
     py: &PyToken<'_>,
     builtin: TextBuiltin,
@@ -159,26 +162,117 @@ fn run_text(
     {
         return MoltObject::none().bits();
     }
-    text_miss(py, source_bits, globals_bits, locals_bits).raise(py, builtin)
+    match find_text(py, builtin, source_bits, globals_bits, locals_bits) {
+        Ok(code) => run_code(py, code, globals_bits),
+        Err(Some(miss)) => miss.raise(py, builtin),
+        Err(None) => MoltObject::none().bits(),
+    }
 }
 
-fn text_miss(py: &PyToken<'_>, source_bits: u64, globals_bits: u64, locals_bits: u64) -> TextMiss {
+/// Run the code of a text over the globals of its call.
+fn run_code(py: &PyToken<'_>, code_bits: u64, globals_bits: u64) -> u64 {
+    if !crate::builtins::sys_ext::audit_event(py, "exec", &[code_bits]) {
+        return MoltObject::none().bits();
+    }
+    let function = unsafe { function_type_new_from_args(py, &[code_bits, globals_bits]) };
+    if exception_pending(py) {
+        return MoltObject::none().bits();
+    }
+    let result = unsafe { crate::call::dispatch::call_callable0(py, function) };
+    dec_ref_bits(py, function);
+    result
+}
+
+/// The code that the build compiled for exactly this text at exactly this
+/// call. The table holds it. `Err(None)`: an exception is pending.
+fn find_text(
+    py: &PyToken<'_>,
+    builtin: TextBuiltin,
+    source_bits: u64,
+    globals_bits: u64,
+    locals_bits: u64,
+) -> Result<u64, Option<TextMiss>> {
     if unsafe { crate::object::ops::exact_string_bytes(py, source_bits) }.is_none() {
-        return TextMiss::NotText;
+        return Err(Some(TextMiss::NotText));
     }
     // Without globals the text runs in the namespace of its caller's module.
     let own_globals = obj_from_bits(globals_bits)
         .as_ptr()
         .is_some_and(|ptr| !unsafe { crate::builtins::binding_guards::is_module_namespace(ptr) });
     if !own_globals {
-        return TextMiss::ModuleNamespace;
+        return Err(Some(TextMiss::ModuleNamespace));
     }
     if !obj_from_bits(locals_bits).is_none() && locals_bits != globals_bits {
-        return TextMiss::SeparateLocals;
+        return Err(Some(TextMiss::SeparateLocals));
     }
-    crate::builtins::frames::frame_stack_source_entry()
-        .and_then(|caller| caller.source_position())
-        .map_or(TextMiss::NoSite, TextMiss::NoText)
+    let caller = crate::builtins::frames::frame_stack_source_entry();
+    let Some((code, site)) = caller.and_then(|caller| {
+        Some((
+            obj_from_bits(caller.code_bits).as_ptr()?,
+            caller.source_position()?,
+        ))
+    }) else {
+        return Err(Some(TextMiss::NoSite));
+    };
+    let table = &runtime_state(py).special_cache.text_table;
+    let Some(table) = obj_from_bits(table.load(Ordering::Acquire)).as_ptr() else {
+        return Err(Some(TextMiss::NoText(site)));
+    };
+    let mode = alloc_string(py, builtin.name().as_bytes());
+    if mode.is_null() {
+        return Err(None);
+    }
+    let mode = MoltObject::from_ptr(mode).bits();
+    let word = |value: i64| MoltObject::from_int(value).bits();
+    let key = alloc_tuple(
+        py,
+        &[
+            unsafe { crate::object::layout::code_filename_bits(code) },
+            word(site.line),
+            word(site.end_line),
+            word(site.column),
+            word(site.end_column),
+            mode,
+            source_bits,
+        ],
+    );
+    dec_ref_bits(py, mode);
+    if key.is_null() {
+        return Err(None);
+    }
+    let key = MoltObject::from_ptr(key).bits();
+    let found = unsafe { dict_get_in_place(py, table, key) };
+    dec_ref_bits(py, key);
+    match found {
+        Ok(code) => code.ok_or(Some(TextMiss::NoText(site))),
+        Err(()) => Err(None),
+    }
+}
+
+/// Publish the texts of the program once per interpreter. A host that enters
+/// the application again keeps the first table.
+pub(crate) fn molt_text_table_install_attached_body(
+    _py: &crate::PyToken<'_>,
+    table_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        if !obj_from_bits(table_bits)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_DICT)
+        {
+            return raise_exception::<_>(_py, BuiltinExc::SystemError, "invalid text table");
+        }
+        inc_ref_bits(_py, table_bits);
+        if runtime_state(_py)
+            .special_cache
+            .text_table
+            .compare_exchange(0, table_bits, Ordering::Release, Ordering::Relaxed)
+            .is_err()
+        {
+            dec_ref_bits(_py, table_bits);
+        }
+        MoltObject::none().bits()
+    })
 }
 
 pub(crate) fn molt_eval_builtin_attached_body(

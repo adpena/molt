@@ -184,10 +184,26 @@ fn bind_registry(mut ops: Vec<OpIR>, rows: &[wire::ProgramApplicationImport]) ->
     bound
 }
 
+/// The bodies of the texts, the operations that publish them and one report
+/// line for each call.
+#[derive(Default)]
+pub(super) struct CompiledTexts {
+    pub functions: Vec<FunctionIR>,
+    pub table: Vec<OpIR>,
+    pub report: Vec<String>,
+}
+
+fn code_slots(ops: &[OpIR]) -> usize {
+    ops.iter()
+        .filter(|op| op.kind == OpKind::CodeSlotSet)
+        .count()
+}
+
 fn build(
     input: &wire::ProgramApplicationEntries,
     minor: TargetMinor,
     constants: Vec<OpIR>,
+    bodies: &[FunctionIR],
 ) -> Result<Vec<FunctionIR>, String> {
     let slots =
         i64::try_from(input.code_slots).map_err(|_| "invalid application code-slot count")?;
@@ -234,6 +250,10 @@ fn build(
             )
         });
     }
+    // Each text and each function that a text makes has a code slot.
+    let bound = |function: &FunctionIR| code_slots(&function.ops);
+    let texts = code_slots(&constants) + bodies.iter().map(bound).sum::<usize>();
+    let slots = slots + i64::try_from(texts).map_err(|_| "too many code slots")?;
     let bootstrap = prefix(input, minor, slots);
     // Materialize the image once per interpreter. Keep the large object
     // construction stream in the bootstrap shared by every entry.
@@ -300,19 +320,31 @@ fn build(
     Ok(functions)
 }
 
+/// The entry bodies and the bodies of the texts.
+type PublishedEntries = (
+    Option<Vec<wire::ProgramInitializerBody>>,
+    Option<wire::ProgramTexts>,
+);
+
 impl super::OwnerSession {
     pub(super) fn publish_application_entries(
         &mut self,
         input: Option<&wire::ProgramApplicationEntries>,
         minor: TargetMinor,
-    ) -> Result<Option<Vec<wire::ProgramInitializerBody>>, String> {
-        let Some(input) = input else { return Ok(None) };
+    ) -> Result<PublishedEntries, String> {
+        let Some(input) = input else {
+            return Ok((None, None));
+        };
         if input.hold_for_link && !cfg!(feature = "native-backend") {
             return Err("this compiler cannot hold application entries for linking".into());
         }
+        let (constants, texts) = self.source_constants();
+        let mut functions = build(input, minor, constants, &texts.functions)?;
+        let entries = functions.len();
+        functions.extend(texts.functions);
         let document = BackendIrDocument {
             ir: SimpleIR {
-                functions: build(input, minor, self.source_constants())?,
+                functions,
                 profile: None,
             },
             module_registry: None,
@@ -346,7 +378,11 @@ impl super::OwnerSession {
             )?);
         }
         self.held_application = input.hold_for_link.then_some(program);
-        Ok(Some(bodies))
+        let texts = wire::ProgramTexts {
+            bodies: bodies.split_off(entries),
+            report: texts.report,
+        };
+        Ok((Some(bodies), Some(texts)))
     }
 }
 
@@ -372,7 +408,7 @@ mod tests {
     fn each_application_entry_matches_the_previous_operation_stream() {
         for (name, baseline) in baselines() {
             let minor = TargetMinor::from_minor(baseline.minor).unwrap();
-            let actual = build(&baseline.request, minor, Vec::new()).unwrap();
+            let actual = build(&baseline.request, minor, Vec::new(), &[]).unwrap();
             assert_eq!(
                 rmp_serde::to_vec_named(&actual).unwrap(),
                 rmp_serde::to_vec_named(&baseline.functions).unwrap(),
@@ -395,6 +431,7 @@ mod tests {
         let old = session
             .publish_application_entries(Some(&baseline.request), minor)
             .unwrap()
+            .0
             .unwrap();
         for (published, mut original) in old.iter().zip(baseline.functions) {
             let (pairs, remainder) = published.assembly.as_bytes().as_chunks::<2>();
@@ -420,6 +457,7 @@ mod tests {
         let current = session
             .publish_application_entries(Some(&baseline.request), minor)
             .unwrap()
+            .0
             .unwrap();
         assert!(
             old.iter()
@@ -437,9 +475,25 @@ mod tests {
         let mut cases = baselines();
         let mut source = cases.remove("source_named").unwrap().request;
         source.registry_imports = cases.remove("script").unwrap().request.registry_imports;
-        assert!(build(&source, TargetMinor::from_minor(13).unwrap(), Vec::new()).is_err());
+        assert!(
+            build(
+                &source,
+                TargetMinor::from_minor(13).unwrap(),
+                Vec::new(),
+                &[]
+            )
+            .is_err()
+        );
         let mut compiled = cases.remove("named_full_spawn").unwrap().request;
         compiled.registry_imports[0].symbol = "different_provider".into();
-        assert!(build(&compiled, TargetMinor::from_minor(14).unwrap(), Vec::new()).is_err());
+        assert!(
+            build(
+                &compiled,
+                TargetMinor::from_minor(14).unwrap(),
+                Vec::new(),
+                &[]
+            )
+            .is_err()
+        );
     }
 }

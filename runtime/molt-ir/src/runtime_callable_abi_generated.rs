@@ -26356,6 +26356,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_text_io_wrapper_new__molt_context_b975588d9db84349",
         },
+        "molt_text_table_install" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_text_table_install__molt_context_b975588d9db84349",
+        },
         "molt_this_payload" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_this_payload__molt_context_b975588d9db84349",

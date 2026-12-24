@@ -5,29 +5,34 @@ use std::marker::PhantomData;
 mod namespace;
 mod native_support;
 mod qualified;
+mod text_bodies;
+use molt_discovery::closed_world::evaluated_text::TextMode;
+use molt_discovery::closed_world::program::ProgramSyntax;
+use molt_discovery::closed_world::program_texts::ProgramTexts;
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
+use molt_discovery::closed_world::transfer::UnitEntry;
 use molt_discovery::namespace_graph::ImportRedirects;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
-    CatalogAction, CodegenRefusal, LoweringPlan, LoweringStage, MappingWrite, ModuleId,
-    ProgramCatalog, ProgramLeafKind, ProgramProviderReads, ProviderSequence, SettledProgram,
-    SourceAdmission, import_ancestors,
+    CatalogAction, CodegenRefusal, DemandDiscovery, LoweringPlan, LoweringStage, MappingWrite,
+    ModuleId, ProgramCatalog, ProgramLeafKind, ProgramProviderReads, ProviderSequence,
+    SettledProgram, SolveEvent, SourceAdmission, SourceIdentity, TextId, import_ancestors,
 };
 use molt_discovery::filesystem::{
     FileEntry, FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch,
     SearchExtent, SearchPlan,
 };
+use molt_discovery::{PythonString, TargetMinor};
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::deterministic_hash::HashSet;
 use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_source_capture::SourceCapture;
 
 use crate::backend_process::stdlib_members_generated::{Member, inventory};
-use crate::backend_process::syntax_facts::CapturedSource;
+use crate::backend_process::syntax_facts::{CapturedSource, bind_declared_source, text_key};
 
 use super::{
     Input, OwnerSession, ProgramBinding, ProgramSourceRefusal, SourceAnalysis, SourceInputError,
@@ -50,6 +55,7 @@ pub(super) struct DiscoveredSources {
     voided_premises: BTreeSet<molt_discovery::string_set::SetPremises>,
     lowering: Option<Arc<LoweringPlan>>,
     sources: BTreeMap<String, AdmittedSource>,
+    texts: ProgramTextSources,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
@@ -109,16 +115,15 @@ impl DiscoveredSources {
         })
     }
 
-    pub(super) fn source_constants(&self) -> Vec<molt_ir::OpIR> {
+    pub(super) fn source_constants(&self, next: &mut usize) -> Vec<molt_ir::OpIR> {
         let plan = self.lowering.as_ref().expect("held lowering plan");
         let mut ops = Vec::new();
-        let mut next = 10;
         for source in self.sources.values() {
             if plan.dependencies.contains_key(&source.input.id) {
                 molt_backend::source_bodies::emit_tuple_constants(
                     &source.input.source,
-                    &source.input.name,
-                    &mut next,
+                    source.input.name(),
+                    next,
                     &mut ops,
                 );
             }
@@ -150,7 +155,7 @@ impl DiscoveredSources {
                 &source.input.premise,
                 self.program.demand().receivers.get(&source.input.id),
             ));
-            rows.insert(source.input.name.as_str(), row);
+            rows.insert(source.input.name(), row);
         }
         for (name, (_, portions)) in &self.namespaces {
             rows.insert(name.as_str(), roots.namespace_location(portions)?);
@@ -283,6 +288,12 @@ impl DiscoveredSources {
             .iter()
             .map(|(name, source)| (source.input.id, name.as_str()))
             .chain(
+                self.texts
+                    .inputs
+                    .values()
+                    .map(|text| (text.id, text.name())),
+            )
+            .chain(
                 self.refused
                     .iter()
                     .map(|(name, provider)| (provider.id, name.as_str())),
@@ -300,10 +311,8 @@ impl DiscoveredSources {
             .collect::<BTreeMap<_, _>>();
         let mappings = builtin_bindings::MappingSites::new(&self.mapping_writes, &names);
         // A writer can be outside the set selected for lowering.
-        let admitted = self
-            .sources
-            .values()
-            .map(|source| source.input.builtin_inputs())
+        let admitted = inputs(&self.sources, &self.texts.inputs)
+            .map(Input::builtin_inputs)
             .collect::<Vec<_>>();
         let name = |id| names[&id];
         let mut read = BTreeMap::<ModuleId, BTreeSet<_>>::new();
@@ -579,9 +588,12 @@ struct AdmittedSource {
 impl AdmittedSource {
     fn package(&self) -> Option<&str> {
         if self.input.package {
-            Some(&self.input.name)
+            Some(self.input.name())
         } else {
-            self.input.name.rsplit_once('.').map(|(package, _)| package)
+            self.input
+                .name()
+                .rsplit_once('.')
+                .map(|(package, _)| package)
         }
     }
 
@@ -1021,7 +1033,7 @@ impl UpstreamStdlib {
         if source.capture.root() != Some(self.lib.as_path()) {
             return &[];
         }
-        self.member(&source.input.name)
+        self.member(source.input.name())
             .map_or(&[], |member| member.runtime_imports)
     }
 
@@ -1145,11 +1157,53 @@ impl ProviderSelection {
     }
 }
 
+/// Every source of the solve that has a tree.
+/// The texts that the program evaluates, and the calls that evaluate them.
+#[derive(Default)]
+struct ProgramTextSources {
+    predicted: ProgramTexts,
+    inputs: BTreeMap<TextId, Arc<Input>>,
+    /// The source of each predicted text, or why it has none.
+    admitted: BTreeMap<(TextMode, PythonString), Result<TextId, TextRefusal>>,
+}
+
+/// Why a predicted text has no body.
+enum TextRefusal {
+    /// The text holds a surrogate, so it has no UTF-8 form.
+    Encoding,
+    Source(ProgramSourceRefusal),
+    Symbols,
+    /// The lowering refused the body, with the line of the first cause.
+    Body(wire::BodyRefusalKind, u32),
+}
+
+impl std::fmt::Display for TextRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encoding => write!(f, "the text holds a surrogate"),
+            Self::Source(refusal) => write!(f, "{refusal:?}"),
+            Self::Symbols => write!(f, "the text has no code symbols"),
+            Self::Body(reason, line) => write!(f, "{reason:?} at line {line} of the text"),
+        }
+    }
+}
+
+fn inputs<'a>(
+    sources: &'a BTreeMap<String, AdmittedSource>,
+    texts: &'a BTreeMap<TextId, Arc<Input>>,
+) -> impl Iterator<Item = &'a Input> {
+    sources
+        .values()
+        .map(|source| &*source.input)
+        .chain(texts.values().map(|text| &**text))
+}
+
 struct DiscoveryStage<'prior> {
     source_reads: usize,
     read_us: u64,
     provider_requests: usize,
     sources: BTreeMap<String, AdmittedSource>,
+    texts: ProgramTextSources,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
@@ -1184,12 +1238,22 @@ impl DiscoveryStage<'_> {
     /// binding supplied by the loader. Subsequent writes use the SSA
     /// clobber and callback premises, even when the key is computed.
     fn loader_name<'a>(&self, input: &'a Input) -> Option<&'a str> {
-        (!self.entry_slots.contains(&input.id)
-            && !self
-                .external_entries
-                .iter()
-                .any(|entry| entry.as_str() == input.name))
-        .then_some(input.name.as_str())
+        input.identity.borrowed().module().filter(|name| {
+            !self.entry_slots.contains(&input.id)
+                && !self
+                    .external_entries
+                    .iter()
+                    .any(|entry| entry.as_str() == *name)
+        })
+    }
+
+    fn entry<'a>(&self, input: &'a Input) -> UnitEntry<'a> {
+        match input.identity {
+            SourceIdentity::Module(_) => UnitEntry::Module {
+                imported_as: self.loader_name(input),
+            },
+            SourceIdentity::Text(_) => UnitEntry::PassedGlobals,
+        }
     }
 
     fn with_catalog<T>(
@@ -1198,17 +1262,8 @@ impl DiscoveryStage<'_> {
         platform: Option<&str>,
         read: impl FnOnce(&ProgramCatalog<'_, '_, '_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let policies = self
-            .sources
-            .values()
-            .map(|source| {
-                (
-                    &source.input,
-                    source
-                        .input
-                        .policy(target, platform, self.loader_name(&source.input)),
-                )
-            })
+        let policies = inputs(&self.sources, &self.texts.inputs)
+            .map(|input| (input, input.policy(target, platform, self.entry(input))))
             .collect::<Vec<_>>();
         let modules = policies
             .iter()
@@ -1232,6 +1287,111 @@ impl DiscoveryStage<'_> {
         let result = read(&catalog);
         self.providers = catalog.into_provider_reads();
         result
+    }
+
+    /// Give each text that `demand` predicts a source, and return the new
+    /// ones. The caller solves again until no text is new.
+    fn admit_texts(
+        &mut self,
+        demand: &DemandDiscovery,
+        target: TargetMinor,
+    ) -> Result<Vec<ModuleId>, String> {
+        let by_id: BTreeMap<ModuleId, Arc<Input>> = self
+            .sources
+            .values()
+            .map(|source| &source.input)
+            .chain(self.texts.inputs.values())
+            .map(|input| (input.id, Arc::clone(input)))
+            .collect();
+        let texts = &mut self.texts;
+        texts.predicted.extend(demand, |id| {
+            let input = &by_id[&id];
+            (input.identity.borrowed(), &input.source)
+        });
+        let mut fresh = Vec::new();
+        for (&(module, _), row) in texts.predicted.sites() {
+            for text in &row.texts {
+                let key = (row.mode, text.clone());
+                if texts.admitted.contains_key(&key) {
+                    continue;
+                }
+                let admitted = Self::admit_text(
+                    &mut self.next_slot,
+                    (self.prior, &self.context),
+                    target,
+                    (row.mode, text),
+                    &by_id[&module].analysis,
+                )?;
+                texts.admitted.insert(
+                    key,
+                    admitted.map(|(id, input)| {
+                        fresh.push(input.id);
+                        texts.inputs.insert(id, input);
+                        id
+                    }),
+                );
+            }
+        }
+        Ok(fresh)
+    }
+
+    fn admit_text(
+        next_slot: &mut usize,
+        (prior, context): (Option<&DiscoveredSources>, &str),
+        target: TargetMinor,
+        (mode, text): (TextMode, &PythonString),
+        analysis: &SourceAnalysis,
+    ) -> Result<Result<(TextId, Arc<Input>), TextRefusal>, String> {
+        let Some(text) = text.as_utf8() else {
+            return Ok(Err(TextRefusal::Encoding));
+        };
+        let key = text_key(text);
+        let id = TextId {
+            mode,
+            digest: hex_digest(&key)?,
+        };
+        let prior = prior.and_then(|prior| prior.texts.inputs.get(&id));
+        let (products, source) = match prior {
+            Some(prior) => (Arc::clone(&prior.products), Arc::clone(&prior.source)),
+            None => match ProgramSyntax::admit_text(text, mode, target)
+                .and_then(|syntax| bind_declared_source(syntax, &[]))
+            {
+                Ok((source, declarations)) => (
+                    super::super::SourceProducts::new(declarations),
+                    Arc::new(source),
+                ),
+                Err(refusal) => return Ok(Err(TextRefusal::Source(refusal))),
+            },
+        };
+        let slot = match prior {
+            Some(prior) => prior.id,
+            None => Self::allocate_slot(next_slot)?,
+        };
+        let input = OwnerSession::bind_program_input(
+            ProgramBinding {
+                identity: SourceIdentity::Text(id),
+                resolver_context: Some(context),
+                package: None,
+                is_package: false,
+                // The policy of the program. A text has no module context.
+                analysis: SourceAnalysis {
+                    context: None,
+                    canonical_imports: analysis.canonical_imports,
+                    native_class_preparation: analysis.native_class_preparation,
+                    normal_none_intrinsics: analysis.normal_none_intrinsics,
+                },
+            },
+            target,
+            slot,
+            &mut super::super::SourceRevision {
+                products,
+                digest: key,
+                source,
+                namespaces: Default::default(),
+                file_execution: None,
+            },
+        );
+        Ok(Ok((id, input)))
     }
 
     fn allocate_slot(next_slot: &mut usize) -> Result<ModuleId, String> {
@@ -1263,7 +1423,7 @@ impl DiscoveryStage<'_> {
             .to_str()
             .ok_or_else(|| format!("non-UTF-8 source path {}", path.display()))?;
         let policy = ProgramBinding {
-            name: &name,
+            identity: SourceIdentity::Module(&name),
             resolver_context: Some(&self.context),
             package,
             is_package,
@@ -1732,7 +1892,7 @@ impl DiscoveryStage<'_> {
                 .ok_or("excluded import lost its source owner")?;
             diagnostics.push(format!(
                 "module {:?} imports {name:?} ({}), which resolves under an external root outside every admitted external package; admit its package {:?} as an external static package or move it under a program root",
-                module.name(), file.display(), name.split('.').next().unwrap_or(name),
+                module.identity().module().unwrap_or("<string>"), file.display(), name.split('.').next().unwrap_or(name),
             ));
         }
         if diagnostics.is_empty() {
@@ -1956,16 +2116,16 @@ impl DiscoveryStage<'_> {
         let mut readers = Vec::new();
         while let Some(importer) = self.work.pop_front() {
             if !qualified::suites(&importer).is_empty() {
-                readers.push(importer.name.clone());
+                readers.push(importer.name().to_owned());
             }
-            let policy = importer.policy(target, platform, self.loader_name(&importer));
+            let policy = importer.policy(target, platform, self.entry(&importer));
             for unit in session
                 .filesystem
                 .scans
                 .initializer_units(&importer.module(&policy))
             {
                 self.value_readers
-                    .entry(importer.name.clone())
+                    .entry(importer.name().to_owned())
                     .or_default()
                     .extend(unit.bindings.iter().filter_map(|binding| {
                         match (&binding.member, &*binding.bases) {
@@ -1994,7 +2154,7 @@ impl DiscoveryStage<'_> {
                             && unit.star_modules.contains(base)
                         {
                             self.star_readers
-                                .entry(importer.name.clone())
+                                .entry(importer.name().to_owned())
                                 .or_default()
                                 .push((binding.alias, base.clone()));
                         }
@@ -2030,7 +2190,7 @@ impl DiscoveryStage<'_> {
                 .iter()
                 .filter_map(|(alias, base)| {
                     let provider = &self.sources.get(base)?.input;
-                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let policy = provider.policy(target, platform, self.entry(provider));
                     let scan = session
                         .filesystem
                         .scans
@@ -2083,7 +2243,7 @@ impl DiscoveryStage<'_> {
                         continue;
                     };
                     let provider = &provider.input;
-                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let policy = provider.policy(target, platform, self.entry(provider));
                     let module = provider.module(&policy);
                     let Some(unit) = session.filesystem.scans.initializer_units(&module).next()
                     else {
@@ -2168,7 +2328,8 @@ fn needs_spawn(program: &SettledProgram) -> bool {
     program.demand().modules.iter().any(|(&id, module)| {
         program
             .source(id)
-            .is_some_and(|source| is_spawn_family(source.name()))
+            .and_then(|source| source.identity().module())
+            .is_some_and(is_spawn_family)
             || module.candidates().any(|(name, _)| is_spawn_family(name))
     })
 }
@@ -2346,6 +2507,7 @@ impl OwnerSession {
             initializers: Vec::new(),
             callables: Vec::new(),
             application_entries: None,
+            texts: None,
             lowering: None,
             filesystem: Some(result),
         };
@@ -2595,6 +2757,7 @@ impl OwnerSession {
             initializers: Vec::new(),
             callables: Vec::new(),
             application_entries: None,
+            texts: None,
             lowering: Some(wire::ProgramLoweringResult {
                 revision: request.revision,
                 plan: Some(plan),
@@ -3272,12 +3435,15 @@ pub(super) fn discover(
     mut diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
 ) -> Result<DiscoveredSources, DiscoveryError> {
     if let Some(stream) = session.revisions.profile.clone() {
-        session.evaluation.observe_solves(move |solve, elapsed| {
-            use molt_discovery::closed_world::program::SolveEvent;
-            match solve {
-                SolveEvent::Initializer { module, context } => CompilerEvent::new(
+        session
+            .evaluation
+            .observe_solves(move |solve, elapsed| match solve {
+                SolveEvent::Initializer { source, context } => CompilerEvent::new(
                     CompilerStage::Initializer,
-                    Unit::Initializer { module, context },
+                    Unit::Initializer {
+                        module: source.module().unwrap_or("<string>"),
+                        context,
+                    },
                     elapsed,
                     WorkResult::Computed,
                 )
@@ -3305,8 +3471,7 @@ pub(super) fn discover(
                     WorkResult::Computed,
                 )
                 .emit(&stream),
-            }
-        });
+            });
     }
     let DiscoveryRequest {
         plan,
@@ -3375,6 +3540,7 @@ pub(super) fn discover(
         read_us: 0,
         provider_requests: 0,
         sources: BTreeMap::new(),
+        texts: ProgramTextSources::default(),
         refused: BTreeMap::new(),
         namespaces: BTreeMap::new(),
         native_artifacts: BTreeMap::new(),
@@ -3754,7 +3920,7 @@ pub(super) fn discover(
             && !support_roots.contains_key(&SupportRole::ImportMachinery)
             && reached_writes.needs_machinery(
                 &answer,
-                &stage.sources,
+                inputs(&stage.sources, &stage.texts.inputs),
                 support.machinery_implementation,
             )
         {
@@ -3774,12 +3940,18 @@ pub(super) fn discover(
             }
             continue;
         }
+        let texts = stage.admit_texts(answer.demand(), target)?;
+        if !texts.is_empty() {
+            root_slots.extend(texts);
+            continue;
+        }
         let lowering = if plan_lowering {
             let start = Instant::now();
             let selected = answer
                 .demand()
                 .modules
                 .iter()
+                .filter(|(id, _)| !stage.texts.inputs.values().any(|text| text.id == **id))
                 .map(|(&id, module)| (id, module.providers()))
                 .collect();
             let plan = stage.with_catalog(target, platform, |catalog| {
@@ -3861,6 +4033,7 @@ pub(super) fn discover(
             redirects,
             lowering,
             sources: stage.sources,
+            texts: stage.texts,
             refused: stage.refused,
             namespaces: stage.namespaces,
             native_artifacts: stage.native_artifacts,

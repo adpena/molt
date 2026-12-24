@@ -77,6 +77,18 @@ pub struct ParsedModule {
     pub parsed: Parsed<ModModule>,
 }
 
+/// Refuse a text that is not one expression, as `eval` compiles it.
+pub(crate) fn check_expression(source: &str, target: TargetMinor) -> Result<(), ParseRefusal> {
+    let options = ParseOptions::from(Mode::Expression).with_target_version(target.python_version());
+    match parse_unchecked(source, options).errors().first() {
+        Some(error) => Err(ParseRefusal::Syntax {
+            range: error.location,
+            message: error.error.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Parse `source` as a module for `target`, refusing exactly what CPython of
 /// that minor refuses at parse time.
 pub fn parse_module(source: &str, target: TargetMinor) -> Result<ParsedModule, ParseRefusal> {

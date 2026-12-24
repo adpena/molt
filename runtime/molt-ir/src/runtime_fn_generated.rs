@@ -2671,6 +2671,7 @@ pub enum RuntimeFn {
     TempfileMkstemp,
     TextIoWrapperInit,
     TextIoWrapperNew,
+    TextTableInstall,
     ThisPayload,
     ThreadCurrentIdent,
     ThreadCurrentNativeId,
@@ -5536,6 +5537,7 @@ impl RuntimeFn {
         Self::TempfileMkstemp,
         Self::TextIoWrapperInit,
         Self::TextIoWrapperNew,
+        Self::TextTableInstall,
         Self::ThisPayload,
         Self::ThreadCurrentIdent,
         Self::ThreadCurrentNativeId,
@@ -5861,7 +5863,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2861;
+    pub const COUNT: usize = 2862;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -48032,6 +48034,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_text_table_install",
+        linker_symbol: "molt_text_table_install__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_this_payload",
         linker_symbol: "molt_this_payload__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -53602,7 +53618,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "3aaa06f22ab31a1ee88aaa17c68d868de35409d5103d08b64291aeb8e3c41db0";
+    "394a372375eca572b4126aff0a502be4b98f3c3077e7baa44e5028d142779b5f";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

@@ -287,6 +287,20 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// What a name holds where no write of the unit reaches it.
+    fn unwritten(&self, results: &Results, storage: Storage) -> Resolution {
+        let identities = match (storage, self.policy.entry) {
+            (Storage::Global, UnitEntry::PassedGlobals) => OTHER_IDENTITY | UNBOUND_IDENTITY,
+            _ => UNBOUND_IDENTITY,
+        };
+        Resolution {
+            identities,
+            result: results.unknown,
+            clean: true,
+            star_clean: true,
+        }
+    }
+
     fn evaluate_value(
         &mut self,
         results: &mut Results,
@@ -299,7 +313,9 @@ impl<'a> Evaluator<'a> {
                 match (self.scope == ScopeId::MODULE, var.storage) {
                     (true, Storage::Global)
                         if var.name.catalog() == Some(crate::symbol::sym::DUNDER_NAME)
-                            && let Some(name) = self.policy.imported_as =>
+                            && let UnitEntry::Module {
+                                imported_as: Some(name),
+                            } = self.policy.entry =>
                     {
                         Resolution {
                             identities: PythonIdentity::INERT_VALUE.mask(),
@@ -308,20 +324,12 @@ impl<'a> Evaluator<'a> {
                             star_clean: true,
                         }
                     }
-                    (false, Storage::Global | Storage::Cell(_)) => {
-                        self.entries.get(var).copied().unwrap_or(Resolution {
-                            identities: UNBOUND_IDENTITY,
-                            result: results.unknown,
-                            clean: true,
-                            star_clean: true,
-                        })
-                    }
-                    _ => Resolution {
-                        identities: UNBOUND_IDENTITY,
-                        result: results.unknown,
-                        clean: true,
-                        star_clean: true,
-                    },
+                    (false, Storage::Global | Storage::Cell(_)) => self
+                        .entries
+                        .get(var)
+                        .copied()
+                        .unwrap_or_else(|| self.unwritten(results, var.storage)),
+                    _ => self.unwritten(results, var.storage),
                 }
             }
             ValueDef::Delete(_) => Resolution {
@@ -1277,7 +1285,10 @@ impl<'a> Evaluator<'a> {
                         global_dirty,
                     )
                 }
-                None => (UNBOUND_IDENTITY, results.unknown),
+                None => {
+                    let unwritten = self.unwritten(results, Storage::Global);
+                    (unwritten.identities, unwritten.result)
+                }
             };
             if identities == UNBOUND_IDENTITY {
                 (identities, result) = fallback;

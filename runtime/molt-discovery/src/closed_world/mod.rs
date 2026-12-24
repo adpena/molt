@@ -13,6 +13,7 @@ pub mod incidences;
 pub mod partitions;
 pub mod premise;
 pub mod program;
+pub mod program_texts;
 pub mod regions;
 pub mod resolved;
 pub mod scan;

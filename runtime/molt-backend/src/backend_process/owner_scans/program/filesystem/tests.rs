@@ -250,7 +250,16 @@ fn profile_roots_and_reached_spawn_share_the_execution_graph() {
             .demand()
             .modules
             .keys()
-            .map(|id| answer.program.source(*id).unwrap().name().to_owned())
+            .map(|id| {
+                answer
+                    .program
+                    .source(*id)
+                    .unwrap()
+                    .identity()
+                    .module()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect::<BTreeSet<_>>()
     };
     let names = names_in_demand(&cold);

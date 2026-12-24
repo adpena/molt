@@ -4329,6 +4329,7 @@ macro_rules! attached_word_targets {
         TempfileMkstemp(a0, a1, a2, a3) -> u64 = "molt_tempfile_mkstemp__molt_context_b975588d9db84349",
         TextIoWrapperInit(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_text_io_wrapper_init__molt_context_b975588d9db84349",
         TextIoWrapperNew(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_text_io_wrapper_new__molt_context_b975588d9db84349",
+        TextTableInstall(a0) -> u64 = "molt_text_table_install__molt_context_b975588d9db84349",
         ThisPayload() -> u64 = "molt_this_payload__molt_context_b975588d9db84349",
         ThreadCurrentIdent() -> u64 = "molt_thread_current_ident__molt_context_b975588d9db84349",
         ThreadCurrentNativeId() -> u64 = "molt_thread_current_native_id__molt_context_b975588d9db84349",
