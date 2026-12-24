@@ -420,6 +420,48 @@ worker controller commits, toolchain fingerprints and the base collection.
 A failure remains a failure. Interrupted attempts, partial reports and
 mutable product producers cannot supply a cached observation.
 
+The base runs only when it can change the verdict (2026-12-23). After a
+green gate the verdict reads the base for one set: the passes the candidate
+lost. A lost pass is a test that can pass on the base and that the
+candidate did not pass. Land71 replayed 936 tests its candidate had passed:
+245 s of 569 s. Each base replay now carries the nodes its candidate gate
+passed (`SelectedGate.settled`; no part of the gate's identity). The base's
+collection writes the nodes that are neither settled nor stopped by a
+`skip` mark, and the whole collection beside them. The replay does not
+run when that list is empty and the collection is exactly the nodes the
+candidate reported in files the base holds (`SelectedGate.known`). It
+stores nothing, and its closed observation reports each collected node as
+not run. A pass of such a node is then no gain, so a closed gate cannot
+answer a pass that another gate lost in the same file. A collection that
+differs from the candidate's report proves nothing: a module can skip
+itself on a probe of the host, and a probe can pick a parametrization, in
+one process and not in the next. That base runs whole. When the list holds
+one node the replay also runs whole, as before, so every result still comes
+from a whole session. A `skipif` condition closes nothing: each process
+computes it again, and a host probe can answer one way in the collection
+and another in the run. A skip decided in a test body closes nothing
+either. Four cases settle nothing: a gate with a candidate failure, which
+needs the base's failures; an owner-approved comparison; an incomplete red
+verdict; and a red verdict that names a pytest gate without its tests. A
+node the main verdict names red is never settled, so the receipt still
+records its repair. A verdict that deferred a gate is incomplete. A test
+that is red on main and that no verdict names can settle: its repair is
+then missing from the receipt, and admission is the same. An item with a
+`skipif` condition is open whatever its other marks, because pytest reads
+each `skipif` before `skip` and a condition that raises fails the setup.
+The base's own plugin reads the two options, so a controller with this rule
+cannot judge a base that lacks them: that collection fails and the landing
+is undecided. Over 491 gates of 2026-12-23 the rule closes 17 % of
+test time: its source is a `skip` mark set at collection by a
+deterministic authority (the slow policy, the flaky policy and the
+property suite's compile policy). With every `skipif` skip
+also closed the share is 64 %. Those conditions name the platform and the
+Python version. They close when a declared cell requirement, resolved
+once by the plugin into a `skip` mark, replaces the condition. The closed
+replay is one case of a wider rule that is not built (HF-1442): the base
+runs only the nodes its collection leaves open and reports the rest as not
+run.
+
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least
 eight observed candidate cases and a worker larger than a Cargo gate use
@@ -509,6 +551,15 @@ The replacement must pass on the original command and execution cell.
 The comparison prints each accepted absence. A renamed pass never counts
 as a repaired failure.
 
+A closed base differential run names each program that did not match
+(2026-12-23). The record holds one failure per red program and the
+programs that passed, as a `cargo test` record does. A candidate lands when
+it passes each red program and loses no pass. Before this a base mismatch
+recorded nothing: land92 passed 31 gates and was undecided. A candidate
+mismatch still records nothing and is undecided: a presubmit gate holds only
+changed programs, and changed source can be red for a new reason. A base
+program that passes against an expected failure is no observation. Open: an
+expected-failure mark counts as a pass, so marking a red program repairs it.
 A closed differential with a recorded program timeout creates
 a base obligation for that gate on its actual execution cell. A repeat
 timeout is undecided. The same gate must pass there and report a pass
@@ -726,7 +777,9 @@ The driver creates, provisions and retires each lane.
   `lane retire <slug>` requires landing or supersession evidence (§4a).
   It removes the clean worktree and its checkout state (HF-313), deletes
   the branches and closes the record. A dirty checkout or a caller inside
-  it blocks retirement. `lane list` shows each
+  it blocks retirement. A recorded path that Git now registers for another
+  lane, or as a clean detached slot, has left the lane: retirement closes the
+  record and leaves that checkout alone (HF-630). `lane list` shows each
   lane's state. The queue automatically retires each managed lane it lands,
   including requests already represented on main. Enrollment transfers a clean,
   exact tip/path under its existing coordination record; the owner stops editing.

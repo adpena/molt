@@ -518,6 +518,101 @@ def test_base_strides_cover_exactly_one_stable_collection(tmp_path: Path) -> Non
     assert code != 0 and "base collection changed" in log
 
 
+def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None:
+    """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
+
+    A base result changes a green gate's verdict only as a lost pass: a test
+    that can pass on the base and that the candidate did not pass. A ``skip``
+    mark stops a test in every process, so it cannot pass. A ``skipif``
+    condition is computed again by each process, and a skip in the body is
+    decided as it runs: neither proves anything here.
+    """
+    import json
+
+    source = (
+        "@pytest.mark.skip(reason='never')\n"
+        "def test_marked():\n    pass\n"
+        "@pytest.mark.skipif(reason='no condition')\n"
+        "def test_bare():\n    pass\n"
+        "@pytest.mark.skipif(True, reason='each process computes it')\n"
+        "def test_computed():\n    pass\n"
+        "@pytest.mark.skipif('True', reason='read at setup')\n"
+        "def test_string():\n    pass\n"
+        "@pytest.mark.skipif(False, reason='runs')\n"
+        "def test_false():\n    pass\n"
+        "def test_body():\n    pytest.skip('decided as it runs')\n"
+        # pytest reads each skipif before skip: a condition that raises
+        # fails the setup of a test that also carries a skip mark.
+        "@pytest.mark.skip(reason='never')\n"
+        "@pytest.mark.skipif('1/0', reason='raises at setup')\n"
+        "def test_both():\n    pass\n"
+        "@pytest.mark.skip('one', 'two')\n"
+        "def test_refused():\n    pass\n"
+        "@pytest.mark.xfail\n"
+        "def test_expected():\n    assert False\n"
+    )
+    settled = ["test_sel.py::test_a", "test_sel.py::test_param[x::y]"]
+    still_open = tmp_path / "open.json"
+    code, _, log = _select(
+        tmp_path,
+        "collect",
+        "--collect-only",
+        f"--molt-replay-inventory={tmp_path / 'inventory'}",
+        "--molt-settled-nodes=" + _nodes(tmp_path, "settled", settled),
+        f"--molt-replay-open={still_open}",
+        extra_source=source,
+    )
+    assert code == 0, log
+    answer = json.loads(still_open.read_text(encoding="utf-8"))
+    assert answer["open"] == sorted(
+        f"test_sel.py::{name}"
+        for name in (
+            "test_ab",
+            "test_param[z]",
+            "test_computed",
+            "test_string",
+            "test_false",
+            "test_body",
+            "test_both",
+            "test_refused",
+            "test_expected",
+        )
+    )
+    # The whole collection goes with it: the driver closes a base only on
+    # the nodes its candidate reported, and this process cannot know them.
+    marked = ["test_sel.py::test_bare", "test_sel.py::test_marked"]
+    assert answer["collected"] == sorted({*answer["open"], *settled, *marked})
+
+    from tools import molt_dev_gates as gates
+    from tools.molt_dev_policy import SelectedGate
+
+    def closes(open_nodes: list[str], collected: list[str], known: list[str]) -> bool:
+        gate = SelectedGate(
+            ("python", "-m", "pytest", "test_sel.py"),
+            ("python",),
+            pytest=True,
+            settled=tuple(settled),
+            known=tuple(known),
+        )
+        return gates._collection_closes(
+            gate, {"open": open_nodes, "collected": collected}
+        )
+
+    reported = sorted({*settled, *marked})
+    # This collection still holds tests its base could pass: it runs.
+    assert not closes(answer["open"], answer["collected"], answer["collected"])
+    assert closes([], reported, reported)
+    # A module that skipped itself on a probe leaves its nodes out of the
+    # collection, and a probe can add a parameter: neither is the report.
+    assert not closes([], reported[:-1], reported)
+    assert not closes([], [*reported, "test_sel.py::test_param[probe]"], reported)
+    # The list belongs to one collection: without its inventory it is refused.
+    code, _, log = _select(
+        tmp_path, "lone", "--collect-only", f"--molt-replay-open={still_open}"
+    )
+    assert code != 0 and "requires the replay inventory" in log
+
+
 def test_run_nodes_keeps_only_the_listed_ids(tmp_path: Path) -> None:
     listed = ["test_sel.py::test_a", "test_sel.py::test_param[x::y]"]
     code, outcomes, output = _select(

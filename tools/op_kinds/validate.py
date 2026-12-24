@@ -2412,6 +2412,14 @@ def _validate_pass_delta_opcode_facts(data: dict) -> None:
                 f"{key} must be a subset of pass_delta_rc_event_opcodes: {extra}"
             )
 
+    held = set(data.get("ownership_held_view_opcodes", []))
+    extra = sorted(set(data.get("ownership_program_view_opcodes", [])) - held)
+    if extra:
+        raise OpKindTableError(
+            "ownership_program_view_opcodes must be a subset of "
+            f"ownership_held_view_opcodes: {extra}"
+        )
+
 
 def _validate_alias_memory_region_sets(data: dict) -> None:
     owners: dict[str, str] = {}

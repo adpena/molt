@@ -5717,6 +5717,42 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
     history = molt_dev_gates.recorded_gate_history(
         tmp_path.glob("*.heavy.json")
     ).seconds
+
+    # A build that failed by itself is a demand. A killed run is not: the
+    # second record is the receipt of 2026-12-23 in every field history reads.
+    def failed(
+        name: str, scope: str, code: int, *, timed_out: bool = False
+    ) -> dict[str, object]:
+        return {
+            "argv": ["python", f"tools/{name}.py"],
+            "status": "failure",
+            "failure_scope": scope,
+            "returncode": code,
+            "peak_rss_bytes": 75_538_456_576,
+            "build_growth_bytes": 7_396_851_712,
+            "guard_outcome": {
+                "descendants_closed": True,
+                "memory_violation": None,
+                "timed_out": timed_out,
+            },
+        }
+
+    (tmp_path / "stops.gates.heavy.json").write_text(
+        json.dumps(
+            {
+                "commands": [
+                    failed("grew", "partition", 1),
+                    failed("ran_away", "global", 137),
+                    failed("looped", "partition", 124, timed_out=True),
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    demands = molt_dev_gates.recorded_gate_history(
+        tmp_path.glob("stops.*.heavy.json")
+    ).resources
+    assert [key.rsplit("/", 1)[-1] for key, _ in demands] == ["grew.py"]
     declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
     assert [
         g
@@ -10771,8 +10807,42 @@ def test_exact_base_cache_replays_only_closed_observations(
     )
     slot = gates._base_observation(gate, 1, runtime)
     assert slot is not None
+    # What a candidate settled is no part of the run, so it shares the slot.
+    assert (
+        gates._base_observation(replace(gate, settled=(node,)), 1, runtime).path
+        == slot.path
+    )
     slot.path.with_suffix(".junit.xml").write_bytes(complete[:-20])
     assert not gates._reuse_result(3, gate, None, runtime, [], target)
+    # Only a base whose collection found no test it could still pass, and
+    # exactly the nodes its candidate reported, closes without a run. It
+    # records no failure and no pass, and stores nothing.
+    closed = tmp_path / "closed"
+    skipped = node + "_skipped"
+    carried = replace(gate, settled=(node,), known=(node, skipped))
+    answered = replace(
+        runtime,
+        settled_bases={(gate.collection_command, (node,), (node, skipped))},
+        passed=[],
+        failed=[],
+    )
+    # The collection answered for one settled list and one report: no
+    # list, or another list of either kind, has no answer and runs.
+    assert not gates._settled_base(4, carried, runtime, [], closed)
+    assert not gates._settled_base(4, gate, answered, [], closed)
+    assert not gates._settled_base(
+        4, replace(carried, settled=("other",)), answered, [], closed
+    )
+    assert not gates._settled_base(
+        4, replace(carried, known=(node,)), answered, [], closed
+    )
+    assert not closed.exists() and not answered.passed
+    assert gates._settled_base(4, carried, answered, [], closed)
+    (unit,) = landing_verdicts.recorded_units(closed, "0" * 40)
+    assert unit.gate == gate and not unit.failures and not unit.passed_tests
+    # It reports what it collected as not run, so none of it is a gain.
+    assert unit.skipped_tests == {node, skipped}
+    assert answered.passed == [carried] and not answered.failed
 
 
 def test_equal_failure_sets_require_the_same_observation_and_passing_statics() -> None:
@@ -11150,6 +11220,94 @@ def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> 
         assert result.outcome is (
             admission.Outcome.LANDED if unit is ok else admission.Outcome.UNDECIDED
         )
+
+
+def test_a_base_differential_mismatch_is_a_complete_observation(
+    tmp_path: Path,
+) -> None:
+    """Land92 passed 31 gates and was undecided.
+
+    Its base failed one differential program by mismatch and recorded
+    nothing, so the comparison could not tell a repair from a hole. A closed
+    base run names each red program, and the candidate must pass it. A
+    candidate mismatch still records nothing: its program is changed source,
+    which can be red for a new reason. A base program that passes against an
+    expected failure is no observation.
+    """
+    from dataclasses import replace
+
+    from tools.landing_receipt import LandingBackendCargoProfile
+    from tools import landing_verdicts as admission
+    from tools.molt_dev_policy import LandingMode, SelectedGate
+    from tools.molt_dev_queue import RedVerdict
+
+    gate = SelectedGate(
+        "python tests/molt_diff.py a.py b.py",
+        ("python", "rustc", "cargo"),
+        backend=True,
+    ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
+
+    def attempt(
+        commit: str, first: str, second: str, reason: str | None = None
+    ) -> admission.Unit | None:
+        directory = tmp_path / commit
+        directory.mkdir()
+        passed = "fail" not in (first, second)
+        rows = [
+            {
+                "record_type": "test",
+                "file": "a.py",
+                "resolved_status": first,
+                "reason_tag": reason,
+            },
+            {"record_type": "test", "file": "b.py", "resolved_status": second},
+        ]
+        (directory / "gate-001.stdout.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        admission.record_unit(
+            gate,
+            1,
+            directory,
+            repo=tmp_path,
+            output=directory,
+            commit=commit,
+            passed=passed,
+            returncode=0 if passed else 1,
+            pytest=False,
+            mode=LandingMode.PRESUBMIT,
+            base_replay=commit.startswith("base"),
+        )
+        return next(iter(admission.recorded_units(directory, commit)), None)
+
+    assert attempt("base-xpass", "fail", "pass", "xpass") is None
+    assert attempt("same", "fail", "pass") is None
+    base = attempt("base", "fail", "pass")
+    assert base is not None
+    (failure,) = base.failures
+    assert failure.observation == admission.ProgramFailure("a.py")
+    assert base.passed_tests == {"b.py"}
+    verdict = RedVerdict(
+        "base",
+        (MainFailure(failure.kind, failure.subject, gate),),
+        (failure,),
+    )
+    repaired = attempt("repaired", "pass", "pass")
+    assert repaired is not None
+    # A candidate that did not run the red program on its cell proves no repair.
+    for unit, outcome in (
+        (repaired, admission.Outcome.LANDED),
+        (replace(repaired, cell="another cell"), admission.Outcome.UNDECIDED),
+    ):
+        result = admission.decide(
+            base="base",
+            verdict=verdict,
+            failed=(),
+            uncovered=(),
+            absent={},
+            observations=(unit,),
+        )
+        assert result.outcome is outcome, result.detail
 
 
 def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sources(
@@ -19213,7 +19371,14 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
     evidence.mkdir()
     paths = SimpleNamespace(evidence=evidence)
 
-    def record(name: str, status: str, finished: str, failing: list[str]) -> None:
+    def record(
+        name: str,
+        status: str,
+        finished: str,
+        failing: list[str],
+        gates: tuple[MainFailure, ...] = (),
+        **fields: object,
+    ) -> None:
         (evidence / f"{name}.postsubmit-result.json").write_text(
             json.dumps(
                 {
@@ -19221,14 +19386,25 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
                     "status": status,
                     "finished_at": finished,
                     "commit": name,
-                    "failures": [{"kind": "test", "name": test} for test in failing],
+                    "failures": [
+                        *({"kind": "test", "name": test} for test in failing),
+                        *(failure.record() for failure in gates),
+                    ],
+                    **fields,
                 }
             ),
             encoding="utf-8",
         )
 
     assert queue.main_red_failures(paths) == ()
+
+    # No red verdict names no test red: every candidate pass can settle.
+    def red_tests() -> frozenset[str] | None:
+        return queue.main_red_tests(paths, repo=tmp_path)
+
+    assert red_tests() == frozenset()
     record("a", "red", "2026-11-30T01:00:00+00:00", ["tests/test_x.py::test_y"])
+    assert red_tests() == {"tests/test_x.py::test_y"}
     record("cancelled", "cancelled", "2026-11-30T01:10:00+00:00", ["other::observed"])
     record("inconclusive", "inconclusive", "2026-11-30T01:20:00+00:00", [])
     assert queue.main_red_failures(paths) == (
@@ -19245,6 +19421,50 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
     assert queue.main_health_report(paths) is None
     record("c", "red", "2026-11-30T01:30:00+00:00", ["tests/test_x.py::test_z"])
     assert queue.main_health_report(paths) is not None
+    # A verdict that may hide a red test names none green: one that stopped
+    # before it found every failure, one that deferred a gate, and one that
+    # names a gate that runs pytest without its tests, however the gate
+    # spells the command. None lets a base close without a run.
+    record(
+        "partial",
+        "red",
+        "2026-11-30T01:40:00+00:00",
+        ["tests/test_x.py::test_z"],
+        failures_complete=False,
+    )
+    assert red_tests() is None
+    record(
+        "deferred",
+        "red",
+        "2026-11-30T01:45:00+00:00",
+        ["tests/test_x.py::test_z"],
+        deferred=[{"gate": "one deferred gate"}],
+    )
+    assert red_tests() is None
+    command = ("python", "-m", "pytest", "tests/test_x.py")
+    for minute, gate in enumerate(
+        (
+            SelectedGate(command, ("python",), pytest=True),
+            SelectedGate(command, ("python",)),
+        )
+    ):
+        record(
+            f"session{minute}",
+            "red",
+            f"2026-11-30T01:5{minute}:00+00:00",
+            ["tests/test_x.py::test_z"],
+            (MainFailure(FailureKind.GATE, "pytest tests/test_x.py", gate),),
+        )
+        assert red_tests() is None
+    static = SelectedGate(("python", "tools/check.py"), ("python",))
+    record(
+        "static",
+        "red",
+        "2026-11-30T01:55:00+00:00",
+        ["tests/test_x.py::test_z"],
+        (MainFailure(FailureKind.GATE, "tools/check.py", static),),
+    )
+    assert red_tests() == {"tests/test_x.py::test_z"}
     record("b", "green", "2026-11-30T02:00:00+00:00", [])
     record("pending", "cancelled", "2026-11-30T02:10:00+00:00", [])
     assert queue.main_red_failures(paths) == ()

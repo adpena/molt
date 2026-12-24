@@ -3269,11 +3269,27 @@ can probe a namespace before a cell or global. A class-local name can also
 forward an outer cell to a child. An inline comprehension's temporary binding
 can share a spelling with the binding it restores on exit.
 A fast comprehension target can borrow a slot that a suspended frame
-already publishes as a cell. `InlineTarget::BorrowedCell` preserves that
+already publishes as a cell. `InlineCell::Borrowed` preserves that
 representation for both operations without giving the target a lexical
 capture. An exception handler retains a `BindingId` through every exit.
 Cleanup reads the activation's current cell because an inline capture
 can replace it after the exception was stored.
+A private inline target starts missing once per comprehension evaluation.
+The target store dominates its filters, inner loops and result. An earlier
+read, including a read in its own iterable, checks for a missing local.
+After a refusal, diagnosis resumes with both the outer homes and their
+original slot representations. The symbol pass marks frame homes that an
+inline target can take. In an ordinary frame, a declared cell in such a
+home retains its own reference before any take, including on a path to
+exception cleanup. Other declared cells keep the frame view. A suspended
+frame rereads the cell from its task slot on each use.
+
+A captured inline target sharing a free name saves the fast slot, but
+cell creation replaces the free cell for this activation. An inner target
+can replace it again. Reads, writes and captures therefore use the current
+cell at that address. An earlier closure retains the cell it captured.
+Normal exit and refusal unwind the saved slot kinds in reverse order
+without copying the slot values on entry to each control region (HF-1452).
 
 The symbol pass keeps CPython's declaration order and free-name propagation.
 A child can add a global declaration, shadow a type parameter or discard
@@ -3284,9 +3300,11 @@ projects the physical owner from the settled ancestors once per block
 and symbol. This walk and the copies still cost work. A future pass can
 carry the owner with the inherited ID and save only each child's changes.
 The declaration collector still uses spellings for mangling and for the
-observable sort of cell and free names. Counts, augmented reads, writes
-and capture lookup consume module-local IDs. The typed IDs in this table
-belong to this source and cannot index a separately interned CFG table.
+observable sort of cell and free names. Counts, augmented reads and writes
+consume module-local IDs. Capture layout carries IDs after the symbol pass
+matches declaration spellings to the child's free names. Frame binding
+enumeration and lookup of synthesized accesses still use spellings.
+The typed IDs in this table belong to this source and cannot index a separately interned CFG table.
 
 The rows below establish the order and effects the typed emitter must preserve.
 They name existing TIR primitives where the correspondence is known. Consult
