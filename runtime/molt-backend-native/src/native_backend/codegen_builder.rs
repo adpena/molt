@@ -615,7 +615,12 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
             .declare_func_in_func(id, self.words.builder.func)
     }
 
+    fn set_inline_fast_paths(&mut self, inline: bool) {
+        self.imports.inline_fast_paths = inline;
+    }
+
     fn refcount_site(&mut self, operation: RefcountOperation) -> NativeRefcountSite {
+        let inline = self.imports.inline_fast_paths;
         // With plain refcount storage, a release's slow call reaches the
         // program's terminal-release helper, which frees an unobserved plain
         // instance inline. A hardened or atomic build never frees inline, so
@@ -625,7 +630,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         ) == molt_codegen_abi::inline_refcount::RefcountStorage::Plain;
         let slow = match operation {
             RefcountOperation::Retain => self.runtime_callee(RuntimeFn::IncRefObj),
-            RefcountOperation::Release if plain => self.define_helper(
+            RefcountOperation::Release if plain && inline => self.define_helper(
                 crate::codegen_ssa::ProgramHelper::ReleaseTerminal.symbol(),
                 1,
                 &crate::codegen_ssa::ReleaseTerminalBody,
@@ -634,6 +639,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         };
         NativeRefcountSite {
             slow,
+            inline,
             operation,
             admission: self.imports.refcount_admission(self.words.builder),
         }

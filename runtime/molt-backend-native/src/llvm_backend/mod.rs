@@ -133,6 +133,9 @@ pub struct LlvmBackend<'ctx> {
     machine: TargetMachine,
     machine_cpu: String,
     machine_features: String,
+    /// Whether a site body made now applies reference counts inline
+    /// (`LlvmBackend::in_form`).
+    inline_site_bodies: std::cell::Cell<bool>,
 }
 
 impl CodegenTarget {
@@ -289,6 +292,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             machine,
             machine_cpu,
             machine_features,
+            inline_site_bodies: std::cell::Cell::new(true),
         };
         backend.ensure_generated_object_abi_anchor();
         backend

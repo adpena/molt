@@ -220,6 +220,9 @@ primitive_operator_effect_cases = [
 #   - refcount_balance_inc_opcodes / refcount_balance_dec_opcodes -
 #                  opcode-role facts for reference-count balance accounting.
 #                  Rendered as one exhaustive role table for refcount_elim.rs.
+#   - resume_state_publisher_opcodes - ops that set the state their activation
+#                  resumes at. dominators.rs reads it to follow a suspension to
+#                  the block it resumes at.
 #   - lowered_state_machine_body_opcodes - body-op half of
 #                  TirFunction::has_state_machine. StateDispatch terminators
 #                  are the other half, so this remains distinct from the broad
@@ -1264,6 +1267,16 @@ refcount_balance_dec_opcodes = ["DecRef"]
 # state-machine transforms classify.
 lowered_state_machine_body_opcodes = [
     "StateSwitch",
+    "StateTransition",
+    "StateYield",
+]
+
+# resume_state_publisher_opcodes: ops that set the state their activation
+# resumes at, so the block of that state follows the op's own block. The
+# block markers name the same state and set nothing. TaskWait registers the
+# sleeping task after the StateSet of its own block and carries no state.
+resume_state_publisher_opcodes = [
+    "StateSet",
     "StateTransition",
     "StateYield",
 ]

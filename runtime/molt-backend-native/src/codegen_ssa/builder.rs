@@ -459,11 +459,17 @@ pub(crate) trait CodegenBuilder: BranchBuilder {
     /// function does.
     fn define_helper(&mut self, name: &str, params: usize, body: &impl HelperBody) -> Self::Callee;
 
+    /// Whether the operations lowered from here on take their inline form
+    /// (`FastPathBlocks`). The walk states it for each TIR block. A new
+    /// builder, such as a program helper's, takes the inline form.
+    fn set_inline_fast_paths(&mut self, inline: bool);
+
     /// One reference-count site: the transition `operation` that each
     /// [`Self::refcount`] through it applies. The transition itself is the
     /// shared `molt_codegen_abi::inline_refcount` generator; a backend
-    /// chooses only where its body lives (inline, or one out-of-line copy
-    /// once a function holds many sites).
+    /// chooses only where its body lives: inline, or out of line where
+    /// [`Self::set_inline_fast_paths`] says so or once a function holds many
+    /// sites.
     fn refcount_site(&mut self, operation: RefcountOperation) -> Self::RefcountSite;
     /// Apply `site`'s transition to the boxed word `word`.
     fn refcount(&mut self, site: Self::RefcountSite, word: Self::Word);
