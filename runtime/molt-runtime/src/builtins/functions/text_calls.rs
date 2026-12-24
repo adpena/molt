@@ -4,6 +4,7 @@
 //! docs/design/rust_compiler_pipeline.md, "Text that a call evaluates").
 
 use super::*;
+use crate::builtins::compatibility_error::CompatibilityError;
 use crate::object::ops::dict_get_in_place;
 use crate::{BuiltinExc, TYPE_ID_DICT, runtime_state};
 use molt_codegen_abi::code_location::CodeLocation;
@@ -53,16 +54,11 @@ impl TextMiss {
                 site.line, site.column, site.end_column
             ),
         };
-        raise_exception::<u64>(
-            py,
-            BuiltinExc::NotImplementedError,
-            &format!(
-                "MOLT_COMPAT_ERROR: {}() is unsupported in compiled Molt binaries; \
-                 dynamic code execution is outside the verified subset. {reason} \
-                 Use static modules or pre-generated code paths instead.",
-                builtin.name()
-            ),
-        )
+        CompatibilityError::EvaluatedTextNotCompiled {
+            builtin: builtin.name(),
+            reason: &reason,
+        }
+        .raise(py)
     }
 }
 

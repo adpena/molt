@@ -47,7 +47,7 @@ DOC_REQUIRED_SNIPPETS: dict[str, tuple[str, ...]] = {
 
 RUNTIME_POLICY_EVIDENCE: dict[str, tuple[str, ...]] = {
     "runtime/molt-runtime/src/builtins/functions/text_calls.rs": (
-        "dynamic code execution is outside the verified subset",
+        "CompatibilityError::EvaluatedTextNotCompiled {",
         "Err(Some(miss)) => miss.raise(py, builtin),",
     ),
     "runtime/molt-runtime/src/builtins/platform.rs": (
