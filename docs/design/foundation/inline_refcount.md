@@ -88,51 +88,62 @@ that dynamic cold transitions survive without residual RC wrapper symbols.
 
 ## Where the inline form belongs (HF-1480)
 
-The inline form is a speed choice, so it belongs in code that can repeat: in every loop, and in the ordinary blocks
-of hot code. A handler that goes back into its loop is in the loop. The inline form does not belong in run-once code
-outside a loop, or in a block that only an exception reaches. There a site is one call: `molt_dec_ref_obj` on
-Cranelift, which takes any word, and the outlined body of the transition on LLVM.
+The inline form is a speed choice, so it belongs in code that can repeat: every block of hot code, and the loops of
+run-once code. The rest of run-once code, such as a module body, takes the compact form. A compact site is one call:
+`molt_dec_ref_obj` on Cranelift, which takes any word, and the outlined body of the transition on LLVM.
 
 `FastPathBlocks` (`fast_path_expansion.rs`) is that one rule. The value expansions, the iterator step and the
-reference counts of both code generators read it. Cranelift once had the rule for run-once code (`bb45b3ffee`) and
-lost it when `5144080ca6` replaced its function compiler: the rule was a field that a backend could leave unread.
-It is now a required method of the shared builder, which the walk calls for each block, and each backend has a test
-that counts the two forms. The program entries that an interpreter runs once are marked as run-once code where they
-are made.
+reference counts of both code generators read it. It is a required method of the shared builder, which the walk calls
+for each block. A loop is a cycle of the activation (`dominators::repeated_blocks`): exception edges count, and so
+does the way from a suspension to its resume block. The program entries that an interpreter runs once are marked as
+run-once code where they are made.
 
-Size, Cranelift, aarch64, `molt build` of main `3d11ecbc9e` against this change (runs `20261224T180555Z-736f3f06`
-and `20261224T185544Z-78f276ab`). P389 is a program that reaches 389 modules of Lib:
+On LLVM the always-inlined site bodies (frames, global slots, static cells, closure cells, method sites, tasks) have a
+compact variant that a compact block calls. A `noinline` body has one form, because many blocks share it. The LLVM
+limit of inline sites counts inline sites only.
+
+**Why the raise paths of hot code are not compact.** The first form of the rule made them compact. That changed
+loops that hold no compact site. A register allocator works on the whole function, and the shorter code after the loop
+changed which values kept a register in it. On Cranelift `bench_attr_access` then compared with a value from the stack
+that had been in a register: 33 to 34 instructions for one iteration. On LLVM it went from 100 to 104, and the string
+loop that eleven programs share from 35 to 37. The forms that were counted against main `3d11ecbc9e` (runs
+`20261224T203121Z-6a59117d`, `20261224T210539Z-ac189783`, `20261224T211302Z-0c5540ff`):
+
+| Raise paths of hot code | Executed instructions of the compiled code | P389, Cranelift instructions |
+| --- | --- | ---: |
+| Compact call | loops from -7.7 to +6.6 % | -29.5 % |
+| Compact call that preserves every register | the same loops but two | -29.5 % |
+| Compact call, those blocks marked cold (Cranelift) | the same loops | not counted |
+| Compact only in functions without a loop | loops equal; `bench_fib` one more for each call; a caught `KeyError` costs 6.2 % of the process on Cranelift and 3.6 % on LLVM | -22.7 % |
+| Inline, the rule above | hot code as before | -12.4 % |
+
+So compact raise paths are worth up to 19.7 million more instructions of P389, and they cost speed today. The way to
+get both is a shorter inline form, not a second placement rule.
+
+Size, Cranelift, aarch64, `molt build` of main `3d11ecbc9e` against this rule (runs `20261224T180555Z-736f3f06` and
+`20261224T214739Z-95add861`). P389 is a program that reaches 389 modules of Lib:
 
 | | Before | After | Change |
 | --- | ---: | ---: | ---: |
-| P389, Cranelift instructions, 12,841 functions | 114,866,193 | 80,904,105 | -29.6 % |
-| P389, library objects, bytes | 573,059,401 | 475,886,818 | -17.0 % |
-| hello, Cranelift instructions, 105 functions | 272,654 | 161,831 | -40.6 % |
-| hello, library objects, bytes | 1,576,581 | 1,250,189 | -20.7 % |
+| P389, Cranelift instructions, 12,841 functions | 114,866,193 | 100,675,191 | -12.4 % |
+| P389, library objects, bytes | 573,059,401 | 533,063,231 | -7.0 % |
+| hello, Cranelift instructions, 105 functions | 272,654 | 195,451 | -28.3 % |
+| hello, library objects, bytes | 1,576,581 | 1,369,549 | -13.1 % |
 
-Executed instructions of the compiled code for one iteration, Callgrind (run `20261224T185615Z-eaac2e9c`):
+Speed, executed instructions of the compiled code (Callgrind, all compiled symbols):
 
-| | Cranelift before | after | LLVM before | after |
-| --- | ---: | ---: | ---: | ---: |
-| `bench_struct` | 260 | 260 | 335 | 335 |
-| `bench_attr_access` | 33 | 34 | 100 | 104 |
-| `bench_exception_heavy`, one raise in three iterations | 92.00 | 93.67 | 54.67 | 53.67 |
+- 48 benchmarks on each backend (run `20261224T214526Z-9ee43517`): no loop and no call changed. Each program differs by
+  the same startup code: 2,711 fewer on Cranelift and 2,076 more on LLVM, plus at most 552 more or fewer. For the 39
+  LLVM programs over a million instructions the mean is +0.02 % and the most is +0.21 %. Five programs that run
+  38,716 to 184,845 instructions show that constant as +1.1 to +5.4 %. The whole process, runtime included, moves by
+  0.03 % or less on LLVM and by -0.00 to +0.12 % on Cranelift.
+- `bench_struct` takes 260 instructions for one iteration on Cranelift and 335 on LLVM, `bench_attr_access` 33 and 100,
+  before and after. A caught `KeyError` costs the same.
+- Four programs whose loop is in the module body (run `20261224T213922Z-f274d08c`): -2.0 to -3.5 % on Cranelift and
+  -4.2 to -21.4 % on LLVM. LLVM made no release inline in run-once code before, not even in a loop. On Cranelift the
+  gain is allocation again. With every block of such a module body inline, Cranelift equals main and P389 grows by
+  2,955,851 instructions, so the rule keeps the block as the unit there.
 
-The loops do the same work in both builds: the inline releases and the runtime calls are the same. The difference is
-register allocation and block layout, because the code around the loop changed. On Cranelift `bench_attr_access`
-reads one value from the stack that was in a register. A `cold` mark on the new call does not change one count
-(run `20261224T190559Z-6dc047dd`), so it is not in the code.
-
-47 benchmarks without imports, counted to the end (run `20261224T195213Z-fce3c7aa`), show changes in both
-directions. For the programs with over a million instructions of their own:
-
-| | Programs | Fewer | Equal | More | Median | Mean | Range |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cranelift | 40 | 16 | 10 | 14 | 0.0 % | -0.28 % | -6.0 to +2.9 % |
-| LLVM | 37 | 11 | 8 | 18 | 0.0 % | +1.31 % | -7.7 to +6.6 % |
-
-Eleven of the LLVM programs run one string loop, which takes 5.7 % more. With each distinct result counted once the
-LLVM mean is +0.37 %. For the whole process, runtime included, the mean is +0.09 % on Cranelift and -0.10 % on LLVM.
 The size of LLVM objects and compile time are not measured.
 
 ## Execution admission and diagnostics
