@@ -8,7 +8,8 @@ must export. No list of names exists: the module's own text asks for each one.
 
 A definition that reaches `_PyRuntime` reads interpreter state that Molt does
 not have. An inline function there becomes a prototype for the bridge. The
-macros that name a global object become calls with a generated index.
+macros that name a global object become calls that name it to the bridge. A use
+of any other macro that reads that state stays undeclared and stops the compile.
 """
 
 from __future__ import annotations
@@ -48,15 +49,6 @@ class _Definition:
     def references(self) -> tuple[str, ...]:
         words = _IDENTIFIER.findall("\n".join((*self.conditions, self.text)))
         return tuple(dict.fromkeys(w for w in words if w not in self.names))
-
-
-@dataclass(frozen=True, slots=True)
-class PrivateHeader:
-    text: str
-    # Functions and data that the C-API bridge must export for the module.
-    required_exports: tuple[str, ...]
-    # Every internal header that the module includes; each one is this header.
-    internal_includes: tuple[str, ...]
 
 
 def _uncommented(text: str) -> str:
@@ -291,7 +283,6 @@ class _Projection:
     sdk: frozenset[str]
     # The chosen text of each definition; a bridge function keeps its signature.
     chosen: dict[_Definition, _Definition] = field(default_factory=dict)
-    exports: dict[str, None] = field(default_factory=dict)
     state_bound: dict[str, bool] = field(default_factory=dict)
 
     def reaches_state(self, name: str) -> bool:
@@ -322,10 +313,6 @@ class _Projection:
             if bound and definition.kind is _Kind.INLINE:
                 emitted = _bridge_prototype(definition)
             self.chosen[definition] = emitted
-            if emitted.kind in (_Kind.PROTOTYPE, _Kind.DATA) and not re.match(
-                r"static\b", emitted.text
-            ):
-                self.exports[name] = None
             for reference in emitted.references():
                 self.add(reference)
 
@@ -345,11 +332,10 @@ def _bridge_prototype(definition: _Definition) -> _Definition:
     )
 
 
-def _global_object_macros(include: Path, module: str) -> tuple[list[str], list[str]]:
+def _global_object_macros(include: Path, module: str) -> list[str]:
     """CPython names a global object by its place in `_PyRuntime`. Here a use
-    reads the object that the bridge gives for a generated index."""
+    reads the object that the bridge keeps for its name."""
     lines: list[str] = []
-    exports: list[str] = []
     for macro, texts in _global_strings(include).items():
         prefix = f"_molt{macro.removeprefix('_Py').lower()}_"
         used = sorted(set(re.findall(rf"\b{macro}\((\w+)\)", module)))
@@ -363,28 +349,27 @@ def _global_object_macros(include: Path, module: str) -> tuple[list[str], list[s
             for name in used
         ]
         lines.append(f"#define {macro}(NAME) (*_molt_global_string({prefix}##NAME))")
-        exports.append("_molt_global_string")
     singletons = sorted(set(re.findall(r"\b_Py_SINGLETON\((\w+)\)", module)))
     for name in singletons:
         lines.append(f"extern PyObject *_molt_singleton_{name}(void);")
-        exports.append(f"_molt_singleton_{name}")
     if singletons:
         lines.append("#define _Py_SINGLETON(NAME) (*_molt_singleton_##NAME())")
-    if "_molt_global_string" in exports:
+    if any("_molt_global_string(" in line for line in lines):
         lines.insert(
             0, "extern PyObject *_molt_global_string(const char *, Py_ssize_t);"
         )
-    return lines, exports
+    return lines
 
 
-def render_private_header(
-    include: Path, sources: Sequence[Path], sdk_headers: Iterable[Path]
-) -> PrivateHeader:
-    """Project the private names of one pinned module.
+def write_private_headers(
+    out: Path, *, include: Path, sources: Sequence[Path], sdk_headers: Iterable[Path]
+) -> None:
+    """Write the private names of one pinned module below the include root `out`.
 
     `include` is the pinned `Include` directory. `sources` are the module's own
     C files. `sdk_headers` is the closure that `c_api_header_closure` gives for
-    the target Python version.
+    the target Python version. Each internal header that the module includes
+    becomes a file that includes the one projection.
     """
     walk = _HeaderWalk((include, include / "internal"))
     walk.read(include / "Python.h")
@@ -407,7 +392,7 @@ def render_private_header(
     without_literals = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', module)
     for name in dict.fromkeys(_IDENTIFIER.findall(without_literals)):
         projection.add(name)
-    macros, macro_exports = _global_object_macros(include, without_literals)
+    macros = _global_object_macros(include, without_literals)
     ordered = [
         *walk.system_includes,
         *(
@@ -421,8 +406,9 @@ def render_private_header(
         body += [f"#if {condition}" for condition in definition.conditions]
         body.append(definition.text)
         body += ["#endif" for _ in definition.conditions]
-    return PrivateHeader(
-        text="\n".join(
+    out.mkdir(parents=True)
+    (out / "_molt_private.h").write_text(
+        "\n".join(
             [
                 "/* GENERATED by molt.cpython_private_header from pinned CPython headers. */",
                 "#pragma once",
@@ -432,14 +418,8 @@ def render_private_header(
                 "",
             ]
         ),
-        required_exports=tuple(sorted({*projection.exports, *macro_exports})),
-        internal_includes=tuple(
-            sorted(
-                {
-                    name
-                    for name in _INCLUDE.findall(module)
-                    if (include / "internal" / name).is_file()
-                }
-            )
-        ),
+        encoding="utf-8",
     )
+    for name in dict.fromkeys(_INCLUDE.findall(module)):
+        if (include / "internal" / name).is_file():
+            (out / name).write_text('#include "_molt_private.h"\n', encoding="utf-8")
