@@ -57,6 +57,7 @@ enum Diagnostic {
     },
     Provider {
         module: String,
+        source: String,
         diagnostic: Option<Box<wire::ProgramSyntaxDiagnostic>>,
         refusal: Option<Box<wire::SyntaxRefusal>>,
     },
@@ -99,8 +100,9 @@ fn micros(start: Instant) -> u64 {
     start.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
 }
 
-/// One entry per settled module, including modules not visited after an
-/// unwind. Multiple functions in the same fragment enter each stage once.
+/// One entry per module occurrence, including refused source leaves
+/// and modules not visited after an unwind. Multiple functions in a fragment
+/// enter each stage once.
 /// A fragment cannot witness any whole-image transition.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FragmentProgress {
@@ -336,7 +338,12 @@ impl Compiler<'_> {
         for (name, provider) in &providers {
             if provider.diagnostic.is_some() || provider.codegen_refusal.is_some() {
                 refused_sources += 1;
+                let digest = provider
+                    .raw_sha256
+                    .as_deref()
+                    .ok_or("refused source has no capture digest")?;
                 program.diagnostics.push(Diagnostic::Provider {
+                    source: molt_ir::content_digest::bytes_to_lower_hex(digest),
                     module: name.to_string(),
                     diagnostic: provider.diagnostic.clone().map(Box::new),
                     refusal: provider.codegen_refusal.clone().map(Box::new),
@@ -665,6 +672,7 @@ fn context(
 fn visit(
     request: Request,
     environment: &BackendEnvironment,
+    #[cfg(test)] before_publish: impl Fn(usize),
     mut consume: impl FnMut(usize, &wire::ProgramEntrySelector, &Program) -> io::Result<()>,
 ) -> io::Result<()> {
     let target = TargetMinor::from_minor(request.target_minor)
@@ -716,7 +724,11 @@ fn visit(
         let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             compiler
                 .compile(&revision, &mut program)
-                .and_then(|()| compiler.session.publish_program_output(|| Ok(())))
+                .and_then(|()| {
+                    #[cfg(test)]
+                    before_publish(index);
+                    compiler.session.publish_program_output(|| Ok(()))
+                })
                 .map_err(Diagnostic::Admission)
         }))
         .unwrap_or_else(|panic| {
@@ -773,6 +785,7 @@ pub(in crate::backend_process) fn capture_request(
 #[derive(Default)]
 struct Census {
     programs: usize,
+    unpublished: usize,
     stages: BTreeMap<CompilerStage, StageCounts>,
     modules: BTreeMap<(String, String), usize>,
     groups: Vec<RefusalGroup>,
@@ -814,9 +827,17 @@ struct Coverage {
 impl Census {
     fn record(&mut self, row: &Row<'_>) {
         self.programs += 1;
+        let unpublished = row
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::Admission(_) | Diagnostic::CompilerPanic(_)));
+        self.unpublished += usize::from(unpublished);
         for &stage in CompilerStage::ALL.iter().filter(|stage| stage.required()) {
             let counts = self.stages.entry(stage).or_default();
             counts.programs_total += 1;
+            if unpublished {
+                continue;
+            }
             let Some(missing) = &row.not_examined else {
                 counts.programs_unknown += 1;
                 continue;
@@ -828,13 +849,14 @@ impl Census {
             counts.module_occurrences_not_examined += missing;
         }
         for diagnostic in row.diagnostics {
-            let Diagnostic::Lowering {
-                module,
-                source,
-                sites,
-            } = diagnostic
-            else {
-                continue;
+            let (module, source, sites) = match diagnostic {
+                Diagnostic::Lowering {
+                    module,
+                    source,
+                    sites,
+                } => (module, source, sites.as_slice()),
+                Diagnostic::Provider { module, source, .. } => (module, source, &[][..]),
+                _ => continue,
             };
             let next = self.modules.len();
             let id = *self
@@ -926,29 +948,35 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     let mut failed = 0;
     let mut complete = 0;
     let mut serialization = std::time::Duration::ZERO;
-    visit(request, environment, |index, selector, program| {
-        let row = program.row(index, selector, through);
-        census.record(&row);
-        failed += usize::from(matches!(row.outcome, Outcome::Failed));
-        complete += usize::from(matches!(row.outcome, Outcome::Complete));
-        let start = Instant::now();
-        serde_json::to_writer(&mut out, &row)?;
-        let elapsed = start.elapsed();
-        serialization += elapsed;
-        if let Some(stream) = environment.profile() {
-            CompilerEvent::new(
-                CompilerStage::Serialize,
-                Unit::Program {
-                    entry: &selector.value,
-                },
-                elapsed,
-                WorkResult::Computed,
-            )
-            .emit(stream);
-        }
-        writeln!(out)?;
-        out.flush()
-    })?;
+    visit(
+        request,
+        environment,
+        #[cfg(test)]
+        |_| {},
+        |index, selector, program| {
+            let row = program.row(index, selector, through);
+            census.record(&row);
+            failed += usize::from(matches!(row.outcome, Outcome::Failed));
+            complete += usize::from(matches!(row.outcome, Outcome::Complete));
+            let start = Instant::now();
+            serde_json::to_writer(&mut out, &row)?;
+            let elapsed = start.elapsed();
+            serialization += elapsed;
+            if let Some(stream) = environment.profile() {
+                CompilerEvent::new(
+                    CompilerStage::Serialize,
+                    Unit::Program {
+                        entry: &selector.value,
+                    },
+                    elapsed,
+                    WorkResult::Computed,
+                )
+                .emit(stream);
+            }
+            writeln!(out)?;
+            out.flush()
+        },
+    )?;
     if let Some(stream) = environment.profile() {
         stream.finish()?;
     }
@@ -960,8 +988,9 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
         serde_json::to_string(&order)?
     );
     eprintln!(
-        "corpus judged_complete={complete} programs={} stages={}",
+        "corpus judged_complete={complete} programs={} unpublished={} stages={}",
         census.programs,
+        census.unpublished,
         serde_json::to_string(&census.stages)?
     );
     eprintln!("corpus serialization_us={}", serialization.as_micros());
@@ -1054,50 +1083,89 @@ mod tests {
         use CompilerStage::*;
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();
+        use sha2::{Digest, Sha256};
+        let broken = cwd.join("broken.py");
+        let invalid = "def ):\n";
+        std::fs::write(&broken, invalid).unwrap();
+        let digest = molt_ir::content_digest::bytes_to_lower_hex(&Sha256::digest(invalid));
         // Reuse the initializer's independent sibling refusal witness.
         std::fs::write(cwd.join("helper.py"), "value = 42\n").unwrap();
-        std::fs::write(cwd.join("app.py"), "import helper\nf((a := 1), (b := 2))\n").unwrap();
-        let request=serde_json::from_value(serde_json::json!({
-            "target_minor":15, "through":"frontend",
-            "filesystem":{
-                "cwd":cwd, "selectors":[{"kind":"file","value":"app.py"},{"kind":"file","value":"app.py"}],
-                "roots":[{"kind":"program","path":cwd}], "search":[0],
-                "aliases":[], "external_packages":[], "explicit_roots":[], "core_roots":[],
-                "providers":[], "machinery_roots":[], "machinery_implementation":[],
-                "native_source_packages":[], "native_support":[], "assessments":[],
-                "canonical_imports":true, "diagnostic_authority":vec![0_u8;32],
-                "normal_none_intrinsics":[0,0,0,0]
+        std::fs::write(
+            cwd.join("app.py"),
+            "import helper\nimport broken\nf((a := 1), (b := 2))\n",
+        )
+        .unwrap();
+        let selector = serde_json::json!({"kind": "file", "value": "app.py"});
+        let request = serde_json::from_value(serde_json::json!({
+            "target_minor": 15, "through": "frontend",
+            "filesystem": {
+                "cwd": cwd, "selectors": vec![selector; 3],
+                "roots": [{"kind": "program", "path": cwd}], "search": [0],
+                "aliases": [], "external_packages": [], "explicit_roots": [], "core_roots": [],
+                "providers": [], "machinery_roots": [], "machinery_implementation": [],
+                "native_source_packages": [], "native_support": [],
+                "assessments": [{
+                    "path": broken, "raw_digest": digest,
+                    "diagnostic": {"kind": "syntax", "message": "unmatched ')'", "overrides": []}
+                }],
+                "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32],
+                "normal_none_intrinsics": [0, 0, 0, 0]
             }
-        })).unwrap();
+        }))
+        .unwrap();
         let mut visits = 0;
         visit(
             request,
             &BackendEnvironment::default(),
+            |index| {
+                if index == 2 {
+                    std::fs::write(cwd.join("helper.py"), "value = 12345\n").unwrap();
+                }
+            },
             |index, selector, program| {
                 let row = program.row(index, selector, Stage::Frontend);
+                visits += 1;
+                let mut census = Census::default();
+                census.record(&row);
+                let diagnostics = serde_json::to_string(row.diagnostics).unwrap();
+                if index == 2 {
+                    assert!(
+                        matches!(row.diagnostics, [Diagnostic::Admission(_)]),
+                        "{diagnostics}"
+                    );
+                    assert_eq!(census.unpublished, 1);
+                    assert_eq!(census.stages[&Lower].module_occurrences_examined, 0);
+                    assert!(census.modules.is_empty() && census.groups.is_empty());
+                    return Ok(());
+                }
+                assert_eq!(census.unpublished, 0);
+                assert_eq!(census.modules.len(), 2, "{diagnostics}");
                 assert_eq!(
                     (row.reached, row.lowered, row.reused),
-                    (2, 1, index),
-                    "{}",
-                    serde_json::to_string(&row.diagnostics).unwrap()
+                    (3, 1, index),
+                    "{diagnostics}"
                 );
-                assert!(matches!(row.diagnostics, [Diagnostic::Lowering { .. }]));
+                assert!(matches!(row.diagnostics, [
+                    Diagnostic::Provider { source, .. },
+                    Diagnostic::Lowering { .. }
+                ] if source == &digest));
                 assert_eq!(
                     row.not_examined,
                     Some(BTreeMap::from([
-                        (Lift, 1),
-                        (Verify, 1),
-                        (ImageBind, 2),
-                        (Seal, 2),
-                        (Judge, 2)
+                        (Settle, 1),
+                        (Lower, 1),
+                        (Lift, 2),
+                        (Verify, 2),
+                        (ImageBind, 3),
+                        (Seal, 3),
+                        (Judge, 3)
                     ]))
                 );
-                visits += 1;
                 Ok(())
             },
         )
         .unwrap();
-        assert_eq!(visits, 2);
+        assert_eq!(visits, 3);
     }
 
     #[test]

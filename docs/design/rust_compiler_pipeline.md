@@ -564,9 +564,11 @@ For each required stage, `not_examined` counts module occurrences that never
 entered it. Zero counts are omitted. A null map means no plan was available.
 Refused source leaves count as entering nothing. Stage counts use one occurrence
 per module per selector. Refusal groups count distinct module revisions across
-published selectors. The summary reports occurrences examined and programs
-whose entire plan entered each stage out of all selectors, with unknown
-plans counted separately. Source site counts remain independent. Reuse
+published selectors, including both provider and lowering refusals.
+Programs examined at a stage have entered it for every module occurrence.
+Unpublished programs remain in the selector total and have their own count,
+but contribute neither examined work nor refusal groups. A published selector
+without a plan counts as unknown. Source site counts remain independent. Reuse
 credits only the stages entered by that exact fragment. Only a
 complete closure with no diagnostics and no missing stage through image
 binding, sealing and judgment can contribute to `judged_complete`.
@@ -652,7 +654,7 @@ benchmark answers took 20.518 s and matched `ce77ab92` outside timers
 and selectors. The benchmark baseline was 17.010 s. These are single
 observations, without a speedup claim for the benchmark corpus.
 
-| Corpus | Partial | Source refusals | Verified / reached module occurrences | Imported bodies reused | Discovery s | Optimization s |
+| Corpus | Partial | Source refusals | Verified / planned occurrences (before refused leaves counted) | Imported bodies reused | Discovery s | Optimization s |
 |---|---:|---:|---:|---:|---:|---:|
 | Differential | 3,544 | 3 | 27,571 / 153,750 | 22,390 | 1,545.720 | 194.517 |
 | Benchmark | 65 | 0 | 329 / 1,901 | 218 | 17.061 | 2.727 |
