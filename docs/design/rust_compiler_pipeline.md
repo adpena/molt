@@ -4210,13 +4210,13 @@ recogniser was a second full parser. This section replaces that design.
 | Reader | Caller | Change |
 | --- | --- | --- |
 | `builtins/ast.rs` (1,478 lines, five intrinsics, feature `stdlib_ast`) and two `codeop` intrinsics | None. No `src/molt/stdlib/ast.py` or `codeop.py` exists; the pinned `Lib` files call `compile` | Slice 0: deleted |
-| `compile_codeop.rs`, `molt_compile_builtin`: parse, then hand-written scope checks. Raises the crate's own words with no position | `compile`; the callable table names it for every program | Slice 2 |
-| `ops_sys_traceback.rs:414` and `:2007`, caret anchors | Every uncaught exception | Slice 2, then slice 4 |
+| `compile_codeop.rs`, `molt_compile_builtin`: parse, then hand-written scope checks. Raises the crate's own words with no position | `compile`; the callable table names it for every program | Slice 3 |
+| `ops_sys_traceback.rs:414` and `:2007`, caret anchors | Every uncaught exception | Slice 1 for compiled frames; slice 3 for summaries the program builds |
 
 `vendor/rustpython-parser` (3.3 MB) has no build reader. Twelve crates reach
 the runtime only through the old parser. A second token authority also
 exists: `molt-stdlib-text/src/tokenize.rs` (`scan_tokens`, 236 lines, ASCII
-names only) serves the `tokenize` module. It leaves in slice 1.
+names only) serves the `tokenize` module. It leaves in slice 2.
 
 **What CPython does (read from 3.12.11 `Parser/`).** The design must copy
 this order, because the fields depend on it.
@@ -4251,6 +4251,9 @@ the 3.12.11 grammar; the table after them covers the four pinned grammars.
   first or last item of a sequence (4), the walk for a generator
   expression without parentheses (1), a version check (1), explicit
   numbers (1). The generator names them and refuses. It never guesses.
+  "Typed" here means that the generator read the action into a typed
+  form. It does not mean the form is proven: the differential below fired
+  7 of the 50 `invalid_` rules.
 - *Tree actions.* 265 actions build values: 162 call 73 `_PyAST_*`
   constructors and 103 call 34 `_PyPegen_*` helpers. The probe built an
   untyped node for each. It did not emit `Tree`.
@@ -4264,12 +4267,17 @@ the 3.12.11 grammar; the table after them covers the four pinned grammars.
   wrong field.
 - *Size.* Linked for macOS arm64 at `-O`, against a baseline with the same
   standard-library use: 18,132 bytes of code and 77,424 bytes of constant
-  data. About 96 KB for the whole 3.12 grammar. The old parser costs
-  607 KB (384,104 bytes of `.text` and a 223 KB table,
-  `discovery_value_flow.md`).
-- *Speed.* A 1.04 MB text of 20,000 statements: 1.36 s and 228 MB peak,
-  against 0.476 s for CPython's parser. 2.9 times slower, untuned (a hash
-  map memo, one vector per alternative).
+  data. About 96 KB for the 3.12 tables and the interpreter. That number
+  leaves out the real tokenizer, the `Tree` actions, the symbol table and
+  the code-generation walk, so it says nothing yet about what hello will
+  link. The old parser costs 607 KB (384,104 bytes of `.text` and a
+  223 KB table, `discovery_value_flow.md`).
+- *Speed and memory.* A 1.04 MB text of 20,000 statements: 1.36 s and
+  228 MB peak. CPython 3.12.16 on the same text: 0.42 to 0.48 s and 428 MB
+  peak with `PyCF_ONLY_AST`, 463 MB to a code object. The two are not
+  matched. The probe skips real tokenizing and builds no `Tree`; CPython's
+  number includes its `ast` objects. The probe is untuned (a hash-map
+  memo, one vector per alternative).
 
 The same generator then read the four pinned grammars, and the same 83
 programs ran against each minor's own CPython:
@@ -4290,10 +4298,40 @@ helper, `_PyPegen_raise_error_for_missing_comma`, whose text is not
 pinned; 19 programs stop at that refused site.
 
 The first 3.15 run gave 10 wrong answers. The probe had read that helper
-as a tree helper, because its name is not a raise macro. That is the rule
-the generator must keep: every `_PyPegen_*` name is in one closed table
-that says tree, raise or condition, and a name outside the table refuses
-the build. A helper's kind never comes from the spelling of its name.
+as a tree helper, because its name is not a raise macro. The probe still
+decides by the name (`_PyPegen_raise_`); that is its defect, and the
+generator must not copy it.
+
+**Helper records.** A helper's behaviour never comes from its name, and
+one kind per helper is not enough. In 3.12, helpers that build a value
+also raise: `ensure_real` and `ensure_imaginary`
+(`action_helpers.c:785-798`), `formatted_value` (1357),
+`concatenate_strings` (1448) and `check_fstring_conversion` (905).
+`check_barry_as_flufl` is a condition that raises (867). A helper can also
+change its body between minors under the same name. So the generator
+keeps one record per (helper, minor, hash of the C body):
+
+- a *set* of effects: builds, raises, warns, tests;
+- "raises" and "warns" are derived, not written: the generator walks the
+  call graph of the pinned C text from the helper to the raise macros and
+  the warning entry;
+- the Rust body is a hand port. The record binds it to the hash of the C
+  body it was ported from.
+
+A helper with no record, a body whose hash moved, or a derived effect
+that the port does not declare refuses the build of that minor's table.
+This is a set of typed bodies with a proof obligation each. It is not a
+list of cases keyed on names.
+
+**An untyped site at run time.** A table may ship while some raise sites
+have no typed form yet. Such a site is never silent. When the second pass
+reaches it, the parse stops and the program raises `SyntaxError` with
+CPython's generic words, `invalid syntax`, at the last token of pass one.
+That is what CPython itself reports when no rule names the error, so the
+verdict and the class are right and only the words and position can
+differ. The refusal carries `SyntaxRule::Untyped(site)`. The generator
+prints the count of untyped sites per minor, the differential counts each
+one red by site, and HF-1416 stays open while the count is above zero.
 
 *The alternative, by reading:* compile CPython's own parser. Hand-written
 C: 7,216 lines (`tokenizer.c` 2,961, `action_helpers.c` 1,618, `pegen.c`
@@ -4307,11 +4345,21 @@ Every program that reaches `compile` would link the C ABI bridge.
 
 | Option | Measured or read | Dies if |
 | --- | --- | --- |
-| Generated Rust, table form (chosen) | 96 KB, 14 position forms, 4 conditions, 34 to 38 tree helpers, 0 private names, 2.9× CPython's time | After the tokenizer port, the mutation differential keeps a red raise site with no general fix. Or the parser stays over 2× CPython's time on pinned `Lib` after the memo and allocation are fixed |
+| Generated Rust, table form (chosen) | 96 KB without tokenizer and `Tree`, 14 position forms, 4 conditions, 34 to 38 tree helpers, 0 private names | After the tokenizer port, the mutation differential keeps a red raise site with no general fix. Or the bar below fails after a dense memo and an arena |
 | CPython `Parser/*.c` (fallback, and the oracle either way) | 74 absent C-API names, arena, `Python-ast.c`, a tree conversion | A program with `compile` and no C extension links more bytes than the Rust option. Or `wasm32-unknown-unknown` cannot host the tokenizer's C library use |
 
-The table form has one more gain. Minors differ only in data. One
-interpreter serves four tables.
+*The bar.* CPython is the floor. With the real tokenizer and `Tree`, the
+parser takes no more time than CPython's parser on every pinned `Lib`
+source, and no more peak memory than CPython's `compile` on the same text.
+The probe's 228 MB for 1 MB of text is about 440 bytes per token; a dense
+memo and an arena for nodes are the first two fixes. The table form
+stays. Direct code per rule, generated from the same tables, comes only
+if those two fixes miss the bar. Size and speed are measured again after
+the tokenizer and after `Tree`; the numbers above are not carried forward.
+
+One interpreter serves the four tables. The minors still differ in more
+than data: helper bodies and tokenizer rules differ too, so each minor has
+its own helper records and its own tokenizer differences.
 
 **The entry.**
 
@@ -4347,7 +4395,8 @@ CPython. `Bytes` takes the BOM and the coding cookie through
 
 *Flags.* `CompileFlags` is a typed set: `only_ast`, `allow_incomplete_input`,
 `dont_imply_dedent`, `type_comments`, `ignore_cookie`, the `__future__`
-set, `optimize`, `feature_version`. Without `dont_inherit`, `compile` adds
+set, `optimize`, `feature_version`, and the live integer digit limit
+(`sys.get_int_max_str_digits()`). Without `dont_inherit`, `compile` adds
 the calling code object's future flags, a build constant per code object.
 `feature_version` feeds the grammar's `CHECK_VERSION` sites.
 `allow_incomplete_input` with the tokenizer at end of text gives
@@ -4360,14 +4409,23 @@ with positions, returned in `warnings`. The runtime sends them through
 rule's words and position, as CPython does.
 
 *Limits.* The tokenizer refuses 200 nested parentheses and 100 indent
-levels. The number action refuses an integer over the digit limit. The
-parser counts depth per rule entry as pegen does (6,000 in 3.12; 4,000 on
-WASI) and raises CPython's `MemoryError`. The generator keeps pegen's rule
-structure, so the count is equal. The interpreter holds its own stack, so
-the limit does not depend on the machine stack (WASM). The build needs the
-same three token limits before Ruff: Ruff has none, and it recurses
-without a bound (`stacker` is off). They go into `admission.rs` as counts
-over Ruff's tokens.
+levels. The number action refuses a decimal integer over the digit limit.
+The parser has a depth limit and raises CPython's `MemoryError` at it. In
+3.12 pegen counts one level per rule function (6,000; 4,000 on WASI). The
+probe's flattening gives 593 rules, which is not pegen's count, and the
+critic recalls that 3.14 also checks the C stack. So the depth rule of
+each minor is read from its pinned `pegen.c` and generated C structure,
+and it is unverified until then. The acceptance holds one program at the
+limit and one past it, per minor. The interpreter holds its own stack, so
+the limit does not depend on the machine stack (WASM).
+
+The build needs three of these limits before Ruff, because Ruff has none
+and recurses without a bound (`stacker` is off). `admission.rs` owns all
+three as new parse-time rules beside its six: a counter of open brackets
+and a counter of indent levels over Ruff's tokens, and the digit count of
+each decimal integer token against CPython's default of 4,300. Each
+refuses with the generated parser's typed rule, so the words have one
+source.
 
 **Build and run.** The build parses with Ruff. When Ruff refuses, the
 build calls the generated parser for the target minor. If that parser
@@ -4404,17 +4462,17 @@ old parser: 607 KB. Four edges hold a parser in a program:
 
 | Edge | Holds a parser in | Removed by |
 | --- | --- | --- |
-| The callable table names `molt_compile_builtin` for every program (`runtime_callables_generated.rs:5199,5781` at 9ab9947d76) | Every program | Slice 4: the row is emitted only when the image reaches `compile` |
-| Pinned `zipimport.py` calls `compile` (3.12:629, 3.15:765). `test_compile_is_a_core_builtin` records that a gate here moved every such program to the full tier | Every program that keeps `zipimport` | The image proves no zip archive is on its sealed path. Owner: whole-image reachability. No slice here does it |
-| The runtime caret reader parses a line at traceback time | Every program | Slice 4: the compiler writes two offsets beside each raising site |
-| Pinned `traceback.py` calls `ast.parse` (3.12:593; 3.15:762, 889) and `codeop.compile_command` (3.15:1458, 1507). `logging`, `threading` and `asyncio` import it | A logging program | A proof that the image ships no source lines. No slice here does it |
+| The callable table names `molt_compile_builtin` for every program (`runtime_callables_generated.rs:5199,5781` at 9ab9947d76) | Every program | Slice 5: the row is emitted only when the image reaches `compile` |
+| Pinned `zipimport.py` calls `compile` (3.12:629, 3.15:765). `test_compile_is_a_core_builtin` records that a gate here moved every such program to the full tier | Every program that keeps `zipimport` | HF-1492: the image proves no zip archive is on its sealed path |
+| The runtime caret reader parses a line at traceback time | Every program | Slice 1: the compiler writes the anchor beside each position row |
+| Pinned `traceback.py` calls `ast.parse` (3.12:593; 3.15:762, 889) and `codeop.compile_command` (3.15:1458, 1507). `logging`, `threading` and `asyncio` import it | A logging program | HF-1493: build facts for what `traceback.py` computes, or a proof that the image ships no source lines |
 
-So after slice 2 hello links one parser of about 0.1 to 0.2 MB in place of
-607 KB. That is my estimate from the probe, not a measurement of a linked
-program. After slice 4 hello links no parser if the `zipimport` edge is
-also cut. A logging program keeps the parser. The acceptance for each
-slice is measured bytes of hello and of a `compile` program, before and
-after.
+So after slice 3 hello links one parser in place of 607 KB. Its size is
+not known: the probe measured no tokenizer, no `Tree` and no symbol table,
+so I give no estimate. Hello links no parser only after slice 5 and
+HF-1492 both land. A logging program keeps the parser until HF-1493 lands.
+The acceptance of each slice is measured bytes of hello and of a `compile`
+program, before and after.
 
 **The `ast` module.** `compile` with `PyCF_ONLY_AST` must return `_ast`
 node objects. `_ast` has no provider. It is a separate row. With this
@@ -4434,9 +4492,13 @@ same way. It is the first reader of that role.
 
 Two things are not pinned, and both need the owner's yes to fetch. First,
 the hand-written parser C of each minor, as reference text that is never
-compiled: the tokenizer, `pegen.c`, `pegen_errors.c`, `action_helpers.c`
-and `string_parser.c`. The tokenizer port and each hand-typed helper are
-written from it, and the 3.15 missing-comma helper shows why. Second, five
+compiled: `action_helpers.c`, `pegen.c`, `pegen_errors.c`,
+`string_parser.c`, `pegen.h` and the tokenizer sources. `pegen.h` defines
+the raise macros, and so the position forms (3.12: lines 177-228). The
+tokenizer is pinned by directory, because 3.13 split it into
+`Parser/lexer/` and `Parser/tokenizer/`. The tokenizer port, the helper
+records and the depth rule are derived from this text, and the 3.15
+missing-comma helper shows why. Second, five
 `Lib/test` files per minor: `test_syntax`, `test_exceptions`,
 `test_fstring`, `test_tokenize` and `test_codeop`. The ARM guest holds the
 four pinned `Lib` trees with no `Lib/test`. Both would enter as new roles
@@ -4455,8 +4517,8 @@ all four pinned grammars, so the meta-syntax did not change from 3.12 to
   bound on Ruff's own invalid corpus (384 files; CPython 3.15.2 refuses
   352): the best table gives 283 of 352 (80%). Rejected.
 - *Emit one Rust function per rule,* as pegen emits C. Faster, but four
-  parsers of code in place of four tables of data. It is the next step
-  only if the speed kill test fails.
+  parsers of code in place of four tables of data. It comes only if a
+  dense memo and an arena miss the bar, and then from the same tables.
 - *Compile CPython's `Parser/*.c`.* The fallback, costed above.
 - *Upgrade `rustpython-parser`.* Unmaintained; stops at 3.11. Rejected.
 - *Call the build compiler at run time.* Excluded by contract 0216.
@@ -4466,15 +4528,44 @@ target minor. Red rows are counted per raise site, not per program.
 
 | Slice | Work removed or made true | Acceptance |
 | --- | --- | --- |
-| 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); gate tests on the farm |
-| 1 | Roles for the parser C text and the five `Lib/test` files. Generator, token tables and the tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set |
-| 2 | Interpreter, `Tree` actions, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the two caret readers call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once. Hello bytes do not grow. One grammar symbol in a linked program |
-| 3 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; token limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
-| 4 | Build-time caret anchors; the `compile` row only when reached | Traceback differentials unchanged; hello links no grammar table |
+| 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); the landing gates run the gate tests |
+| 1 | Build-time caret anchors (below). The two parse sites in `ops_sys_traceback.rs` stop parsing a compiled frame's line. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15; no frame of compiled code reaches a parser at traceback time (a counter proves it); hello bytes before and after |
+| 2 | Roles for the parser C text and the five `Lib/test` files (owner's yes). The tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
+| 3 | Generator, interpreter, `Tree` actions, helper records, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the program-built traceback summaries call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once; untyped sites counted. The bar: time and peak memory at or under CPython's. Size measured again. Hello bytes do not grow. One grammar symbol in a linked program |
+| 4 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; three limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
+| 5 | The `compile` row of the callable table only when the image reaches `compile` | With HF-1492: hello links no grammar table |
 
-The generator and the tables can start now for all four minors. The
-tokenizer port and the hand-typed helpers wait for the parser C text.
-HF-1416 stays open until slice 4 lands.
+*Slice 1, build-time caret anchors.* `traceback.py` finds, inside the
+position of a frame, the operator of a binary operation or the brackets of
+a subscript, and from 3.13 the parentheses of a call. It also drops the
+carets for a call that is the whole right side of an assignment or a
+`return`. The runtime does the same today by parsing the source line at
+traceback time, in `traceback_caret_anchor` and
+`traceback_summary_caret_plan`, both called from
+`traceback_payload_frame_source_lines_for_target` (lines 2093 and 2137).
+For a frame of compiled code every input is a build fact: the compiler
+holds the tree and the position row. So the compiler computes the anchor
+by the minor's own rule (3.12 mixes byte and character columns) and writes
+two offsets and one bit beside the row. The frame payload carries them and
+the printer reads them.
+
+One path remains. A program can build a traceback summary from entries
+that carry its own text and columns (`traceback_payload_from_entries`).
+CPython parses that text at run time,
+and so must Molt. That path keeps the old parser until slice 3 and then
+calls `admit_text`; it is one reader behind HF-1493. So slice 1 removes
+the parse from every traceback of compiled code. It removes the link edge
+only when the program-built path is a separate entry that an ordinary
+program does not reach. I read both callers in one function and did not
+trace which intrinsics reach it; that trace is the first step of the
+slice. One named difference from CPython follows: CPython reads the file
+again at traceback time, so an edit between build and run moves CPython's
+carets. Molt's anchors belong to the text that was compiled.
+
+Slice 1 can start now. The generator and the tables of slice 3 can start
+now for all four minors. The tokenizer port and the helper records wait
+for the parser C text. HF-1416 stays open until slice 5 lands and no site
+is untyped.
 
 **Not checked.** The probe used a toy tokenizer: no indentation, no
 f-strings, no continuation lines. So no indentation rule and no f-string
@@ -4483,9 +4574,11 @@ the 9 position forms; no case reached the ninth (from a node to the end).
 The 83 programs are mine, not CPython's tests. `_metadata` was not read:
 the 3.15 parser C is not here. No linked program was measured; the 96 KB is a
 single-file probe. I did not check where a program sets its version at
-start, nor whether a program without extensions links `molt-cpython-abi`
-today. The critic's three verdict gaps (parentheses, indents, digits) were
-read in Ruff's source, not run.
+start. `molt-cpython-abi` is an unconditional dependency of `molt-runtime`
+(`Cargo.toml`); what a program without extensions links from it is not
+measured. The critic's three verdict gaps (parentheses, indents, digits)
+were read in Ruff's source, not run. CPython's parse time alone is not
+measured: both CPython numbers include work after the parse.
 
 ### Whole-module lowering and code generation
 
