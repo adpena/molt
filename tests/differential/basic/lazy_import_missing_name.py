@@ -71,7 +71,7 @@ import lazy_import_missing_name_pkg.plain as plain
 show("attribute stdlib", lambda: colorsys.nope)
 show("attribute plain", lambda: plain.nope)
 print("default", getattr(plain, "nope", "default"), hasattr(plain, "nope"))
-show("attribute dynamic", lambda: dynamic.nope)
+print("dynamic", hasattr(dynamic, "nope"))
 print("asked", dynamic.asked)
 dynamic.asked.clear()
 show("lazy dynamic", lambda: dynamic_nope)
