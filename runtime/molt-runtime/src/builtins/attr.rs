@@ -432,6 +432,33 @@ pub(crate) fn attr_error_with_message_obj(
     res
 }
 
+/// A required read failed with an error that Python code raised. Record the
+/// object and the name on an AttributeError that has neither of them.
+pub(crate) fn complete_read_error(py: &PyToken<'_>, object: u64, name: u64) {
+    super::module_table::lazy_import_policy(py).explain_child_failure(py, object, name);
+    use molt_obj_model::ExceptionTypedField::{AttributeErrorName, AttributeErrorObject};
+    let Some(error) = exception_last_bits_noinc(py) else {
+        return;
+    };
+    let Some(ptr) = obj_from_bits(error).as_ptr() else {
+        return;
+    };
+    let unset = |field| unsafe {
+        crate::builtins::exceptions::exception_typed_field_raw_bits(ptr, field)
+            .is_some_and(crate::builtins::exceptions::exception_field_is_missing)
+    };
+    if exception_is_attribute_error(py, error)
+        && unsafe { crate::object_type_id(ptr) } == crate::TYPE_ID_EXCEPTION
+        && unset(AttributeErrorName)
+        && unset(AttributeErrorObject)
+    {
+        let fields = [(AttributeErrorName, name), (AttributeErrorObject, object)];
+        if let Err(message) = exception_typed_fields_replace_internal(py, error, &fields) {
+            raise_exception::<u64>(py, BuiltinExc::SystemError, message);
+        }
+    }
+}
+
 fn set_attribute_error_members(
     _py: &PyToken<'_>,
     exc_bits: u64,

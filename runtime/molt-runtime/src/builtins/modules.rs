@@ -2360,7 +2360,10 @@ pub(crate) fn molt_module_get_attr_attached_body(
                     .into_result()
                 {
                     Ok(value) => value,
-                    Err(()) => return MoltObject::none().bits(),
+                    Err(()) => {
+                        crate::builtins::attr::complete_read_error(_py, module_bits, attr_bits);
+                        return MoltObject::none().bits();
+                    }
                 };
             if let Some(val) = found {
                 if let Some((module_name, attr_name)) = traced_module_attr(module_ptr, attr_bits) {

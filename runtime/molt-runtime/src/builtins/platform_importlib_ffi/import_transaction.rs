@@ -1914,6 +1914,32 @@ pub(crate) fn molt_lazy_import_resolve_attached_body(
 
 /// Use the declaring frame's builtins and the current mapping at force.
 /// Only the default hook can split a dotted request across package rows.
+/// Import the child that a lazy import names. Only an import without a hook can
+/// say that the child is absent; a hook raises its own error.
+pub(crate) fn force_child(
+    py: &PyToken<'_>,
+    builtins: u64,
+    name: u64,
+) -> Result<crate::builtins::modules::ModuleImportOutcome, u64> {
+    use crate::builtins::modules::{ModuleImportOutcome, from_import_child_attempt};
+    let Some(hook) = import_hook_in_builtins(py, builtins, ImportHook::Eager)? else {
+        return from_import_child_attempt(name);
+    };
+    crate::dec_ref_bits(py, hook);
+    let module = force_import(
+        py,
+        builtins,
+        name,
+        MoltObject::none().bits(),
+        crate::builtins::deferred::ImportProjection::Child,
+    );
+    if exception_pending(py) {
+        crate::dec_ref_bits(py, module);
+        return Err(MoltObject::none().bits());
+    }
+    Ok(ModuleImportOutcome::Imported(module))
+}
+
 pub(crate) fn force_import(
     py: &PyToken<'_>,
     builtins: u64,

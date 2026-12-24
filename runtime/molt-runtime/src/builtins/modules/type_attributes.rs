@@ -38,7 +38,11 @@ pub(crate) fn molt_module_getattribute_attached_body(
         match unsafe { crate::builtins::attr::module_attr_lookup(py, ptr, name).into_result() } {
             Ok(Some(value)) => return value,
             Ok(None) => {}
-            Err(()) => return MoltObject::none().bits(),
+            Err(()) => {
+                crate::builtins::module_table::lazy_import_policy(py)
+                    .explain_child_failure(py, module, name);
+                return MoltObject::none().bits();
+            }
         }
         unsafe { raise_module_attribute_miss(py, ptr, name) }
     })
@@ -49,13 +53,18 @@ pub(crate) fn molt_module_getattribute_attached_body(
 /// is `__dict__['__name__']`, so a renamed module reports its new name, and a
 /// non-str or absent name drops it. `__spec__` tells a module that is still
 /// initializing, or a submodule its parent has not bound yet, from a plain
-/// miss. Like `PyObject_GetAttr`, the error records `name` and `obj`.
+/// miss. Like `PyObject_GetAttr`, the error records `name` and `obj`. A child
+/// that a lazy import registered raises that import's error instead.
 pub(crate) unsafe fn raise_module_attribute_miss(
     py: &PyToken<'_>,
     module: *mut u8,
     name: u64,
 ) -> u64 {
     let none = MoltObject::none().bits();
+    let lazy = crate::builtins::module_table::lazy_import_policy(py);
+    if lazy.raise_absent_child(py, unsafe { crate::module_dict_bits(module) }, name) {
+        return none;
+    }
     let attribute =
         string_obj_to_owned(obj_from_bits(name)).unwrap_or_else(|| "<attr>".to_string());
     let module_bits = MoltObject::from_ptr(module).bits();
