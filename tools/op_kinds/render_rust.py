@@ -555,6 +555,20 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append(_render_refcount_balance_role(opcodes, data))
     out.append("\n")
 
+    out.append(
+        "/// Whether an opcode sets the state its activation resumes at. EXHAUSTIVE\n"
+        "/// over OpCode.\n"
+        "#[inline]\n"
+        "pub fn opcode_publishes_resume_state_table(opcode: OpCode) -> bool {\n"
+        "    match opcode {\n"
+    )
+    out.append(
+        _render_opcode_bool_arms(
+            opcodes, list(data.get("resume_state_publisher_opcodes", []))
+        )
+    )
+    out.append("    }\n}\n\n")
+
     lowered_state_machine_body = list(
         data.get("lowered_state_machine_body_opcodes", [])
     )

@@ -683,6 +683,8 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
     let rpo = executable_reverse_postorder(func);
     let exception_targets = exception_labels_to_blocks(&func.label_id_map);
     let predecessors = std::cell::LazyCell::new(|| build_pred_map(func));
+    let inline_blocks = crate::tir::passes::fast_path_expansion::FastPathBlocks::of(func);
+    b.set_inline_fast_paths(inline_blocks.contains(entry_id));
     let exceptional_entry = exception_targets.values().any(|&target| target == entry_id);
     let entry_has_predecessor = rpo.iter().any(|id| {
         let block = func.block(*id);
@@ -814,6 +816,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
         if id != entry_id || entry_has_predecessor {
             b.switch_to_block(blocks[&id]);
         }
+        b.set_inline_fast_paths(inline_blocks.contains(id));
         let block = func.block(id);
         let mut at = Position {
             source: id,
