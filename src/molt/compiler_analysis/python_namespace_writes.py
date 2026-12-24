@@ -352,16 +352,9 @@ def _decode_name_premises(
         or not all(type(item) is str for item in raw[1])
         or raw[1] != sorted(set(raw[1]))
         or name is None
-        or construct not in _SET_NAMED_CONSTRUCTS
     ):
         raise ValueError("invalid namespace write name premises")
     return PythonNamePremises(raw[0], tuple(raw[1]))
-
-
-# The rows a finite name set may name (``namespace_summary.rs``).
-_SET_NAMED_CONSTRUCTS = frozenset(
-    {"namespace", "member_store", "local_definition_store"}
-)
 
 
 @dataclass(frozen=True, slots=True)

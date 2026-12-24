@@ -437,7 +437,15 @@ loops); an operation that takes a view receives a retained reference. Any
 other input keeps a join an owner. The frontend reads a view only where no
 write to its slot can have run since the view was produced, the store's own
 release of the binding it displaced included, and otherwise loads the home
-again. A `Return`'s publication retain sits at the terminator, after the
+again. The frame's exit ends every view, and DropInsertion refuses a body
+that reads one after it (`view_lifetime.rs`). A write through a frame proxy
+(PEP 667) differs by target: for 3.13 the runtime releases the displaced
+value during the write; from 3.14 the frame object keeps it until the frame
+clears (`molt-runtime` `builtins/frames/bindings.rs:1421-1450`,
+`Displacement`). Such a write can happen in any operation that runs Python
+and in a finalizer of a release that DropInsertion places later. So a pass
+that moves a read of a view takes an owner (`Replacements::record_held`) and
+does not search for the writes. A `Return`'s publication retain sits at the terminator, after the
 frame's exit has released the homes, so a returned binding is the frontend's
 owned capture (`binding_alias`), taken before the exit. DropInsertion refuses
 a heap view that reaches a `Return` rather than emit that retain: no verifier

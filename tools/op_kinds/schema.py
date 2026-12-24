@@ -512,6 +512,7 @@ _OPCODE_FACT_SETS = (
     "async_work_poll_after_opcodes",
     "inliner_numeric_raw_lane_consumer_opcodes",
     "ownership_held_view_opcodes",
+    "ownership_program_view_opcodes",
     "late_compiled_function_reference_opcodes",
     "exception_handling_opcodes",
     "exception_handler_region_opcodes",

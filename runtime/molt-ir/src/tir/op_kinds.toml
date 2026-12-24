@@ -1638,6 +1638,9 @@ alias_code_free_read_opcodes = ["Index"]
 # A value rooted in another owner, with no independent reference credit.
 ownership_held_view_opcodes = ["StaticCellLoad", "FunctionClosure", "ProbeInlineField"]
 
+# Held views whose owner keeps the object for the rest of the program.
+ownership_program_view_opcodes = ["StaticCellLoad"]
+
 # TIR-only operands that can name a compiled function without a wire kind.
 late_compiled_function_reference_opcodes = ["DirectCall", "CodeIs", "StringLiteralCellReady"]
 
