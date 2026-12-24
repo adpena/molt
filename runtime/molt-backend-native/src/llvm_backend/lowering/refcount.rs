@@ -39,6 +39,40 @@ impl<'ctx> LlvmRefcountSite<'ctx> {
 pub(super) const INLINE_REFCOUNT_SITES_PER_FUNCTION: usize = 512;
 
 impl<'ctx> LlvmBackend<'ctx> {
+    /// Make the site bodies that `body` asks for in one form: with inline
+    /// reference counts, or with calls of the outlined transition
+    /// (`FastPathBlocks`). A site body is inlined into its caller, so the
+    /// caller's block decides. Outside this scope the form is inline.
+    pub(super) fn in_form<T>(&self, inline: bool, body: impl FnOnce() -> T) -> T {
+        let outer = self.inline_site_bodies.replace(inline);
+        let answer = body();
+        self.inline_site_bodies.set(outer);
+        answer
+    }
+
+    /// The symbol of site body `name` in the form being made.
+    pub(super) fn site_body_symbol(&self, name: &str) -> String {
+        if self.inline_site_bodies.get() {
+            name.to_owned()
+        } else {
+            format!("{name}_compact")
+        }
+    }
+
+    /// The transition a site body applies in the form being made. `owner` is
+    /// for the inline form: the outlined copy takes any object.
+    pub(super) fn site_body_refcount(
+        &self,
+        operation: RefcountOperation,
+        owner: Option<molt_codegen_abi::frame_record::FrameOwner>,
+    ) -> FunctionValue<'ctx> {
+        if self.inline_site_bodies.get() {
+            self.ensure_owner_refcount_helper(operation, owner)
+        } else {
+            self.ensure_outlined_refcount_helper(operation)
+        }
+    }
+
     pub(super) fn emit_refcount_admission(&self, builder: &Builder<'ctx>) -> IntValue<'ctx> {
         if nanbox::MOLT_REFCOUNT_ATOMIC {
             return self.context.i64_type().const_zero();

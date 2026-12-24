@@ -1047,90 +1047,50 @@ impl NativeExceptionKeywords {
     }
 }
 
-/// Raise CPython's refusal of a keyword the exception constructor does not
-/// declare: `BaseException_init` names the type, while a constructor with
-/// keyword fields parses them and names the first unexpected key.
-unsafe fn refuse_exception_keyword(
-    subtype: *mut PyTypeObject,
-    layout: molt_lang_obj_model::ExceptionLayoutKind,
-    kwds: *mut PyObject,
-) {
-    let message = match layout.constructor_keyword_owner() {
-        None => {
-            let name = unsafe { CStr::from_ptr((*subtype).tp_name) }.to_string_lossy();
-            format!("{name}() takes no keyword arguments")
-        }
-        Some(owner) => {
-            let mut pos: Py_ssize_t = 0;
-            let mut key: *mut PyObject = ptr::null_mut();
-            let mut value: *mut PyObject = ptr::null_mut();
-            let mut unexpected = None;
-            while unsafe { crate::api::mapping::PyDict_Next(kwds, &mut pos, &mut key, &mut value) }
-                != 0
-            {
-                let text = unsafe { crate::api::strings::PyUnicode_AsUTF8(key) };
-                if text.is_null() {
-                    return;
-                }
-                let text = unsafe { CStr::from_ptr(text) }
-                    .to_string_lossy()
-                    .into_owned();
-                if layout.constructor_keyword_policy(&text).is_none() {
-                    unexpected = Some(text);
-                    break;
-                }
-            }
-            let Some(key) = unexpected else {
-                unsafe {
-                    PyErr_SetString(
-                        (&raw mut crate::abi_types::PyExc_SystemError).cast::<PyObject>(),
-                        c"exception keyword count disagrees with its mapping".as_ptr(),
-                    )
-                };
-                return;
-            };
-            format!("'{key}' is an invalid keyword argument for {owner}()")
-        }
-    };
-    // A Python keyword may hold NUL; escape it so the C message keeps every byte.
-    let message = CString::new(message.replace('\0', "\\x00")).expect("NUL bytes are escaped");
-    unsafe {
-        PyErr_SetString(
-            (&raw mut crate::abi_types::PyExc_TypeError).cast::<PyObject>(),
-            message.as_ptr(),
-        )
-    };
-}
-
+/// Read the constructor's keyword fields. `BaseException_init` refuses every
+/// keyword and names the type; a constructor with keyword fields parses them
+/// under the name of the class that declares them.
 unsafe fn native_exception_keywords(
     subtype: *mut PyTypeObject,
     layout: molt_lang_obj_model::ExceptionLayoutKind,
     kwds: *mut PyObject,
 ) -> Option<NativeExceptionKeywords> {
-    let size = if kwds.is_null() {
-        0
-    } else {
-        unsafe { crate::api::mapping::PyDict_Size(kwds) }
+    let mut values = NativeExceptionKeywords::default();
+    if kwds.is_null() {
+        return Some(values);
+    }
+    let given = usize::try_from(unsafe { crate::api::mapping::PyDict_Size(kwds) }).ok()?;
+    if given == 0 {
+        return Some(values);
+    }
+    let Some(owner) = layout.constructor_keyword_owner() else {
+        let name = unsafe { CStr::from_ptr((*subtype).tp_name) }.to_string_lossy();
+        keywords::type_error(&format!("{name}() takes no keyword arguments"));
+        return None;
     };
-    if size < 0 {
+    let owner = keywords::CalledFunction(Some(owner.as_bytes()));
+    let policies: Vec<_> = layout.constructor_keyword_policies().collect();
+    if given > policies.len() {
+        owner.refuse(|text| text.too_many(policies.len(), 0, given));
         return None;
     }
-    let mut values = NativeExceptionKeywords::default();
-    let mut recognized = 0isize;
-    if !kwds.is_null() {
-        for policy in layout.constructor_keyword_policies() {
-            let name = CString::new(policy.python_name.expect("public exception keyword"))
-                .expect("exception constructor keyword contains no NUL");
-            let value = unsafe { crate::api::mapping::PyDict_GetItemString(kwds, name.as_ptr()) };
-            if !value.is_null() {
-                values.fields[values.len] = Some((policy.field, value));
-                values.len += 1;
-                recognized += 1;
-            }
+    let names: Vec<CString> = policies
+        .iter()
+        .map(|policy| {
+            CString::new(policy.python_name.expect("public exception keyword"))
+                .expect("exception constructor keyword contains no NUL")
+        })
+        .collect();
+    for (policy, name) in policies.iter().zip(&names) {
+        let value = unsafe { crate::api::mapping::PyDict_GetItemString(kwds, name.as_ptr()) };
+        if !value.is_null() {
+            values.fields[values.len] = Some((policy.field, value));
+            values.len += 1;
         }
     }
-    if recognized != size {
-        unsafe { refuse_exception_keyword(subtype, layout, kwds) };
+    if values.len != given {
+        let names: Vec<&CStr> = names.iter().map(CString::as_c_str).collect();
+        unsafe { keywords::CallKeywords::Dict(kwds).refuse_extra(owner, &names, 0) };
         return None;
     }
     Some(values)
@@ -3510,7 +3470,7 @@ fn foreign_exception_layout(exc: *mut PyObject) -> Option<*mut PyBaseExceptionOb
     if exc.is_null() || GLOBAL_BRIDGE.molt_handle_for_pyobj(exc).is_some() {
         return None;
     }
-    let exception_type = unsafe { (*exc).ob_type };
+    let exception_type = unsafe { crate::bridge::native_type(exc) };
     if exception_type.is_null()
         || unsafe { (*exception_type).tp_flags } & crate::abi_types::Py_TPFLAGS_BASE_EXC_SUBCLASS
             == 0
