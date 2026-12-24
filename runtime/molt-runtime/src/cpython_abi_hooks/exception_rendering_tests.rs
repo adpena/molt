@@ -1457,6 +1457,13 @@ unsafe fn python_text_transport_cases() {
             take_raw(strings::PyUnicode_Join(separator.as_ptr(), tuple.as_ptr())),
             b"\xed\xa0\x80\0\xed\xb0\x80"
         );
+        // An iterator gives each item once, so the join reads it once.
+        let once = OwnedPyObject::from_owned(object::PyObject_GetIter(tuple.as_ptr()));
+        assert_eq!(
+            take_raw(strings::PyUnicode_Join(separator.as_ptr(), once.as_ptr())),
+            b"\xed\xa0\x80\0\xed\xb0\x80"
+        );
+        drop(once);
         drop(tuple);
         let empty = OwnedPyObject::from_owned(raw_fixture(b""));
         assert_eq!(
