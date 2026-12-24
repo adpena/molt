@@ -1,7 +1,7 @@
 //! Dump each admitted module's namespace declarations.
 //!
 //! Input lines: `<minor>\t<path>`. For each, a header `#\t<path>` and then
-//! `REFUSED` (no parse), `NONE` (the symbol table refuses it), or sorted
+//! `REFUSED` (no parse), `NONE` and the symbol-table diagnostic, or sorted
 //! lines `U <name>` (universe), `I <name>` (initializer bindings),
 //! `S <line>` (isolate spawn line) and `C <key> <name>` (callables).
 //! Each scope also contributes its depth, kind, name and symbol scopes.
@@ -29,10 +29,10 @@ fn write_bindings(
         Block::TypeParameters => "type parameters",
     };
     writeln!(out, "B\t{depth}\t{block}\t{}", entry.name())?;
-    let mut names: Vec<_> = entry.names().collect();
-    names.sort_unstable();
-    for name in names {
-        let scope = match entry.scope(name) {
+    let mut names: Vec<_> = entry.symbol_scopes().collect();
+    names.sort_unstable_by_key(|(name, _)| *name);
+    for (name, row) in names {
+        let scope = match row {
             Some(Scope::Local) => "local",
             Some(Scope::GlobalExplicit) => "global explicit",
             Some(Scope::GlobalImplicit) => "global implicit",
@@ -70,9 +70,12 @@ fn main() -> io::Result<()> {
             writeln!(out, "REFUSED")?;
             continue;
         };
-        let Ok(table) = syntax.symbol_table() else {
-            writeln!(out, "NONE")?;
-            continue;
+        let table = match syntax.symbol_table() {
+            Ok(table) => table,
+            Err(error) => {
+                writeln!(out, "NONE\t{}", error.message)?;
+                continue;
+            }
         };
         let names = syntax
             .declarations()

@@ -16,16 +16,16 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind};
 
-pub(in crate::source_bodies) struct StatefulFrame<'t> {
+pub(in crate::source_bodies) struct StatefulFrame {
     closure: Option<i64>,
-    free_cells: Vec<&'t str>,
-    local_cells: Vec<&'t str>,
+    free_cells: Vec<molt_discovery::symtable::BindingId>,
+    local_cells: Vec<molt_discovery::symtable::BindingId>,
     pub(in crate::source_bodies) lexical_offsets: Vec<i64>,
     kind: CodeExecutionKind,
     next_offset: i64,
 }
 
-impl StatefulFrame<'_> {
+impl StatefulFrame {
     fn allows_await(&self) -> bool {
         matches!(
             self.kind,
@@ -67,58 +67,85 @@ impl<'t> Emitter<'t> {
         };
         let filename = namespace.input.filename;
         let constructor = TaskLayout::constructor(contract.execution)?;
-        let has_closure = !context.freevars.is_empty();
+        let has_closure = !context.captures.is_empty();
         let first = i64::from(constructor.payload_base_offset());
         let word = SEQUENCE_STORAGE_WORD_BYTES as i64;
         let lexical_start = constructor.required_closure_size(0, has_closure);
-        let local_names = contract
-            .parameters
+        let frame = &plan.code.frame;
+        let mut homes: Vec<_> = frame
+            .variables
             .iter()
-            .map(String::as_str)
-            .chain(plan.code.variables.iter().copied().filter(|name| {
-                !contract
-                    .parameters
-                    .iter()
-                    .any(|parameter| parameter.as_str() == *name)
-            }))
-            .chain(
-                plan.code
-                    .cellvars
-                    .iter()
-                    .copied()
-                    .filter(|name| !plan.code.variables.contains(name)),
-            )
-            .collect::<Vec<_>>();
+            .copied()
+            .zip(plan.code.variables.iter().copied())
+            .collect();
+        // Task entry takes *args before keyword-only arguments. co_varnames
+        // puts it after them. Apply that permutation to identity and display together.
+        if let Some(Node::Arguments {
+            posonlyargs,
+            args,
+            vararg: Some(_),
+            kwonlyargs,
+            ..
+        }) = plan.arguments.map(|id| tree.node(id))
+        {
+            let start = posonlyargs.len() + args.len();
+            homes
+                .get_mut(start..=start + kwonlyargs.len())
+                .ok_or(BodyRefusal::ParameterLayout)?
+                .rotate_right(1);
+        }
+        if !homes
+            .iter()
+            .take(contract.parameters.len())
+            .map(|(_, name)| *name)
+            .eq(contract.parameters.iter().map(String::as_str))
+        {
+            return Err(BodyRefusal::ParameterLayout);
+        }
+        homes.extend(
+            frame
+                .cells
+                .iter()
+                .copied()
+                .zip(plan.code.cellvars.iter().copied())
+                .filter(|(key, _)| !frame.variables.contains(key)),
+        );
         let prepared_iterator = (matches!(tree.node(plan.owner), Node::GeneratorExp { .. })
             && source.target().minor() >= 15)
             .then_some(lexical_start + word);
         let next_offset = constructor.required_closure_size(
-            local_names.len() + usize::from(prepared_iterator.is_some()),
+            homes.len() + usize::from(prepared_iterator.is_some()),
             has_closure,
         );
         let lexical_offsets: Vec<i64> = (lexical_start..next_offset)
             .step_by(SEQUENCE_STORAGE_WORD_BYTES)
             .filter(|&offset| Some(offset) != prepared_iterator)
             .collect();
-        let task_locals = local_names
+        let task_locals = homes
             .iter()
             .zip(&lexical_offsets)
-            .map(|(&name, &offset)| TaskLocal {
+            .map(|(&(key, name), &offset)| TaskLocal {
                 name: name.to_owned(),
                 offset: offset as u64,
-                cell: plan
-                    .code
-                    .cellvars
+                cell: frame
+                    .cells
                     .iter()
-                    .position(|&cell| cell == name)
-                    .map(|i| u32::try_from(i).expect("bounded source slot")),
+                    .position(|&cell| cell == key)
+                    .map(|i| i as u32),
             })
             .collect();
-        let slots = local_names
-            .into_iter()
+        let slots = homes
+            .iter()
             .enumerate()
-            .map(|(index, name)| (name.to_owned(), index))
-            .collect();
+            .map(|(index, &(key, _))| {
+                source
+                    .lexical_scopes()
+                    .symbols()
+                    .home(frame.id(), key)
+                    .map(|home| (home, index))
+            })
+            .collect::<Option<_>>()
+            .ok_or(BodyRefusal::TaskSlot)?;
         let mut emit = Self::new(
             source,
             context.module,
@@ -126,6 +153,8 @@ impl<'t> Emitter<'t> {
             slots,
             context.imports,
         );
+        emit.frame = Some(frame.id());
+        emit.mapping = crate::source_bodies::MappingFact::Absent;
         emit.namespace = Some(namespace);
         emit.reserved_code_symbols = Some(context.reserved_code_symbols);
         emit.callable_scope = Some((context.scopes, context.scope));
@@ -139,8 +168,8 @@ impl<'t> Emitter<'t> {
         // Re-entering it at every poll would pin any suspended except level.
         emit.stateful = Some(StatefulFrame {
             closure: has_closure.then_some(first),
-            free_cells: plan.code.freevars.clone(),
-            local_cells: plan.code.cellvars.clone(),
+            free_cells: plan.code.captures.iter().map(|(key, _)| *key).collect(),
+            local_cells: frame.cells.clone(),
             lexical_offsets,
             kind: contract.execution,
             next_offset,
@@ -151,8 +180,11 @@ impl<'t> Emitter<'t> {
         // A pre-start locals proxy can already have written a body binding.
         // Publish in the order the frame descriptor records, after loading
         // that current value. Resumptions jump over this prologue.
-        for &name in &plan.code.cellvars {
-            let slot = emit.slots[name];
+        for key in &frame.cells {
+            let slot = *emit
+                .slots
+                .get(&emit.home(*key).ok_or(BodyRefusal::TaskSlot)?)
+                .ok_or(BodyRefusal::TaskSlot)?;
             let offset = emit
                 .stateful
                 .as_ref()
@@ -162,21 +194,19 @@ impl<'t> Emitter<'t> {
             let cell = emit.runtime_call(RuntimeFn::CellNew, [initial], None);
             let address = emit.int(offset);
             emit.runtime_call(RuntimeFn::FrameCellPublish, [address, cell], None);
+            emit.mark_cell(slot);
         }
-        for (index, &name) in plan.code.freevars.iter().enumerate() {
-            if plan.code.cellvars.contains(&name) {
-                let closure = emit.task_value(first, None).name;
-                let index = emit.int(index as i64);
-                let cell = emit.runtime_call(RuntimeFn::ClosureCell, [closure, index], None);
-                let offset = i64::from(
-                    emit.stateful
-                        .as_mut()
-                        .expect("stateful frame")
-                        .reserve_word()?,
-                );
-                emit.store_task_word(offset, cell, None);
-                emit.rebound_cells
-                    .push((name, crate::source_bodies::ReboundCell::Task(offset)));
+        for (index, &(key, _)) in plan.code.captures.iter().enumerate() {
+            if let Some(shadow) = frame.shadowed_capture(key) {
+                emit.rebound_cells.push((
+                    key,
+                    shadow,
+                    crate::source_bodies::ReboundCell::Task {
+                        closure: first,
+                        index,
+                        arity: plan.code.captures.len(),
+                    },
+                ));
             }
         }
         if let Node::GeneratorExp { elt, generators } = tree.node(plan.owner) {
@@ -285,16 +315,16 @@ impl<'t> Emitter<'t> {
 
     pub(in crate::source_bodies) fn task_cell(
         &mut self,
-        name: &str,
+        key: molt_discovery::symtable::BindingId,
         pos: Option<Position>,
     ) -> Option<String> {
         let frame = self.stateful.as_ref()?;
-        if frame.local_cells.contains(&name) {
-            let offset = frame.lexical_offsets[self.slots[name]];
+        if frame.local_cells.contains(&key) {
+            let offset = frame.lexical_offsets[*self.slots.get(&self.home(key)?)?];
             return Some(self.task_value(offset, pos).name);
         }
         let offset = frame.closure?;
-        let index = frame.free_cells.iter().position(|&cell| cell == name)?;
+        let index = frame.free_cells.iter().position(|&cell| cell == key)?;
         let closure = self.task_value(offset, pos).name;
         let index = self.int(index as i64);
         let cell = self.runtime_call(RuntimeFn::ClosureCell, [closure, index], pos);

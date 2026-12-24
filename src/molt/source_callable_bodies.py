@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, assert_never
 from time import perf_counter_ns
 
 import msgspec
 
+from molt.backend_protocol_generated import OpenNamespaceWrite
 from molt.compiler_analysis.python_signature import SignatureWire
 from molt.compiler_analysis.python_source_keys import (
     PythonSourceKey,
@@ -175,11 +176,24 @@ class SourceInitializerDeclaration(
         }
 
 
+def describe_namespace_write(write: OpenNamespaceWrite) -> str:
+    match write:
+        case "import_all":
+            return "star-imports"
+        case "computed_delete":
+            return "deletes a computed name"
+        case "computed_store":
+            return "stores a computed name"
+    assert_never(write)
+
+
 class SourceInitializerAssembly(
     msgspec.Struct, frozen=True, forbid_unknown_fields=True
 ):
     module_object_index: int
     stores: tuple[SourceInitializerStore, ...]
+    deletes: frozenset[str]
+    open_write: OpenNamespaceWrite | None
     declarations: dict[str, SourceInitializerDeclaration] = msgspec.field(
         default_factory=dict
     )

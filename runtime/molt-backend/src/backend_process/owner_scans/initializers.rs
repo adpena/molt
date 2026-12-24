@@ -10,9 +10,9 @@ use molt_backend::source_bodies::{
 use molt_discovery::TargetMinor;
 use molt_ir::addressed_program::{AddressedProgram, FunctionDigest};
 use molt_ir::content_digest::bytes_to_lower_hex;
-use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::validate_function_transport_execution;
-use molt_ir::tir::dominators::SimpleExecutionDominance;
+use molt_ir::tir::dominators::{SimpleExecutionDominance, SimpleProgramPoint};
+use molt_ir::tir::simple_def_use::{SimpleDefinitionFacts, SimpleDefinitionSite};
 use molt_ir::{FunctionIR, OpIR, OpKind};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +50,9 @@ pub(super) fn lowering_input<'a>(
 ) -> ModuleInitializerInput<'a> {
     let invocation = match module.mode {
         wire::ProgramInitializerMode::Script => ModuleInvocation::Script,
+        wire::ProgramInitializerMode::ScriptUnlessSpawning => {
+            ModuleInvocation::ScriptUnlessSpawning
+        }
         mode => ModuleInvocation::Named {
             spec_name: &module.module,
             package_directory: module.package_directory.as_deref(),
@@ -57,7 +60,8 @@ pub(super) fn lowering_input<'a>(
                 wire::ProgramInitializerMode::Imported => NamedEntry::Imported,
                 wire::ProgramInitializerMode::Main => NamedEntry::Main,
                 wire::ProgramInitializerMode::MainUnlessSpawning => NamedEntry::MainUnlessSpawning,
-                wire::ProgramInitializerMode::Script => unreachable!(),
+                wire::ProgramInitializerMode::Script
+                | wire::ProgramInitializerMode::ScriptUnlessSpawning => unreachable!(),
             },
         },
     };
@@ -90,17 +94,80 @@ struct InitializerStore<'a> {
 struct InitializerAssembly<'a> {
     module_object_index: usize,
     stores: Vec<InitializerStore<'a>>,
+    deletes: BTreeSet<&'a str>,
+    open_write: Option<wire::OpenNamespaceWrite>,
     declarations: &'a ModuleCallableDeclarations,
+}
+
+#[derive(Clone, Copy)]
+enum NamespaceWrite {
+    Store,
+    Delete,
+    ImportAll,
+}
+
+/// Classify the operation by its generated effect, then prove the receiver.
+/// An arbitrary item write need not affect the current module at all.
+fn namespace_write(
+    op: &OpIR,
+    namespace: &str,
+    producer: impl Fn(&str) -> bool,
+) -> Option<NamespaceWrite> {
+    use molt_ir::runtime_calls::RuntimeCall;
+    use molt_ir::tir::op_kinds_generated::{
+        ModuleSlotAccessRole, OperandOwnership, RuntimeArgumentRule, kind_to_opcode_table,
+        opcode_module_slot_access_role_table, opcode_operand_ownership_table,
+        opcode_runtime_argument_rule_table,
+    };
+    if op.kind == OpKind::ModuleImportStar {
+        return Some(NamespaceWrite::ImportAll);
+    }
+    let opcode = RuntimeCall::from_op(op.kind)
+        .map(RuntimeCall::effect_opcode)
+        .or_else(|| kind_to_opcode_table(op.kind))?;
+    let receiver = op.args.as_deref().and_then(|args| args.first());
+    match opcode_module_slot_access_role_table(opcode) {
+        ModuleSlotAccessRole::WildcardModuleDict => Some(NamespaceWrite::Delete),
+        ModuleSlotAccessRole::KeyedAttr => (receiver.is_some_and(|name| name == namespace)
+            && opcode_operand_ownership_table(opcode, 2) == OperandOwnership::ContainerAbsorb)
+            .then_some(NamespaceWrite::Store),
+        ModuleSlotAccessRole::None => {
+            let effect = match opcode_runtime_argument_rule_table(opcode) {
+                RuntimeArgumentRule::WriteItem => NamespaceWrite::Store,
+                RuntimeArgumentRule::DeleteItem => NamespaceWrite::Delete,
+                RuntimeArgumentRule::None
+                | RuntimeArgumentRule::DelAttr
+                | RuntimeArgumentRule::GetAttr
+                | RuntimeArgumentRule::ReadItem
+                | RuntimeArgumentRule::SetAttr
+                | RuntimeArgumentRule::Unary => return None,
+            };
+            receiver
+                .is_some_and(|name| producer(name))
+                .then_some(effect)
+        }
+    }
+}
+
+pub(super) struct InitializerContext<'a> {
+    namespace: &'a str,
+    dominance: &'a SimpleExecutionDominance,
+    declarations: &'a ModuleCallableDeclarations,
+    tree: &'a molt_discovery::Tree,
 }
 
 /// This destination consumes the initializer's original body, so these
 /// coordinates never name a different CFG or post-assembly body.
 fn initializer_assembly<'a>(
     function: &'a FunctionIR,
-    namespace: &str,
-    dominance: &SimpleExecutionDominance,
-    declarations: &'a ModuleCallableDeclarations,
+    context: InitializerContext<'a>,
 ) -> Result<(SourceOperationFacts, InitializerAssembly<'a>), String> {
+    let InitializerContext {
+        namespace,
+        dominance,
+        declarations,
+        tree,
+    } = context;
     let ops = &function.ops;
     let module_object_index = ops
         .iter()
@@ -117,36 +184,93 @@ fn initializer_assembly<'a>(
     let mut assembly = InitializerAssembly {
         module_object_index,
         stores: Vec::new(),
+        deletes: BTreeSet::new(),
+        open_write: None,
         declarations,
     };
     let mut facts = SourceOperationFacts::default();
-    let mut definitions: HashMap<&str, &OpIR> = HashMap::default();
+    let definitions = SimpleDefinitionFacts::compute(&function.params, ops);
     for (index, op) in ops.iter().enumerate() {
         facts.observe(index, op);
-        if let Some(out) = op.out.as_deref() {
-            definitions.insert(out, op);
-        }
-        if op.kind == OpKind::ModuleSetAttr
-            && let Some([receiver, name, value]) = op.args.as_deref()
-            && receiver == namespace
-        {
-            let name = definitions
-                .get(name.as_str())
-                .filter(|name| name.kind == OpKind::ConstStr)
-                .and_then(|name| name.s_value.as_deref())
-                .ok_or("initializer store lost its canonical name")?;
-            let unconditional = !normal_returns.is_empty()
-                && normal_returns
-                    .iter()
-                    .all(|ret| dominance.operation_dominates(index, *ret));
-            assembly.stores.push(InitializerStore {
-                index,
-                name,
-                value,
-                source_line: op.source_line,
-                unconditional,
-                producer: definitions.get(value.as_str()).copied(),
-            });
+        let producer = |name: &str| {
+            let site = definitions.unique_definition(name)?;
+            let SimpleDefinitionSite::Operation(at) = site else {
+                return None;
+            };
+            dominance
+                .definition_available(site, SimpleProgramPoint::Before(index))
+                .then(|| &ops[at])
+        };
+        let literal = |key: &str| {
+            producer(key)
+                .filter(|op| op.kind == OpKind::ConstStr)?
+                .s_value
+                .as_deref()
+        };
+        let Some(write) = namespace_write(op, namespace, |receiver| {
+            use molt_ir::runtime_fn_generated::RuntimeFn;
+            producer(receiver).is_some_and(|source| {
+                source.kind == OpKind::Call
+                    && source.s_value.as_deref().and_then(RuntimeFn::from_symbol)
+                        == Some(RuntimeFn::GlobalsBuiltin)
+            })
+        }) else {
+            continue;
+        };
+        match (write, op.args.as_deref()) {
+            (NamespaceWrite::ImportAll, Some([_, target])) if target == namespace => {
+                assembly.open_write = Some(wire::OpenNamespaceWrite::ImportAll);
+            }
+            (NamespaceWrite::Delete, Some([_, key])) => {
+                // The tolerant delete of globals().pop uses the current
+                // frame's globals, represented by a None receiver.
+                if let Some(name) = literal(key) {
+                    assembly.deletes.insert(name);
+                } else {
+                    assembly.open_write = Some(wire::OpenNamespaceWrite::ComputedDelete);
+                }
+            }
+            (NamespaceWrite::Store, Some([_, key, value])) => {
+                let Some(name) = literal(key) else {
+                    assembly.open_write = Some(wire::OpenNamespaceWrite::ComputedStore);
+                    continue;
+                };
+                // A handler may swallow a failed store. Require the
+                // successful continuation on every normal exit.
+                let completed = if ops
+                    .get(index + 1)
+                    .is_some_and(|next| next.kind == OpKind::CheckException)
+                {
+                    index + 1
+                } else {
+                    index
+                };
+                // A nested writer can run after this initializer returns.
+                let unconditional = !tree.may_write_global_from_child(name)
+                    && !normal_returns.is_empty()
+                    && dominance.operation_runs_at_most_once(index)
+                    && normal_returns.iter().all(|&ret| {
+                        dominance.definition_available(
+                            SimpleDefinitionSite::Operation(completed),
+                            SimpleProgramPoint::Before(ret),
+                        )
+                    });
+                assembly.stores.push(InitializerStore {
+                    index,
+                    name,
+                    value,
+                    source_line: op.source_line,
+                    unconditional,
+                    producer: producer(value),
+                });
+            }
+            (NamespaceWrite::ImportAll, _) => {
+                return Err("initializer lost its star-import destination".into());
+            }
+            (NamespaceWrite::Delete, _) => {
+                return Err("initializer lost its deletion operands".into());
+            }
+            (NamespaceWrite::Store, _) => return Err("initializer lost its store operands".into()),
         }
     }
     Ok((facts, assembly))
@@ -224,12 +348,12 @@ pub(super) fn publish_body(
 pub(super) fn project_body(
     function: &FunctionIR,
     digest: FunctionDigest,
-    initializer: Option<(&str, &SimpleExecutionDominance, &ModuleCallableDeclarations)>,
+    initializer: Option<InitializerContext<'_>>,
     header: Option<&FunctionIR>,
 ) -> Result<wire::ProgramInitializerBody, String> {
     let count = function.ops.len();
-    let encoded = if let Some((namespace, dominance, declarations)) = initializer {
-        let (facts, assembly) = initializer_assembly(function, namespace, dominance, declarations)?;
+    let encoded = if let Some(context) = initializer {
+        let (facts, assembly) = initializer_assembly(function, context)?;
         rmp_serde::to_vec_named(&(
             (0_i64, count, facts.kinds, facts.string_operands, assembly),
             header,
@@ -472,11 +596,12 @@ impl OwnerSession {
                            dominance: Option<&SimpleExecutionDominance>,
                            header: Option<&FunctionIR>| {
                 let initializer = if function.name == module.symbol {
-                    Some((
-                        namespace.as_str(),
-                        dominance.ok_or("initializer lost its local execution frame")?,
-                        &declarations,
-                    ))
+                    Some(InitializerContext {
+                        namespace: &namespace,
+                        dominance: dominance.ok_or("initializer lost its local execution frame")?,
+                        declarations: &declarations,
+                        tree: source.tree(),
+                    })
                 } else {
                     None
                 };
@@ -616,6 +741,78 @@ mod tests {
             assert!(has("dynamic"));
             assert!(has("mapped"));
         }
+    }
+
+    #[test]
+    fn published_effects_distinguish_deleted_repeated_and_stable_names() {
+        use molt_discovery::closed_world::program::ProgramSource;
+        let text = concat!(
+            "from provider import *\n",
+            "stable = 1\n",
+            "other = {}\n",
+            "other['stable'] = 2\n",
+            "shared = 1\n",
+            "class C:\n",
+            "    global shared\n",
+            "    shared = 2\n",
+            "gone = 2\n",
+            "del gone\n",
+            "while True:\n",
+            "    value = next_value()\n",
+            "    if value:\n",
+            "        break\n",
+        );
+        let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
+        let row = initializer("consumer", text);
+        let imports = ModuleImportPolicy {
+            fixed_rows: &BTreeMap::new(),
+            hook: ImportHook::ObserveFrame,
+        };
+        let reserved = reserve_code_symbols(&source, &row.context.function_prefix).unwrap();
+        let symbols = reserved
+            .iter()
+            .map(|(site, symbol)| (*site, symbol.as_str()))
+            .collect();
+        let lowered = lower_module_initializer(
+            &source,
+            lowering_input(&row.context, &symbols, imports, None, &[]),
+        )
+        .unwrap();
+        let namespace = lowered.namespace.clone();
+        let declarations = lowered.callable_declarations.clone();
+        let (document, _) = lowered
+            .into_document(imports, &row.context.global_layout, true)
+            .unwrap();
+        let function = &document.ir.functions[0];
+        let execution = validate_function_transport_execution(function)
+            .unwrap()
+            .unwrap();
+        let (_, effects) = initializer_assembly(
+            function,
+            InitializerContext {
+                namespace: &namespace,
+                dominance: &execution,
+                declarations: &declarations,
+                tree: source.tree(),
+            },
+        )
+        .unwrap();
+        assert!(effects.open_write.is_some());
+        assert_eq!(effects.deletes, BTreeSet::from(["gone"]));
+        let store = |name: &str| effects.stores.iter().find(|row| row.name == name).unwrap();
+        assert!(store("stable").unconditional);
+        assert_eq!(
+            effects.stores.iter().filter(|s| s.name == "stable").count(),
+            1
+        );
+        let shared: Vec<_> = effects
+            .stores
+            .iter()
+            .filter(|s| s.name == "shared")
+            .collect();
+        assert_eq!(shared.len(), 2);
+        assert!(shared.iter().all(|s| !s.unconditional));
+        assert!(!store("value").unconditional);
     }
 
     #[test]

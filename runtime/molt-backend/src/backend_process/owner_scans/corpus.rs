@@ -356,6 +356,17 @@ impl Compiler<'_> {
         // the number of programs. Never retain an entry as an import.
         self.shared
             .retain(|name, _| providers.contains_key(name.as_str()));
+        let spawn = selection
+            .support
+            .iter()
+            .any(|row| row.role == wire::ProgramSupportRole::Spawn && !row.modules.is_empty());
+        let script = policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File;
+        let entry_mode = match (script, spawn) {
+            (true, true) => wire::ProgramInitializerMode::ScriptUnlessSpawning,
+            (true, false) => wire::ProgramInitializerMode::Script,
+            (false, true) => wire::ProgramInitializerMode::MainUnlessSpawning,
+            (false, false) => wire::ProgramInitializerMode::Main,
+        };
         let units = program
             .plan
             .insert(vec![FragmentProgress::Settled; plan.modules.len()]);
@@ -369,10 +380,8 @@ impl Compiler<'_> {
             let provider = providers.get(row.name.as_str()).ok_or("missing provider")?;
             let mode = if &row.name != entry {
                 wire::ProgramInitializerMode::Imported
-            } else if policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File {
-                wire::ProgramInitializerMode::Script
             } else {
-                wire::ProgramInitializerMode::Main
+                entry_mode
             };
             let context = context(&row, provider, mode)?;
             let profile = self.environment.profile().map(|stream| {
@@ -1088,11 +1097,11 @@ mod tests {
         let invalid = "def ):\n";
         std::fs::write(&broken, invalid).unwrap();
         let digest = molt_ir::content_digest::bytes_to_lower_hex(&Sha256::digest(invalid));
-        // Reuse the initializer's independent sibling refusal witness.
+        // A conditional annotation needs a class-owned activation.
         std::fs::write(cwd.join("helper.py"), "value = 42\n").unwrap();
         std::fs::write(
             cwd.join("app.py"),
-            "import helper\nimport broken\nf((a := 1), (b := 2))\n",
+            "import helper\nimport broken\nclass C:\n    if helper.value:\n        x: int\n",
         )
         .unwrap();
         let selector = serde_json::json!({"kind": "file", "value": "app.py"});

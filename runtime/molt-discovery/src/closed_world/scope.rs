@@ -19,14 +19,13 @@
 //! - a comprehension's targets are its own locals; its walrus targets bind in
 //!   the nearest enclosing function (or the module).
 //!
-//! The binding facts come from the lexical plan (`lexical.rs`), the port of
-//! the Python authority `python_lexical_scope.py`, so both sides agree on
-//! which names a scope binds.
+//! The symbol table owns declarations, storage and captures. The lexical
+//! plan only partitions executable regions and maps them to those entries.
 
 use std::collections::{BTreeSet, HashMap};
 
 use crate::lexical::{self, AnnotationExecution, Declarations, RegionKind, Regions};
-use crate::tree::{Ctx, Node, NodeId, Tree};
+use crate::tree::{Node, NodeId, Tree};
 
 mod code_layout;
 pub use code_layout::CodeNameLayout;
@@ -56,22 +55,8 @@ pub enum ScopeKind {
     Comprehension,
 }
 
-/// Where a name read or written in a scope lives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Storage {
-    /// A function or comprehension local that no nested scope captures.
-    Fast,
-    /// A class body's namespace entry. A read that may find it unbound falls
-    /// back to the globals and builtins (`LOAD_NAME`).
-    ClassNamespace,
-    /// The module's global namespace. A read that may find it unbound falls
-    /// back to the builtins.
-    Global,
-    /// A cell owned by this function scope (its own captured local, or the
-    /// target of a nested `nonlocal`), or the implicit `__class__` cell of the
-    /// class a method reads it from.
-    Cell(ScopeId),
-}
+use crate::symtable::SymbolTable;
+pub type Storage = crate::symtable::Storage<ScopeId>;
 
 /// One scope: its defining node and the names it binds.
 #[derive(Clone, Debug)]
@@ -80,7 +65,7 @@ pub struct Scope {
     pub kind: ScopeKind,
     pub parent: Option<ScopeId>,
     pub regions: Option<Regions>,
-    pub declarations: Declarations,
+    pub declarations: std::sync::Arc<Declarations>,
     /// Bound locals of this function scope that a nested scope captures.
     pub cells: BTreeSet<Box<str>>,
     /// The exclusive end of this scope's depth-first subtree.
@@ -90,6 +75,8 @@ pub struct Scope {
 /// Every scope of one module, with name resolution.
 #[derive(Clone, Debug)]
 pub struct ScopeTree {
+    symbols: std::sync::Arc<SymbolTable>,
+    owners: HashMap<usize, ScopeId>,
     pub scopes: Vec<Scope>,
     /// Global slots that an explicit declaration may populate with a deferred
     /// import. Shared by the module and all scopes that read its namespace.
@@ -106,20 +93,19 @@ impl ScopeTree {
     /// definition node that opens a code block (`def`, `lambda`, `class`,
     /// comprehensions). Deferred annotation expression scopes contribute
     /// provenance without executing in their definer.
-    pub fn build(tree: &Tree, annotation_execution: AnnotationExecution) -> Self {
+    pub(crate) fn build(
+        tree: &Tree,
+        symbols: std::sync::Arc<SymbolTable>,
+        annotation_execution: AnnotationExecution,
+    ) -> Self {
         let module_body = match tree.node(Tree::ROOT) {
             Node::Module { body } => body.clone(),
             _ => Vec::new(),
         };
-        let mut declarations = lexical::scope_declarations(
-            tree,
-            &module_body,
-            std::iter::empty::<&Box<str>>(),
-            annotation_execution,
-        );
-        // A module's `global` statements name module globals already.
-        declarations.globals.clear();
+        let declarations = symbols.entry(SymbolTable::TOP).declarations.clone();
         let mut built = ScopeTree {
+            symbols,
+            owners: HashMap::new(),
             scopes: vec![Scope {
                 node: Tree::ROOT,
                 kind: ScopeKind::Module,
@@ -138,7 +124,15 @@ impl ScopeTree {
             built.collect(tree, statement, ScopeId::MODULE);
         }
         built.finish_scope(ScopeId::MODULE);
-        built.mark_cells(tree);
+        for (idx, scope) in built.scopes.iter_mut().enumerate() {
+            if let Some(entry) = built
+                .symbols
+                .block_for(scope.node, scope.kind == ScopeKind::Annotation)
+            {
+                built.owners.insert(entry, ScopeId(idx as u32));
+                scope.cells = built.symbols.entry(entry).cells();
+            }
+        }
         built
     }
 
@@ -154,18 +148,6 @@ impl ScopeTree {
     pub(super) fn defined_annotation(&self, parent: ScopeId, node: NodeId) -> Option<ScopeId> {
         self.annotation_scope(node)
             .filter(|&scope| self.scope(scope).parent == Some(parent))
-    }
-
-    /// Annotation code reads its owning class's live namespace. An ordinary
-    /// function, lambda or generator starts a new lexical boundary.
-    pub(super) fn annotation_class(&self, mut scope: ScopeId) -> Option<&Scope> {
-        if self.scope(scope).kind != ScopeKind::Annotation {
-            return None;
-        }
-        while self.scope(scope).kind == ScopeKind::Annotation {
-            scope = self.scope(scope).parent?;
-        }
-        (self.scope(scope).kind == ScopeKind::Class).then(|| self.scope(scope))
     }
 
     pub(super) fn subtree(&self, id: ScopeId) -> std::ops::Range<usize> {
@@ -201,7 +183,11 @@ impl ScopeTree {
                 parameters: Vec::new(),
                 type_parameters: parameters.clone(),
             }),
-            declarations: lexical::scope_declarations(tree, &[node], [], self.annotation_execution),
+            declarations: self
+                .symbols
+                .block_for(node, true)
+                .map(|id| self.symbols.entry(id).declarations.clone())
+                .unwrap_or_default(),
             cells: BTreeSet::new(),
             subtree_end: id.index() + 1,
         });
@@ -270,8 +256,16 @@ impl ScopeTree {
                 return;
             }
         };
-        let regions = lexical::regions(tree, node, self.annotation_execution);
-        let declarations = lexical::definition_declarations(tree, node, self.annotation_execution);
+        let mut regions = lexical::regions(tree, node, self.annotation_execution);
+        if kind == ScopeKind::Comprehension {
+            regions.parameters = self.symbols.comprehension_targets(node);
+        }
+        let Some(index) = self.symbols.block_for(node, false) else {
+            // Leave just this definition out of by_node. Its owner will
+            // refuse the layout, while siblings retain their own scopes.
+            return;
+        };
+        let declarations = self.symbols.entry(index).declarations.clone();
         // The enclosing expressions run in the parent scope.
         for &expression in &regions.enclosing {
             self.collect(tree, expression, parent);
@@ -303,100 +297,39 @@ impl ScopeTree {
         self.finish_scope(id);
     }
 
-    /// Whether `scope` binds `name` as its own local or namespace entry.
-    pub fn binds(&self, scope: ScopeId, name: &str) -> bool {
-        self.scope(scope).declarations.bound.contains(name)
+    pub fn symbols(&self) -> &SymbolTable {
+        &self.symbols
     }
 
-    /// The function scope (or module) that owns `name` for a read or write
-    /// in `scope` that `scope` does not bind itself.
-    fn enclosing_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
-        // A generic declaration introduces parameter cells between its
-        // body and its definer. Never promote a same-spelled outer local.
-        let mut child = self.scope(scope);
-        while let Some(id) = child.parent {
-            if child
-                .regions
-                .as_ref()
-                .is_some_and(|r| r.type_parameters.contains(name))
-            {
-                return None;
-            }
-            let candidate = self.scope(id);
-            if child.kind == ScopeKind::Annotation
-                && candidate.kind == ScopeKind::Class
-                && self.binds(id, name)
-                && !candidate.declarations.nonlocals.contains(name)
-            {
-                // The evaluator consults the prepared mapping and globals.
-                return None;
-            }
-            match candidate.kind {
-                ScopeKind::Module => return None,
-                ScopeKind::Class => {}
-                ScopeKind::Function | ScopeKind::Comprehension | ScopeKind::Annotation => {
-                    if candidate.declarations.globals.contains(name) {
-                        return None;
-                    }
-                    if self.binds(id, name) || candidate.declarations.nonlocals.contains(name) {
-                        return Some(self.cell_owner(id, name));
-                    }
-                }
-            }
-            child = candidate;
-        }
-        None
+    /// An evaluator without executable source regions has no graph index.
+    pub fn execution_scope(&self, entry: usize) -> Option<ScopeId> {
+        self.owners.get(&entry).copied()
     }
 
-    /// The scope whose cell a `nonlocal name` in `scope` (or a binding that
-    /// `scope` makes on behalf of a nested `nonlocal`) refers to.
-    fn cell_owner(&self, scope: ScopeId, name: &str) -> ScopeId {
-        if self.scope(scope).declarations.nonlocals.contains(name) {
-            self.enclosing_owner(scope, name).unwrap_or(scope)
-        } else {
-            scope
-        }
+    pub(super) fn uses(&self, scope: ScopeId) -> impl Iterator<Item = (&str, Storage)> {
+        let block = self.scope(scope);
+        self.symbols
+            .block_for(block.node, block.kind == ScopeKind::Annotation)
+            .into_iter()
+            .flat_map(|id| self.symbols.uses(id))
+            .map(|(name, storage)| (name, self.project(storage)))
     }
 
-    /// The scope whose cell a free `name` in `scope` reads: the enclosing
-    /// function that binds it, else, for `__class__`, the enclosing class's
-    /// implicit cell (`symtable.c` `drop_class_free`).
-    fn free_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
-        self.enclosing_owner(scope, name).or_else(|| {
-            (name == "__class__")
-                .then(|| self.enclosing_class(scope))
-                .flatten()
-        })
+    pub fn resolve(&self, node: NodeId) -> Storage {
+        self.project(self.symbols.resolve(node).storage)
     }
 
-    /// The storage of `name` as `scope`'s code reads or writes it.
-    pub fn storage(&self, scope: ScopeId, name: &str) -> Storage {
-        let current = self.scope(scope);
-        match current.kind {
-            ScopeKind::Module => Storage::Global,
-            _ if current.declarations.globals.contains(name) => Storage::Global,
-            _ if current.declarations.nonlocals.contains(name) => self
-                .free_owner(scope, name)
-                .map_or(Storage::Global, Storage::Cell),
-            ScopeKind::Class if self.binds(scope, name) => Storage::ClassNamespace,
-            ScopeKind::Function | ScopeKind::Comprehension if self.binds(scope, name) => {
-                if current.cells.contains(name) {
-                    Storage::Cell(scope)
-                } else {
-                    Storage::Fast
-                }
-            }
-            // A function nested in a class reads an unbound `__class__` from
-            // the class's implicit cell.
-            ScopeKind::Function | ScopeKind::Comprehension | ScopeKind::Annotation
-                if name == "__class__" =>
-            {
-                self.free_owner(scope, name)
-                    .map_or(Storage::Global, Storage::Cell)
-            }
-            _ => self
-                .enclosing_owner(scope, name)
-                .map_or(Storage::Global, Storage::Cell),
+    fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
+        use crate::symtable::Storage as Place;
+        match binding {
+            Place::Cell(owner) => self
+                .execution_scope(owner)
+                .map_or(Storage::UnresolvedOwner, Storage::Cell),
+            Place::Fast => Storage::Fast,
+            Place::TypeParameterCell(owner) => Storage::TypeParameterCell(owner),
+            Place::Global => Storage::Global,
+            Place::ClassNamespace => Storage::ClassNamespace,
+            Place::UnresolvedOwner => Storage::UnresolvedOwner,
         }
     }
 
@@ -404,16 +337,12 @@ impl ScopeTree {
     /// directly: the inline comprehensions enclosing it and their host, the
     /// first enclosing scope that is not an inline comprehension. Empty for
     /// any other scope.
-    pub(super) fn inline_chain(&self, tree: &Tree, scope: ScopeId) -> Vec<ScopeId> {
+    pub(super) fn inline_chain(&self, scope: ScopeId) -> Vec<ScopeId> {
         // A deferred evaluator and its root expression can share a node.
         // Only the actual comprehension is inlined into that evaluator.
         let inline = |id: ScopeId| {
             let scope = self.scope(id);
-            scope.kind == ScopeKind::Comprehension
-                && matches!(
-                    tree.node(scope.node),
-                    Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
-                )
+            scope.kind == ScopeKind::Comprehension && self.symbols.inline_comprehension(scope.node)
         };
         let mut chain = Vec::new();
         if !inline(scope) {
@@ -428,108 +357,5 @@ impl ScopeTree {
             current = self.scope(id).parent;
         }
         chain
-    }
-
-    /// The nearest class enclosing `scope`, crossing function scopes: the
-    /// owner of the implicit `__class__` cell its methods read.
-    fn enclosing_class(&self, scope: ScopeId) -> Option<ScopeId> {
-        let mut current = self.scope(scope).parent;
-        while let Some(id) = current {
-            match self.scope(id).kind {
-                ScopeKind::Class => return Some(id),
-                ScopeKind::Module => return None,
-                _ => current = self.scope(id).parent,
-            }
-        }
-        None
-    }
-
-    /// Mark every captured local: a name a nested scope reads or writes that
-    /// resolves to an enclosing function's binding.
-    fn mark_cells(&mut self, tree: &Tree) {
-        let mut captured: Vec<(ScopeId, Box<str>)> = Vec::new();
-        for index in 1..self.scopes.len() {
-            let id = ScopeId(index as u32);
-            // Inline comprehensions (PEP 709) isolate their targets but read
-            // their host's storage directly: a read that resolves to the host
-            // or to an inline comprehension between is no capture. A read that
-            // resolves past the host captures from the host's enclosing
-            // function, as CPython's merged symbol table does.
-            let inline_chain = self.inline_chain(tree, id);
-            for name in self.names_used(tree, id) {
-                if self.binds(id, &name) && !self.scope(id).declarations.nonlocals.contains(&name) {
-                    continue;
-                }
-                if self.scope(id).declarations.globals.contains(&name) {
-                    continue;
-                }
-                if let Some(owner) = self.enclosing_owner(id, &name)
-                    && !inline_chain.contains(&owner)
-                {
-                    captured.push((owner, name));
-                }
-            }
-        }
-        for (owner, name) in captured {
-            // An inlined target contributes a cell slot to its host. A
-            // same-named local already bound there must also use deref
-            // storage on both sides of the comprehension.
-            if self.scope(owner).kind == ScopeKind::Comprehension {
-                for host in self.inline_chain(tree, owner) {
-                    if self.storage(host, &name) == Storage::Fast {
-                        self.scopes[host.index()].cells.insert(name.clone());
-                    }
-                }
-            }
-            self.scopes[owner.index()].cells.insert(name);
-        }
-    }
-
-    /// The names a scope's own code reads or writes (not its nested scopes').
-    pub fn names_used(&self, tree: &Tree, scope: ScopeId) -> BTreeSet<Box<str>> {
-        let mut names = BTreeSet::new();
-        let current = self.scope(scope);
-        if let Some(regions) = &current.regions {
-            for &node in &regions.body {
-                self.names_in(tree, node, scope, &mut names);
-            }
-        }
-        names.extend(current.declarations.nonlocals.iter().cloned());
-        names
-    }
-
-    fn names_in(&self, tree: &Tree, node: NodeId, scope: ScopeId, out: &mut BTreeSet<Box<str>>) {
-        if self.annotation_scope(node).is_some() && self.annotation_scope(node) != Some(scope) {
-            return;
-        }
-        if let Some(nested) = self.scope_of(node)
-            && nested != scope
-        {
-            // Only the nested scope's enclosing expressions run here.
-            if let Some(regions) = &self.scope(nested).regions {
-                for &expression in &regions.enclosing {
-                    self.names_in(tree, expression, scope, out);
-                }
-            }
-            return;
-        }
-        match tree.node(node) {
-            Node::Name { id, ctx } => {
-                // `symtable.c`: a function-like scope that loads `super` uses
-                // `__class__`, the cell zero-argument `super()` reads.
-                if matches!(ctx, Ctx::Load)
-                    && id.as_ref() == "super"
-                    && self.scope(scope).kind != ScopeKind::Class
-                    && self.scope(scope).kind != ScopeKind::Module
-                {
-                    out.insert("__class__".into());
-                }
-                out.insert(id.clone());
-            }
-            Node::TypeAlias { .. } => {}
-            _ => tree
-                .node(node)
-                .for_each_child(|child| self.names_in(tree, child, scope, out)),
-        }
     }
 }

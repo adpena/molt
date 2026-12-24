@@ -100,23 +100,19 @@ pub fn activation_partition(
             }
         }
     }
-    // Eager annotations make the rebinding scan conservative across targets
-    // that defer their execution.
-    let no_parameters: [Box<str>; 0] = [];
-    let declared = crate::lexical::scope_declarations(
-        tree,
-        &body,
-        &no_parameters,
-        crate::lexical::AnnotationExecution::Eager,
-    );
+    let Some(declared) = tree.symbol_table().ok().and_then(|table| {
+        table
+            .block_for(definition, false)
+            .map(|index| table.entry(index))
+    }) else {
+        // No declaration proof means no literal partition is admissible.
+        return unknown;
+    };
     let lambda = matches!(tree.node(definition), Node::Lambda { .. });
     parameters
         .iter()
         .map(|name| {
-            if declared.bound.contains(name)
-                || declared.globals.contains(name)
-                || declared.nonlocals.contains(name)
-            {
+            if declared.rebinds(name) {
                 return None;
             }
             let mut classifier = Classifier {

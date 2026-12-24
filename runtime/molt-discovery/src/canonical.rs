@@ -315,36 +315,17 @@ fn type_parameter_name(tree: &Tree, parameter: NodeId) -> Option<Box<str>> {
     }
 }
 
-/// `_declared_global_or_nonlocal`: names a function body declares, nested
-/// definitions and lambdas excluded.
-fn declared_global_or_nonlocal(tree: &Tree, body: &[NodeId]) -> HashSet<Box<str>> {
-    let mut names = HashSet::new();
-    let mut stack: Vec<NodeId> = body.to_vec();
-    while let Some(node) = stack.pop() {
-        match tree.node(node) {
-            Node::FunctionDef { .. } | Node::ClassDef { .. } | Node::Lambda { .. } => continue,
-            Node::Global { names: declared } | Node::Nonlocal { names: declared } => {
-                names.extend(declared.iter().cloned());
-            }
-            _ => {}
-        }
-        tree.node(node).for_each_child(|child| stack.push(child));
-    }
-    names
-}
-
 /// `_FunctionAnnotatedAssignments`: the annotated assignments to rewrite.
 fn function_annotated_assignments(tree: &Tree) -> Vec<NodeId> {
     // (node, inside a function, the function's declared names)
     let mut rewrites = Vec::new();
-    let mut declared: Vec<HashSet<Box<str>>> = Vec::new();
+    let Ok(symbols) = tree.symbol_table() else {
+        return rewrites;
+    };
     let mut pending: Vec<(NodeId, Option<usize>)> = vec![(Tree::ROOT, None)];
     while let Some((node, scope)) = pending.pop() {
         let child_scope = match tree.node(node) {
-            Node::FunctionDef { body, .. } => {
-                declared.push(declared_global_or_nonlocal(tree, body));
-                Some(declared.len() - 1)
-            }
+            Node::FunctionDef { .. } => symbols.definitions.get(&node).copied(),
             Node::ClassDef { .. } => None,
             Node::AnnAssign {
                 target,
@@ -352,9 +333,10 @@ fn function_annotated_assignments(tree: &Tree) -> Vec<NodeId> {
                 ..
             } => {
                 if let Some(scope) = scope {
+                    let declarations = &symbols.entry(scope).declarations;
                     let kept = matches!(
                         tree.node(*target),
-                        Node::Name { id, .. } if declared[scope].contains(id)
+                        Node::Name { id, .. } if declarations.globals.contains(id) || declarations.nonlocals.contains(id)
                     );
                     if !kept {
                         rewrites.push(node);

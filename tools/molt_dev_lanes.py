@@ -1318,14 +1318,14 @@ def content_superseded(git: GitPlumbing, tip: str, upstream: str) -> bool:
     ]
 
 
-def _slot_reassigned(
+def _slot_left_lane(
     worktrees: list[WorktreeRegistration], path: Path, branch: str
 ) -> bool:
-    """A different registered branch now owns the path. Never remove it."""
-    return any(
-        row.path.resolve() == path and row.branch is not None and row.branch != branch
-        for row in worktrees
-    )
+    """Git registers the path, and not for this lane. Never remove it.
+
+    Another lane holds it, or it is a detached slot that `lane start` reuses.
+    """
+    return any(row.path.resolve() == path and row.branch != branch for row in worktrees)
 
 
 def _verify_retirement_absence(
@@ -1337,7 +1337,7 @@ def _verify_retirement_absence(
     if (
         any(row.branch == branch for row in worktrees)
         or (
-            not _slot_reassigned(worktrees, worktree, branch)
+            not _slot_left_lane(worktrees, worktree, branch)
             and (
                 worktree.exists()
                 or worktree.is_symlink()
@@ -1496,12 +1496,22 @@ def _retire_lane(
         if worktree.resolve() != recorded_worktree:
             raise DriverError(f"{branch} moved outside its recorded checkout")
         validate_lane_handoff(git, branch, worktree, tip, ignore_globs=ignore_globs)
-    elif recorded_worktree.exists() and not _slot_reassigned(
-        worktrees, recorded_worktree, branch
-    ):
-        raise DriverError(
-            f"{recorded_worktree} exists outside its managed Git registration"
-        )
+    elif recorded_worktree.exists():
+        if not _slot_left_lane(worktrees, recorded_worktree, branch):
+            raise DriverError(
+                f"{recorded_worktree} exists outside its managed Git registration"
+            )
+        # A detached slot can still hold what this lane left uncommitted.
+        if any(
+            row.path.resolve() == recorded_worktree and row.detached
+            for row in worktrees
+        ):
+            dirty = _dirty_paths(driver.Git(recorded_worktree), ignore_globs)
+            if dirty:
+                raise DriverError(
+                    f"{recorded_worktree} is detached and dirty; commit or remove "
+                    "these first: " + ", ".join(dirty)
+                )
     if worktree is not None:
         for label, path in (
             # This module and the driver run from one checkout.

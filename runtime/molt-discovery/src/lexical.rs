@@ -225,7 +225,7 @@ pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecut
     };
     if let Some((tail, generators)) = comprehension {
         let mut expressions = Vec::new();
-        let mut parameters = BTreeSet::new();
+
         let mut first_iter = None;
         for (index, &generator) in generators.iter().enumerate() {
             let Node::Comprehension {
@@ -241,15 +241,6 @@ pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecut
             }
             expressions.push(*target);
             expressions.extend(ifs.iter().copied());
-            for child in tree.walk(*target) {
-                if let Node::Name {
-                    id,
-                    ctx: crate::tree::Ctx::Store,
-                } = tree.node(child)
-                {
-                    parameters.insert(id.clone());
-                }
-            }
         }
         expressions.extend(tail);
         return Regions {
@@ -257,7 +248,7 @@ pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecut
             annotations: Vec::new(),
             body: expressions,
             kind: RegionKind::Comprehension,
-            parameters: parameters.into_iter().collect(),
+            parameters: Vec::new(),
             type_parameters: BTreeSet::new(),
         };
     }
@@ -459,204 +450,4 @@ pub fn pattern_capture_names(tree: &Tree, pattern: NodeId, out: &mut Vec<Box<str
         }
         _ => {}
     }
-}
-
-/// `_DeclarationCollector` over `PythonLexicalScopeVisitor`.
-struct DeclarationCollector<'t> {
-    tree: &'t Tree,
-    annotation_execution: AnnotationExecution,
-    declarations: Declarations,
-}
-
-impl DeclarationCollector<'_> {
-    fn header(&mut self, node: NodeId) {
-        for expression in regions(self.tree, node, self.annotation_execution).enclosing {
-            self.visit(expression);
-        }
-    }
-
-    fn visit(&mut self, node: NodeId) {
-        let tree = self.tree;
-        match tree.node(node) {
-            Node::Name { id, ctx } => {
-                if matches!(ctx, Ctx::Del) {
-                    self.declarations.clears.push(node);
-                }
-                if !matches!(ctx, crate::tree::Ctx::Load) {
-                    self.declarations.bound.insert(id.clone());
-                }
-            }
-            Node::Import { names, .. } => {
-                for &alias in names {
-                    self.declarations
-                        .bound
-                        .insert(tree.import_binding(alias).into());
-                }
-            }
-            Node::ImportFrom { names, .. } => {
-                for &alias in names {
-                    if let Node::Alias { name, asname } = tree.node(alias)
-                        && &**name != "*"
-                    {
-                        self.declarations
-                            .bound
-                            .insert(asname.clone().unwrap_or_else(|| name.clone()));
-                    }
-                }
-            }
-            Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => {
-                self.declarations.bound.insert(name.clone());
-                self.header(node);
-            }
-            Node::Lambda { .. } => self.header(node),
-            Node::TypeAlias { name, .. } => self.visit(*name),
-            Node::Global { names } => self.declarations.globals.extend(names.iter().cloned()),
-            Node::Nonlocal { names } => self.declarations.nonlocals.extend(names.iter().cloned()),
-            Node::Try { .. } | Node::With { .. } => {
-                self.declarations.has_handlers = true;
-                self.generic(node);
-            }
-            Node::ExceptHandler { name, .. } => {
-                if let Some(name) = name {
-                    self.declarations.clears.push(node);
-                    self.declarations.bound.insert(name.clone());
-                }
-                self.generic(node);
-            }
-            Node::Match { cases, .. } => {
-                for &case in cases {
-                    if let Node::MatchCase { pattern, .. } = tree.node(case) {
-                        let mut names = Vec::new();
-                        pattern_capture_names(tree, *pattern, &mut names);
-                        self.declarations.bound.extend(names);
-                    }
-                }
-                self.generic(node);
-            }
-            Node::Comprehension { iter, ifs, .. } => {
-                self.visit(*iter);
-                for &condition in ifs {
-                    self.visit(condition);
-                }
-            }
-            Node::AnnAssign {
-                target,
-                annotation,
-                value,
-                ..
-            } => {
-                self.visit(*target);
-                if let Some(value) = value {
-                    self.visit(*value);
-                }
-                if self.annotation_execution.is_eager() {
-                    self.visit(*annotation);
-                }
-            }
-            _ => self.generic(node),
-        }
-    }
-
-    fn generic(&mut self, node: NodeId) {
-        let tree = self.tree;
-        tree.node(node).for_each_child(|child| self.visit(child));
-    }
-}
-
-/// `python_scope_declarations`.
-pub fn scope_declarations<'p>(
-    tree: &Tree,
-    body: &[NodeId],
-    parameters: impl IntoIterator<Item = &'p Box<str>>,
-    annotation_execution: AnnotationExecution,
-) -> Declarations {
-    let mut collector = DeclarationCollector {
-        tree,
-        annotation_execution,
-        declarations: Declarations::default(),
-    };
-    for &statement in body {
-        collector.visit(statement);
-    }
-    let mut declarations = collector.declarations;
-    declarations.bound.extend(parameters.into_iter().cloned());
-    let Declarations {
-        bound,
-        globals,
-        nonlocals,
-        ..
-    } = &mut declarations;
-    bound.retain(|name| !globals.contains(name) && !nonlocals.contains(name));
-    declarations
-}
-
-/// `ScopedNamedExprCollector`: walrus targets, without crossing a
-/// definition body.
-fn named_expression_targets(
-    tree: &Tree,
-    node: NodeId,
-    annotation_execution: AnnotationExecution,
-    out: &mut BTreeSet<Box<str>>,
-) {
-    match tree.node(node) {
-        Node::NamedExpr { target, value } => {
-            if let Node::Name { id, .. } = tree.node(*target) {
-                out.insert(id.clone());
-            }
-            named_expression_targets(tree, *value, annotation_execution, out);
-        }
-        Node::FunctionDef { .. }
-        | Node::Lambda { .. }
-        | Node::ClassDef { .. }
-        | Node::TypeAlias { .. } => {
-            for expression in regions(tree, node, annotation_execution).enclosing {
-                named_expression_targets(tree, expression, annotation_execution, out);
-            }
-        }
-        Node::AnnAssign {
-            target,
-            annotation,
-            value,
-            ..
-        } => {
-            named_expression_targets(tree, *target, annotation_execution, out);
-            if let Some(value) = value {
-                named_expression_targets(tree, *value, annotation_execution, out);
-            }
-            if annotation_execution.is_eager() {
-                named_expression_targets(tree, *annotation, annotation_execution, out);
-            }
-        }
-        _ => tree.node(node).for_each_child(|child| {
-            named_expression_targets(tree, child, annotation_execution, out)
-        }),
-    }
-}
-
-/// `PythonDependencyAuthority.declarations` under one annotation policy.
-pub fn definition_declarations(
-    tree: &Tree,
-    node: NodeId,
-    annotation_execution: AnnotationExecution,
-) -> Declarations {
-    let regions = regions(tree, node, annotation_execution);
-    if regions.kind == RegionKind::Comprehension {
-        let mut nonlocals = BTreeSet::new();
-        for &expression in &regions.body {
-            named_expression_targets(tree, expression, annotation_execution, &mut nonlocals);
-        }
-        return Declarations {
-            bound: regions.parameters.into_iter().collect(),
-            globals: BTreeSet::new(),
-            nonlocals,
-            clears: Vec::new(),
-            has_handlers: false,
-        };
-    }
-    scope_declarations(
-        tree,
-        &regions.body,
-        &regions.parameters,
-        annotation_execution,
-    )
 }

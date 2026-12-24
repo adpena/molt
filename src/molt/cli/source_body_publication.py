@@ -441,8 +441,8 @@ def publish_module_initializers(
         if module != entry_module:
             mode = "imported"
         elif metadata.module_execution_kind_by_module[module] == "script":
-            mode = "script"
-        elif "multiprocessing.spawn" in execution.known_modules:
+            mode = "script_unless_spawning" if frontend.spawn_enabled else "script"
+        elif frontend.spawn_enabled:
             mode = "main_unless_spawning"
         else:
             mode = "main"
@@ -468,9 +468,6 @@ def publish_module_initializers(
         if declaration.needs_body_publication:
             sources.append(ProgramCallableSource(source=source, context=context))
         if source.support_roots or module in native_modules:
-            continue
-        if mode == "script" and "multiprocessing.spawn" in execution.known_modules:
-            # Script metadata and the spawn guard still belong together.
             continue
         candidates[module] = ProgramInitializer(
             source=source,

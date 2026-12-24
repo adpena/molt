@@ -27,6 +27,7 @@ mod constants;
 mod declaration;
 pub(super) use class::NamespaceDeclarations;
 pub use constants::emit_tuple_constants;
+pub(super) use declaration::TypeBinding;
 mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
@@ -37,6 +38,7 @@ pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
 #[derive(Clone, Copy)]
 pub enum ModuleInvocation<'a> {
     Script,
+    ScriptUnlessSpawning,
     Named {
         spec_name: &'a str,
         package_directory: Option<&'a str>,
@@ -416,6 +418,7 @@ pub fn lower_module_initializer(
     let first_line = 1;
     let entry = match input.invocation {
         ModuleInvocation::Script => NamedEntry::Main,
+        ModuleInvocation::ScriptUnlessSpawning => NamedEntry::MainUnlessSpawning,
         ModuleInvocation::Named { entry, .. } => entry,
     };
     let is_main = entry != NamedEntry::Imported;
@@ -732,13 +735,16 @@ impl<'t> Emitter<'t> {
         if is_dunder_name(name) {
             return None;
         }
-        let index = if let Some(&index) = self.used_global_slots.get(name) {
-            index
+        // This is the module ABI layout after lexical resolution. Retain
+        // observations for publication only, never as a second resolver.
+        let index = if let Some(index) = self.used_global_slots.get(name) {
+            *index
         } else {
             let index = global_slot_index(self.global_layout, name);
             self.used_global_slots.insert(name.to_owned(), index);
             index
-        }?;
+        };
+        let index = index?;
         Some(GlobalSlotRef {
             module: self.module_name.to_owned(),
             index,
@@ -765,9 +771,9 @@ impl<'t> Emitter<'t> {
             && self.diagnose_class_facts
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
-            && !self.guardable_builtin(id)
-            && self.callable_storage(id)
-                == Some(molt_discovery::closed_world::scope::Storage::Global)
+            && !self.guardable_builtin(func, id)
+            && self.source.lexical_scopes().resolve(func)
+                == molt_discovery::closed_world::scope::Storage::Global
         {
             self.decline(super::MissingClassFact::CallTarget, id);
         }
@@ -803,7 +809,7 @@ impl<'t> Emitter<'t> {
             None,
         );
         match input.invocation {
-            ModuleInvocation::Script => {
+            ModuleInvocation::Script | ModuleInvocation::ScriptUnlessSpawning => {
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
                 self.store_module_attribute(
                     module,
@@ -1596,6 +1602,128 @@ mod tests {
     }
 
     #[test]
+    fn prepared_mapping_precedes_both_generic_base_fallbacks() {
+        // CPython 3.15.2 probes the prepared mapping before resolving
+        // each base or keyword. Follow both inputs of the resulting phi.
+        for (text, name, line, deref, count) in [
+            (
+                "class Base: pass\nclass Outer:\n    class Base: pass\n    class C[T](Base): pass\n",
+                "Base",
+                4,
+                false,
+                1,
+            ),
+            (
+                "def f():\n    class Base: pass\n    class Outer:\n        class C[T](Base): pass\n",
+                "Base",
+                4,
+                true,
+                1,
+            ),
+            (
+                "class Base[T]: pass\nclass Outer:\n    class Node[T](Base[T]):\n        def get(self) -> T: ...\nprint(Outer.Node.__name__)\n",
+                "T",
+                3,
+                true,
+                1,
+            ),
+            (
+                "class Base[T]: pass\nclass Outer:\n    class Node[T](Base[T], tag=T):\n        def get(self) -> T: ...\n",
+                "T",
+                3,
+                true,
+                2,
+            ),
+        ] {
+            let init = script(text).unwrap();
+            let mut seen = 0;
+            for body in std::iter::once(&init.function).chain(&init.declared_functions) {
+                let ops = &body.ops;
+                for (i, probe) in ops.iter().enumerate() {
+                    if probe.source_line != Some(line)
+                        || probe.kind != OpKind::Call
+                        || probe.s_value.as_deref() != Some(RuntimeFn::NamespaceGet.symbol())
+                    {
+                        continue;
+                    }
+                    let args = probe.args.as_ref().unwrap();
+                    if !ops[..i].iter().any(|key| {
+                        key.kind == OpKind::ConstStr
+                            && key.s_value.as_deref() == Some(name)
+                            && key.out.as_ref() == args.get(1)
+                    }) {
+                        continue;
+                    }
+                    let value = probe.out.as_ref().unwrap();
+                    let mut tail = ops[i + 1..].iter();
+                    let absent = tail.find(|op| op.kind == OpKind::Is).unwrap();
+                    assert_eq!(
+                        absent.args.as_deref().unwrap(),
+                        [value.clone(), args[2].clone()]
+                    );
+                    let branch = tail.find(|op| op.kind == OpKind::If).unwrap();
+                    assert_eq!(branch.args.as_ref().unwrap().first(), absent.out.as_ref());
+                    let phi = tail.clone().find(|op| op.kind == OpKind::Phi).unwrap();
+                    let inputs = phi.args.as_ref().unwrap();
+                    assert_eq!(&inputs[1], value);
+                    assert!(
+                        tail.take_while(|op| op.kind != OpKind::Else).any(|op| {
+                            op.out.as_ref() == inputs.first()
+                                && if deref {
+                                    op.kind == OpKind::Call
+                                        && op.s_value.as_deref()
+                                            == Some(RuntimeFn::CellGet.symbol())
+                                } else {
+                                    op.kind == OpKind::ModuleGetGlobal
+                                }
+                        }),
+                        "{text}"
+                    );
+                    seen += 1;
+                }
+            }
+            assert_eq!(seen, count, "{text}");
+        }
+    }
+
+    #[test]
+    fn inline_restore_preserves_the_local_cell_separately_from_the_free_cell() {
+        let init = script(include_str!(
+            "../../../../tests/differential/basic/inline_cell_restore.py"
+        ))
+        .unwrap();
+        let ops = &init
+            .declared_functions
+            .iter()
+            .find(|body| body.ops.iter().any(|op| op.kind == OpKind::FrameHomeTake))
+            .unwrap()
+            .ops;
+        let take = ops
+            .iter()
+            .position(|op| op.kind == OpKind::FrameHomeTake)
+            .unwrap();
+        let slot = ops[take].value.unwrap();
+        let publishes = |op: &OpIR| op.kind == OpKind::FrameHomeCell && op.value == Some(slot);
+        // CPython makes both cells. The free suffix isn't the value saved
+        // by LOAD_FAST_AND_CLEAR. Both continuations restore the saved word.
+        assert!(ops[..take].iter().any(publishes));
+        assert!(
+            ops[..take]
+                .iter()
+                .any(|op| op.kind == OpKind::FrameHomeCell && op.value != Some(slot))
+        );
+        let saved = ops[take].out.as_ref().unwrap();
+        assert_eq!(
+            ops[take + 1..]
+                .iter()
+                .filter(|op| publishes(op)
+                    && op.args.as_ref().and_then(|args| args.first()) == Some(saved))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn module_comprehension_targets_are_private_even_when_captured() {
         let text = "x = 8\nitems = [x for x in data]\nseen = x\n";
         let init = script(text).unwrap();
@@ -1885,11 +2013,27 @@ mod tests {
         }), "{error:?}");
     }
 
+    // Withhold only lambda reservations so each lambda is an independent
+    // lowering failure even when every expression form is supported.
+    fn missing_lambda_symbols(source: &ProgramSource) -> ModuleInitializerRefusal {
+        let reserved = super::super::reserve_code_symbols(source, "py.__main__.").unwrap();
+        let symbols = reserved
+            .iter()
+            .filter(|(site, _)| {
+                !matches!(site, CodeSite::Definition(key) if key.kind == molt_discovery::SourceKind::Lambda)
+            })
+            .map(|(site, symbol)| (*site, symbol.as_str()))
+            .collect();
+        script_with(source, &symbols).err().unwrap()
+    }
+
     #[test]
     fn declaration_and_default_keep_independent_causes() {
         use super::super::RefusalOrigin;
-        let text = "def f(a=(x := 1)):\n    class C:\n        if flag:\n            z: int\n";
-        let error = script(text).err().unwrap();
+        let text =
+            "def f(a=(x := lambda: 1)):\n    class C:\n        if flag:\n            z: int\n";
+        let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let error = missing_lambda_symbols(&source);
         let roots = std::iter::once(error.reason)
             .chain(
                 error
@@ -1906,46 +2050,48 @@ mod tests {
         assert!(
             roots
                 .iter()
-                .any(|cause| matches!(cause, BodyRefusal::NamedExpr(_))),
+                .any(|cause| matches!(cause, BodyRefusal::MissingSymbol)),
             "{error:?}"
         );
     }
 
     #[test]
     fn independent_sibling_expressions_keep_both_roots() {
-        let error = script("f((a := 1), (b := 2))\n").err().unwrap();
-        assert!(matches!(error.reason, BodyRefusal::NamedExpr(_)));
+        let text = "f((a := lambda: 1), (b := lambda: 2))\n";
+        let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let error = missing_lambda_symbols(&source);
+        assert!(matches!(error.reason, BodyRefusal::MissingSymbol));
         let roots = error
             .remaining
             .iter()
             .filter(|s| s.origin == super::super::RefusalOrigin::Root)
             .collect::<Vec<_>>();
         assert_eq!(roots.len(), 1, "{error:?}");
-        assert!(matches!(roots[0].cause, BodyRefusal::NamedExpr(_)));
+        assert!(matches!(roots[0].cause, BodyRefusal::MissingSymbol));
     }
 
     #[test]
     fn refused_reads_follow_reaching_writes_and_captures() {
         use super::super::RefusalOrigin;
         for (text, lines) in [
-            ("with f((p := 1)) as x:\n    y = x\n", &[2][..]),
-            ("match (p := 1):\n    case x: y = x\n", &[2]),
-            ("(x := 1)\nx += 1\ny = x\n", &[3]),
-            ("x += (p := 1)\ny = x\n", &[2]),
-            ("(x := 1)\nimport x\ny=x\n", &[][..]),
-            ("(x := 1)\nif flag:\n    x=2\ny=x\nx=3\nz=x\n", &[4]),
-            ("(x := 1)\nfor x in seq:\n    y=x\nz=x\n", &[4]),
-            ("(x := 1)\nwith cm as x:\n    y=x\n", &[]),
+            ("with f((p := lambda: 1)) as x:\n    y = x\n", &[2][..]),
+            ("match (p := lambda: 1):\n    case x: y = x\n", &[2]),
+            ("(x := lambda: 1)\nx += 1\ny = x\n", &[3]),
+            ("x += (p := lambda: 1)\ny = x\n", &[2]),
+            ("(x := lambda: 1)\nimport x\ny=x\n", &[][..]),
+            ("(x := lambda: 1)\nif flag:\n    x=2\ny=x\nx=3\nz=x\n", &[4]),
+            ("(x := lambda: 1)\nfor x in seq:\n    y=x\nz=x\n", &[4]),
+            ("(x := lambda: 1)\nwith cm as x:\n    y=x\n", &[]),
             (
-                "(x := 1)\ntry:\n    f()\nexcept Exception as x:\n    y=x\n",
+                "(x := lambda: 1)\ntry:\n    f()\nexcept Exception as x:\n    y=x\n",
                 &[],
             ),
-            ("(x := 1)\ndef read():\n    return x\n", &[3]),
+            ("(x := lambda: 1)\ndef read():\n    return x\n", &[3]),
         ] {
             let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-            let error = script(text).err().unwrap();
+            let error = missing_lambda_symbols(&source);
             assert!(
-                matches!(error.reason, BodyRefusal::NamedExpr(_)),
+                matches!(error.reason, BodyRefusal::MissingSymbol),
                 "{text} {error:?}"
             );
             let reads = error.remaining.iter().filter(|s| matches!(s.origin, RefusalOrigin::Derived(_)) &&
@@ -2554,20 +2700,16 @@ mod tests {
     }
 
     #[test]
-    fn named_entry_publishes_the_main_alias_only_outside_spawn() {
+    fn entry_publishes_the_main_alias_only_outside_spawn() {
         let source = ProgramSource::parse("pass\n", TargetMinor::from_minor(15).unwrap()).unwrap();
-        let compile = |entry| {
+        let compile = |invocation| {
             lower_module_initializer(
                 &source,
                 ModuleInitializerInput {
                     module: "application.cli",
                     symbol: "pyinit.application.cli",
                     filename: "application/cli.py",
-                    invocation: ModuleInvocation::Named {
-                        spec_name: "application.cli",
-                        package_directory: None,
-                        entry,
-                    },
+                    invocation,
                     code_symbols: &BTreeMap::new(),
                     imports: OPEN_IMPORTS,
                     global_layout: &[],
@@ -2580,9 +2722,13 @@ mod tests {
             .function
             .ops
         };
-        let main = compile(NamedEntry::Main);
-        let imported = compile(NamedEntry::Imported);
-        let guarded = compile(NamedEntry::MainUnlessSpawning);
+        let named = |entry| ModuleInvocation::Named {
+            spec_name: "application.cli",
+            package_directory: None,
+            entry,
+        };
+        let main = compile(named(NamedEntry::Main));
+        let imported = compile(named(NamedEntry::Imported));
         let registrations = |ops: &[OpIR]| {
             ops.iter()
                 .filter(|op| op.kind == OpKind::ModuleCacheSet)
@@ -2590,35 +2736,42 @@ mod tests {
         };
         assert_eq!(registrations(&main), 2);
         assert_eq!(registrations(&imported), 1);
-        let flag = guarded
-            .iter()
-            .position(|op| op.s_value.as_deref() == Some(RuntimeFn::StartupMpSpawnEnabled.symbol()))
-            .unwrap();
-        let negate = guarded
-            .iter()
-            .position(|op| op.kind == OpKind::Not)
-            .unwrap();
-        let branch = guarded.iter().position(|op| op.kind == OpKind::If).unwrap();
-        let join = guarded
-            .iter()
-            .position(|op| op.kind == OpKind::EndIf)
-            .unwrap();
-        assert_eq!(
-            guarded[negate].args.as_ref().unwrap().first(),
-            guarded[flag].out.as_ref()
-        );
-        assert_eq!(
-            guarded[branch].args.as_ref().unwrap().first(),
-            guarded[negate].out.as_ref()
-        );
-        assert!(flag < negate && negate < branch && branch < join);
-        assert_eq!(registrations(&guarded[..branch]), 1);
-        assert_eq!(registrations(&guarded[branch..join]), 1);
-        assert_eq!(registrations(&guarded[join..]), 0);
-        assert!(
-            guarded[join..]
+        for guarded in [
+            compile(named(NamedEntry::MainUnlessSpawning)),
+            compile(ModuleInvocation::ScriptUnlessSpawning),
+        ] {
+            let flag = guarded
                 .iter()
-                .any(|op| op.kind == OpKind::TraceEnterSlot)
-        );
+                .position(|op| {
+                    op.s_value.as_deref() == Some(RuntimeFn::StartupMpSpawnEnabled.symbol())
+                })
+                .unwrap();
+            let negate = guarded
+                .iter()
+                .position(|op| op.kind == OpKind::Not)
+                .unwrap();
+            let branch = guarded.iter().position(|op| op.kind == OpKind::If).unwrap();
+            let join = guarded
+                .iter()
+                .position(|op| op.kind == OpKind::EndIf)
+                .unwrap();
+            assert_eq!(
+                guarded[negate].args.as_ref().unwrap().first(),
+                guarded[flag].out.as_ref()
+            );
+            assert_eq!(
+                guarded[branch].args.as_ref().unwrap().first(),
+                guarded[negate].out.as_ref()
+            );
+            assert!(flag < negate && negate < branch && branch < join);
+            assert_eq!(registrations(&guarded[..branch]), 1);
+            assert_eq!(registrations(&guarded[branch..join]), 1);
+            assert_eq!(registrations(&guarded[join..]), 0);
+            assert!(
+                guarded[join..]
+                    .iter()
+                    .any(|op| op.kind == OpKind::TraceEnterSlot)
+            );
+        }
     }
 }

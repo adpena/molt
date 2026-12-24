@@ -18,7 +18,7 @@ Landing checks execute the generator and authority inputs captured from the exac
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 461 |
 | Local path rules | 35 | 105 |
-| Unique local commands | 73 | 97 |
+| Unique local commands | 73 | 98 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -371,7 +371,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `backend-environment-contract` | 20 | 0 |
 | `stdlib-intrinsic-contracts` | 9 | 1 |
 | `host-capability-authority` | 10 | 0 |
-| `backend-protocol-schema-authority` | 13 | 1 |
+| `backend-protocol-schema-authority` | 13 | 2 |
 | `namespace-discovery-consumers` | 6 | 0 |
 | `source-graph-filesystem-publication` | 4 | 1 |
 | `runtime-profile-schema-authority` | 6 | 0 |
