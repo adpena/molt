@@ -5,9 +5,9 @@
 //! plain dict's own order alone. The first step after the storage was rebuilt
 //! costs O(n), as in CPython. Pinned CPython Objects/odictobject.c owns the
 //! order of calls, errors and mutation checks. A plain dict method on an
-//! OrderedDict changes the storage alone. A key that it removed then raises
-//! KeyError when the order reaches it, unless the key has a new row.
-use super::key_order::{End, KeyOrder, NO_NODE, Unfollowed};
+//! OrderedDict changes the storage alone; [`KeyOrder`] says what a key stands
+//! for after that.
+use super::key_order::{End, KeyOrder, NO_NODE};
 use super::{boxed_or_default, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
 use crate::builtins::classes::class_short_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
@@ -151,18 +151,21 @@ impl Receiver {
         self.order().map_or(NO_NODE, |order| order.end(end))
     }
 
-    /// The order under the row numbers of the present storage. None, with no
-    /// error pending, means that no key has a node ([`Unfollowed::LostKey`]).
+    /// The order under the row numbers of the present storage. None means that
+    /// it is empty, or that memory ran out and the error is pending.
     fn follow<'a>(self, py: &PyToken<'_>) -> Option<&'a mut KeyOrder> {
         let order = unsafe { (*self.object).order.as_deref_mut() }?;
-        match unsafe { order.follow(self.dict) } {
-            Ok(()) => Some(order),
-            Err(Unfollowed::LostKey) => None,
-            Err(Unfollowed::Memory) => {
-                crate::record_memory_error_without_allocation(py);
-                None
-            }
+        if unsafe { order.follow(self.dict) }.is_none() {
+            crate::record_memory_error_without_allocation(py);
+            return None;
         }
+        Some(order)
+    }
+
+    /// The node of a key whose row is `row`, or that no row holds.
+    fn node_at(self, py: &PyToken<'_>, row: Option<usize>) -> Option<usize> {
+        let slot = row.unwrap_or_else(|| unsafe { dict_entries(self.dict) }.len());
+        self.follow(py)?.has(slot).then_some(slot)
     }
 
     /// The row of `key`, tried first at `near`, where the order had it. A search
@@ -181,19 +184,17 @@ impl Receiver {
         unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()?
     }
 
-    /// The node of `key`, which is also its row. None raises KeyError: a plain
-    /// dict method removed the key.
+    /// The node of `key`. None raises KeyError.
     fn node_near(self, py: &PyToken<'_>, key: u64, near: usize, hash: u64) -> Option<usize> {
         let row = self.row_near(py, key, near, hash);
-        if let Some(row) = row
-            && self.follow(py).is_some_and(|order| order.has(row))
-        {
-            return Some(row);
-        }
         if exception_pending(py) {
             return None;
         }
-        raise_key_error_with_key(py, key)
+        let node = self.node_at(py, row);
+        if node.is_none() && !exception_pending(py) {
+            return raise_key_error_with_key(py, key);
+        }
+        node
     }
 
     /// `self[key] = value`. A subclass can override `__setitem__`.
@@ -224,9 +225,6 @@ impl Receiver {
         }
         let Some(order) = self.follow(py) else {
             let _reverted = unsafe { dict_remove_row_at(py, self.dict, row) };
-            if !exception_pending(py) {
-                let _: Option<()> = raise_key_error_with_key(py, key);
-            }
             return false;
         };
         if !order.has(row) {
@@ -237,14 +235,16 @@ impl Receiver {
         true
     }
 
-    /// The row of `key` and whether the order holds it.
-    fn find(self, py: &PyToken<'_>, key: u64, hash: u64) -> Option<(usize, bool)> {
-        let row = unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()??;
-        match self.follow(py) {
-            Some(order) => Some((row, order.has(row))),
-            None if exception_pending(py) => None,
-            None => Some((row, false)),
-        }
+    /// The row and the node of `key`. None means that an error is pending.
+    fn find(self, py: &PyToken<'_>, key: u64, hash: u64) -> Option<(Option<usize>, Option<usize>)> {
+        let row = unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()?;
+        let node = self.node_at(py, row);
+        (!exception_pending(py)).then_some((row, node))
+    }
+
+    /// Takes `node` out of the order and gives its key.
+    fn unlink<'a>(self, py: &'a PyToken<'_>, node: usize) -> Option<OwnedRuntimeValue<'a>> {
+        Some(owned(py, self.change()?.remove(node).key))
     }
 
     /// Takes `node` out of the order and `row` out of the dict. Both change
@@ -258,7 +258,7 @@ impl Receiver {
         let value = unsafe { dict_entries(self.dict) }[row].value;
         inc_ref_bits(py, value);
         let value = owned(py, value);
-        let _key = node.and_then(|node| Some(owned(py, self.change()?.remove(node).key)));
+        let _key = node.and_then(|node| self.unlink(py, node));
         drop(unsafe { dict_remove_row_at(py, self.dict, row) });
         value
     }
@@ -272,8 +272,15 @@ impl Receiver {
         if hash == u64::MAX {
             return None;
         }
-        let (row, ordered) = self.find(py, key, hash)?;
-        (del || ordered).then(|| self.remove(py, ordered.then_some(row), row))
+        let (row, node) = self.find(py, key, hash)?;
+        match row {
+            Some(row) if del || node.is_some() => Some(self.remove(py, node, row)),
+            Some(_) => None,
+            None => {
+                let _key = node.and_then(|node| self.unlink(py, node));
+                None
+            }
+        }
     }
 }
 
@@ -770,6 +777,14 @@ attached!(ordered_dict_popitem, py, (args, kwargs), {
             let Some(node) = target.node_near(py, key.bits(), node, entry.hash) else {
                 return none();
             };
+            // CPython reads a null pointer when no row holds the key.
+            let stored = unsafe { dict_entries(target.dict) }
+                .get(node)
+                .is_some_and(|row| row.hash.is_some());
+            if !stored {
+                let _key = target.unlink(py, node);
+                return raise_key_error_with_key(py, key.bits());
+            }
             let value = target.remove(py, Some(node), node);
             object_bits(alloc_tuple(py, &[key.bits(), value.bits()]))
         }
@@ -801,7 +816,7 @@ attached!(ordered_dict_move_to_end, py, (args, kwargs), {
                 return none();
             }
             let node = match target.find(py, key, hash) {
-                Some((row, true)) => row,
+                Some((_, Some(node))) => node,
                 _ if exception_pending(py) => return none(),
                 _ => return raise_key_error_with_key(py, key),
             };

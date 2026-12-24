@@ -163,6 +163,30 @@ def grow():
 attempt("grown without a key", grow)
 attempt("popitem without a key", lambda: o.popitem(last=False))
 attempt("iterate without a key", lambda: some(o))
+print("back without a key", len(o), some(reversed(o)), some(dict.keys(o)))
+
+
+def lost():
+    """The key 0 rebuilds the storage after "a" left the dict alone."""
+    table = OrderedDict(a=1, b=2)
+    dict.__delitem__(table, "a")
+    table[0] = 0
+    return table
+
+
+o = lost()
+print("lost", some(o), some(reversed(o)), len(o), "a" in o)
+attempt("lost values", lambda: some(o.values()))
+o.move_to_end("a")
+print("lost moved", some(o))
+o[1] = 1
+attempt("key at the place of a lost key", lambda: some(o))
+attempt("back from that key", lambda: some(reversed(o)))
+o = lost()
+print("lost pop", o.pop("a", "absent"), some(o), o.pop("a", "absent"))
+o = lost()
+attempt("lost delete", lambda: o.__delitem__("a"))
+print("after the lost delete", some(o))
 o = OrderedDict(a=1, b=2)
 step = iter(o)
 dict.__delitem__(o, "a")

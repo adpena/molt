@@ -7,9 +7,11 @@
 //! lookup in the dict finds the node too (CPython's `od_fast_nodes`). A node
 //! owns its key.
 //!
-//! A key stands for the node at the row that holds the key now. A plain dict
-//! method that removes a key leaves its node in the list. The node then stands
-//! for nothing, and a new row for the same key gets a new node.
+//! A key stands for the node at its slot: the row that holds the key now, or
+//! the next new row when no row holds it (CPython's `_odict_get_index_raw`). A
+//! plain dict method that removes a key leaves its node in the list. A rebuild
+//! of the storage puts that node at the next new row, so the next new key finds
+//! a node there and gets none of its own. CPython does the same.
 use crate::dict_keys as storage_keys;
 use crate::object::dict_keys;
 use crate::object::ops::{dict_identity_row, dict_layout_epoch};
@@ -40,18 +42,9 @@ const FREE_NODE: Node = Node {
     next: NO_NODE,
 };
 
-/// Why the order cannot follow the storage. Nothing changed.
-pub(super) enum Unfollowed {
-    Memory,
-    /// A plain dict method removed the key of a node before the storage was
-    /// rebuilt. CPython's `_odict_resize` refuses this too, without an error of
-    /// its own, and no key has a node from then on.
-    LostKey,
-}
-
 pub(super) struct KeyOrder {
-    /// By row. When two nodes have one key, the last in the order has the row and
-    /// the other one lies after the last possible row.
+    /// By slot. When two nodes have one slot, the last in the order has it and
+    /// the other one lies after the last possible slot.
     nodes: Vec<Node>,
     charged: usize,
     /// The storage layout that gave the row numbers.
@@ -129,17 +122,17 @@ impl KeyOrder {
         at
     }
 
-    /// Give every node the number of its row in the present storage. No Python
-    /// code runs.
-    pub(super) unsafe fn follow(&mut self, dict: *mut u8) -> Result<(), Unfollowed> {
+    /// Give every node the number of its slot in the present storage. No Python
+    /// code runs. None means that memory ran out, and nothing changed.
+    pub(super) unsafe fn follow(&mut self, dict: *mut u8) -> Option<()> {
         let layout = Some(unsafe { dict_layout_epoch(dict) });
         if self.layout == layout {
-            return Ok(());
+            return Some(());
         }
         let (nodes, first, last) = unsafe { self.renumbered(dict) }?;
         let charged = size_of::<Self>() + nodes.capacity() * size_of::<Node>();
         if crate::resource::charge_allocation(charged).is_err() {
-            return Err(Unfollowed::Memory);
+            return None;
         }
         crate::resource::release_allocation(self.charged);
         *self = {
@@ -152,32 +145,31 @@ impl KeyOrder {
                 last,
             }
         };
-        Ok(())
+        Some(())
     }
 
-    /// From the last node to the first, so the last of two nodes with one key
-    /// gets its row.
-    unsafe fn renumbered(&self, dict: *mut u8) -> Result<(Vec<Node>, usize, usize), Unfollowed> {
+    /// From the last node to the first, so the last of two nodes with one slot
+    /// gets it.
+    unsafe fn renumbered(&self, dict: *mut u8) -> Option<(Vec<Node>, usize, usize)> {
         let capacity = dict_keys::row_capacity(unsafe { dict_keys::slots(storage_keys(dict)) });
+        let next_row = unsafe { dict_keys::extent(storage_keys(dict)) };
         let mut nodes: Vec<Node> = Vec::new();
-        let memory = |_| Unfollowed::Memory;
-        nodes.try_reserve_exact(capacity).map_err(memory)?;
+        // The next new row of a full table is one past its last row.
+        nodes.try_reserve_exact(capacity + 1).ok()?;
         let (mut first, mut last) = (NO_NODE, NO_NODE);
         let mut at = self.last;
         while at != NO_NODE {
             let node = self.nodes[at];
             let row = unsafe { dict_identity_row(dict, node.key, node.hash) };
-            let row = row.ok_or(Unfollowed::LostKey)?;
-            let taken = nodes.get(row).is_some_and(|node| node.previous != FREE);
+            let slot = row.unwrap_or(next_row);
+            let taken = nodes.get(slot).is_some_and(|node| node.previous != FREE);
             let target = if taken {
-                nodes.len().max(capacity)
+                nodes.len().max(capacity + 1)
             } else {
-                row
+                slot
             };
             if nodes.len() <= target {
-                nodes
-                    .try_reserve(target + 1 - nodes.len())
-                    .map_err(memory)?;
+                nodes.try_reserve(target + 1 - nodes.len()).ok()?;
                 nodes.resize(target + 1, FREE_NODE);
             }
             nodes[target] = Node {
@@ -193,7 +185,7 @@ impl KeyOrder {
             first = target;
             at = node.previous;
         }
-        Ok((nodes, first, last))
+        Some((nodes, first, last))
     }
 
     /// Put a node for `row` at one end. The order takes a reference to `key`
