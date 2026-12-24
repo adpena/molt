@@ -793,6 +793,63 @@ def render_guard_stems(payload: dict[str, Any]) -> str:
     )
 
 
+def build_option_rows(
+    build: Any, presentation: tuple[str, ...]
+) -> dict[str, tuple[str, bool, str, tuple[str, ...]]]:
+    """The build command's grammar, as the launcher's request key reads it.
+
+    One row per option spelling: the spelling the key holds for it, whether
+    it takes a value, its role and its choices. `presentation` names the
+    options the key leaves out. An option of an arity the launcher's reader
+    does not cover stops the render. So does a presentation option that takes
+    a value and names no choices: the launcher drops the option from the key,
+    so it must refuse every value the parser refuses.
+    """
+    roles = {"--quiet": "Quiet"}
+    rows: dict[str, tuple[str, bool, str, tuple[str, ...]]] = {}
+    presenting: set[str] = set()
+    for action in build._actions:
+        if not action.option_strings:
+            if action.nargs != "?":
+                raise SystemExit(
+                    f"build positional {action.dest!r} has nargs {action.nargs!r}; "
+                    "the launcher reads at most one optional positional"
+                )
+            continue
+        if action.nargs not in (None, 0):
+            raise SystemExit(
+                f"build option {action.option_strings} has nargs {action.nargs!r}; "
+                "the launcher reads flags and one-value options"
+            )
+        long = [name for name in action.option_strings if name.startswith("--")]
+        listed = set(long) & set(presentation)
+        presenting.update(listed)
+        read = [roles[name] for name in long if name in roles]
+        if read and not listed:
+            raise SystemExit(f"the launcher reads {long}, so it must be presentation")
+        role = read[0] if read else "Presents" if listed else "Selects"
+        choices: tuple[str, ...] = ()
+        if listed and action.nargs is None:
+            if not action.choices or not all(
+                isinstance(choice, str) for choice in action.choices
+            ):
+                raise SystemExit(
+                    f"presentation option {long} takes a value and names no "
+                    "choices; the launcher cannot refuse a bad value"
+                )
+            choices = tuple(action.choices)
+        for spelling in action.option_strings:
+            if not spelling.startswith("--") and len(spelling) != 2:
+                raise SystemExit(f"build option {spelling!r} is not `-x` or `--name`")
+            # A short spelling is keyed as its option's first long spelling.
+            canonical = spelling if spelling.startswith("--") else long[0]
+            rows[spelling] = (canonical, action.nargs is None, role, choices)
+    missing = set(presentation) - presenting
+    if missing:
+        raise SystemExit(f"presentation options absent from build: {sorted(missing)}")
+    return rows
+
+
 def render_launcher_selection(payload: dict[str, Any]) -> str:
     """The facts the native launcher's request key and record location read.
 
@@ -829,14 +886,7 @@ def render_launcher_selection(payload: dict[str, Any]) -> str:
         ]
 
     def build_options() -> list[str]:
-        """The build command's grammar, as the launcher's request key reads it.
-
-        One row per option spelling, sorted for binary search. `canonical` is
-        the spelling the key holds for it. An option of an arity the launcher's
-        reader does not cover stops the render. So does a presentation option
-        that takes a value and names no choices: the launcher drops the option
-        from the key, so it must refuse every value the parser refuses.
-        """
+        """`BUILD_OPTIONS`, sorted by spelling for binary search."""
         import argparse
 
         from molt.cli.entrypoint_parser import (
@@ -849,54 +899,7 @@ def render_launcher_selection(payload: dict[str, Any]) -> str:
             for action in _build_build_parser()._actions
             if isinstance(action, argparse._SubParsersAction)
         )
-        roles = {"--quiet": "Quiet"}
-        rows: dict[str, tuple[str, bool, str, tuple[str, ...]]] = {}
-        presenting: set[str] = set()
-        for action in commands.choices["build"]._actions:
-            if not action.option_strings:
-                if action.nargs != "?":
-                    raise SystemExit(
-                        f"build positional {action.dest!r} has nargs {action.nargs!r}; "
-                        "the launcher reads at most one optional positional"
-                    )
-                continue
-            if action.nargs not in (None, 0):
-                raise SystemExit(
-                    f"build option {action.option_strings} has nargs {action.nargs!r}; "
-                    "the launcher reads flags and one-value options"
-                )
-            long = [name for name in action.option_strings if name.startswith("--")]
-            listed = set(long) & set(BUILD_PRESENTATION_OPTIONS)
-            presenting.update(listed)
-            read = [roles[name] for name in long if name in roles]
-            if read and not listed:
-                raise SystemExit(
-                    f"the launcher reads {long}, so it must be presentation"
-                )
-            role = read[0] if read else "Presents" if listed else "Selects"
-            choices: tuple[str, ...] = ()
-            if listed and action.nargs is None:
-                if not action.choices or not all(
-                    isinstance(choice, str) for choice in action.choices
-                ):
-                    raise SystemExit(
-                        f"presentation option {long} takes a value and names no "
-                        "choices; the launcher cannot refuse a bad value"
-                    )
-                choices = tuple(action.choices)
-            for spelling in action.option_strings:
-                if not spelling.startswith("--") and len(spelling) != 2:
-                    raise SystemExit(
-                        f"build option {spelling!r} is not `-x` or `--name`"
-                    )
-                # A short spelling is keyed as its option's first long spelling.
-                canonical = spelling if spelling.startswith("--") else long[0]
-                rows[spelling] = (canonical, action.nargs is None, role, choices)
-        missing = set(BUILD_PRESENTATION_OPTIONS) - presenting
-        if missing:
-            raise SystemExit(
-                f"presentation options absent from build: {sorted(missing)}"
-            )
+        rows = build_option_rows(commands.choices["build"], BUILD_PRESENTATION_OPTIONS)
         return [
             "/// What a build option does to the request key.",
             "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
