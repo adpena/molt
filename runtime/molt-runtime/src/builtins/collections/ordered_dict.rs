@@ -839,7 +839,12 @@ attached!(ordered_dict_repr, py, (bits), {
         }
         return object_bits(alloc_string(py, b"..."));
     }
-    let items = owned(py, dict_repr_slot(py.attached_context(), dict.storage));
+    // CPython copies through the mapping protocol of a subclass first.
+    let copy = owned(py, crate::object::ops_dict::copy_dict(py, bits));
+    if exception_pending(py) {
+        return none();
+    }
+    let items = owned(py, dict_repr_slot(py.attached_context(), copy.bits()));
     if exception_pending(py) {
         return none();
     }

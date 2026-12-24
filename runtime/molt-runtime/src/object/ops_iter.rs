@@ -632,7 +632,14 @@ pub(crate) extern "C" fn builtin_reversed_slot(__context: u64, seq_bits: u64) ->
     })
 }
 
+fn raise_not_reversible(py: &PyToken<'_>, value: u64) -> u64 {
+    let name = type_name(py, obj_from_bits(value));
+    let msg = format!("'{name}' object is not reversible");
+    raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
+}
+
 /// `type(value).__reversed__(value)`. None when the type has no such method.
+/// A type that sets the name to None refuses, as CPython's does.
 unsafe fn call_reversed_method(py: &PyToken<'_>, value: u64) -> Option<u64> {
     let name = crate::NameId::DunderReversed;
     let method = match unsafe { crate::builtins::attr::lookup_special_method(py, value, name) }
@@ -641,6 +648,9 @@ unsafe fn call_reversed_method(py: &PyToken<'_>, value: u64) -> Option<u64> {
         Ok(method) => method?,
         Err(()) => return Some(MoltObject::none().bits()),
     };
+    if obj_from_bits(method).is_none() {
+        return Some(raise_not_reversible(py, value));
+    }
     let result = unsafe { call_callable0(py, method) };
     dec_ref_bits(py, method);
     Some(result)
@@ -735,8 +745,7 @@ unsafe fn reversed_impl(_py: &PyToken<'_>, seq_bits: u64, builtin_only: bool) ->
                 return result;
             }
         }
-        let msg = format!("'{}' object is not reversible", type_name(_py, obj));
-        raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
+        raise_not_reversible(_py, seq_bits)
     }
 }
 

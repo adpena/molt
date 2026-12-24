@@ -3288,7 +3288,13 @@ pub(crate) unsafe fn dict_move_row(
                 crate::object::dict_keys::push_row(block, entry);
                 (*dict_storage_ptr(ptr)).usable -= 1;
             }
-            DictEnd::First => crate::object::dict_keys::rows(block)[target] = entry,
+            DictEnd::First => {
+                crate::object::dict_keys::rows(block)[target] = entry;
+                // The moved row can have been the last live one. Drop the deleted
+                // rows at the tail, so that the next search does not read them.
+                let last = dict_last_row(ptr, usize::MAX).unwrap_or(target);
+                crate::object::dict_keys::truncate(block, last + 1);
+            }
         }
         crate::object::dict_keys::set_index(block, slot, target + 1);
         dict_commit_structure(ptr);

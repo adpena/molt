@@ -3,28 +3,13 @@
 use crate::builtins::functions::native_callable::NativeCallableKind;
 use crate::builtins::native_arguments::NativeArguments;
 use crate::builtins::types::{
-    ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, NativeDescriptorFlavor, NativeDescriptorSpec,
-    RuntimeClassLayout, RuntimeClassMethodSpec, RuntimeMethodSignature,
-    configure_runtime_class_methods, init_cached_runtime_class_configured,
+    AttributeCallbacks, ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, NativeDescriptorFlavor,
+    NativeDescriptorSelector, RuntimeClassLayout, RuntimeClassMethodSpec, RuntimeMethodSignature,
+    configure_runtime_class_methods, init_cached_runtime_class_configured, publish_attribute,
 };
 use crate::*;
-use molt_runtime_core::OwnedRuntimeValue;
 
-fn owned<'a>(py: &'a PyToken<'_>, bits: u64) -> OwnedRuntimeValue<'a> {
-    unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), bits) }
-}
-
-fn object_bits(ptr: *mut u8) -> u64 {
-    if ptr.is_null() {
-        0
-    } else {
-        MoltObject::from_ptr(ptr).bits()
-    }
-}
-
-fn none() -> u64 {
-    MoltObject::none().bits()
-}
+use super::{ObjectShapeId, none, object_bits, owned, shaped};
 
 #[repr(C)]
 struct TupleGetterPayload {
@@ -34,14 +19,7 @@ struct TupleGetterPayload {
 }
 
 fn payload(bits: u64) -> Option<*mut TupleGetterPayload> {
-    obj_from_bits(bits)
-        .as_ptr()
-        .filter(|&p| unsafe {
-            object_type_id(p) == TYPE_ID_OBJECT
-                && crate::object::object_shape_id(p)
-                    == crate::object::ObjectShapeId::CollectionsTupleGetter
-        })
-        .map(|ptr| ptr.cast())
+    shaped(bits, ObjectShapeId::CollectionsTupleGetter)
 }
 
 pub(super) unsafe fn visit(ptr: *mut u8, mut visit: impl FnMut(u64)) {
@@ -120,49 +98,26 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::heap(true, false),
             native_module: Some("collections"),
             layout_size: size_of::<TupleGetterPayload>() as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::CollectionsTupleGetter),
+            instance_shape: Some(ObjectShapeId::CollectionsTupleGetter),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class, dict| {
-            if !configure_runtime_class_methods(py, class, dict, &methods) {
-                return false;
-            }
-            let Some(key) = NameId::DunderDoc.owned_bits(py) else {
-                return false;
-            };
-            let key = owned(py, key);
-            let callback = |key, arity| {
-                owned(
+            configure_runtime_class_methods(py, class, dict, &methods)
+                && publish_attribute(
                     py,
-                    object_bits(crate::builtins::functions::alloc_runtime_function_obj(
-                        py, key, arity,
-                    )),
-                )
-            };
-            let get = callback(fn_ref!(tuplegetter_doc_get), 2);
-            let set = callback(fn_ref!(tuplegetter_doc_set), 3);
-            let del = callback(fn_ref!(tuplegetter_doc_delete), 2);
-            if get.bits() == 0 || set.bits() == 0 || del.bits() == 0 {
-                return false;
-            }
-            let descriptor = owned(
-                py,
-                crate::builtins::types::alloc_native_descriptor(
-                    py,
-                    NativeDescriptorSpec {
-                        flavor: NativeDescriptorFlavor::Member,
-                        operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
-                        owner: class,
-                        name: key.bits(),
-                        doc: none(),
-                        getter: get.bits(),
-                        setter: set.bits(),
-                        deleter: del.bits(),
+                    class,
+                    dict,
+                    NameId::DunderDoc,
+                    NativeDescriptorFlavor::Member,
+                    NativeDescriptorSelector::NoSelector,
+                    AttributeCallbacks {
+                        getter: fn_ref!(tuplegetter_doc_get),
+                        writers: Some([
+                            fn_ref!(tuplegetter_doc_set),
+                            fn_ref!(tuplegetter_doc_delete),
+                        ]),
                     },
-                ),
-            );
-            !exception_pending(py)
-                && unsafe { dict_set_in_place(py, dict, key.bits(), descriptor.bits()) }
+                )
         },
     )
 }
@@ -400,7 +355,7 @@ pub(crate) extern "C" fn tuplegetter_reduce(context: u64, object: u64) -> u64 {
             py,
             object_bits(alloc_tuple(py, &[index.bits(), doc.bits()])),
         );
-        if args.bits() == 0 {
+        if exception_pending(py) {
             return none();
         }
         object_bits(alloc_tuple(py, &[type_of_bits(py, object), args.bits()]))

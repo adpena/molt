@@ -170,6 +170,19 @@ del node
 gc.collect()
 print("cycle collected", probe() is None)
 
+
+
+class Marked(OrderedDict):
+    __reversed__ = None
+
+    def __getitem__(self, key):
+        return "marked"
+
+
+marked = Marked(a=1)
+print("overrides", marked, marked.copy() == {"a": "marked"}, dict(marked))
+attempt("not reversible", lambda: reversed(marked))
+
 # HF-1421 owns the `_molt` names that every compiled module holds.
 names = sorted(name for name in vars(_collections) if name[:2] != "__" and name[:5] != "_molt")
 print("names", names, hasattr(_collections, "__all__"))
