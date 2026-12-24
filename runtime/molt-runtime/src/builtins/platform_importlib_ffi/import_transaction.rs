@@ -755,7 +755,10 @@ fn importlib_import_public_attempt(
                     drop(guard);
                     importlib_import_via_spec(py, resolved, key, registry, cold_mode)?
                 } else {
-                    importlib_import_via_spec_locked(py, resolved, key, registry, cold_mode, guard)?
+                    let sys = importlib_system_module(py)?;
+                    importlib_import_via_spec_locked(
+                        py, sys, resolved, key, registry, cold_mode, guard,
+                    )?
                 };
                 Ok(found.map_or(CachedModuleOutcome::Missing, CachedModuleOutcome::Return))
             },
