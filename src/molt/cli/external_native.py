@@ -1012,18 +1012,18 @@ def _object_closure_c_api_symbol_board(
     records: list[_ExternalNativeCapiSymbol] = []
     errors: list[str] = []
     for symbol in c_api_symbols:
+        # The headers say what is declared. Only the bridge's export list says
+        # what an undefined symbol can link.
+        declared = surface.status_for(symbol)
         if symbol in defined_symbols:
             status = "project_defined"
+        elif symbol in undefined_symbols:
+            status = surface.link_status_for(symbol)
+            if status == "runtime_backed" and symbol in runtime_symbols:
+                status = "cpython_abi_link"
         else:
-            status = surface.status_for(symbol)
+            status = declared
         primitive_class = c_api_primitive_class(symbol)
-        if (
-            symbol in runtime_symbols
-            and symbol in undefined_symbols
-            and is_cpython_abi_link_symbol(symbol)
-            and status not in {"project_defined", "fail_fast"}
-        ):
-            status = "cpython_abi_link"
         if (
             status == "missing"
             and primitive_class == "numpy_c_api"
@@ -1033,6 +1033,7 @@ def _object_closure_c_api_symbol_board(
             status = "source_compile_only"
         if (
             status == "missing"
+            and declared == "missing"
             and symbol in undefined_symbols
             and symbol in package_defined_symbols
             and not is_cpython_abi_link_symbol(symbol)
@@ -1045,11 +1046,7 @@ def _object_closure_c_api_symbol_board(
             sources.add("undefined_symbols")
         if symbol in runtime_symbols:
             sources.add("runtime_symbols")
-        if "undefined_symbols" in sources and status in {
-            "source_compile_only",
-            "fail_fast",
-            "missing",
-        }:
+        if "undefined_symbols" in sources and status in {"fail_fast", "missing"}:
             errors.append(
                 f"object_closure undefined C-API symbol {symbol!r} is {status}; "
                 f"primitive_class={primitive_class}"
