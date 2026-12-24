@@ -422,6 +422,13 @@ pub unsafe extern "C" fn PyModule_GetState(module: *mut PyObject) -> *mut std::f
     unsafe { (h.module_capi_get_state)(module_bits).cast() }
 }
 
+/// CPython reads the field of its own module struct. A Molt module has another
+/// layout, so the pinned C modules call this entry.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyModule_GetState(module: *mut PyObject) -> *mut std::ffi::c_void {
+    unsafe { PyModule_GetState(module) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyModule_GetDef(module: *mut PyObject) -> *mut PyModuleDef {
     if unsafe { PyModule_Check(module) } == 0 {

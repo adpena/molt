@@ -2875,6 +2875,13 @@ pub unsafe extern "C" fn PyType_GetModuleState(ty: *mut PyTypeObject) -> *mut c_
     unsafe { crate::api::modules::PyModule_GetState(m) }
 }
 
+/// The entry for the pinned C modules: see `_PyModule_GetState`. Their types
+/// always have a module, so the refusal above cannot occur.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyType_GetModuleState(ty: *mut PyTypeObject) -> *mut c_void {
+    unsafe { PyType_GetModuleState(ty) }
+}
+
 /// CPython `PyType_GetModuleByDef` (Objects/typeobject.c): walk `type`'s MRO and
 /// return the first heap type's defining module whose exact definition is `def`.
 /// This is a borrowed reference. Multi-phase modules are not members of the
