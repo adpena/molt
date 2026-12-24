@@ -2614,7 +2614,7 @@ unchanged entry, which releases the target exactly once. The iterator and range
 payload offsets live in `molt_codegen_abi::iter_step` and the runtime's
 accessors read them. The late TIR stage places the step by code temperature
 (`fast_path_expansion::FastPathBlocks`, the rule value-level expansion uses:
-every loop, and the ordinary blocks of hot code; [the rule](inline_refcount.md#where-the-inline-form-belongs-hf-1480)); `TIR_OPT_STATS=1`
+every block of hot code, loop bodies of run-once code); `TIR_OPT_STATS=1`
 prints each site's unproven-iterable class and placement. The design passed
 a Goldfish review on 2026-11-28.
 
