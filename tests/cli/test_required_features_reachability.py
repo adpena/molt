@@ -261,14 +261,14 @@ def test_named_runtime_entries_and_addresses_contribute_reached_features(
         },
         {
             "name": "dead",
-            "ops": [{"kind": kind, "s_value": "molt_ast_parse", "out": "unused"}],
+            "ops": [{"kind": kind, "s_value": "molt_dbm_dumb_open", "out": "unused"}],
         },
     ]
     symbols = FR.reached_intrinsic_symbols(functions)
     assert symbols == frozenset({"molt_re_compile"})
     assert RF.required_link_features(symbols) == frozenset({"stdlib_regex"})
     assert FR.reached_intrinsic_symbols(functions, extra_roots={"dead"}) == frozenset(
-        {"molt_re_compile", "molt_ast_parse"}
+        {"molt_re_compile", "molt_dbm_dumb_open"}
     )
     message = RF.reachability_profile_feature_refusal(
         symbols,
@@ -278,7 +278,7 @@ def test_named_runtime_entries_and_addresses_contribute_reached_features(
     )
     assert message is not None
     assert "stdlib_regex" in message and "molt_re_compile" in message
-    assert "molt_ast_parse" not in message
+    assert "molt_dbm_dumb_open" not in message
 
 
 @pytest.mark.parametrize("kind", ["call", "func_new", "func_new_closure"])
@@ -303,7 +303,7 @@ def test_repeated_function_rows_keep_runtime_references_of_the_reached_symbol() 
         {"name": "molt_main", "ops": [_call("helper")]},
         {"name": "helper", "ops": [_builtin_func("regex", "molt_re_compile")]},
         {"name": "helper", "is_extern": True, "ops": []},
-        {"name": "dead", "ops": [_builtin_func("ast", "molt_ast_parse")]},
+        {"name": "dead", "ops": [_builtin_func("dbm", "molt_dbm_dumb_open")]},
     ]
     assert FR.reached_intrinsic_symbols(functions) == frozenset({"molt_re_compile"})
 
@@ -405,12 +405,12 @@ def test_const_str_resolver_name_is_a_requirement() -> None:
         {
             "name": "molt_main",
             "params": [],
-            "ops": [_const_str("v1", "molt_ast_parse")],
+            "ops": [_const_str("v1", "molt_dbm_dumb_open")],
         }
     ]
     assert RF.required_link_features(
         FR.reached_intrinsic_symbols(functions)
-    ) == frozenset({"stdlib_ast"})
+    ) == frozenset({"stdlib_dbm"})
 
 
 def test_core_and_resolver_only_symbols_are_not_requirements() -> None:
@@ -589,7 +589,7 @@ def test_refusal_reports_complete_independent_target_and_profile_requirements(
     )
     feature_symbols = {
         "sqlite": sqlite_symbols,
-        "stdlib_ast": ("molt_ast_parse",),
+        "stdlib_dbm": ("molt_dbm_dumb_open",),
         "stdlib_regex": (
             "molt_re_compile",
             "molt_re_escape",
@@ -613,7 +613,7 @@ def test_refusal_reports_complete_independent_target_and_profile_requirements(
             ]
             + [_const_str("duplicate", sqlite_symbols[0])],
         },
-        {"name": "registry_root", "ops": [_const_str("ast", "molt_ast_parse")]},
+        {"name": "registry_root", "ops": [_const_str("dbm", "molt_dbm_dumb_open")]},
         {"name": "dead", "ops": [_builtin_func("zlib", "molt_zlib_compress")]},
     ]
     profile_features = frozenset() if exclude_features else frozenset(feature_symbols)

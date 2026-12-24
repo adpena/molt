@@ -3766,8 +3766,7 @@ def test_native_deferred_builtin_surface_resolves_on_first_use(
     # Bootstrap Authority: the cold/deferred builtin + sys surface must still
     # resolve ON FIRST USE after the constant-fold change strips the dead
     # `if False:` annotation block. Exercises pow(), compile() (its intrinsic
-    # must resolve — it raises on the micro profile because parser-backed
-    # validation needs the `stdlib_ast` feature, which still proves the
+    # must resolve; the invalid source raises, which proves the
     # `molt_compile_builtin` intrinsic is reachable, not stripped), sys._getframe(),
     # and exception-class construction in one native binary.
     program = (

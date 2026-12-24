@@ -379,8 +379,8 @@ def test_reported_hidden_feature_symbols_declare_their_features() -> None:
     module = gen_intrinsics
     # compile() is a core builtin; the stubs that hid it are gone.
     assert module._feature_gate_for_symbol("molt_compile_builtin") is None
-    assert module._feature_gate_for_symbol("molt_codeop_compile") is None
-    assert module._feature_gate_for_symbol("molt_ast_parse") == "stdlib_ast"
+    assert module._feature_gate_for_symbol("molt_compile_builtin") is None
+    assert module._feature_gate_for_symbol("molt_dbm_dumb_open") == "stdlib_dbm"
     for symbol in ("molt_socketpair", "molt_socket_new", "molt_io_wait_new"):
         assert module._feature_gate_for_symbol(symbol) == "stdlib_net", symbol
     # Pure socket helpers need no networking provider.
@@ -584,9 +584,9 @@ def test_gated_core_symbols_carry_compile_time_absence_probes() -> None:
     rejects the build.
     """
     resolvers = ROOT / "runtime/molt-runtime/src/intrinsics/generated_resolvers"
-    ast_resolver = (resolvers / "ast_resolver.rs").read_text(encoding="utf-8")
-    assert '#[cfg(not(feature = "stdlib_ast"))]\nconst _: () = {' in ast_resolver
-    assert "    let _ = molt_ast_parse;\n" in ast_resolver
+    dbm_resolver = (resolvers / "dbm_resolver.rs").read_text(encoding="utf-8")
+    assert '#[cfg(not(feature = "stdlib_dbm"))]\nconst _: () = {' in dbm_resolver
+    assert "    let _ = molt_dbm_dumb_open;\n" in dbm_resolver
     socket_resolver = (resolvers / "socket_resolver.rs").read_text(encoding="utf-8")
     assert (
         '#[cfg(not(all(feature = "stdlib_net", not(target_os = "windows"))))]'
@@ -598,8 +598,8 @@ def test_gated_core_symbols_carry_compile_time_absence_probes() -> None:
     # A marker type, so a probe binds no unit value (clippy::let_unit_value).
     assert "    pub(super) struct DeclaredAbsent;\n" in index
     assert (
-        '    #[cfg(not(feature = "stdlib_ast"))]\n'
-        "    pub(super) const molt_ast_parse: DeclaredAbsent = DeclaredAbsent;\n"
+        '    #[cfg(not(feature = "stdlib_dbm"))]\n'
+        "    pub(super) const molt_dbm_dumb_open: DeclaredAbsent = DeclaredAbsent;\n"
         in index
     )
     assert "molt_compile_builtin" not in index
@@ -617,11 +617,11 @@ def test_gated_core_symbols_carry_compile_time_absence_probes() -> None:
     ("features", "definition", "diagnostic"),
     [
         ((), "declared", None),
-        (("stdlib_ast",), "declared", None),
+        (("stdlib_dbm",), "declared", None),
         (("stdlib_net",), "declared", None),
-        (("stdlib_ast", "stdlib_net"), "declared", None),
+        (("stdlib_dbm", "stdlib_net"), "declared", None),
         ((), "leaked", "ambiguous"),
-        (("stdlib_ast",), "missing", "cannot find value"),
+        (("stdlib_dbm",), "missing", "cannot find value"),
     ],
 )
 def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
@@ -638,7 +638,7 @@ def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
     rustc = shutil.which("rustc")
     assert rustc is not None, "owning intrinsic-registry proof requires rustc"
     entries = parse_intrinsic_manifest(
-        '# cfg: feature = "stdlib_ast"\n'
+        '# cfg: feature = "stdlib_dbm"\n'
         "def molt_probe_a() -> Any: ...\n"
         '# cfg: feature = "stdlib_net"\n'
         "def molt_probe_b() -> Any: ...\n"
@@ -666,7 +666,7 @@ def test_absence_sentinels_have_exact_cfg_and_reject_surviving_definitions(
     )
     if definition != "missing":
         if definition != "leaked":
-            source += '#[cfg(feature = "stdlib_ast")]\n'
+            source += '#[cfg(feature = "stdlib_dbm")]\n'
         source += "pub fn molt_probe_a() {}\n"
     unit = tmp_path / "probe.rs"
     unit.write_text(source, encoding="utf-8")

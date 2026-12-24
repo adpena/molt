@@ -148,7 +148,7 @@ system's resources/metadata intrinsics are core and always defined.
 which reachability does not map to a feature, so `tools/gen_wasm_abi.py`
 rejects a gated builtin callable. `compile()` is core: the parser is linked into
 every runtime for traceback ranges, and `zipimport` retains it, so gating it
-moved those programs to the full tier. Only the `ast` module needs `stdlib_ast`.
+moved those programs to the full tier.
 
 **Networking providers.** `stdlib_net` requests networking; `build.rs` names the
 provider: `molt_has_net_io` (the native socket ABI on unix), `molt_wasm_net`
