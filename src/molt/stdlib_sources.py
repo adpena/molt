@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import shutil
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -135,11 +134,6 @@ def install_stdlib(checkout: Path, release: str) -> str:
     for tree in _source_trees(checkout, index):
         if not tree.root.exists():
             _install_tree(tree, index.revision)
-    if index.c_sources:
-        current = _c_tree(checkout, index).root
-        for replaced in store.glob("c-*"):
-            if replaced != current:
-                shutil.rmtree(replaced)
     return verify_stdlib(checkout, release)
 
 

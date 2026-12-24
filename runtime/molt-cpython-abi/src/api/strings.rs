@@ -1467,7 +1467,7 @@ pub unsafe extern "C" fn PyBytes_Join(
     }
     if unsafe { PyBytes_Check(separator) } == 0 {
         let message = format!("sep: expected bytes, got {}", unsafe {
-            pyobj_type_name(separator)
+            crate::api::typeobj::type_fully_qualified_name((*separator).ob_type)
         });
         unsafe {
             set_exc(
@@ -1623,51 +1623,22 @@ pub unsafe extern "C" fn PyUnicode_Join(
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return ptr::null_mut();
     }
-    // Fast-path exact list/tuple like CPython's `PySequence_Fast` (`PyUnicode_Join`
-    // itself calls `PySequence_Fast` before iterating). This is not just a perf
-    // shortcut here: the ABI's own native tuple layout (`PyTuple_New`'s boxed
-    // `PyTupleObject`) is never bridge-registered and `PyTuple_Type`/`PyList_Type`
-    // carry no `tp_as_sequence` slot, so the generic `PySequence_Size`/`GetItem`
-    // protocol cannot see a tuple/list built through the C API at all — only
-    // `PyTuple_Size`/`GetItem` and `PyList_Size`/`GetItem` resolve both the
-    // ABI-native layout and a bridge-managed Molt list/tuple.
-    let is_tuple = unsafe { crate::api::sequences::PyTuple_Check(seq) } != 0;
-    let is_list = !is_tuple && unsafe { crate::api::sequences::PyList_Check(seq) } != 0;
-    let n = if is_tuple {
-        unsafe { crate::api::sequences::PyTuple_Size(seq) }
-    } else if is_list {
-        unsafe { crate::api::sequences::PyList_Size(seq) }
-    } else {
-        unsafe { crate::api::abstract_sequence::PySequence_Size(seq) }
-    };
-    if n < 0 {
-        // PySequence_Size set (or will be fixed to set) the honest exception.
-        if unsafe { crate::api::errors::PyErr_Occurred() }.is_null() {
-            unsafe { crate::api::errors::PyErr_BadArgument() };
-        }
-        return ptr::null_mut();
-    }
     unsafe {
-        join_text(separator, n, |i| {
-            // PyTuple_GetItem/PyList_GetItem return a BORROWED reference (unlike
-            // PySequence_GetItem's new reference) — incref so the single DECREF
-            // below is correct for all three paths.
-            if is_tuple {
-                let borrowed = crate::api::sequences::PyTuple_GetItem(seq, i);
-                if !borrowed.is_null() {
-                    crate::api::refcount::Py_INCREF(borrowed);
-                }
-                borrowed
-            } else if is_list {
-                let borrowed = crate::api::sequences::PyList_GetItem(seq, i);
-                if !borrowed.is_null() {
-                    crate::api::refcount::Py_INCREF(borrowed);
-                }
-                borrowed
-            } else {
-                crate::api::abstract_sequence::PySequence_GetItem(seq, i)
-            }
-        })
+        let items = crate::api::abstract_sequence::PySequence_Fast(
+            seq,
+            c"can only join an iterable".as_ptr(),
+        );
+        if items.is_null() {
+            return ptr::null_mut();
+        }
+        let len = crate::api::abstract_sequence::PySequence_Fast_GET_SIZE(items);
+        let joined = join_text(separator, len, |i| {
+            let item = crate::api::abstract_sequence::PySequence_Fast_GET_ITEM(items, i);
+            crate::api::refcount::Py_XINCREF(item);
+            item
+        });
+        crate::api::refcount::Py_DECREF(items);
+        joined
     }
 }
 
@@ -2028,7 +1999,7 @@ pub unsafe extern "C" fn PyUnicode_InternFromString(s: *const c_char) -> *mut Py
 /// The object that `_Py_ID` or `_Py_STR` names in a pinned C module. The image
 /// holds a fixed set of these names, so each view lives as long as the process.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _molt_global_string(
+pub unsafe extern "C" fn molt_capi_global_string(
     text: *const c_char,
     len: Py_ssize_t,
 ) -> *mut PyObject {
@@ -2041,7 +2012,7 @@ pub unsafe extern "C" fn _molt_global_string(
 
 /// `_Py_SINGLETON(bytes_empty)` in a pinned C module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn _molt_singleton_bytes_empty() -> *mut PyObject {
+pub unsafe extern "C" fn molt_capi_singleton_bytes_empty() -> *mut PyObject {
     unsafe { process_lived(PyBytes_FromStringAndSize(ptr::null(), 0)) }
 }
 

@@ -28,9 +28,16 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 _EXPORT_WRAPPER = re.compile(r"\bPy(?:API_FUNC|API_DATA|MODINIT_FUNC)\s*\(([^()]*)\)")
 _INTERPRETER_STATE = "_PyRuntime"
-_PATCHLEVEL = re.compile(r"^\s*#\s*define\s+PY_(MAJOR|MINOR)_VERSION\s+(\d+)", re.M)
-# The CPython version whose private entries `molt-cpython-abi` exports.
-_BRIDGE_PRIVATE_VERSION = (3, 15)
+_PATCHLEVEL = re.compile(
+    r"^\s*#\s*define\s+PY_(MAJOR_VERSION|MINOR_VERSION|RELEASE_LEVEL)\s+(\w+)", re.M
+)
+# The CPython version whose private entries `molt-cpython-abi` exports. A
+# prerelease may still have another shape, so only the final level counts.
+_BRIDGE_PRIVATE_VERSION = {
+    "MAJOR_VERSION": "3",
+    "MINOR_VERSION": "15",
+    "RELEASE_LEVEL": "PY_RELEASE_LEVEL_FINAL",
+}
 
 
 class PrivateHeaderError(ValueError):
@@ -355,29 +362,30 @@ def _global_object_macros(include: Path, module: str) -> list[str]:
             f"#define {prefix}{name} {texts[name]}, sizeof({texts[name]}) - 1"
             for name in used
         ]
-        lines.append(f"#define {macro}(NAME) (*_molt_global_string({prefix}##NAME))")
+        lines.append(
+            f"#define {macro}(NAME) (*molt_capi_global_string({prefix}##NAME))"
+        )
     singletons = sorted(set(re.findall(r"\b_Py_SINGLETON\((\w+)\)", module)))
     for name in singletons:
-        lines.append(f"extern PyObject *_molt_singleton_{name}(void);")
+        lines.append(f"extern PyObject *molt_capi_singleton_{name}(void);")
     if singletons:
-        lines.append("#define _Py_SINGLETON(NAME) (*_molt_singleton_##NAME())")
-    if any("_molt_global_string(" in line for line in lines):
+        lines.append("#define _Py_SINGLETON(NAME) (*molt_capi_singleton_##NAME())")
+    if any("molt_capi_global_string(" in line for line in lines):
         lines.insert(
-            0, "extern PyObject *_molt_global_string(const char *, Py_ssize_t);"
+            0, "extern PyObject *molt_capi_global_string(const char *, Py_ssize_t);"
         )
     return lines
 
 
 def _require_bridge_version(include: Path) -> None:
-    text = (include / "patchlevel.h").read_text(encoding="utf-8")
-    found = {name: int(value) for name, value in _PATCHLEVEL.findall(text)}
-    version = (found.get("MAJOR"), found.get("MINOR"))
-    if version != _BRIDGE_PRIVATE_VERSION:
-        expected = ".".join(map(str, _BRIDGE_PRIVATE_VERSION))
-        actual = ".".join(map(str, version))
+    text = _uncommented((include / "patchlevel.h").read_text(encoding="utf-8"))
+    found: dict[str, list[str]] = {}
+    for name, value in _PATCHLEVEL.findall(text):
+        found.setdefault(name, []).append(value)
+    if found != {name: [value] for name, value in _BRIDGE_PRIVATE_VERSION.items()}:
         raise PrivateHeaderError(
-            f"the C-API bridge exports the private entries of CPython {expected}; "
-            f"these headers are for {actual}"
+            "the C-API bridge exports the private entries of "
+            f"{_BRIDGE_PRIVATE_VERSION}; these headers define {found}"
         )
 
 

@@ -1556,10 +1556,14 @@ unsafe extern "C" fn hook_bytes_hash_data(
     len: usize,
 ) -> molt_cpython_abi::abi_types::Py_hash_t {
     with_gil(|py| {
-        if data.is_null() {
+        // An empty buffer may have a null pointer.
+        let bytes = if len == 0 {
+            &[]
+        } else if data.is_null() {
             return molt_cpython_abi::abi_types::C_SEQUENCE_HASH_UNSET;
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        } else {
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
         crate::object::ops_hash::hash_string_bytes(py, bytes)
             as molt_cpython_abi::abi_types::Py_hash_t
     })
