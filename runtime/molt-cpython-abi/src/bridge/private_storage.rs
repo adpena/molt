@@ -5,20 +5,17 @@
 //! does not hold can still be freed or forged. Few programs register one, so
 //! the answer "not registered" costs one load while the list is empty.
 
-use molt_lang_obj_model::address_hash::RegistryAddressHash;
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-type Addresses = HashSet<usize, RegistryAddressHash>;
-
-static ADDRESSES: Mutex<Addresses> = Mutex::new(Addresses::with_hasher(RegistryAddressHash::new()));
+static ADDRESSES: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
 /// The length of `ADDRESSES`, written under its lock. A thread learns a
 /// registered address only through a synchronized handover after `register`
 /// returned, so a relaxed load sees that registration.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
-fn change(edit: impl FnOnce(&mut Addresses)) {
+fn change(edit: impl FnOnce(&mut BTreeSet<usize>)) {
     let mut addresses = ADDRESSES.lock();
     edit(&mut addresses);
     COUNT.store(addresses.len(), Ordering::Relaxed);
