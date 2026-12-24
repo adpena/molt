@@ -125,6 +125,9 @@ def _declared_names(statement: str) -> tuple[_Kind, tuple[str, ...]] | None:
     without_attributes = re.sub(
         r"\b_*(?:Py_)?\w*(?:ATTR|DEPRECATED|INLINE)\w*(?:\([^()]*\))?", " ", head
     )
+    pointer = re.search(r"\(\s*\*\s*(\w+)\s*\)\s*\(", without_attributes)
+    if pointer and "{" not in flat:
+        return _Kind.DATA, (pointer.group(1),)
     call = re.search(r"(\w+)\s*\(", without_attributes)
     if call:
         kind = _Kind.INLINE if "{" in flat else _Kind.PROTOTYPE
@@ -133,167 +136,310 @@ def _declared_names(statement: str) -> tuple[_Kind, tuple[str, ...]] | None:
     return (_Kind.DATA, (data.group(1),)) if data and " " in head else None
 
 
-def _definitions(path: Path) -> tuple[_Definition, ...]:
-    found: list[_Definition] = []
-    # Each open conditional holds its earlier branches and the current one.
-    conditions: list[tuple[list[str], str]] = []
-    statement = ""
-    depth = 0
-    lines = list(_logical_lines(path.read_text(encoding="utf-8")))
+class _HeaderWalk:
+    """The file-scope definitions of a header tree, in the order that a compiler
+    reads them. A definition keeps the conditions around it and around each
+    `#include` that leads to it."""
 
-    def active() -> tuple[str, ...]:
-        parts: list[str] = []
-        for earlier, current in conditions:
-            clauses = [f"!({text})" for text in earlier]
-            if current:
-                clauses.append(f"({current})")
-            if clauses:
-                parts.append(" && ".join(clauses))
-        return tuple(parts)
+    def __init__(self, roots: Sequence[Path]) -> None:
+        self.roots = tuple(roots)
+        self.visited: set[Path] = set()
+        self.definitions: list[_Definition] = []
+        self.system_includes: dict[_Definition, None] = {}
 
-    for index, line in enumerate(lines):
-        directive = re.match(r"\s*#\s*(\w+)\s*(.*)", line, re.S)
-        if directive:
-            keyword, rest = directive.group(1), directive.group(2).strip()
-            if keyword in {"if", "ifdef", "ifndef"}:
-                condition = _condition(f"{keyword} {rest}")
-                if keyword == "ifndef" and re.search(
-                    rf"^\s*#\s*define\s+{re.escape(rest)}\s*$",
-                    "\n".join(lines[index + 1 : index + 3]),
-                    re.M,
-                ):
-                    condition = ""  # The include guard of the pinned file.
-                conditions.append(([], condition))
-            elif keyword in {"elif", "else"}:
-                earlier, current = conditions.pop()
-                conditions.append(
-                    ([*earlier, current] if current else earlier, rest * (keyword == "elif"))
+    def include(
+        self, name: str, conditions: tuple[str, ...], where: Path, system: bool
+    ) -> None:
+        for root in (where.parent, *self.roots):
+            header = (root / name).resolve()
+            if header.is_file():
+                if header not in self.visited:
+                    self.visited.add(header)
+                    self.read(header, conditions)
+                return
+        # The only quoted name outside the tree is `pyconfig.h`. The SDK owns it.
+        if system:
+            self.system_includes[
+                _Definition(
+                    (), _Kind.MACRO, f"#include <{name}>", conditions, where.name
                 )
-            elif keyword == "endif":
-                conditions.pop()
-            if depth or statement.strip():
-                statement += f"\n{line}\n"
+            ] = None
+
+    def read(self, path: Path, outer: tuple[str, ...] = ()) -> None:
+        # Each open conditional holds its earlier branches and the current one.
+        conditions: list[tuple[list[str], str]] = []
+        statement = ""
+        depth = 0
+        lines = list(_logical_lines(path.read_text(encoding="utf-8")))
+
+        def active() -> tuple[str, ...]:
+            clauses = (
+                " && ".join(
+                    [
+                        *(f"!({text})" for text in earlier),
+                        *([f"({current})"] if current else []),
+                    ]
+                )
+                for earlier, current in conditions
+            )
+            return (*outer, *(clause for clause in clauses if clause))
+
+        for index, line in enumerate(lines):
+            directive = re.match(r"\s*#\s*(\w+)\s*(.*)", line, re.S)
+            if directive and depth:
+                statement += f"{line}\n"
                 continue
-            if keyword == "define":
-                name = _IDENTIFIER.match(rest)
-                if name:
-                    found.append(
-                        _Definition(
-                            (name.group(),), _Kind.MACRO, line.strip(), active(), path.name
+            if directive:
+                statement = ""  # A macro call without a semicolon.
+                keyword, rest = directive.group(1), directive.group(2).strip()
+                if keyword in {"if", "ifdef", "ifndef"}:
+                    condition = _condition(f"{keyword} {rest}")
+                    if keyword == "ifndef" and re.search(
+                        rf"^\s*#\s*define\s+{re.escape(rest)}\s*$",
+                        "\n".join(lines[index + 1 : index + 3]),
+                        re.M,
+                    ):
+                        condition = ""  # The include guard of the pinned file.
+                    conditions.append(([], condition))
+                elif keyword in {"elif", "else"}:
+                    earlier, current = conditions.pop()
+                    conditions.append(
+                        (
+                            [*earlier, current] if current else earlier,
+                            rest if keyword == "elif" else "",
                         )
                     )
-            continue
-        for piece in re.findall(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{};]|[^{};"\']+', line):
-            statement += piece
-            if piece == "{":
-                if re.fullmatch(r'\s*extern\s+"C"\s*\{', statement):
+                elif keyword == "endif":
+                    conditions.pop()
+                elif keyword == "include":
+                    name = re.match(r'([<"])([^>"]+)[>"]', rest)
+                    if name:
+                        self.include(
+                            name.group(2), active(), path, name.group(1) == "<"
+                        )
+                elif keyword == "define":
+                    name = _IDENTIFIER.match(rest)
+                    if name:
+                        self._found((name.group(),), _Kind.MACRO, line, active(), path)
+                continue
+            for piece in _PIECE.findall(line):
+                statement += piece
+                if piece == "{":
+                    if re.fullmatch(r'\s*extern\s+"C"\s*\{', statement):
+                        statement = ""
+                        continue
+                    depth += 1
+                elif piece == "}":
+                    if depth == 0:
+                        statement = ""  # The end of `extern "C"`.
+                        continue
+                    depth -= 1
+                if depth == 0 and (
+                    piece == ";" or (piece == "}" and _is_function_body(statement))
+                ):
+                    declared = _declared_names(statement)
+                    if declared:
+                        self._found(declared[1], declared[0], statement, active(), path)
                     statement = ""
-                    continue
-                depth += 1
-            elif piece == "}":
-                if depth == 0:
-                    statement = ""  # The end of `extern "C"`.
-                    continue
-                depth -= 1
-            done = depth == 0 and (
-                piece == ";" or (piece == "}" and _is_function_body(statement))
+            if statement:
+                statement += "\n"
+
+    def _found(
+        self,
+        names: tuple[str, ...],
+        kind: _Kind,
+        text: str,
+        conditions: tuple[str, ...],
+        path: Path,
+    ) -> None:
+        self.definitions.append(
+            # A last continuation joins a blank line in the pinned file.
+            _Definition(
+                names, kind, text.strip().rstrip("\\ \n"), conditions, path.name
             )
-            if done:
-                declared = _declared_names(statement)
-                if declared:
-                    kind, names = declared
-                    found.append(
-                        _Definition(names, kind, statement.strip(), active(), path.name)
-                    )
-                statement = ""
-        if statement:
-            statement += "\n"
-    return tuple(found)
+        )
+
+
+_PIECE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{};]|[^{};"\']+')
 
 
 def _is_function_body(statement: str) -> bool:
     head = statement.split("{", 1)[0]
-    return "(" in head and not head.lstrip().startswith("typedef")
+    return "(" in head and not re.match(
+        r"\s*(?:typedef|struct|union|enum)\b[^(]*$", head
+    )
 
 
-def _pinned_headers(include: Path, sources: Sequence[Path]) -> tuple[Path, ...]:
-    """The pinned headers that the module and `Python.h` include."""
-    roots = (include, include / "internal", include / "cpython")
-    pending = [include / "Python.h"]
-    visited: dict[Path, None] = {}
-
-    def follow(text: str) -> None:
-        for name in _INCLUDE.findall(_uncommented(text)):
-            for root in roots:
-                if (root / name).is_file():
-                    pending.append(root / name)
-                    break
-
-    for source in sources:
-        follow(source.read_text(encoding="utf-8"))
-    while pending:
-        header = pending.pop()
-        if header not in visited:
-            visited[header] = None
-            follow(header.read_text(encoding="utf-8"))
-    return tuple(sorted(visited))
+def _global_strings(include: Path) -> dict[str, dict[str, str]]:
+    """The text of each `_Py_ID` and `_Py_STR` name, from CPython's own table."""
+    table = _uncommented(
+        (include / "internal/pycore_global_strings.h").read_text(encoding="utf-8")
+    )
+    return {
+        "_Py_ID": {
+            name: f'"{name}"' for name in re.findall(r"STRUCT_FOR_ID\((\w+)\)", table)
+        },
+        "_Py_STR": dict(
+            re.findall(r'STRUCT_FOR_STR\((\w+),\s*("(?:\\.|[^"\\])*")\)', table)
+        ),
+    }
 
 
 @dataclass(slots=True)
 class _Projection:
     pinned: dict[str, list[_Definition]]
     sdk: frozenset[str]
-    literals: dict[tuple[str, str], str]
-    chosen: dict[int, _Definition] = field(default_factory=dict)
+    # The chosen text of each definition; a bridge function keeps its signature.
+    chosen: dict[_Definition, _Definition] = field(default_factory=dict)
     exports: dict[str, None] = field(default_factory=dict)
     state_bound: dict[str, bool] = field(default_factory=dict)
 
     def reaches_state(self, name: str) -> bool:
-        """Does any inline body or macro behind `name` read `_PyRuntime`?"""
+        """Does an inline body or a macro behind `name` read `_PyRuntime`?"""
         if name == _INTERPRETER_STATE:
             return True
-        known = self.state_bound.get(name)
-        if known is not None:
-            return known
-        self.state_bound[name] = False
-        result = any(
-            self.reaches_state(reference)
-            for definition in self.pinned.get(name, ())
-            if definition.kind in (_Kind.INLINE, _Kind.MACRO)
-            for reference in definition.references()
-            if reference not in self.sdk
-        )
-        self.state_bound[name] = result
-        return result
+        if name not in self.state_bound:
+            self.state_bound[name] = False
+            self.state_bound[name] = any(
+                self.reaches_state(reference)
+                for definition in self.pinned.get(name, ())
+                if definition.kind in (_Kind.INLINE, _Kind.MACRO)
+                for reference in definition.references()
+                if reference not in self.sdk
+            )
+        return self.state_bound[name]
 
     def add(self, name: str) -> None:
-        if name in self.sdk or name not in self.pinned:
+        if name in self.sdk:
             return
         bound = self.reaches_state(name)
-        for definition in self.pinned[name]:
-            if id(definition) in self.chosen:
+        for definition in self.pinned.get(name, ()):
+            if bound and definition.kind is _Kind.MACRO:
                 continue
-            if bound:
-                if definition.kind is _Kind.MACRO:
-                    continue  # `_global_object_macros` supplies it.
-                if definition.kind is _Kind.INLINE:
-                    signature = definition.text.split("{", 1)[0]
-                    signature = re.sub(r"\b(?:static|inline|Py_ALWAYS_INLINE)\b", " ", signature)
-                    definition = _Definition(
-                        definition.names,
-                        _Kind.PROTOTYPE,
-                        f"extern {' '.join(signature.split())};",
-                        definition.conditions,
-                        definition.source,
-                    )
-            if definition.kind in (_Kind.PROTOTYPE, _Kind.DATA):
+            if definition in self.chosen:
+                continue
+            emitted = definition
+            if bound and definition.kind is _Kind.INLINE:
+                emitted = _bridge_prototype(definition)
+            self.chosen[definition] = emitted
+            if emitted.kind in (_Kind.PROTOTYPE, _Kind.DATA) and not re.match(
+                r"static\b", emitted.text
+            ):
                 self.exports[name] = None
-            # Mark before the walk: a struct may name its own typedef.
-            order = id(definition) if not bound else hash((name, definition.text))
-            if order in self.chosen:
-                continue
-            self.chosen[order] = definition
-            for reference in definition.references():
+            for reference in emitted.references():
                 self.add(reference)
-            # A definition follows the ones that it uses.
-            self.chosen[order] = self.chosen.pop(order)
+
+
+def _bridge_prototype(definition: _Definition) -> _Definition:
+    signature = re.sub(
+        r"\b(?:static|inline|Py_ALWAYS_INLINE)\b",
+        " ",
+        definition.text.split("{", 1)[0],
+    )
+    return _Definition(
+        definition.names,
+        _Kind.PROTOTYPE,
+        f"extern {' '.join(signature.split())};",
+        definition.conditions,
+        definition.source,
+    )
+
+
+def _global_object_macros(include: Path, module: str) -> tuple[list[str], list[str]]:
+    """CPython names a global object by its place in `_PyRuntime`. Here a use
+    reads the object that the bridge gives for a generated index."""
+    lines: list[str] = []
+    exports: list[str] = []
+    for macro, texts in _global_strings(include).items():
+        prefix = f"_molt{macro.removeprefix('_Py').lower()}_"
+        used = sorted(set(re.findall(rf"\b{macro}\((\w+)\)", module)))
+        if not used:
+            continue
+        missing = [name for name in used if name not in texts]
+        if missing:
+            raise PrivateHeaderError(f"{macro} has no text for {', '.join(missing)}")
+        lines += [
+            f"#define {prefix}{name} {texts[name]}, sizeof({texts[name]}) - 1"
+            for name in used
+        ]
+        lines.append(f"#define {macro}(NAME) (*_molt_global_string({prefix}##NAME))")
+        exports.append("_molt_global_string")
+    singletons = sorted(set(re.findall(r"\b_Py_SINGLETON\((\w+)\)", module)))
+    for name in singletons:
+        lines.append(f"extern PyObject *_molt_singleton_{name}(void);")
+        exports.append(f"_molt_singleton_{name}")
+    if singletons:
+        lines.append("#define _Py_SINGLETON(NAME) (*_molt_singleton_##NAME())")
+    if "_molt_global_string" in exports:
+        lines.insert(
+            0, "extern PyObject *_molt_global_string(const char *, Py_ssize_t);"
+        )
+    return lines, exports
+
+
+def render_private_header(
+    include: Path, sources: Sequence[Path], sdk_headers: Iterable[Path]
+) -> PrivateHeader:
+    """Project the private names of one pinned module.
+
+    `include` is the pinned `Include` directory. `sources` are the module's own
+    C files. `sdk_headers` is the closure that `c_api_header_closure` gives for
+    the target Python version.
+    """
+    walk = _HeaderWalk((include, include / "internal"))
+    walk.read(include / "Python.h")
+    module = ""
+    for source in sources:
+        text = _uncommented(source.read_text(encoding="utf-8"))
+        module += f"{text}\n"
+        for name in _INCLUDE.findall(text):
+            if (include / "internal" / name).is_file() or (include / name).is_file():
+                walk.include(name, (), include / "internal" / name, False)
+    pinned: dict[str, list[_Definition]] = {}
+    for definition in walk.definitions:
+        for name in definition.names:
+            pinned.setdefault(name, []).append(definition)
+    declared = _HeaderWalk(())
+    for header in sdk_headers:
+        declared.read(header)
+    sdk = frozenset(name for found in declared.definitions for name in found.names)
+    projection = _Projection(pinned, sdk)
+    without_literals = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', module)
+    for name in dict.fromkeys(_IDENTIFIER.findall(without_literals)):
+        projection.add(name)
+    macros, macro_exports = _global_object_macros(include, without_literals)
+    ordered = [
+        *walk.system_includes,
+        *(
+            projection.chosen[found]
+            for found in walk.definitions
+            if found in projection.chosen
+        ),
+    ]
+    body: list[str] = []
+    for definition in dict.fromkeys(ordered):
+        body += [f"#if {condition}" for condition in definition.conditions]
+        body.append(definition.text)
+        body += ["#endif" for _ in definition.conditions]
+    return PrivateHeader(
+        text="\n".join(
+            [
+                "/* GENERATED by molt.cpython_private_header from pinned CPython headers. */",
+                "#pragma once",
+                '#include "Python.h"',
+                *macros,
+                *body,
+                "",
+            ]
+        ),
+        required_exports=tuple(sorted({*projection.exports, *macro_exports})),
+        internal_includes=tuple(
+            sorted(
+                {
+                    name
+                    for name in _INCLUDE.findall(module)
+                    if (include / "internal" / name).is_file()
+                }
+            )
+        ),
+    )
