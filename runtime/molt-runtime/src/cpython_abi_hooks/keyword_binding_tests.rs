@@ -6,7 +6,7 @@ use molt_cpython_abi::abi_types::{Py_ssize_t, PyObject};
 use molt_cpython_abi::api::{
     errors, mapping, numbers, refcount::OwnedPyObject, sequences, strings,
 };
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
 unsafe fn owned(object: *mut PyObject) -> OwnedPyObject {
@@ -232,6 +232,66 @@ fn c_argument_refusals_have_the_texts_and_order_of_cpython() {
                 parse_as(c"OO;why:g", [c"a", c"b"], 1, &[]),
                 Err("g() missing required argument 'b' (pos 2)".to_owned())
             );
+            // A keyword parse cuts the function name at 200 and no parameter
+            // name. A tuple parse cuts the function name at 150.
+            let long = |length: usize| "n".repeat(length);
+            let format = CString::new(format!("OO:{}", long(201))).unwrap();
+            let parameter = CString::new(long(201)).unwrap();
+            assert_eq!(
+                parse_as(&format, [c"a", &parameter], 1, &[]),
+                Err(format!(
+                    "{}() missing required argument '{}' (pos 2)",
+                    long(200),
+                    long(201)
+                ))
+            );
+            let empty = owned(sequences::PyTuple_New(0));
+            let mut outputs = [ptr::null_mut::<PyObject>(); 2];
+            let mut addresses = outputs
+                .each_mut()
+                .map(|output| ptr::from_mut(output).cast::<c_void>());
+            assert_eq!(
+                errors::molt_pyarg_parse_tuple_inner(
+                    empty.as_ptr(),
+                    format.as_ptr(),
+                    addresses.as_mut_ptr(),
+                    2,
+                ),
+                0
+            );
+            assert_eq!(
+                raised_text(),
+                format!("{}() takes exactly 2 arguments (0 given)", long(150))
+            );
+            // The first extra keyword decides, before a later key's type.
+            let kwargs = owned(mapping::PyDict_New());
+            let one = owned(numbers::PyLong_FromLong(1));
+            for key in [
+                owned(strings::PyUnicode_FromString(c"zz".as_ptr())),
+                owned(numbers::PyLong_FromLong(5)),
+            ] {
+                assert_eq!(
+                    mapping::PyDict_SetItem(kwargs.as_ptr(), key.as_ptr(), one.as_ptr()),
+                    0
+                );
+            }
+            let mut names = [
+                c"a".as_ptr().cast_mut(),
+                c"b".as_ptr().cast_mut(),
+                ptr::null_mut(),
+            ];
+            assert_eq!(
+                errors::molt_pyarg_parse_tuple_keywords_inner(
+                    empty.as_ptr(),
+                    kwargs.as_ptr(),
+                    c"|OO:f".as_ptr(),
+                    names.as_mut_ptr(),
+                    addresses.as_mut_ptr(),
+                    2,
+                ),
+                0
+            );
+            assert_eq!(raised_text(), "f() got an unexpected keyword argument 'zz'");
             // `$` without `|` makes a keyword-only parameter that is required.
             assert_eq!(parse_as(c"O$O:f", [c"a", c"b"], 1, &[c"b"]), Ok(()));
             assert_eq!(

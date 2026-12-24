@@ -23,18 +23,27 @@ fn type_error(message: &str) {
     }
 }
 
-/// The function that a refusal names.
-pub(super) struct CalledFunction(Option<String>);
+/// The function that a refusal names, as C gave it.
+#[derive(Clone, Copy)]
+pub(super) struct CalledFunction<'a>(pub(super) Option<&'a [u8]>);
 
-impl CalledFunction {
-    pub(super) fn named(name: Option<&[u8]>) -> Self {
-        Self(name.map(name_text))
+impl CalledFunction<'_> {
+    /// Raise the text that `message` makes. An accepted call builds no text.
+    pub(super) fn refuse(self, message: impl FnOnce(ArgumentDiagnostics<'_>) -> String) {
+        self.refuse_with_precision(200, message);
     }
 
-    /// Raise the text that `message` makes. A call that is accepted builds none.
-    pub(super) fn refuse(&self, message: impl FnOnce(ArgumentDiagnostics<'_>) -> String) {
+    /// `precision` is the C format's limit for the function name.
+    pub(super) fn refuse_with_precision(
+        self,
+        precision: usize,
+        message: impl FnOnce(ArgumentDiagnostics<'_>) -> String,
+    ) {
+        let function = self
+            .0
+            .map(|name| crate::api::typeobj::native_name_bytes_with_precision(name, precision));
         type_error(&message(ArgumentDiagnostics {
-            function: self.0.as_deref(),
+            function: function.as_deref(),
         }));
     }
 }
@@ -101,12 +110,7 @@ impl CallKeywords {
 
     unsafe fn names(self) -> Option<Vec<OwnedPyObject>> {
         match self {
-            Self::Dict(dict) => Some(
-                unsafe { keyword_items(dict) }?
-                    .into_iter()
-                    .map(|(key, _value)| key)
-                    .collect(),
-            ),
+            Self::Dict(dict) => unsafe { dict_keys(dict) },
             Self::Vector { names, .. } => (0..unsafe { self.count() }?)
                 .map(|index| {
                     let name = unsafe { PyTuple_GetItem(names, index as Py_ssize_t) };
@@ -121,7 +125,7 @@ impl CallKeywords {
     /// Positional-only parameters have an empty name.
     pub(super) unsafe fn refuse_extra(
         self,
-        function: &CalledFunction,
+        function: CalledFunction<'_>,
         parameters: &[&CStr],
         positional: usize,
     ) {
@@ -133,7 +137,7 @@ impl CallKeywords {
                 Err(crate::ErrorIndicatorSet) => return,
                 Ok(value) if value.is_null() => {}
                 Ok(_) => {
-                    let name = name_text(parameter.to_bytes());
+                    let name = parameter.to_string_lossy();
                     return function.refuse(|text| text.given_twice(&name, index + 1));
                 }
             }
@@ -158,7 +162,7 @@ impl CallKeywords {
 }
 
 unsafe fn refuse_unknown(
-    function: &CalledFunction,
+    function: CalledFunction<'_>,
     parameters: &[&CStr],
     keyword: *mut PyObject,
     bytes: &[u8],
@@ -179,8 +183,9 @@ unsafe fn refuse_unknown(
     let Some(display) = (unsafe { crate::api::strings::unicode_bytes(display.as_ptr()) }) else {
         return;
     };
+    let function = function.0.map(name_text);
     let (before, after) = ArgumentDiagnostics {
-        function: function.0.as_deref(),
+        function: function.as_deref(),
     }
     .unexpected_keyword(hint);
     let message = [before.as_bytes(), display, after.as_bytes()].concat();
@@ -196,42 +201,41 @@ unsafe fn refuse_unknown(
     }
 }
 
-/// Snapshot exact borrowed dictionary pointers before any converter can reenter.
-unsafe fn keyword_items(kwargs: *mut PyObject) -> Option<Vec<(OwnedPyObject, OwnedPyObject)>> {
+/// Pin the keys of a dictionary, in its order. `None` leaves an error pending.
+unsafe fn dict_keys(kwargs: *mut PyObject) -> Option<Vec<OwnedPyObject>> {
     if unsafe { crate::api::mapping::PyDict_Check(kwargs) } == 0 {
         unsafe { PyErr_BadInternalCall() };
         return None;
     }
-    let mut items = Vec::new();
+    let mut keys = Vec::new();
     let mut position = 0;
     let mut key = ptr::null_mut();
-    let mut value = ptr::null_mut();
     while unsafe {
-        crate::api::mapping::PyDict_Next(kwargs, &raw mut position, &raw mut key, &raw mut value)
+        crate::api::mapping::PyDict_Next(kwargs, &raw mut position, &raw mut key, ptr::null_mut())
     } != 0
     {
-        if unsafe { crate::api::strings::PyUnicode_Check(key) } == 0 {
-            type_error("keywords must be strings");
-            return None;
-        }
-        if items.try_reserve(1).is_err() {
+        if keys.try_reserve(1).is_err() {
             unsafe { PyErr_NoMemory() };
             return None;
         }
-        items.push((unsafe { OwnedPyObject::from_borrowed(key) }, unsafe {
-            OwnedPyObject::from_borrowed(value)
-        }));
+        keys.push(unsafe { OwnedPyObject::from_borrowed(key) });
     }
-    if raised_error_pending() {
-        return None;
-    }
-    Some(items)
+    (!raised_error_pending()).then_some(keys)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyArg_ValidateKeywordArguments(kwargs: *mut PyObject) -> c_int {
     let kwargs = unsafe { OwnedPyObject::from_borrowed(kwargs) };
-    i32::from(unsafe { keyword_items(kwargs.as_ptr()) }.is_some())
+    let Some(keys) = (unsafe { dict_keys(kwargs.as_ptr()) }) else {
+        return 0;
+    };
+    for key in keys {
+        if unsafe { crate::api::strings::PyUnicode_Check(key.as_ptr()) } == 0 {
+            type_error("keywords must be strings");
+            return 0;
+        }
+    }
+    1
 }
 
 /// CPython's `_PyArg_Parser`. Argument Clinic fills `keywords` and `fname`. The
@@ -309,7 +313,7 @@ pub unsafe extern "C" fn _PyArg_UnpackKeywords(
             entry = entry.add(1);
         }
     }
-    let function = CalledFunction::named(unsafe {
+    let function = CalledFunction(unsafe {
         let name = (*parser).fname;
         (!name.is_null()).then(|| CStr::from_ptr(name).to_bytes())
     });
@@ -364,13 +368,13 @@ pub unsafe extern "C" fn _PyArg_UnpackKeywords(
         if !value.is_null() {
             remaining -= 1;
         } else if index < minpos || (maxpos <= index && index < required) {
-            let name = name_text(parameter.to_bytes());
+            let name = parameter.to_string_lossy();
             function.refuse(|text| text.missing(&name, index + 1));
             return ptr::null();
         }
     }
     if remaining != 0 {
-        unsafe { keywords.refuse_extra(&function, &parameters, nargs) };
+        unsafe { keywords.refuse_extra(function, &parameters, nargs) };
         return ptr::null();
     }
     buf
