@@ -547,7 +547,11 @@ def test_object_metadata_uses_only_owned_dependencies_and_shared_bytes(
     assert reads == {source: 1, first_header: 1, second_header: 1}
     assert requirements.required_by_object == {
         first.object_path: ("PyUnitFailFast", "_PyArg_BadArgument"),
-        second.object_path: ("PyUnitCompileOnly", "PyUnitHeaderWord", "PyVariant_Value"),
+        second.object_path: (
+            "PyUnitCompileOnly",
+            "PyUnitHeaderWord",
+            "PyVariant_Value",
+        ),
     }
     assert requirements.project_generated_c_api_by_object == {
         first.object_path: ("PyVariant_Value",),
