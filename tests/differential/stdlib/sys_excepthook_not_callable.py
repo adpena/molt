@@ -1,3 +1,4 @@
+# MOLT_META: stderr=exact
 """Purpose: a sys.excepthook of None is a hook that fails, not a missing one,
 and a rebound sys.__excepthook__ displays nothing (CPython's PyErr_Print)."""
 
