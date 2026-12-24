@@ -180,7 +180,9 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         python.append(f"{snapshot.revision!r}, MappingProxyType({{")
         for path, hashes in sorted(pin.get("c_sources", {}).items()):
             if (
-                not re.fullmatch(r"(?:Include|Modules)(?:/[A-Za-z0-9_.-]+)+\.[ch]", path)
+                not re.fullmatch(
+                    r"(?:Include|Modules)(?:/[A-Za-z0-9_.-]+)+\.[ch]", path
+                )
                 or ".." in path
                 or not _GIT_OBJECT_ID.fullmatch(hashes["git_object"])
                 or not re.fullmatch("[a-f0-9]{64}", hashes["sha256"])
