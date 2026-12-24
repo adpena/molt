@@ -480,7 +480,10 @@ more byte.
 Cargo feature per admitted module. It is no dependency of `molt-runtime`, so
 admitting a module does not rebuild the runtime. The import graph asks for the
 feature, as it asks for the other optional runtime features. A program that
-reaches no pinned C module does not ask for the archive. The key is a
+reaches no pinned C module does not ask for the archive and carries no byte of
+it: the archive holds one object per module, and the initializer table is
+generated per program from the modules that discovery reached. No static table
+names every `PyInit`. The key is a
 `RuntimeBuildIdentity`, the type that the standalone CPython-ABI archive
 already has. Its inputs, and where each one is captured today:
 
@@ -490,7 +493,8 @@ already has. Its inputs, and where each one is captured today:
 | Compiler, its content, sysroot, linker tools | The toolchain content manifest |
 | `CFLAGS` and the other names that `cc` reads | `ambient_c_build_environment` |
 | Target, profile, features | The family configuration |
-| Python release | New: one field. The archive is built for one release |
+| Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target that reaches the module stops with a message that names the module and the release |
+| libc | The target triple and the sysroot content on WASM. New on native: the libc name and the oldest version that the bridge's own C shim is built for |
 | Bridge exports | New: the digest of the generated export list |
 
 The input digest is that identity. The archive digest is the output hash in
@@ -549,7 +553,20 @@ producer is smaller now, because this version adds no producer.
 | Target | aarch64 Linux, Cranelift dev, Python 3.15.2 |
 | Differential | `import re`, one `search`, one `sub` with a template, one `finditer`, and `sorted(vars(_sre))`, equal to CPython 3.15.2 |
 | Refusing case | One changed byte in the fetched `sre.c`: the build stops and names the file and `molt setup` |
-| Kill number | A `search` that scans 1 MB of ASCII without a match retires more than 1.10 times CPython's instructions. The loop is the same C text, so an excess is a defect of the compile or of the string view, and the module does not ship until it is gone |
+| Kill number | Per match, over 2.0 times CPython's retired instructions, in either case of the table below |
+
+One long scan measures the C text, which is the same on both sides. Matches
+measure the boundary. So the kill number is per match, as the difference of
+two input lengths under valgrind.
+
+| Case | Crossings per match | Prediction against CPython |
+| --- | --- | --- |
+| `finditer` over 1 MB with 100,000 short matches | One call of `scanner.search`, one new C object to Molt | 1.5 to 3 |
+| `sub` with a Python callable, same input | One C object to Molt, one call from C, one string back | 1.5 to 2.5 |
+| One `search` over 1 MB without a match | None in the loop | 1.0 to 1.05. Over 1.10 is a defect of the compile or of the string view |
+
+Over 2.0 the module does not ship, and the word in the view comes first. The
+prediction allows that. Between 1.0 and 2.0 it ships with its ledger row open.
 
 *Isolates.* A static C extension raises `RuntimeError` in an isolated runtime
 (`cpython_abi_hooks.rs:5745`). `_sre` works in no runtime today, so that named
