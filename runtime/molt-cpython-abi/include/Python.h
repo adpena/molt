@@ -342,7 +342,12 @@ extern int       PyLong_Check            (PyObject *op);
 extern int       _PyLong_AsInt           (PyObject *op);
 extern int       PyLong_AsInt            (PyObject *op);
 extern PyObject *_PyLong_FromByteArray   (const unsigned char *bytes, size_t n, int little_endian, int is_signed);
-extern int       _PyLong_AsByteArray     (PyLongObject *v, unsigned char *bytes, size_t n, int little_endian, int is_signed);
+/* CPython 3.13 added `with_exceptions`. An earlier target always raises. */
+extern int _PyLong_AsByteArray(PyLongObject *v, unsigned char *bytes, size_t n, int little_endian, int is_signed, int with_exceptions);
+#if PY_VERSION_HEX < 0x030d0000
+#define _PyLong_AsByteArray(v, bytes, n, little_endian, is_signed) \
+    _PyLong_AsByteArray((v), (bytes), (n), (little_endian), (is_signed), 1)
+#endif
 extern int       _PyLong_Sign            (PyObject *op);
 extern size_t    _PyLong_NumBits         (PyObject *op);
 extern int       PyUnstable_Long_IsCompact(const PyLongObject *op);
@@ -560,15 +565,16 @@ extern void      Py_LeaveRecursiveCall (void);
 #define PyObject_New(type, typeobj) ((type *)_PyObject_New((typeobj)))
 #define PyObject_NewVar(type, typeobj, nitems) ((type *)_PyObject_NewVar((typeobj), (nitems)))
 #include <_gc_exports.h>
-#define PyObject_Malloc(size) PyMem_Malloc(size)
-#define PyObject_Calloc(nelem, elsize) PyMem_Calloc((nelem), (elsize))
-#define PyObject_Realloc(ptr, size) PyMem_Realloc((ptr), (size))
-#define PyObject_Free(ptr) PyMem_Free(ptr)
-#define PyObject_Del(ptr) PyObject_Free(ptr)
-#define PyObject_MALLOC(size) PyObject_Malloc(size)
-#define PyObject_CALLOC(nelem, elsize) PyObject_Calloc((nelem), (elsize))
-#define PyObject_REALLOC(ptr, size) PyObject_Realloc((ptr), (size))
-#define PyObject_FREE(ptr) PyObject_Free(ptr)
+/* Extensions store these functions in type slots, so each name is a function. */
+extern void *PyObject_Malloc(size_t size);
+extern void *PyObject_Calloc(size_t nelem, size_t elsize);
+extern void *PyObject_Realloc(void *ptr, size_t new_size);
+extern void PyObject_Free(void *ptr);
+#define PyObject_Del PyObject_Free
+#define PyObject_MALLOC PyObject_Malloc
+#define PyObject_CALLOC PyObject_Calloc
+#define PyObject_REALLOC PyObject_Realloc
+#define PyObject_FREE PyObject_Free
 #define PyMem_MALLOC(size) PyMem_Malloc(size)
 #define PyMem_CALLOC(nelem, elsize) PyMem_Calloc((nelem), (elsize))
 #define PyMem_REALLOC(ptr, size) PyMem_Realloc((ptr), (size))

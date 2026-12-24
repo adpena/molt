@@ -7076,7 +7076,7 @@ def test_l7_numeric_headers_expose_one_external_authority(
             "    converted += _PyLong_UnsignedInt_Converter(value, out);",
             "    converted += _PyLong_UnsignedLong_Converter(value, out);",
             "    converted += _PyLong_UnsignedLongLong_Converter(value, out);",
-            "    converted += _PyLong_AsByteArray(long_value, bytes, 2, 1, 1);",
+            "    converted += _PyLong_AsByteArray(long_value, bytes, 2, 1, 1, 1);",
             "    converted += PyFloat_Pack2(1.0, packed, 0);",
             "    converted += PyFloat_Pack4(1.0, packed, 1);",
             "    converted += PyFloat_Pack8(1.0, packed, 0);",
