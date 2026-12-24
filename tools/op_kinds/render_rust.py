@@ -638,6 +638,10 @@ def _render_rs_unformatted(data: dict) -> str:
     for key, description in (
         ("ownership_held_view", "A result held by another owner."),
         (
+            "ownership_program_view",
+            "A result held by another owner for the rest of the program.",
+        ),
+        (
             "late_compiled_function_reference",
             "A late operation that can name a compiled function.",
         ),

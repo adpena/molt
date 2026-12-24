@@ -221,6 +221,14 @@ class SelectedGate:
     backend_profile: LandingBackendCargoProfile | None = None
     # Only paired replays carry a grant. It is part of their cache key.
     pytest_grant: PytestGrant | None = None
+    # Only a base replay carries these: the nodes its candidate gate passed,
+    # sorted. They decide whether the replay has to run, never what it runs,
+    # so they are no part of the gate's identity (landing_verdicts.settled_nodes).
+    settled: tuple[str, ...] = field(default=(), compare=False)
+    # With them: every node that candidate gate reported, in files the base
+    # holds, sorted. A base that collects another set runs
+    # (landing_verdicts.reported_nodes).
+    known: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -238,6 +246,9 @@ class SelectedGate:
         record = asdict(self)
         if self.pytest_grant is None:
             del record["pytest_grant"]
+        if not self.settled:
+            del record["settled"]
+            del record["known"]
         return record
 
     @classmethod
@@ -246,6 +257,8 @@ class SelectedGate:
         expected = {item.name for item in fields(cls)}
         if grant is None:
             expected.remove("pytest_grant")
+        if "settled" not in record:
+            expected -= {"settled", "known"}
         if record.keys() != expected:
             raise ValueError("incomplete or unknown gate execution fields")
 
@@ -269,6 +282,8 @@ class SelectedGate:
             command=command if isinstance(command, str) else arguments("command"),
             toolchains=arguments("toolchains"),
             pytest_grant=grant,
+            settled=arguments("settled") if "settled" in record else (),
+            known=arguments("known") if "settled" in record else (),
             concurrent=flag("concurrent"),
             pytest=flag("pytest"),
             collection_command=(

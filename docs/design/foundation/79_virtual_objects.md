@@ -114,11 +114,18 @@ function can reach a set of SSA values, allocated only where something can obser
    while the old name lives on. The dataflow carries which names may have one object. A build or
    a store through one name puts the others out of date, unless they read the object already
    built, and a read through an out-of-date name refuses the candidate. The field values at a
-   block are the fixed point over its edges. An object that a loop parameter carries reads what
-   the last turn stored. An object that no parameter carries stays virtual only if all paths
-   into the block agree on every field; if one field differs, the pass refuses the object and
-   names the field. A field value may be a borrowed view of a home slot, and the pass does not
-   yet check that the borrow lasts to a deferred read. An
+   block are the fixed point over its edges. A field on which the paths into a block differ becomes a
+   parameter of the block, for an object that a parameter carries and for one that none does, so a
+   loop reads what its last turn stored. A field that one path never stored, or on which the paths
+   into a handler differ, is unknown there. Only a later read of that field, or a later build of the
+   object, refuses it, and the refusal names the field; with no later use nothing is refused. A heap
+   object takes a reference to its class and to each value stored into it, and the pass removes those
+   references with the object. So each borrowed value gets an owner where the object took its own
+   (`held_owners.rs`, `Replacements::record_held`; note 20, section 1.2), once for each store, and
+   only when the pass removes the object. No later event then matters: not a write to the slot, not
+   the frame's exit, and not a frame proxy write. A class whose borrow may end refuses the object. The
+   ownership module says which borrows may end. Only a block that a path reaches holds candidates,
+   and each round of the pass takes one object out of a set fixed at the start, so the rounds end. An
    operation that can leave for a handler builds the object it reads first, so the handler gets
    the built one. A lifetime boundary of a value that a virtual object holds goes, since the
    object still holds the value. The reference interpreter judges the pass: a body and its
@@ -166,7 +173,8 @@ TIR's own module phase supplies the rest until then.
 - **Finalizers and weakrefs.** A class whose instances can finalize, or whose instances the closed
   program can weakly reference, is never virtual: its release time is observable.
 - **Reference counts.** A virtual object owns no reference; each field value's reference is owned
-  by its SSA value, exactly as the store would have transferred it. Materialization transfers
+  by its SSA value, exactly as the store would have transferred it. A borrowed value has none, so
+  the pass takes one at the store. Materialization transfers
   them into the object. No path releases or leaks a field value differently from the eager code.
 - **Frame observation.** Every observer sees the bindings the eager code would have shown: the
   frame state at each observer either binds the materialized object or materializes it first.

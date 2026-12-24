@@ -1,4 +1,5 @@
-//! A frame binding view is valid until the next write to its slot.
+//! A frame binding view is valid until the next write to its slot or the
+//! frame's exit.
 //!
 //! A binding view (`classifier_binding_view`, and a block argument that carries
 //! only views) holds no reference of its own. It borrows the object its home
@@ -14,8 +15,16 @@
 //! defect, and the check names it.
 //!
 //! The writers are the operations that write a home in place: every
-//! frame-home operation except a load. A frame proxy writer reaches a home
-//! only through the runtime; this check does not model it.
+//! frame-home operation except a load. The frame's exit (`trace_exit`)
+//! releases or moves every home, so it expires every view, saved ones too. An
+//! exit left in a body is the body's own: a splice removes its callee's.
+//!
+//! A frame proxy write reaches a home only through the runtime, in any
+//! operation that can run Python and in any release placed later. The runtime
+//! releases the value it displaces during the write for target 3.13 only. This
+//! check cannot place such a write and does not model it: a pass that moves a
+//! read of a view takes an owner (`Replacements::record_held`), as a producer
+//! does.
 //!
 //! A take and its restore follow the TIR judge's saved-home rule
 //! (`molt-runtime` `tir_reference.rs`, `Source::SavedHome`): this module and
@@ -57,7 +66,9 @@ impl ExpiredViewRead {
         let mut writers: Vec<String> = Vec::new();
         for block in func.blocks() {
             for (index, op) in block.ops.iter().enumerate() {
-                if written_slot(op).is_some_and(|slot| self.slots.contains(&slot)) {
+                if is_frame_exit(op)
+                    || written_slot(op).is_some_and(|slot| self.slots.contains(&slot))
+                {
                     writers.push(format!("{:?}:{index} {:?}", block.id, op.origin));
                 }
             }
@@ -65,8 +76,8 @@ impl ExpiredViewRead {
         writers.sort();
         format!(
             "'{}' reads binding view {:?} of home slot(s) {:?} after a write to that slot \
-             (view read after its slot is rewritten); retain it first with binding_alias. \
-             Reader in {:?}: {reader}. Writers of the slot: [{}]",
+             or the frame's exit; retain it first with binding_alias. \
+             Reader in {:?}: {reader}. Writers of the slot and exits: [{}]",
             func.name,
             self.view,
             self.slots,
@@ -83,6 +94,11 @@ fn written_slot(op: &TirOp) -> Option<i64> {
         return None;
     }
     op.frame_home_index()
+}
+
+/// Whether `op` is the frame's exit, which releases or moves every home.
+fn is_frame_exit(op: &TirOp) -> bool {
+    original_kind(op) == Some(OpKind::TraceExit)
 }
 
 /// The slot whose home an operation's view result borrows.
@@ -287,6 +303,10 @@ pub(crate) fn expired_binding_view_read(
                 && let Some(handler) = exception_transfer_target(op, &labels)
             {
                 edge(handler, &state);
+            }
+            if is_frame_exit(op) {
+                (0..width).for_each(|i| state.expired.set(i, true));
+                state.saved.clear();
             }
             if let Some(slot) = written_slot(op) {
                 let mut fresh = Expired::new(width);

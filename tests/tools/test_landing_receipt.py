@@ -669,6 +669,161 @@ def test_each_split_gate_requires_its_own_replay_host(
     assert compare().detail.startswith("mismatched replay host: ")
 
 
+def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> None:
+    """Land71's base replayed 936 tests its candidate had passed: 245 s of 569 s.
+
+    The replay carries the nodes the candidate settled and its collection
+    decides from them whether it has to run. These are the nodes that must
+    not settle, and the proof that a settled list changes no run.
+    """
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
+    )
+    a, b, red = (f"tests/test_x.py::test_{name}" for name in ("a", "b", "red"))
+    commit = "c" * 40
+
+    def units(
+        name: str, failed: list, passed: list[str], skipped: tuple[str, ...] = ()
+    ) -> list[verdicts.Unit]:
+        (tmp_path / name).mkdir()
+        verdicts._write_unit(
+            gate,
+            tmp_path / name,
+            "gate-001",
+            commit,
+            FailureKind.TEST,
+            failed,
+            passed,
+            skipped=skipped,
+        )
+        return list(verdicts.recorded_units(tmp_path / name, commit))
+
+    # The receipt records a repair only against a failure the base observed.
+    skipped = "tests/test_x.py::test_skipped"
+    green = units("green", [], [a, b, red], (skipped,))
+    settled = verdicts.settled_nodes(green, gate, red={red})
+    assert settled == {a, b}
+    # The base must collect exactly what the candidate reported, skips and
+    # red tests too. A file the change adds does not exist on the base.
+    known = verdicts.reported_nodes(green, gate)
+    assert known == {a, b, red, skipped}
+    assert not verdicts.reported_nodes(green, gate, added={"tests/test_x.py"})
+    # A failed gate needs the base's own failures, observed in a whole run.
+    assert not verdicts.settled_nodes(units("failing", [(b, None)], [a]), gate)
+
+    (part,) = verdicts._base_parts(gate, tmp_path, 4, settled=settled, known=known)
+    (whole,) = verdicts._base_parts(gate, tmp_path, 4)
+    # The lists travel with the replay and are no part of what it runs.
+    restored = SelectedGate.from_record(part.record())
+    assert restored.settled == (a, b) and restored.known == tuple(sorted(known))
+    assert part == whole and part.record() != whole.record()
+    assert "settled" not in whole.record() and "known" not in whole.record()
+
+    # Two candidate gates that share one replay settle nothing for it.
+    other = SelectedGate(("python", "-m", "pytest", "tests"), ("python",), pytest=True)
+    paired: dict[SelectedGate, SelectedGate] = {}
+    verdicts._pair_replay(paired, part, gate)
+    assert next(iter(paired)).settled == (a, b)
+    verdicts._pair_replay(paired, part, other)
+    ((shared, owner),) = paired.items()
+    assert owner is other and not shared.settled and not shared.known
+
+    # A replay that did not run still closes: no failure, no pass, same grant.
+    # It reports the nodes it collected as not run.
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    verdicts.record_settled(part, closed, 3, commit)
+    (unit,) = verdicts.recorded_units(closed, commit)
+    assert unit.gate == part and not unit.failures and not unit.passed_tests
+    assert unit.skipped_tests == known
+    assert unit.pytest_grant == part.pytest_grant
+
+
+def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
+    pushed: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settled list decides whether a base runs, never what its run proves.
+
+    A base that ran and passed a test the candidate did not pass must still
+    stop the landing. A base that closed without a run records no failure
+    and no pass, and admits what a base with the same passes admits.
+    """
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+    from tools.molt_dev_precheck import GateRun, PrecheckBudget, PrecheckResult
+
+    repo, _, base = pushed
+    git = Git(repo)
+    head = git.head_sha()
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
+    )
+    a, b = "tests/test_x.py::test_a", "tests/test_x.py::test_b"
+    asked: list[frozenset[str]] = []
+    # The retirement lookup collects the candidate's tests; here it finds no row.
+    monkeypatch.setattr(
+        verdicts,
+        "absent_tests",
+        lambda *_, missing_passes, **__: asked.append(missing_passes) or {},
+    )
+
+    def compare(name: str, base_passed: list[str] | None) -> verdicts.Decision:
+        after = tmp_path / name / "after"
+        after.mkdir(parents=True)
+        verdicts._write_unit(gate, after, "gate-001", head, FailureKind.TEST, [], [a])
+        reported = list(verdicts.recorded_units(after, head))
+        settled = verdicts.settled_nodes(reported, gate)
+        (part,) = verdicts._base_parts(
+            gate,
+            repo,
+            1,
+            settled=settled,
+            known=verdicts.reported_nodes(reported, gate),
+        )
+        assert part.settled == (a,) and part.known == (a,)
+        before = tmp_path / name / "before"
+        before.mkdir()
+        if base_passed is None:
+            verdicts.record_settled(part, before, 1, base)
+        else:
+            verdicts._write_unit(
+                part, before, "gate-001", base, FailureKind.TEST, [], base_passed
+            )
+        prior = PrecheckResult(
+            (part,),
+            None,
+            PrecheckBudget(seconds=60),
+            (GateRun("try-run", before, (part,)),),
+            toolchain_root=tmp_path,
+        )
+        return verdicts.compare_selection(
+            git,
+            base=base,
+            head=head,
+            programs=verdicts.DifferentialChanges.between(git, base, head),
+            session_id=name,
+            toolchain_root=tmp_path,
+            gates=[gate],
+            failed=[],
+            outputs=[(after, None)],
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+            parallel_base=(prior,),
+        )
+
+    assert compare("same", [a]).outcome is verdicts.Outcome.LANDED
+    assert compare("closed", None).outcome is verdicts.Outcome.LANDED
+    assert not any(asked)
+    lost = compare("lost", [a, b])
+    assert lost.outcome is verdicts.Outcome.UNDECIDED and b in lost.detail
+    assert asked[-1] == {b}
+
+
 def test_a_compiler_change_lands_only_with_an_admitting_review(
     pushed: tuple[Path, Path, str],
 ) -> None:
@@ -764,3 +919,61 @@ def test_the_frozen_python_front_end_takes_no_new_line(
     _git(plain, "commit", "-q", "-am", "hand-written, named like a generated file")
     with pytest.raises(ValueError, match="notes_generated.py"):
         lr.refuse_donor_growth(regenerated, _out(plain, "rev-parse", "HEAD"), cwd=plain)
+
+
+def test_a_closed_base_answers_no_lost_pass_of_another_gate(
+    pushed: tuple[Path, Path, str], tmp_path: Path
+) -> None:
+    """A base that closed without a run reports the nodes it collected.
+
+    A gain is a candidate pass that the base did not report, and one gain
+    answers one lost pass of the same file. A closed base that reported
+    nothing made every pass of its gate a gain: a change could delete a
+    passing test under one command and land on the passes of another.
+    """
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import FailureKind, SelectedGate
+
+    repo, _, base = pushed
+    git = Git(repo)
+    head = git.head_sha()
+    kept, lost = "tests/test_x.py::test_kept", "tests/test_x.py::test_lost"
+
+    def gate(node: str) -> SelectedGate:
+        return SelectedGate(("python", "-m", "pytest", node), ("python",), pytest=True)
+
+    def unit(
+        name: str, gate: SelectedGate, commit: str, passed: list[str]
+    ) -> verdicts.Unit:
+        (tmp_path / name).mkdir()
+        verdicts._write_unit(
+            gate, tmp_path / name, "gate-001", commit, FailureKind.TEST, [], passed
+        )
+        (found,) = verdicts.recorded_units(tmp_path / name, commit)
+        return found
+
+    ran = unit("ran", gate(lost), base, [lost])
+    candidate = unit("candidate", gate(kept), head, [kept])
+
+    def answers(closed: verdicts.Unit) -> list[verdicts.Answer]:
+        return verdicts._answered_passes(
+            git,
+            base,
+            head,
+            [(ran, [], [lost]), (closed, [candidate], [])],
+            [candidate],
+            {lost: verdicts.RetirementRefusal.NO_ROW},
+        )
+
+    (part,) = verdicts._base_parts(
+        gate(kept), repo, 1, settled=frozenset({kept}), known=frozenset({kept})
+    )
+    (tmp_path / "closed").mkdir()
+    verdicts.record_settled(part, tmp_path / "closed", 1, base)
+    (closed,) = verdicts.recorded_units(tmp_path / "closed", base)
+    assert closed.skipped_tests == {kept}
+    assert not answers(closed)
+    # The record this replaces: a closed base that reported nothing.
+    (answer,) = answers(unit("empty", part, base, []))
+    assert answer.lost == (lost,) and answer.gained == (kept,)
