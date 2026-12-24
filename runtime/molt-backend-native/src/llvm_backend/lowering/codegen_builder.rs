@@ -180,6 +180,12 @@ impl<'ctx> LlvmCodegen<'_, 'ctx> {
         inline
     }
 
+    /// Make a site body in the form of the block being lowered.
+    pub(in crate::llvm_backend) fn site_body<T>(&self, body: impl FnOnce() -> T) -> T {
+        self.backend
+            .in_form(self.state.inline_fast_paths.get(), body)
+    }
+
     /// The admission word for one site body. The body applies its own counts,
     /// so it is one of the function's sites.
     pub(in crate::llvm_backend) fn site_body_admission(&self) -> IntValue<'ctx> {
@@ -1028,8 +1034,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             _ => args.to_vec(),
         };
         let args = args.as_slice();
-        let inline = self.state.inline_fast_paths.get();
-        let helper = self.backend.in_form(inline, || match body {
+        let helper = self.site_body(|| match body {
             SiteBody::FieldGet { offset } => self.backend.field_slot_get_helper(offset),
             SiteBody::FieldProbe { offset } => self.backend.field_slot_probe_helper(offset),
             SiteBody::FrameProbe { probe } => self.backend.frame_probe_helper(probe),

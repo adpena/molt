@@ -290,8 +290,7 @@ impl<'ctx> crate::codegen_ssa::task::TaskPlacement for LlvmCodegen<'_, 'ctx> {
         name: &str,
     ) -> Self::Word {
         let admission = self.site_body_admission();
-        let inline = self.state.inline_fast_paths.get();
-        self.backend.in_form(inline, || {
+        self.site_body(|| {
             self.backend.call_task_site(
                 self.words.builder,
                 admission,

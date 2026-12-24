@@ -156,11 +156,7 @@ impl<'ctx> FramePlacement for LlvmCodegen<'_, 'ctx> {
             .into_int_value()
     }
     fn place(&mut self, body: FrameBody, args: [Self::Word; 3]) -> Option<Self::Word> {
-        let callee = self
-            .backend
-            .in_form(self.state.inline_fast_paths.get(), || {
-                self.backend.ensure_frame_helper(body)
-            });
+        let callee = self.site_body(|| self.backend.ensure_frame_helper(body));
         let name = if callee.get_type().get_return_type().is_some() {
             "frame_base"
         } else {
