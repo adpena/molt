@@ -572,7 +572,8 @@ producer is smaller now, because this version adds no producer.
 
 One long scan measures the C text, which is the same on both sides. Matches
 measure the boundary. So the kill number is per match, as the difference of
-two input lengths under valgrind.
+two input lengths under `perf stat -e instructions:u`. Valgrind cannot run a
+Molt program on this guest: it does not know an atomic instruction there.
 
 | Case | Crossings per match | Prediction against CPython |
 | --- | --- | --- |
@@ -589,13 +590,15 @@ allows that.
 
 *Isolates.* A static C extension raises `RuntimeError` in an isolated runtime
 (`cpython_abi_hooks.rs:5745`). `_sre` works in no runtime today, so that named
-refusal takes nothing away, and a differential fixes its text. The condition
+refusal takes nothing away. `concurrency/isolates.rs` already tests its text. The condition
 "tests pass in an isolate" stays for each module that replaces a working
 provider. The design for it is owed before `_struct`, `_random` or `_csv`, not
 before `_sre`.
 
-*Cells.* A cell is qualified by a run, or refused by name when the program
-reaches the module.
+*Cells.* A cell is qualified by a run. In every other cell the module has no
+provider, as before this change: the program builds, and the import raises
+`ModuleNotFoundError` with the module's name. A build that stops would take
+away programs that catch that error today.
 
 | Cell | State at the first landing |
 | --- | --- |
@@ -626,10 +629,14 @@ functions have such an `_impl`.
 *Not chosen.* A mechanical C-to-Rust translation keeps the same boundary and
 adds a source that Molt must maintain.
 
-Two more conditions hold before the first landing: a layout check compiles
-once per cell and compares the size and offsets of each C struct that the
-module reads with the linked header tier, and the licence text of the pinned
-source ships with the archive. The writable-static gate above reads the
+No separate layout check is necessary. A module compiles against the linked
+header tier itself, and `gen_cpython_abi_layout.py --check` compares that tier
+with Rust. An object struct that the tier does not declare is opaque to the
+module, and an inline function that reads one becomes a call of the bridge.
+The first `_sre` build had `_PyModule_GetState` inline. It read CPython's
+module struct from a Molt module and stopped with SIGSEGV. The licence text of
+the pinned source ships with the archive. Slice 1 ships no archive, so
+packaging brings it. The writable-static gate above reads the
 archive's symbols.
 
 **Lifetime of each built thing.**
