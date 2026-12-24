@@ -1059,9 +1059,9 @@ class _PipeCapture:
 def _publish_stacks_on_request() -> None:
     """Make SIGUSR1 write every thread's stack to the guard's standard error.
 
-    The guard waits on the host for its caller. When it stops answering, the
-    interpreter cannot run a Python handler, so the C-level dump is the one
-    way to learn which call holds it without a tracing tool (HF-1456).
+    The guard waits on the host for its caller. When it stops answering, its
+    Python handlers only record a signal, and may not run at all. The C-level
+    dump shows which call holds each thread without a tracing tool (HF-1456).
     """
     stack_signal = getattr(signal, "SIGUSR1", None)
     if stack_signal is None or sys.__stderr__ is None:
