@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator, Mapping
 
+from molt._wasm_abi_generated import WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES
 from molt.c_api_symbols import (
     is_c_api_external_requirement,
     is_cpython_abi_dynamic_import_symbol,
@@ -54,6 +55,7 @@ def link_selection_policy(
         "runtime_backed": sorted(surface.runtime_backed),
         "source_compile_only": sorted(surface.source_compile_only),
         "fail_fast": sorted(surface.fail_fast),
+        "link_exports": sorted(WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES),
     }
     return {
         "selection_policy": hashlib.sha256(

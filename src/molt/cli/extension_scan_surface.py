@@ -1033,9 +1033,12 @@ class _ExtensionScanSurface:
         return "missing"
 
     def link_status_for(self, symbol: str) -> str:
-        """Compile-time header vocabulary does not discharge a link obligation."""
-        status = self.status_for(symbol)
-        return "missing" if status == "source_compile_only" else status
+        """The bridge's generated export list decides, never a header's words."""
+        if symbol in self.fail_fast:
+            return "fail_fast"
+        if symbol in WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES:
+            return "runtime_backed"
+        return "missing"
 
 
 def _extract_numpy_fail_fast_symbols(text: str) -> set[str]:
