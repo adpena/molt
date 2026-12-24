@@ -379,7 +379,6 @@ def test_reported_hidden_feature_symbols_declare_their_features() -> None:
     module = gen_intrinsics
     # compile() is a core builtin; the stubs that hid it are gone.
     assert module._feature_gate_for_symbol("molt_compile_builtin") is None
-    assert module._feature_gate_for_symbol("molt_compile_builtin") is None
     assert module._feature_gate_for_symbol("molt_dbm_dumb_open") == "stdlib_dbm"
     for symbol in ("molt_socketpair", "molt_socket_new", "molt_io_wait_new"):
         assert module._feature_gate_for_symbol(symbol) == "stdlib_net", symbol

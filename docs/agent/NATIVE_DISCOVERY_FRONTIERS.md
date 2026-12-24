@@ -347,8 +347,8 @@ fails on a subsequent import (below). No single-phase regression:
   molt's native importer is **registry-driven** (`molt_module_registry_blob`,
   a baked-in table of AOT-compiled module init pointers) with **no runtime
   `.py` source loader**, and the discovery harness (`stdlib_micro`) has neither
-  numpy's modules registered nor an embedded frontend (`compile`/`exec` is
-  `stdlib_ast`-gated, absent here). So the sibling import fails with
+  numpy's modules registered nor an embedded frontend (`compile` only
+  validates syntax, and a program runs no source text). So the sibling import fails with
   `ImportError`. In the real wasm witness numpy is a full AOT-compiled package,
   so this resolves through package/import closure — the E1 numpy-closure lane's
   concern.
@@ -396,8 +396,8 @@ pure-Python sibling import**, and the block is NOT an ABI gap:
   `molt_module_registry_blob`) is **registry-driven / AOT**: a module resolves
   only if its compiled init pointer is baked into the binary's registry. There
   is **no runtime filesystem `.py` source loader**, and the `stdlib_micro`
-  harness embeds **no frontend** (`compile`/`exec` are `stdlib_ast`-gated and
-  absent). So `PyImport_ImportModule("numpy.exceptions")` — and every numpy/scipy
+  harness embeds **no frontend** (`compile` only validates syntax, and a
+  program runs no source text). So `PyImport_ImportModule("numpy.exceptions")` — and every numpy/scipy
   pure-Python module — cannot be resolved by this harness.
 * Driving full `import numpy` natively therefore requires the **AOT witness
   pipeline** (molt frontend compiles numpy's `.py` closure → registry), i.e. the
