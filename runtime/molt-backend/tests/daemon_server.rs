@@ -337,9 +337,10 @@ fn daemon_origin_tracks_production_workers_and_original_cache_entry() {
         serde_json::json!({"sha256": sha256, "size": bytes.len()})
     };
     let daemon = Daemon::start("origins");
-    // An object is compiled in the daemon. An archive is always compiled by
-    // workers, one for each batch: the two functions have no source file, so
-    // they are one unit, and only a batch limit of one function splits them.
+    // An object is compiled in the daemon. An archive with no object cache
+    // is compiled by workers, one for each batch: the two functions have no
+    // source file, so they are one unit, and at this operation budget only a
+    // batch limit of one function splits them.
     for (key, kind, batch_size, worker_count) in [
         ("direct-object", "object", "100", 0),
         ("one-worker-archive", "archive", "100", 1),

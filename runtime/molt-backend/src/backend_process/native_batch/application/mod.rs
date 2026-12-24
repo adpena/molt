@@ -33,9 +33,9 @@ pub(crate) fn compile_native_application_artifact_to_path(
     let function_count = ir::native_application_function_count(&ir);
     // The output kind alone picks the route. This function gives an archive
     // the same partition into objects with and without an object cache. The
-    // cache is absent for a request with no stdlib manifest, for a requested
-    // compilation diagnostic, and for a revoked or mismatched backend product
-    // (`NativeObjectCache::for_archive`).
+    // cache is absent for a request with no stdlib archive path or manifest,
+    // for a requested compilation diagnostic, and for a revoked or mismatched
+    // backend product (`NativeObjectCache::for_archive` and its one caller).
     if options.native_output_kind == crate::backend_process::NativeArtifactKind::Object {
         return single::compile_native_application_object_to_path(
             ir,
