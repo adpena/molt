@@ -1854,6 +1854,112 @@ Binding resolves optional aliases before locations are sealed. Frames
 without a selected relocation retain the original encoded operations.
 This avoids rewalking a Python body or requesting a second lowering pass.
 
+#### Sheet: constants are image data (2026-12-23; for a fresh critic, no code)
+
+Second form. A critic read 7b39554597 and asked for twelve changes; this text has them.
+
+**End state.** A constant is an object the compiler writes into the object file. Loading it is an address. No code
+builds it, no cell guards it and no slot holds it. This holds for `str`, `bytes`, wide `int`, `float`, `complex`,
+constant slices, and every tuple and frozenset of constants, in library and user code, on every backend. The canonical
+objects (the empty `str`, the Latin-1 characters, the empty tuple) are among them, one of each for the process. It is stage B of
+[call_anatomy.md 4.9](foundation/call_anatomy.md) (HF-856, first slice of HF-673), and this sheet is its design.
+
+**Refuted if**, with every source wired, a program still runs one instruction to build a constant, or if the image costs
+more start-up time than the builders it removes.
+
+**Finding.** `molt_isolate_bootstrap` builds every constant tuple of every listed module before the program starts.
+No other program can reuse that function.
+
+| Fact (ARM; a `functools` user lists 388 modules) | Value |
+| --- | ---: |
+| Operations of the bootstrap at code generation | 34,874 (24,592 with `lane/partial-escape-line`) |
+| Time of `partial_escape` on it, before that lane | 31 to 46 s of each second build |
+| Start of hello, release: 388 modules / 5 modules | 59,332,017 / 41,869,761 instructions |
+| Bootstrap share of that, callees included | 20.1 M / 13.3 M (weak) |
+
+The last row is weak: callgrind gives some functions of these runs many times the program total, and I did not trace why.
+Its difference, 6.8 M, is the most the tuple constants of the wide program can cost. The other 10.7 M of the 17.5 M gap
+has no owner yet. **So the first step is to split both starts by phase.** If constants are not among the largest rows, the
+order of this work changes.
+
+**Why it can be data.** The header is 16 bytes: type number, count, flags, size class, auxiliary kind. It holds no
+pointer. The immortal count exists. A `str` keeps its text inline.
+
+**First, one of each per process.** Three facts of today make a shared object wrong, and they change before any image:
+
+1. *Hash secret.* `RuntimeState` owns `hash_secret`, and each isolate draws its own, while a `str` keeps its hash in the
+   object. A shared string would carry one isolate's hash into the dictionaries of another. The secret becomes one per
+   process, drawn once.
+2. *Canonical objects.* Each `RuntimeState` has its own slots for them. They become image objects, and the slots go.
+3. *Wide `int`.* Its digits sit in a Rust `BigInt`, in memory of its own. It gets a layout with the digits inline.
+
+**Design.**
+
+1. **One emitter.** `molt-codegen-abi` turns a constant into bytes plus the list of words that hold addresses. Its
+   layouts are the ones the runtime reads. No backend knows a layout. For each kind, a test compares the emitted bytes with
+   an object the runtime builds; the link checks `HEADER_LAYOUT_FINGERPRINT`.
+2. **The link step writes the region.** A compiled module lists its constants by content and refers to them by symbol. The
+   link step knows every module of the image, so it writes one region: each `str`, `bytes` and number once, each tuple once
+   for its source and slot. No object format has to merge duplicates.
+3. **One relocation form.** An address word needs 16 tag bits, and Mach-O's chained fixups keep 8. So the region does not
+   use the formats' own pointers. It holds offsets from its base, with the tag, and a bitmap of the words to adjust. One
+   loop adds the base at load, on every format. A WASM main module has a fixed base and runs no loop; a side module runs it.
+4. **Names.** Identifier-like strings must be the interned objects. The region carries a sorted index of them, and the
+   intern pool reads it before it adds a string. A dev build links the library as an image of its own: its index comes
+   first, and the application's region does not repeat a name the library has.
+5. **Frozensets.** A table of numbers has a fixed order. A table of strings depends on the secret, so its order is known
+   only at run time: the image holds the members, and the table is ordered at the first use. This is the one kind with
+   work left at run time, and the refuting measurement counts it.
+6. **What may change on an image object.** The hash word, the side-cache and ASCII bits, and the header bit that says a C
+   view exists. Nothing else: the count is immortal, the collector does not track it, and teardown clears none of its bits.
+   Today the shutdown of the intern pool clears `INTERNED` on immortal strings it does not own. That goes.
+7. **Readers.** A Rust body takes the address. The Python front end takes no new line, so
+   `molt_module_constant(slot, index)` stays for its bodies, over a table of addresses in the region. **It ends in the
+   change that deletes the last body the Python front end lowers.**
+
+**Deleted, when every source is wired.** `source_constants` and `emit_tuple_constants`; the `constants` argument of
+`application_entries::build` and its branches; `molt_module_constants_install` and its slots; the literal cells,
+`molt_literal_cell_fill`, the test at every literal load, and `StringLiteralCellReady` with its readers; the canonical
+slots of `RuntimeState`.
+
+**Slices.** Each one is this mechanism with fewer sources wired.
+
+1. One secret and one set of canonical objects per process.
+2. The emitter, the region, the name index, and the tuple constants with their members. It empties the bootstrap.
+3. Every `str`, `bytes` and wide `int` literal. It deletes the cells.
+4. Frozensets, code objects and other start-up data (HF-673).
+
+**What must stay true.**
+
+- *Identity.* One tuple for each slot of a source, as now. Interpreters share it. PEP 683 allows that for immortal
+  objects, and stage A already does it for literals.
+- *Collector.* CPython tracks a new tuple and untracks one that holds only atoms at a collection. A differential must
+  show what `gc.is_tracked` and `gc.get_objects` print for a constant tuple on 3.15.2.
+- *Isolates.* A lookup with an image string must work in a second isolate that started with another state.
+
+**The experiment before slice 2.** One region with a tuple that points at a string, on ELF, Mach-O and WASM, read by the
+runtime in two isolates. Then the region of the 388-module program: its address words, the size of the bitmap against the
+format's own relocations, the loop's instructions, the page faults and the wall time of the start. *Prediction:* the loop
+runs under 0.5 M instructions; the region adds fewer than 200 page faults. **It refutes the design if wall time rises.**
+
+**Predictions, weakly held.**
+
+- Slice 2: the bootstrap falls to under 60 operations, whatever the program lists. Hello with 388 modules runs 3 to 6 M
+  fewer instructions; 6.8 M is the ceiling.
+- Slice 2 saves 0.5 to 1.5 s of a 45 s second dev build. **It does not get that build under 40 s.** Discovery is the
+  row that can.
+- Slice 3: hello with 5 modules runs 1 to 3 M fewer instructions.
+
+**Rejected.** *Build at the first read* and *build in the initializer*: both keep code that builds a constant at run time,
+and slots to hold it. *The formats' own relocations*: Mach-O cannot hold the tag, and three forms would replace one.
+
+**Wider, for the same region.** Builtin classes, names, code objects and module tables are start-up data too (GraalVM's
+image heap). The phase split says whether they come before constants.
+
+**Proof.** Differentials against CPython 3.15.2 for identity: a default and a literal that share a tuple; two functions of
+one module; the same tuple in two modules; a module that runs again; two threads; an interned name against
+`sys.intern` of a computed string.
+
 ### Observed coverage
 
 At `0b7487ae03` on Linux AArch64, protocol 47 issued the same 62,275
@@ -3163,11 +3269,27 @@ can probe a namespace before a cell or global. A class-local name can also
 forward an outer cell to a child. An inline comprehension's temporary binding
 can share a spelling with the binding it restores on exit.
 A fast comprehension target can borrow a slot that a suspended frame
-already publishes as a cell. `InlineTarget::BorrowedCell` preserves that
+already publishes as a cell. `InlineCell::Borrowed` preserves that
 representation for both operations without giving the target a lexical
 capture. An exception handler retains a `BindingId` through every exit.
 Cleanup reads the activation's current cell because an inline capture
 can replace it after the exception was stored.
+A private inline target starts missing once per comprehension evaluation.
+The target store dominates its filters, inner loops and result. An earlier
+read, including a read in its own iterable, checks for a missing local.
+After a refusal, diagnosis resumes with both the outer homes and their
+original slot representations. The symbol pass marks frame homes that an
+inline target can take. In an ordinary frame, a declared cell in such a
+home retains its own reference before any take, including on a path to
+exception cleanup. Other declared cells keep the frame view. A suspended
+frame rereads the cell from its task slot on each use.
+
+A captured inline target sharing a free name saves the fast slot, but
+cell creation replaces the free cell for this activation. An inner target
+can replace it again. Reads, writes and captures therefore use the current
+cell at that address. An earlier closure retains the cell it captured.
+Normal exit and refusal unwind the saved slot kinds in reverse order
+without copying the slot values on entry to each control region (HF-1452).
 
 The symbol pass keeps CPython's declaration order and free-name propagation.
 A child can add a global declaration, shadow a type parameter or discard
@@ -3178,9 +3300,11 @@ projects the physical owner from the settled ancestors once per block
 and symbol. This walk and the copies still cost work. A future pass can
 carry the owner with the inherited ID and save only each child's changes.
 The declaration collector still uses spellings for mangling and for the
-observable sort of cell and free names. Counts, augmented reads, writes
-and capture lookup consume module-local IDs. The typed IDs in this table
-belong to this source and cannot index a separately interned CFG table.
+observable sort of cell and free names. Counts, augmented reads and writes
+consume module-local IDs. Capture layout carries IDs after the symbol pass
+matches declaration spellings to the child's free names. Frame binding
+enumeration and lookup of synthesized accesses still use spellings.
+The typed IDs in this table belong to this source and cannot index a separately interned CFG table.
 
 The rows below establish the order and effects the typed emitter must preserve.
 They name existing TIR primitives where the correspondence is known. Consult

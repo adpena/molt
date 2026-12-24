@@ -1,7 +1,10 @@
 //! PEP 709 uses the enclosing execution frame. Acquire the outer iterator
 //! before shadowing any targets. Move each previous binding out of its
 //! physical home and restore it even when a later move fails.
-use super::{BodyRefusal, Emitter, Home, InlineTarget, Lowered, Operand, RuntimeFn};
+use super::{
+    BodyRefusal, Emitter, Home, InlineCell, InlineTarget, Lowered, Operand, RuntimeFn,
+    SavedInlineHome,
+};
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::{OpIR, OpKind};
 
@@ -91,17 +94,27 @@ impl Emitter<'_> {
             unreachable!("generator")
         };
         let iterator = self.acquire_iterator(*iter, *is_async, pos)?;
-        let mut restore = Vec::with_capacity(bindings.len());
         let mark = self.inline_slots.len();
         for (key, _, captured) in bindings {
             // A mapping or a separately owned activation cannot lend us
             // one of the emitting function's physical slots.
             let Some(host_key) = self.home(key) else {
+                let missing = self.value(OpIR::new(OpKind::Missing), None).name;
                 let target = if captured {
-                    let missing = self.value(OpIR::new(OpKind::Missing), None).name;
-                    InlineTarget::Cell(self.runtime_call(RuntimeFn::CellNew, [missing], Some(pos)))
+                    InlineTarget::Cell(InlineCell::Fixed(self.runtime_call(
+                        RuntimeFn::CellNew,
+                        [missing],
+                        Some(pos),
+                    )))
                 } else {
-                    InlineTarget::Local(self.temp())
+                    // Initialize once per evaluation. An inner iterator can read its
+                    // target before assignment, including on a later outer iteration.
+                    let slot = self.temp();
+                    let mut store = OpIR::new(OpKind::StoreVar);
+                    store.var = Some(slot.clone());
+                    store.args = Some(vec![missing]);
+                    self.push(store, Some(pos));
+                    InlineTarget::Local { slot, bound: false }
                 };
                 self.inline_slots.push((key, None, target));
                 continue;
@@ -111,13 +124,20 @@ impl Emitter<'_> {
                 .slots
                 .get(&host_key)
                 .ok_or(BodyRefusal::MissingCodeLayout)?;
+            let offset = self
+                .stateful
+                .as_ref()
+                .map(|frame| {
+                    frame
+                        .lexical_offsets
+                        .get(slot)
+                        .copied()
+                        .ok_or(BodyRefusal::TaskSlot)
+                })
+                .transpose()?;
             let kind = self.take_slot_value(slot);
-            let published_cell = self.stateful.is_some() && kind == super::SlotValue::Cell;
-            let prior = if let Some(frame) = &self.stateful {
-                let offset = *frame
-                    .lexical_offsets
-                    .get(slot)
-                    .ok_or(BodyRefusal::TaskSlot)?;
+            let published_cell = offset.is_some() && kind == super::SlotValue::Cell;
+            let prior = if let Some(offset) = offset {
                 let saved = self.task_value(offset, Some(pos)).name;
                 // A task publishes each cell once in its prologue. Its slot
                 // must contain a cell at every observable point thereafter.
@@ -134,7 +154,13 @@ impl Emitter<'_> {
             let home = std::mem::replace(&mut self.homes[slot], Home::MaybeUnbound);
             let handler = self.label();
             let outer = std::mem::replace(&mut self.exception_label, handler);
-            restore.push((slot, prior, home, outer, kind));
+            let saved = SavedInlineHome {
+                slot,
+                prior,
+                home,
+                outer,
+                kind,
+            };
             let target = if captured
                 && let Some(address) = self
                     .rebound_cells
@@ -149,8 +175,7 @@ impl Emitter<'_> {
                         publish.args = Some(vec![cell]);
                         publish.value = Some(index as i64);
                         let view = self.value(publish, Some(pos)).name;
-                        self.transport_view(index, view.clone(), Some(pos));
-                        InlineTarget::Cell(view)
+                        self.transport_view(index, view, Some(pos));
                     }
                     super::ReboundCell::Task {
                         closure,
@@ -179,9 +204,11 @@ impl Emitter<'_> {
                         if published_cell {
                             self.mark_cell(slot);
                         }
-                        InlineTarget::Cell(cell)
                     }
                 }
+                // A nested MAKE_CELL can replace this activation’s free cell.
+                // Read the address again even for a subsequent capture.
+                InlineTarget::Cell(InlineCell::Rebound(address))
             } else if captured || published_cell {
                 // A distinct cell per evaluation, shared across iterations.
                 let missing = self.value(OpIR::new(OpKind::Missing), None).name;
@@ -190,21 +217,21 @@ impl Emitter<'_> {
                     self.store_task_word(frame.lexical_offsets[slot], cell.clone(), Some(pos));
                     self.mark_cell(slot);
                     if captured {
-                        InlineTarget::Cell(cell)
+                        InlineTarget::Cell(InlineCell::Fixed(cell))
                     } else {
-                        InlineTarget::BorrowedCell(cell)
+                        InlineTarget::Cell(InlineCell::Borrowed(cell))
                     }
                 } else {
                     let mut publish = OpIR::new(OpKind::FrameHomeCell);
                     publish.args = Some(vec![cell]);
                     publish.value = Some(slot as i64);
                     self.mark_cell(slot);
-                    InlineTarget::Cell(self.value(publish, Some(pos)).name)
+                    InlineTarget::Cell(InlineCell::Fixed(self.value(publish, Some(pos)).name))
                 }
             } else {
                 InlineTarget::Home
             };
-            self.inline_slots.push((key, Some(slot), target));
+            self.inline_slots.push((key, Some(saved), target));
         }
         let result = self.collection(kind, Vec::new(), Some(pos));
         // A deferred evaluator has an entered frame but no source function.
@@ -222,10 +249,18 @@ impl Emitter<'_> {
         );
         self.callable_scope = host;
         generated?;
-        self.inline_slots.truncate(mark);
-        for (slot, prior, home, outer, restore_kind) in restore.into_iter().rev() {
+        while self.inline_slots.len() > mark {
+            let Some(SavedInlineHome {
+                slot,
+                prior,
+                home,
+                outer,
+                kind: restore_kind,
+            }) = self.pop_inline_home()
+            else {
+                continue;
+            };
             self.homes[slot] = home;
-            self.slot_values[slot] = restore_kind;
             let failed = std::mem::replace(&mut self.exception_label, outer);
             let done = self.label();
             self.restore_home(slot, prior.clone(), restore_kind, pos, false);
@@ -236,6 +271,15 @@ impl Emitter<'_> {
             self.emit_label(OpKind::Label, done, Some(pos));
         }
         Ok(result)
+    }
+
+    // Normal exit and refusal unwind the same stack of borrowed slots.
+    pub(super) fn pop_inline_home(&mut self) -> Option<SavedInlineHome> {
+        let (_, saved, _) = self.inline_slots.pop()?;
+        if let Some(home) = &saved {
+            self.slot_values[home.slot] = home.kind;
+        }
+        saved
     }
 
     fn restore_home(

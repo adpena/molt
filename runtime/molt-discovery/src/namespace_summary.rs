@@ -544,7 +544,7 @@ fn literal_module_name(tree: &Tree, node: Option<NodeId>, target: TargetMinor) -
         .then(|| key.into())
 }
 
-/// `_star_local_names`: lexical names module IMPORT_STAR cannot initialize.
+/// Lexical names that an IMPORT_STAR at module scope cannot initialize.
 fn star_local_names(symbols: &crate::symtable::SymbolTable) -> HashSet<NodeId> {
     use crate::symtable::Storage;
     symbols

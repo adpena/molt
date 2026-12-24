@@ -6,6 +6,7 @@ import atexit
 from collections.abc import Callable, Mapping, Sequence
 import contextlib
 import errno
+import faulthandler
 from dataclasses import replace
 from functools import partial
 import os
@@ -1055,6 +1056,22 @@ class _PipeCapture:
         return max(0, self.seen[0] - limit), max(0, self.seen[1] - limit)
 
 
+def _publish_stacks_on_request() -> None:
+    """Make SIGUSR1 write every thread's stack to the guard's standard error.
+
+    The guard waits on the host for its caller. When it stops answering, its
+    Python handlers only record a signal, and may not run at all. The C-level
+    dump shows which call holds each thread without a tracing tool (HF-1456).
+    """
+    stack_signal = getattr(signal, "SIGUSR1", None)
+    if stack_signal is None or sys.__stderr__ is None:
+        return
+    with contextlib.suppress(ValueError, OSError):
+        faulthandler.register(
+            stack_signal, file=sys.__stderr__, all_threads=True, chain=False
+        )
+
+
 def run_guarded(
     command: Sequence[str],
     *,
@@ -1202,6 +1219,7 @@ def run_guarded(
         if guard_signal is None:
             guard_signal = signum
 
+    _publish_stacks_on_request()
     installed_signal_handlers: dict[
         int, Callable[[int, FrameType | None], Any] | int | None
     ] = {}
