@@ -5,7 +5,6 @@
 //! where CPython walks 64-item blocks. Every method holds no borrow of the ring
 //! while Python code can run.
 use std::collections::VecDeque;
-use std::mem::MaybeUninit;
 
 use super::{Method, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
 use crate::builtins::classes::{class_name_for_error, class_short_name};
@@ -32,52 +31,15 @@ use molt_scalar::comparison::RichCompareOp;
 
 const MUTATED: &str = "deque mutated during iteration";
 
-/// The items, stored in the object. Zeroed storage is an empty ring: a
-/// `VecDeque` holds a pointer that is never null, so `present` says whether
-/// `items` is a value.
-#[repr(C)]
-struct Ring {
-    present: u64,
-    items: MaybeUninit<VecDeque<u64>>,
-}
-
-impl Ring {
-    fn as_ref(&self) -> Option<&VecDeque<u64>> {
-        // SAFETY: `set` alone writes a nonzero `present`, after the value.
-        (self.present != 0).then(|| unsafe { self.items.assume_init_ref() })
-    }
-
-    fn as_mut(&mut self) -> Option<&mut VecDeque<u64>> {
-        // SAFETY: as in `as_ref`.
-        (self.present != 0).then(|| unsafe { self.items.assume_init_mut() })
-    }
-
-    fn take(&mut self) -> Option<VecDeque<u64>> {
-        let present = std::mem::take(&mut self.present) != 0;
-        // SAFETY: as in `as_ref`; the ring no longer owns the value.
-        present.then(|| unsafe { self.items.assume_init_read() })
-    }
-
-    fn set(&mut self, items: VecDeque<u64>) {
-        drop(self.take());
-        self.items.write(items);
-        self.present = 1;
-    }
-
-    fn get_or_insert_default(&mut self) -> &mut VecDeque<u64> {
-        if self.present == 0 {
-            self.set(VecDeque::new());
-        }
-        // SAFETY: `present` is nonzero here.
-        unsafe { self.items.assume_init_mut() }
-    }
-}
-
 /// Zeroed storage is an empty, unbounded deque, as `deque.__new__` makes it.
 #[repr(C)]
 struct Deque {
     /// Absent until the first item arrives and after retirement.
-    items: Ring,
+    #[expect(
+        clippy::box_collection,
+        reason = "zeroed storage must be a valid value: None of a box is zero, None of a VecDeque is not"
+    )]
+    items: Option<Box<VecDeque<u64>>>,
     /// Changes with every structural change; iterators and searches compare it.
     state: u64,
     /// `maxlen + 1`, or zero for no limit.
@@ -108,7 +70,7 @@ struct DequeIterator {
 }
 
 pub(super) unsafe fn visit(ptr: *mut u8, visit: impl FnMut(u64)) {
-    if let Some(items) = unsafe { (*ptr.cast::<Deque>()).items.as_ref() } {
+    if let Some(items) = unsafe { &(*ptr.cast::<Deque>()).items } {
         items.iter().copied().for_each(visit);
     }
 }
@@ -287,7 +249,7 @@ fn new_exact(py: &PyToken<'_>, items: VecDeque<u64>, limit: u64) -> u64 {
     };
     unsafe {
         (*deque).limit = limit;
-        (*deque).items.set(items);
+        (*deque).items = (!items.is_empty()).then(|| Box::new(items));
     }
     instance
 }
@@ -303,7 +265,7 @@ fn copy(py: &PyToken<'_>, bits: u64) -> u64 {
                 (*deque)
                     .items
                     .as_ref()
-                    .map_or_else(VecDeque::new, VecDeque::clone),
+                    .map_or_else(VecDeque::new, |items| (**items).clone()),
                 (*deque).limit,
             )
         };
@@ -375,7 +337,7 @@ fn repeat_in_place(py: &PyToken<'_>, bits: u64, count: i64) -> bool {
         repeated.push_back(item);
     }
     deque.state += 1;
-    let old = std::mem::replace(items, repeated);
+    let old = std::mem::replace(&mut **items, repeated);
     for item in old {
         dec_ref_bits(py, item);
     }
