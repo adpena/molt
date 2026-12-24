@@ -3343,6 +3343,22 @@ The code object that holds the site is a fact of the capture, so slice 1 has no 
 **One predicted number: 0** modules lose a namespace premise in `import functools` against the same build with the site refused. The run also states how many premises the refused build holds, because
 0 of 0 proves nothing. A control text, `__import__("sys").modules["math"].__dict__.update(pwn=1)`, must take the premise of `math`. One other lost premise refutes step 4, and I stop. The number of text
 bodies comes from Molt's own module set, which is larger than CPython's: I count it in the refused build first and predict it before the run.
+
+**Measured, 2026-12-24,** native ARM dev, 3.15.2, this lane at `c1eac914df` (run `eaa11744`) against the base `8b1025f910` (run `90a3e100`). One digest covers the premise rows of all modules.
+
+| Program | Modules | Closed, base | Closed, lane | Digest |
+| --- | ---: | ---: | ---: | --- |
+| hello | 5 | 5 | 5 | equal |
+| `math` | 7 | 7 | 7 | equal |
+| `math` and `exec("x = 1", {})` | 7 | 7 | 7 | equal |
+| `math` and the control text | 7, then 388 | 7 | **0** | differs, as it must |
+| `functools` | 388 | 0 | 0 | equal |
+
+- The prediction holds: 0 lost. But `functools` holds 0 closed modules in the base too (first writer `_py_warnings:433`), so for `functools` it is 0 of 0. The third row is the proof: a text costs no premise.
+- The control text calls `__import__`, which no text knows. So it also reaches each module that the program could import: 7 modules become 388.
+- **Text count:** the 388 modules hold 32 texts for `collections:447`. 34 other sites have none. Each says why in the report.
+- **Size:** hello is 11,950,272 bytes, and 11,952,832 in the base. One literal text adds 5,888 bytes to the `math` program.
+
 **Kill lines:** more than 0 bytes in hello, 1 s of cold build or 5 % of solve time for `functools`, 5 µs for a hit in release, or `P(1, 2)` slower than CPython 3.15.2.
 
 ### Open
