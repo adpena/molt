@@ -109,3 +109,10 @@ show("child from package", from_package)
 show("broken hasattr", lambda: hasattr(package, "broken"))
 show("broken default", lambda: getattr(package, "broken", "default"))
 show("broken read", lambda: package.broken)
+
+# A module `__getattr__` answers before the import of an absent child raises.
+lazy import lazy_import_missing_name_pkg.dynamic.child as dynamic_child
+dynamic.asked.clear()
+print("dynamic", hasattr(dynamic, "child"), getattr(dynamic, "child", "default"))
+show("dynamic read", lambda: dynamic.child)
+print("asked", dynamic.asked)
