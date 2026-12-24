@@ -1,10 +1,12 @@
 //! `collections.OrderedDict`: a dict subclass whose order can change.
 //!
-//! The order is the order of the dict storage's own rows, so repr, `dict(od)`,
-//! equality and the C-API read it with no second structure. CPython keeps a
-//! linked list beside the table instead. Pinned CPython Objects/odictobject.c
-//! owns the order of calls, errors and mutation checks. The storage's structure
-//! epoch does the work of CPython's `od_state`.
+//! The order is a linked list beside the dict storage ([`KeyOrder`]), as in
+//! CPython: every step costs O(1) whatever keys were deleted, and a move leaves
+//! the plain dict's own order alone. Pinned CPython Objects/odictobject.c owns
+//! the order of calls, errors and mutation checks. A plain dict method on an
+//! OrderedDict changes the storage alone. A key that it removed then raises
+//! KeyError when the order reaches it.
+use super::key_order::{End, KeyOrder, NO_NODE};
 use super::{Method, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
 use crate::builtins::classes::class_short_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
@@ -17,9 +19,8 @@ use crate::builtins::types::{
 use crate::object::ObjectShapeId;
 use crate::object::iterable::OwnedIterator;
 use crate::object::ops::{
-    DictEnd, dict_backing_bits, dict_find_entry_with_hash, dict_first_row, dict_last_row,
-    dict_layout_epoch, dict_move_row, dict_remove_at, dict_set_with_hash_in_place,
-    dict_structural_epoch, dict_update_set_via_store,
+    DictAllocationFailure, dict_backing_bits, dict_find_entry_with_hash, dict_remove_row_at,
+    dict_set_row_deferred, dict_update_set_via_store,
 };
 use crate::object::ops_compare::builtin_families::BuiltinComparison;
 use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
@@ -32,23 +33,25 @@ use molt_scalar::comparison::RichCompareOp;
 
 const MUTATED: &str = "OrderedDict mutated during iteration";
 
-/// Every row before `first` is deleted while the storage has this layout epoch.
-/// Zero is always a correct `first`.
+/// Zeroed storage is an empty order.
 #[repr(C)]
 struct OrderedDict {
-    first: u64,
-    layout: u64,
+    /// CPython's `od_state`: every change of the order advances it.
+    state: u64,
+    order: Option<Box<KeyOrder>>,
 }
-
-const NO_ROW: u64 = u64::MAX;
 
 #[repr(C)]
 struct OrderedDictIterator {
-    /// The dict storage; zero once the iterator has ended.
-    storage: u64,
+    /// The OrderedDict; zero once the iterator has ended.
+    owner: u64,
+    /// The next key to give, owned while `node` is not `NO_NODE`.
+    key: u64,
+    node: usize,
+    /// The storage layout that gave `node`.
+    layout: Option<u64>,
     state: u64,
-    /// The next row to give, or `NO_ROW` after the last one.
-    row: u64,
+    size: usize,
     /// Bits of `ITEMS`, `VALUES` and `REVERSE`.
     kind: u64,
 }
@@ -57,22 +60,38 @@ const VALUES: u64 = 1;
 const ITEMS: u64 = 2;
 const REVERSE: u64 = 4;
 
-pub(super) unsafe fn detach(ptr: *mut u8) {
-    // The storage can go away here and come back with a new epoch.
-    unsafe { (*ptr.cast::<OrderedDict>()).first = 0 };
+pub(super) unsafe fn visit(ptr: *mut u8, visit: impl FnMut(u64)) {
+    if let Some(order) = unsafe { &(*ptr.cast::<OrderedDict>()).order } {
+        order.keys().for_each(visit);
+    }
+}
+
+pub(super) unsafe fn detach(ptr: *mut u8, detach: impl FnMut(u64)) {
+    let dict = unsafe { &mut *ptr.cast::<OrderedDict>() };
+    if let Some(order) = dict.order.take() {
+        dict.state += 1;
+        order.keys().for_each(detach);
+    }
 }
 
 pub(super) unsafe fn visit_iterator(ptr: *mut u8, mut visit: impl FnMut(u64)) {
-    let storage = unsafe { (*ptr.cast::<OrderedDictIterator>()).storage };
-    if storage != 0 {
-        visit(storage);
+    let iterator = unsafe { &*ptr.cast::<OrderedDictIterator>() };
+    if iterator.owner != 0 {
+        visit(iterator.owner);
+        if iterator.node != NO_NODE {
+            visit(iterator.key);
+        }
     }
 }
 
 pub(super) unsafe fn detach_iterator(ptr: *mut u8, mut detach: impl FnMut(u64)) {
-    let storage = unsafe { std::mem::take(&mut (*ptr.cast::<OrderedDictIterator>()).storage) };
-    if storage != 0 {
-        detach(storage);
+    let iterator = unsafe { &mut *ptr.cast::<OrderedDictIterator>() };
+    let owner = std::mem::take(&mut iterator.owner);
+    if owner != 0 {
+        if std::mem::replace(&mut iterator.node, NO_NODE) != NO_NODE {
+            detach(iterator.key);
+        }
+        detach(owner);
     }
 }
 
@@ -84,14 +103,14 @@ fn payload(bits: u64) -> Option<*mut OrderedDict> {
 #[derive(Clone, Copy)]
 struct Receiver {
     bits: u64,
-    hint: *mut OrderedDict,
+    object: *mut OrderedDict,
     storage: u64,
     dict: *mut u8,
 }
 
 impl Receiver {
     fn admit(py: &PyToken<'_>, bits: u64) -> Option<Self> {
-        let Some(hint) = payload(bits) else {
+        let Some(object) = payload(bits) else {
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -101,7 +120,7 @@ impl Receiver {
         let storage = dict_backing_bits(py, bits).ok()??;
         Some(Self {
             bits,
-            hint,
+            object,
             storage,
             dict: obj_from_bits(storage).as_ptr()?,
         })
@@ -112,25 +131,37 @@ impl Receiver {
     }
 
     fn state(self) -> u64 {
-        unsafe { dict_structural_epoch(self.dict) }
+        unsafe { (*self.object).state }
     }
 
-    fn first(self) -> Option<usize> {
-        let hint = unsafe { &*self.hint };
-        let from = if hint.layout == unsafe { dict_layout_epoch(self.dict) } {
-            hint.first as usize
-        } else {
-            0
-        };
-        let first = unsafe { dict_first_row(self.dict, from) }?;
-        self.note_first(first);
-        Some(first)
+    /// The order, or None while it is empty. No borrow may cross Python code.
+    fn order<'a>(self) -> Option<&'a KeyOrder> {
+        unsafe { (*self.object).order.as_deref() }
     }
 
-    fn note_first(self, first: usize) {
+    /// The order for one change of its state. No other borrow of it may live.
+    fn change<'a>(self) -> Option<&'a mut KeyOrder> {
         unsafe {
-            (*self.hint).first = first as u64;
-            (*self.hint).layout = dict_layout_epoch(self.dict);
+            (*self.object).state += 1;
+            (*self.object).order.as_deref_mut()
+        }
+    }
+
+    fn end(self, end: End) -> usize {
+        self.order().map_or(NO_NODE, |order| order.end(end))
+    }
+
+    /// The pair at `node`, borrowed. None raises KeyError: a plain dict method
+    /// removed the key.
+    fn pair(self, py: &PyToken<'_>, node: usize) -> Option<(u64, u64, u64)> {
+        let order = self.order()?;
+        let entry = order.node(node);
+        match unsafe { order.row(self.dict, node) } {
+            Some(row) => {
+                let value = unsafe { dict_entries(self.dict) }[row].value;
+                Some((entry.key, value, entry.hash))
+            }
+            None => raise_key_error_with_key(py, entry.key),
         }
     }
 
@@ -147,23 +178,92 @@ impl Receiver {
     /// its own text.
     fn set(self, py: &PyToken<'_>, key: u64, value: u64) -> bool {
         let hash = hash_bits(py, key);
-        hash != u64::MAX && unsafe { dict_set_with_hash_in_place(py, self.dict, key, value, hash) }
+        hash != u64::MAX && self.set_hashed(py, key, value, hash)
+    }
+
+    fn set_hashed(self, py: &PyToken<'_>, key: u64, value: u64, hash: u64) -> bool {
+        let fallible = DictAllocationFailure::Fallible;
+        let stored = unsafe { dict_set_row_deferred(py, self.dict, key, value, hash, fallible) };
+        // The displaced value can run Python code. It goes after the order.
+        let Ok((row, _retired)) = stored else {
+            return false;
+        };
+        let order = unsafe { (*self.object).order.get_or_insert_default() };
+        if !unsafe { order.follow(py, self.dict) } {
+            drop(unsafe { dict_remove_row_at(py, self.dict, row) });
+            return false;
+        }
+        if !order.has(row) {
+            inc_ref_bits(py, key);
+            order.insert(row, key, hash, End::Last);
+            unsafe { (*self.object).state += 1 };
+        }
+        true
+    }
+
+    /// The row of `key` and whether the order holds it.
+    fn find(self, py: &PyToken<'_>, key: u64, hash: u64) -> Option<(usize, bool)> {
+        let row = unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()??;
+        let Some(order) = (unsafe { (*self.object).order.as_deref_mut() }) else {
+            return Some((row, false));
+        };
+        unsafe { order.follow(py, self.dict) }.then(|| (row, order.has(row)))
+    }
+
+    /// Takes `node` out of the order and `row` out of the dict. Both change
+    /// before any reference goes.
+    fn remove<'a>(
+        self,
+        py: &'a PyToken<'_>,
+        node: Option<usize>,
+        row: usize,
+    ) -> OwnedRuntimeValue<'a> {
+        let value = unsafe { dict_entries(self.dict) }[row].value;
+        inc_ref_bits(py, value);
+        let value = owned(py, value);
+        let _key = node.and_then(|node| Some(owned(py, self.change()?.remove(node).key)));
+        drop(unsafe { dict_remove_row_at(py, self.dict, row) });
+        value
     }
 
     /// Removes `key` and returns its value, held. `None` when it is absent or
     /// an error is pending. CPython's `PyODict_DelItem` and `pop` hash the key
-    /// themselves, as `PyODict_SetItem` does.
-    fn take<'a>(self, py: &'a PyToken<'_>, key: u64) -> Option<OwnedRuntimeValue<'a>> {
+    /// themselves, as `PyODict_SetItem` does. `del` alone also takes a key that
+    /// only the dict has.
+    fn take<'a>(self, py: &'a PyToken<'_>, key: u64, del: bool) -> Option<OwnedRuntimeValue<'a>> {
         let hash = hash_bits(py, key);
         if hash == u64::MAX {
             return None;
         }
-        let row = unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()??;
-        let value = unsafe { dict_entries(self.dict) }[row].value;
-        inc_ref_bits(py, value);
-        let value = owned(py, value);
-        drop(unsafe { dict_remove_at(py, self.dict, row) });
-        Some(value)
+        let (row, ordered) = self.find(py, key, hash)?;
+        (del || ordered).then(|| self.remove(py, ordered.then_some(row), row))
+    }
+}
+
+/// A place in the order that stays correct while Python code runs, as long as
+/// the state of the OrderedDict is the same.
+struct Walk {
+    node: usize,
+    layout: Option<u64>,
+}
+
+impl Walk {
+    fn start(dict: Receiver) -> Self {
+        Self {
+            node: dict.end(End::First),
+            layout: dict.order().and_then(|order| order.layout()),
+        }
+    }
+
+    /// Go past the node of `key`.
+    fn step(&mut self, dict: Receiver, key: u64) {
+        let Some(order) = dict.order() else {
+            self.node = NO_NODE;
+            return;
+        };
+        let node = order.find(self.node, self.layout, key);
+        self.node = order.toward(node, End::Last);
+        self.layout = order.layout();
     }
 }
 
@@ -306,7 +406,7 @@ fn iterator_class(py: &PyToken<'_>) -> u64 {
 /// one by one. CPython's `mutablemapping_update_arg`.
 fn update_from(py: &PyToken<'_>, target: Receiver, exact: bool, source: u64) -> bool {
     let kind = type_of_bits(py, source);
-    if kind == builtin_classes(py).dict || (exact && kind == class(py)) {
+    if kind == builtin_classes(py).dict || kind == builtin_classes(py).frozendict {
         let Ok(Some(storage)) = dict_backing_bits(py, source) else {
             return false;
         };
@@ -521,7 +621,7 @@ attached!(ordered_dict_setitem, py, (bits, key, value), {
 
 attached!(ordered_dict_delitem, py, (bits, key), {
     if let Some(target) = Receiver::admit(py, bits)
-        && target.take(py, key).is_none()
+        && target.take(py, key, true).is_none()
         && !exception_pending(py)
     {
         return raise_key_error_with_key(py, key);
@@ -540,7 +640,21 @@ attached!(ordered_dict_setdefault, py, (args, kwargs), {
         |target, [Some(key), default]| {
             let default = default.unwrap_or_else(none);
             if target.exact(py) {
-                return crate::molt_dict_setdefault_attached_body(py, target.bits, key, default);
+                let hash = hash_bits(py, key);
+                if hash == u64::MAX {
+                    return none();
+                }
+                let found = unsafe { dict_find_entry_with_hash(py, target.dict, key, hash) };
+                let value = match found {
+                    Ok(Some(row)) => {
+                        let rows = unsafe { dict_entries(target.dict) };
+                        rows[row].value
+                    }
+                    Ok(None) if target.set(py, key, default) => default,
+                    _ => return none(),
+                };
+                inc_ref_bits(py, value);
+                return value;
             }
             let found = crate::molt_contains_attached_body(py, target.bits, key);
             if exception_pending(py) {
@@ -564,7 +678,7 @@ attached!(ordered_dict_pop, py, (args, kwargs), {
         Some(key),
         default,
     ]| {
-        match (target.take(py, key), default) {
+        match (target.take(py, key, false), default) {
             (Some(value), _) => value.into_bits(),
             (None, _) if exception_pending(py) => none(),
             (None, Some(default)) => {
@@ -577,12 +691,12 @@ attached!(ordered_dict_pop, py, (args, kwargs), {
 });
 
 /// The `last` argument, true by default. None means that its test raised.
-fn end(py: &PyToken<'_>, last: Option<u64>) -> Option<DictEnd> {
+fn end(py: &PyToken<'_>, last: Option<u64>) -> Option<End> {
     let last = last.is_none_or(|last| is_truthy(py, obj_from_bits(last)));
     if exception_pending(py) {
         return None;
     }
-    Some(if last { DictEnd::Last } else { DictEnd::First })
+    Some(if last { End::Last } else { End::First })
 }
 
 attached!(ordered_dict_popitem, py, (args, kwargs), {
@@ -597,27 +711,18 @@ attached!(ordered_dict_popitem, py, (args, kwargs), {
             let Some(end) = end(py, last) else {
                 return none();
             };
-            let find = || match end {
-                DictEnd::First => target.first(),
-                DictEnd::Last => unsafe { dict_last_row(target.dict, usize::MAX) },
-            };
-            let Some(row) = find() else {
+            let node = target.end(end);
+            let Some(order) = target.order().filter(|_| node != NO_NODE) else {
                 return raise_exception(py, BuiltinExc::KeyError, "dictionary is empty");
             };
-            let entry = unsafe { dict_entries(target.dict) }[row];
-            let item = object_bits(alloc_tuple(py, &[entry.key, entry.value]));
-            if exception_pending(py) {
-                return none();
-            }
-            // The allocation can collect, and a finalizer can change the dict.
-            let same =
-                find().filter(|&now| unsafe { dict_entries(target.dict) }[now].key == entry.key);
-            let Some(row) = same else {
-                dec_ref_bits(py, item);
-                return raise_exception(py, BuiltinExc::RuntimeError, MUTATED);
+            let key = order.node(node).key;
+            let Some(row) = (unsafe { order.row(target.dict, node) }) else {
+                return raise_key_error_with_key(py, key);
             };
-            drop(unsafe { dict_remove_at(py, target.dict, row) });
-            item
+            inc_ref_bits(py, key);
+            let key = owned(py, key);
+            let value = target.remove(py, Some(node), row);
+            object_bits(alloc_tuple(py, &[key.bits(), value.bits()]))
         }
     )
 });
@@ -634,44 +739,50 @@ attached!(ordered_dict_move_to_end, py, (args, kwargs), {
             let Some(end) = end(py, last) else {
                 return none();
             };
-            let at_end = match end {
-                DictEnd::First => target.first(),
-                DictEnd::Last => unsafe { dict_last_row(target.dict, usize::MAX) },
-            };
-            // An empty dict and the entry already there need no hash.
-            let Some(at_end) = at_end else {
+            // An empty order and the key already there need no hash.
+            let at_end = target.end(end);
+            let Some(order) = target.order().filter(|_| at_end != NO_NODE) else {
                 return raise_key_error_with_key(py, key);
             };
-            if unsafe { dict_entries(target.dict) }[at_end].key == key {
+            if order.node(at_end).key == key {
                 return none();
             }
             let hash = hash_bits(py, key);
             if hash == u64::MAX {
                 return none();
             }
-            let row = match unsafe { dict_find_entry_with_hash(py, target.dict, key, hash) } {
-                Ok(Some(row)) => row,
-                Ok(None) => return raise_key_error_with_key(py, key),
-                Err(()) => return none(),
+            let node = match target.find(py, key, hash) {
+                Some((row, true)) => row,
+                _ if exception_pending(py) => return none(),
+                _ => return raise_key_error_with_key(py, key),
             };
-            // The search ran Python code, so the first row is read again.
-            let first = target.first().unwrap_or(row);
-            if let Some(row) = unsafe { dict_move_row(py, target.dict, row, first, end) }
-                && end == DictEnd::First
+            // The search can run Python code, so the end is read again.
+            if target.end(end) != node
+                && let Some(order) = target.change()
             {
-                target.note_first(row);
+                let moved = order.remove(node);
+                order.insert(node, moved.key, moved.hash, end);
             }
             none()
         }
     )
 });
 
-attached!(
-    ordered_dict_clear,
-    py,
-    (bits),
-    crate::molt_dict_clear_attached_body(py, bits)
-);
+attached!(ordered_dict_clear, py, (bits), {
+    let Some(dict) = Receiver::admit(py, bits) else {
+        return none();
+    };
+    // Both are empty before a finalizer can run.
+    let order = unsafe {
+        (*dict.object).state += 1;
+        (*dict.object).order.take()
+    };
+    let result = crate::molt_dict_clear_attached_body(py, bits);
+    if let Some(order) = order {
+        order.keys().for_each(|key| dec_ref_bits(py, key));
+    }
+    result
+});
 
 attached!(ordered_dict_copy, py, (bits), {
     let Some(source) = Receiver::admit(py, bits) else {
@@ -689,17 +800,20 @@ attached!(ordered_dict_copy, py, (bits), {
         None
     };
     let state = source.state();
-    let mut row = 0;
-    while let Some(entry) = unsafe { dict_next_entry(source.dict, &mut row) } {
-        inc_ref_bits(py, entry.key);
-        let key = owned(py, entry.key);
-        let stored = match (target, entry.hash) {
-            (Some(target), Some(hash)) => unsafe {
-                inc_ref_bits(py, entry.value);
-                let value = owned(py, entry.value);
-                dict_set_with_hash_in_place(py, target.dict, key.bits(), value.bits(), hash.get())
-            },
-            _ => {
+    let mut walk = Walk::start(source);
+    while walk.node != NO_NODE {
+        let Some((key, value, hash)) = source.pair(py, walk.node) else {
+            return none();
+        };
+        inc_ref_bits(py, key);
+        let key = owned(py, key);
+        let stored = match target {
+            Some(target) => {
+                inc_ref_bits(py, value);
+                let value = owned(py, value);
+                target.set_hashed(py, key.bits(), value.bits(), hash)
+            }
+            None => {
                 let value = owned(py, crate::molt_index_attached_body(py, bits, key.bits()));
                 !exception_pending(py)
                     && unsafe {
@@ -713,6 +827,7 @@ attached!(ordered_dict_copy, py, (bits), {
         if source.state() != state {
             return raise_exception(py, BuiltinExc::RuntimeError, MUTATED);
         }
+        walk.step(source, key.bits());
     }
     copy.into_bits()
 });
@@ -757,28 +872,29 @@ attached!(ordered_dict_ior, py, (bits, other), {
 /// Same keys in the same order. None means that a comparison raised.
 fn same_order(py: &PyToken<'_>, left: Receiver, right: Receiver) -> Option<bool> {
     let states = (left.state(), right.state());
-    let (mut row, mut other_row) = (0, 0);
+    let (mut walk, mut other_walk) = (Walk::start(left), Walk::start(right));
     loop {
-        let entries = unsafe {
-            (
-                dict_next_entry(left.dict, &mut row),
-                dict_next_entry(right.dict, &mut other_row),
-            )
-        };
-        let (Some(entry), Some(other)) = entries else {
-            return Some(entries.0.is_none() && entries.1.is_none());
-        };
-        inc_ref_bits(py, entry.key);
-        inc_ref_bits(py, other.key);
-        let (key, other) = (owned(py, entry.key), owned(py, other.key));
-        match compare_object_eq_bool(py, obj_from_bits(key.bits()), obj_from_bits(other.bits())) {
-            CompareBoolOutcome::True => {}
-            CompareBoolOutcome::Error => return None,
-            _ => return Some(false),
+        if walk.node == NO_NODE || other_walk.node == NO_NODE {
+            return Some(walk.node == other_walk.node);
+        }
+        let key = left.order()?.node(walk.node).key;
+        let other = right.order()?.node(other_walk.node).key;
+        inc_ref_bits(py, key);
+        inc_ref_bits(py, other);
+        let (key, other) = (owned(py, key), owned(py, other));
+        let outcome =
+            compare_object_eq_bool(py, obj_from_bits(key.bits()), obj_from_bits(other.bits()));
+        if matches!(outcome, CompareBoolOutcome::Error) {
+            return None;
         }
         if (left.state(), right.state()) != states {
             return raise_exception(py, BuiltinExc::RuntimeError, MUTATED);
         }
+        if !matches!(outcome, CompareBoolOutcome::True) {
+            return Some(false);
+        }
+        walk.step(left, key.bits());
+        other_walk.step(right, other.bits());
     }
 }
 
@@ -926,17 +1042,27 @@ fn iterate(py: &PyToken<'_>, bits: u64, kind: u64) -> u64 {
     let Some(ptr) = shaped::<OrderedDictIterator>(iterator, shape) else {
         return none();
     };
-    let row = if kind & REVERSE == 0 {
-        dict.first()
+    let node = dict.end(if kind & REVERSE == 0 {
+        End::First
     } else {
-        unsafe { dict_last_row(dict.dict, usize::MAX) }
-    };
-    inc_ref_bits(py, dict.storage);
+        End::Last
+    });
+    let order = dict.order().filter(|_| node != NO_NODE);
+    let key = order.as_ref().map_or(0, |order| order.node(node).key);
+    if node != NO_NODE {
+        inc_ref_bits(py, key);
+    }
+    inc_ref_bits(py, bits);
     unsafe {
-        (*ptr).state = dict.state();
-        (*ptr).row = row.map_or(NO_ROW, |row| row as u64);
-        (*ptr).kind = kind;
-        (*ptr).storage = dict.storage;
+        ptr.write(OrderedDictIterator {
+            owner: bits,
+            key,
+            node,
+            layout: order.and_then(|order| order.layout()),
+            state: dict.state(),
+            size: dict_len(dict.dict),
+            kind,
+        });
     }
     iterator
 }
@@ -988,39 +1114,63 @@ attached!(ordered_dict_iterator_iter, py, (bits), {
     bits
 });
 
-/// The next item, or None when the iterator has ended or has raised.
+/// The next item, or None when the iterator has ended or has raised. CPython's
+/// `odictiter_iternext`.
 fn advance(py: &PyToken<'_>, iterator: &mut OrderedDictIterator) -> Option<u64> {
-    let dict = obj_from_bits(iterator.storage).as_ptr()?;
-    let live = iterator.row != NO_ROW;
-    if !live || unsafe { dict_structural_epoch(dict) } != iterator.state {
-        let storage = std::mem::take(&mut iterator.storage);
-        dec_ref_bits(py, storage);
-        if live {
-            return raise_exception(py, BuiltinExc::RuntimeError, MUTATED);
-        }
+    if iterator.owner == 0 {
         return None;
     }
-    let row = iterator.row as usize;
-    let entry = unsafe { dict_entries(dict) }[row];
-    let next = unsafe {
-        if iterator.kind & REVERSE == 0 {
-            dict_first_row(dict, row + 1)
-        } else {
-            dict_last_row(dict, row)
+    let dict = Receiver::admit(py, iterator.owner)?;
+    let ended = iterator.node == NO_NODE;
+    if ended || dict.state() != iterator.state {
+        let _owner = owned(py, std::mem::take(&mut iterator.owner));
+        if ended {
+            return None;
         }
-    };
-    iterator.row = next.map_or(NO_ROW, |row| row as u64);
-    if iterator.kind & ITEMS != 0 {
-        let item = object_bits(alloc_tuple(py, &[entry.key, entry.value]));
-        return (!exception_pending(py)).then_some(item);
+        iterator.node = NO_NODE;
+        let _key = owned(py, iterator.key);
+        return raise_exception(py, BuiltinExc::RuntimeError, MUTATED);
     }
-    let item = if iterator.kind & VALUES != 0 {
-        entry.value
-    } else {
-        entry.key
+    if iterator.size != unsafe { dict_len(dict.dict) } {
+        // No dict has this size, so the error stays.
+        iterator.size = usize::MAX;
+        return raise_exception(
+            py,
+            BuiltinExc::RuntimeError,
+            "OrderedDict changed size during iteration",
+        );
+    }
+    let order = dict.order()?;
+    let node = order.find(iterator.node, iterator.layout, iterator.key);
+    let Some((_, value, _)) = dict.pair(py, node) else {
+        iterator.node = NO_NODE;
+        let _key = owned(py, iterator.key);
+        return None;
     };
-    inc_ref_bits(py, item);
-    Some(item)
+    let key = owned(py, iterator.key);
+    iterator.node = order.toward(
+        node,
+        if iterator.kind & REVERSE == 0 {
+            End::Last
+        } else {
+            End::First
+        },
+    );
+    iterator.layout = order.layout();
+    if iterator.node != NO_NODE {
+        iterator.key = order.node(iterator.node).key;
+        inc_ref_bits(py, iterator.key);
+    }
+    if iterator.kind & (ITEMS | VALUES) == 0 {
+        return Some(key.into_bits());
+    }
+    inc_ref_bits(py, value);
+    let value = owned(py, value);
+    if iterator.kind & VALUES != 0 {
+        return Some(value.into_bits());
+    }
+    let item = object_bits(alloc_tuple(py, &[key.bits(), value.bits()]));
+    (!exception_pending(py)).then_some(item)
 }
 
 fn iterator_payload(py: &PyToken<'_>, bits: u64) -> Option<*mut OrderedDictIterator> {
@@ -1050,22 +1200,13 @@ attached!(ordered_dict_iterator_reduce, py, (bits), {
         return none();
     };
     let source = unsafe { &*ptr };
-    let mut rest = OrderedDictIterator {
-        storage: source.storage,
-        state: source.state,
-        row: source.row,
-        kind: source.kind,
-    };
-    if rest.storage != 0 {
-        inc_ref_bits(py, rest.storage);
-    }
+    let mut rest = OrderedDictIterator { ..*source };
+    unsafe { visit_iterator((&raw mut rest).cast(), |bits| inc_ref_bits(py, bits)) };
     let mut items = Vec::new();
     while let Some(item) = advance(py, &mut rest) {
         items.push(owned(py, item));
     }
-    if rest.storage != 0 {
-        dec_ref_bits(py, rest.storage);
-    }
+    unsafe { detach_iterator((&raw mut rest).cast(), |bits| dec_ref_bits(py, bits)) };
     if exception_pending(py) {
         return none();
     }

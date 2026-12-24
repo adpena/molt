@@ -23,6 +23,7 @@ macro_rules! attached {
 
 pub(crate) mod default_dict;
 pub(crate) mod deque;
+mod key_order;
 pub(crate) mod ordered_dict;
 pub(crate) mod tuplegetter;
 
@@ -61,8 +62,9 @@ impl CollectionsRuntimeState {
 pub(crate) unsafe fn visit_owned_edges(shape: ObjectShapeId, ptr: *mut u8, visit: impl FnMut(u64)) {
     unsafe {
         match shape {
-            // These dict subclasses own no reference outside the dict tail.
-            ObjectShapeId::DictSubclass | ObjectShapeId::CollectionsOrderedDict => {}
+            // It owns no reference outside the dict tail.
+            ObjectShapeId::DictSubclass => {}
+            ObjectShapeId::CollectionsOrderedDict => ordered_dict::visit(ptr, visit),
             ObjectShapeId::CollectionsOrderedDictIterator => {
                 ordered_dict::visit_iterator(ptr, visit)
             }
@@ -85,7 +87,7 @@ pub(crate) unsafe fn detach_owned_edges(
     unsafe {
         match shape {
             ObjectShapeId::DictSubclass => {}
-            ObjectShapeId::CollectionsOrderedDict => ordered_dict::detach(ptr),
+            ObjectShapeId::CollectionsOrderedDict => ordered_dict::detach(ptr, detach),
             ObjectShapeId::CollectionsOrderedDictIterator => {
                 ordered_dict::detach_iterator(ptr, detach)
             }

@@ -64,6 +64,56 @@ while len(queue) > 1:
     total += queue.popitem(last=False)[0]
 print("queue", total, queue)
 
+
+
+def pinned(direction, count=100_000):
+    """Delete beside a key that stays. Each step must not read the deleted keys."""
+    table = OrderedDict.fromkeys(range(count))
+    while len(table) > 1:
+        step = direction(table)
+        next(step)
+        del table[next(step)]
+    return list(table)
+
+
+print("pinned end", pinned(iter), pinned(reversed))
+
+
+def plain(table, taken):
+    """An iterator of the plain dict and the keys that it gave."""
+    step = dict.__iter__(table)
+    print("plain", [next(step) for _ in range(taken)])
+    return step
+
+
+o = OrderedDict(a=1, b=2)
+step = plain(o, 2)
+del o["b"]
+o["c"] = 3
+attempt("plain after replace", lambda: list(step))
+o = OrderedDict(a=1, b=2, c=3)
+step = plain(o, 2)
+del o["c"], o["b"]
+o["d"] = o["e"] = 4
+attempt("plain step", lambda: next(step))
+attempt("plain end", lambda: next(step))
+o = OrderedDict(a=1, b=2, c=3)
+step = plain(o, 1)
+o.move_to_end("b")
+o.move_to_end("c", last=False)
+print("plain order", list(step), [*dict.keys(o)], dict.popitem(o), list(dict.__reversed__(o)))
+print("moved order", o.keys(), o.items(), o.values(), [*o.keys()], dict(o), {**o})
+attempt("removed by dict", lambda: list(o.items()))
+attempt("removed by dict repr", lambda: repr(o))
+o = OrderedDict(a=1, b=2)
+step = iter(o)
+dict.__setitem__(o, "c", 3)
+attempt("size", lambda: next(step))
+attempt("size again", lambda: next(step))
+print("added by dict", list(o), len(o), "c" in o, o.pop("c", "absent"), list(reversed(o)))
+o["c"] = 4
+print("added to the order", o)
+
 o = OrderedDict(x=1, y=2)
 drained = OrderedDict.fromkeys(range(6))
 del drained[3], drained[2]
