@@ -294,7 +294,9 @@ dev = [
     "hypothesis>=6.168.0",
     "urllib3>=2.8.0",
     "pytest-xdist>=3.8.0",
-    "sqlglot>=30.40.0",
+    # bench/corpus/registry.toml [artifact.sqlglot] owns this version: the sealed
+    # benchmark archive and its oracle are 30.24.0. Move both together.
+    "sqlglot==30.24.0",
     "flask>=3.1.3",
 ]
 demo = [
