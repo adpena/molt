@@ -165,10 +165,9 @@ impl<'ctx> LlvmBackend<'ctx> {
         let free = self.runtime_import(RuntimeFn::HeapFree);
         let cold_fn = self.runtime_import(RuntimeFn::DecRefObj);
         let release_fields = self.release_fields_helper();
-        self.site_helper_placed(
+        self.shared_site_helper(
             crate::codegen_ssa::ProgramHelper::ReleaseTerminal.symbol(),
             2,
-            "noinline",
             |b, words| {
                 let &[bits] = words else {
                     unreachable!("the terminal-release helper's parameters")
@@ -227,10 +226,9 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// release; a last reference is `molt_dec_ref_obj`'s.
     pub(super) fn release_fields_helper(&self) -> FunctionValue<'ctx> {
         let dec_ref = self.runtime_import(RuntimeFn::DecRefObj);
-        self.site_helper_placed(
+        self.shared_site_helper(
             crate::codegen_ssa::ProgramHelper::ReleaseFields.symbol(),
             3,
-            "noinline",
             |b, words| {
                 let &[pointer, fields] = words else {
                     unreachable!("the field-release helper's parameters")

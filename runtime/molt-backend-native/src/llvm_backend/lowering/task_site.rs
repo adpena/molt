@@ -8,7 +8,6 @@ use super::*;
 #[cfg(feature = "llvm")]
 use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
 use inkwell::values::IntValue;
-use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::task_site::{
     PayloadCustody, TaskConstructorLayout, TaskFrameContext, TaskPayload, TaskSiteBuilder,
     generate_task_construction,
@@ -290,18 +289,19 @@ impl<'ctx> crate::codegen_ssa::task::TaskPlacement for LlvmCodegen<'_, 'ctx> {
         payload: TaskPayload<'_, Self::Word>,
         name: &str,
     ) -> Self::Word {
-        let admission = self
-            .llvm_refcount_site(RefcountOperation::Release)
-            .admission;
-        self.backend.call_task_site(
-            self.words.builder,
-            admission,
-            layout,
-            poll,
-            frame_bytes,
-            context,
-            payload,
-            name,
-        )
+        let admission = self.site_body_admission();
+        let inline = self.state.inline_fast_paths.get();
+        self.backend.in_form(inline, || {
+            self.backend.call_task_site(
+                self.words.builder,
+                admission,
+                layout,
+                poll,
+                frame_bytes,
+                context,
+                payload,
+                name,
+            )
+        })
     }
 }

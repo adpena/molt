@@ -375,10 +375,10 @@ mod tests {
             include_str!("../../../../../tests/fixtures/synthetic_application_entries.json"),
         )
         .expect("captured Python application entries");
-        // The capture has no temperatures. An interpreter runs each entry
-        // once, except the dispatcher, which runs at each import.
+        // The capture has no temperatures. An entry without parameters starts
+        // the program or its image, once. One with a parameter serves requests.
         for function in captured.values_mut().flat_map(|row| &mut row.functions) {
-            if function.name != "molt_isolate_import" {
+            if function.params.is_empty() {
                 function.code_temperature = CodeTemperature::Cold;
             }
         }

@@ -806,7 +806,8 @@ fn closure_extraction_retains_only_bound_borrowed_results() {
 }
 
 /// A release is inline only where it pays: `FastPathBlocks` is the rule, and
-/// this backend once stopped reading it (HF-1480).
+/// each backend has a test that it reads the rule (HF-1480). The body releases
+/// before a loop, in the loop, and in a handler outside it.
 #[test]
 fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
     let release = || OpIR {
@@ -826,8 +827,8 @@ fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
         ]
     };
     for (code_temperature, inline) in [
-        (molt_ir::ir::CodeTemperature::Hot, 1),
-        (molt_ir::ir::CodeTemperature::Cold, 0),
+        (molt_ir::ir::CodeTemperature::Hot, 2),
+        (molt_ir::ir::CodeTemperature::Cold, 1),
     ] {
         let mut ops = vec![
             OpIR::new(OpKind::DropInserted),
@@ -836,6 +837,16 @@ fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
                 ..OpIR::new(OpKind::CheckException)
             },
             release(),
+            OpIR {
+                value: Some(8),
+                ..OpIR::new(OpKind::Label)
+            },
+            release(),
+            OpIR {
+                args: Some(vec!["again".into()]),
+                value: Some(8),
+                ..OpIR::new(OpKind::BrIf)
+            },
         ];
         ops.extend(return_none());
         ops.push(OpIR {
@@ -848,7 +859,7 @@ fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
             vec![FunctionIR {
                 return_abi: molt_ir::FunctionReturnAbi::Value,
                 name: "release_placement".into(),
-                params: vec!["owned".into()],
+                params: vec!["owned".into(), "again".into()],
                 code_temperature,
                 ops,
                 ..FunctionIR::default()
@@ -876,7 +887,7 @@ fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
         );
         let entry = compiled.import_ids[RuntimeFn::DecRefObj.symbol()];
         assert!(
-            call_sites_for_import(function, entry).len() >= 2 - inline,
+            call_sites_for_import(function, entry).len() >= 3 - inline,
             "{code_temperature:?}: {}",
             function.display()
         );

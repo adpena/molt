@@ -772,6 +772,60 @@ fn a_release_is_outlined_in_run_once_code_and_on_an_exception_path() {
     }
 }
 
+/// A site body is inlined into its caller, so it follows the caller's block:
+/// the read of a closure cell in run-once code retains through the outlined
+/// copy (HF-1480).
+#[test]
+fn a_site_body_takes_the_form_of_the_block_that_inlines_it() {
+    for (code_temperature, body, transition) in [
+        (
+            molt_ir::ir::CodeTemperature::Hot,
+            "__molt_closure_load",
+            "__molt_inline_retain",
+        ),
+        (
+            molt_ir::ir::CodeTemperature::Cold,
+            "__molt_closure_load_compact",
+            "__molt_outlined_retain",
+        ),
+    ] {
+        let ctx = Context::create();
+        let backend = make_backend(&ctx);
+        let mut func = TirFunction::new(
+            "closure_read".into(),
+            vec![TirType::DynBox],
+            TirType::DynBox,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        func.code_temperature = code_temperature;
+        let owner = func.block(func.entry_block).args[0].id;
+        let loaded = func.fresh_value();
+        let entry = func.block_mut(func.entry_block);
+        entry
+            .ops
+            .push(TirOp::new(OpCode::ClosureLoad, vec![owner], vec![loaded]));
+        entry.terminator = Terminator::Return {
+            values: vec![loaded],
+        };
+        let caller = lower_tir_to_llvm(&func, &backend)
+            .print_to_string()
+            .to_string();
+        assert!(caller.contains_execution(body), "{caller}");
+        let site = backend
+            .module
+            .get_compiled_function(body)
+            .expect("the site body")
+            .print_to_string()
+            .to_string();
+        assert!(site.contains_execution(transition), "{site}");
+        assert_eq!(
+            site.matches_execution("_retain").count(),
+            site.matches_execution(transition).count(),
+            "{site}"
+        );
+    }
+}
+
 #[test]
 fn missing_value_id_is_fatal_lowering_error() {
     let ctx = Context::create();

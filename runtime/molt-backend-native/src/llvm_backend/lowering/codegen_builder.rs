@@ -169,29 +169,48 @@ impl<'ctx> LlvmCodegen<'_, 'ctx> {
         word
     }
 
-    /// One refcount site of this function: the admission word, read once in
-    /// the entry, and the inline transition, or its one out-of-line copy once
-    /// the function holds `INLINE_REFCOUNT_SITES_PER_FUNCTION` inline sites.
-    pub(in crate::llvm_backend) fn llvm_refcount_site(
-        &self,
-        operation: RefcountOperation,
-    ) -> LlvmRefcountSite<'ctx> {
-        let admission = match self.state.refcount_admission.get() {
+    /// Take the inline form for one more site, if this block has it and the
+    /// budget `INLINE_REFCOUNT_SITES_PER_FUNCTION` allows. Only an inline site
+    /// spends the budget: a run-once prefix leaves it to the loop after it.
+    fn take_inline_refcount_site(&self) -> bool {
+        let sites = self.state.refcount_sites.get();
+        let inline =
+            self.state.inline_fast_paths.get() && sites < INLINE_REFCOUNT_SITES_PER_FUNCTION;
+        self.state.refcount_sites.set(sites + usize::from(inline));
+        inline
+    }
+
+    /// The admission word for one site body. The body applies its own counts,
+    /// so it is one of the function's sites.
+    pub(in crate::llvm_backend) fn site_body_admission(&self) -> IntValue<'ctx> {
+        self.take_inline_refcount_site();
+        self.llvm_refcount_admission()
+    }
+
+    /// The admission word of this function, read once in the entry.
+    fn llvm_refcount_admission(&self) -> IntValue<'ctx> {
+        match self.state.refcount_admission.get() {
             Some(admission) => admission,
             None => {
                 let admission = self.backend.emit_refcount_admission(&self.entry_builder());
                 self.state.refcount_admission.set(Some(admission));
                 admission
             }
+        }
+    }
+
+    /// One refcount site of this function: the inline transition, or its one
+    /// out-of-line copy.
+    pub(in crate::llvm_backend) fn llvm_refcount_site(
+        &self,
+        operation: RefcountOperation,
+    ) -> LlvmRefcountSite<'ctx> {
+        let admission = self.llvm_refcount_admission();
+        let function = if self.take_inline_refcount_site() {
+            self.backend.ensure_refcount_helper(operation)
+        } else {
+            self.backend.ensure_outlined_refcount_helper(operation)
         };
-        let sites = self.state.refcount_sites.get();
-        let function =
-            if self.state.inline_fast_paths.get() && sites < INLINE_REFCOUNT_SITES_PER_FUNCTION {
-                self.state.refcount_sites.set(sites + 1);
-                self.backend.ensure_refcount_helper(operation)
-            } else {
-                self.backend.ensure_outlined_refcount_helper(operation)
-            };
         LlvmRefcountSite {
             function,
             admission,
@@ -962,7 +981,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
     /// The admission a retain site reads; it counts as one of the
     /// function's refcount sites, as each site body's retains do.
     fn refcount_admission(&mut self) -> IntValue<'ctx> {
-        self.llvm_refcount_site(RefcountOperation::Retain).admission
+        self.site_body_admission()
     }
 
     /// One load in the true entry, before its first instruction, shared by
@@ -1009,7 +1028,8 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             _ => args.to_vec(),
         };
         let args = args.as_slice();
-        let helper = match body {
+        let inline = self.state.inline_fast_paths.get();
+        let helper = self.backend.in_form(inline, || match body {
             SiteBody::FieldGet { offset } => self.backend.field_slot_get_helper(offset),
             SiteBody::FieldProbe { offset } => self.backend.field_slot_probe_helper(offset),
             SiteBody::FrameProbe { probe } => self.backend.frame_probe_helper(probe),
@@ -1043,19 +1063,19 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             SiteBody::MethodSiteCall {
                 arguments, cold, ..
             } => self.backend.method_site_call_helper(arguments, cold),
-            SiteBody::StaticCellStore { index } => {
-                // The store body returns nothing; its answer is None.
-                let helper = self.backend.static_cell_store_helper(index);
-                self.call(helper, args);
-                return self
-                    .words
-                    .context
-                    .i64_type()
-                    .const_int(molt_codegen_abi::box_none_bits() as u64, false)
-                    .into();
-            }
-        };
-        self.call(helper, args).expect("a site body answers a word")
+            SiteBody::StaticCellStore { index } => self.backend.static_cell_store_helper(index),
+        });
+        let answer = self.call(helper, args);
+        if matches!(body, SiteBody::StaticCellStore { .. }) {
+            // The store body returns nothing; its answer is None.
+            return self
+                .words
+                .context
+                .i64_type()
+                .const_int(molt_codegen_abi::box_none_bits() as u64, false)
+                .into();
+        }
+        answer.expect("a site body answers a word")
     }
 
     fn placeholder(&mut self, kind: MachineKind) -> Self::Value {
