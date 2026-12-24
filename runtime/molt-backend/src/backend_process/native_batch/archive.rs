@@ -237,6 +237,8 @@ fn validate_native_archive_bytes(bytes: &[u8]) -> io::Result<NativeArchiveTarget
     Ok(target)
 }
 
+/// A one-member archive fixture.
+#[cfg(test)]
 pub(crate) fn write_native_archive_bytes(
     output: &Path,
     bytes: &[u8],

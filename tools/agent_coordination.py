@@ -2910,11 +2910,14 @@ def recall(
     def uncommitted(path: Path) -> list[str]:
         if not path.is_dir():
             return []
-        return [
-            f"{path}: {line}"
-            for line in _recall_git(path, "status", "--porcelain")
-            if match.search(line)
-        ]
+        try:
+            lines = _recall_git(path, "status", "--porcelain")
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+            # A landing or a retirement can take a worktree away between the
+            # listing and this read, and a stalled one can time out. Name it;
+            # the other surfaces still answer.
+            return [f"{path}: unreadable: {error}"]
+        return [f"{path}: {line}" for line in lines if match.search(line)]
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         found["worktrees"] = [

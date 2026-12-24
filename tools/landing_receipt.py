@@ -31,6 +31,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypeGuard
 from dataclasses import asdict, dataclass
@@ -736,6 +737,11 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
             refusals.append(f"refused main update to {local}: unknown commit")
             continue
         tree_id = tree.stdout.strip()
+        # Every main update passes here, whichever tool wrote its receipt.
+        try:
+            refuse_donor_growth(remote, local, cwd=cwd)
+        except ValueError as exc:
+            refusals.append(f"refused main update to {local}: {exc}")
         if common_dir is None:
             common_dir = _common_dir(cwd)
         receipt = _read_receipt(
@@ -798,11 +804,58 @@ def compiler_patch_id(base: str, head: str, *, cwd: Path) -> str | None:
     return fields[0]
 
 
-DONOR_PATHS = (
-    "src/molt/frontend",
-    "src/molt/compiler_analysis",
-    ":(exclude)*generated*",
-)
+DONOR_PATHS = ("src/molt/frontend", "src/molt/compiler_analysis")
+GENERATOR_MANIFEST = "tools/generator_manifest.toml"
+
+
+class DonorGrowth(ValueError):
+    """The change adds a line to the frozen Python front end."""
+
+
+def _manifest_outputs(commit: str, *, cwd: Path, trusted: bool) -> set[str]:
+    """Checked generator outputs under the donor paths in one commit's manifest.
+
+    The base is main and is trusted: a manifest that cannot be read there
+    stops the check. The head is the candidate: one that cannot be read
+    excepts nothing. A commit with no manifest has no generated file.
+    """
+    # generator_io costs 1 ms to import. tools.generators costs 329 ms.
+    from tools.generator_io import row_compared_by_check
+
+    donor = tuple(f"{path}/" for path in DONOR_PATHS)
+    try:
+        listed = _git(["ls-tree", commit, "--", GENERATOR_MANIFEST], cwd=cwd)
+        if listed.returncode != 0:
+            raise ValueError(listed.stderr.strip())
+        if not listed.stdout.strip():
+            return set()
+        shown = _git(["show", f"{commit}:{GENERATOR_MANIFEST}"], cwd=cwd)
+        if shown.returncode != 0:
+            raise ValueError(shown.stderr.strip())
+        return {
+            output
+            for row in tomllib.loads(shown.stdout).get("generator", ())
+            if row_compared_by_check(row)
+            for output in row.get("outputs", ())
+            if output.startswith(donor)
+        }
+    except (AttributeError, TypeError, ValueError) as exc:
+        if trusted:
+            raise ValueError(f"cannot read the generator manifest: {exc}") from exc
+        return set()
+
+
+def _generated_donor_paths(base: str, head: str, *, cwd: Path) -> list[str]:
+    """The generated files under the donor paths that both manifests list.
+
+    The base is main, so a change cannot widen its own exception. The head
+    must still list the file in a row that the generator check compares, so
+    a hand edit cannot hide in one.
+    """
+    return sorted(
+        _manifest_outputs(base, cwd=cwd, trusted=True)
+        & _manifest_outputs(head, cwd=cwd, trusted=False)
+    )
 
 
 def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
@@ -811,7 +864,13 @@ def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
     The Rust path is the only compile path being built. The Python front end
     is donor text until the switch deletes it: lines may leave it, none enter.
     """
-    stat = _git(["diff", "--numstat", base, head, "--", *DONOR_PATHS], cwd=cwd)
+    generated = [
+        f":(exclude,literal){path}"
+        for path in _generated_donor_paths(base, head, cwd=cwd)
+    ]
+    stat = _git(
+        ["diff", "--numstat", base, head, "--", *DONOR_PATHS, *generated], cwd=cwd
+    )
     if stat.returncode != 0:
         raise ValueError(f"cannot read the donor change: {stat.stderr.strip()}")
     grown = [
@@ -822,7 +881,7 @@ def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
         if added != "0"
     ]
     if grown:
-        raise ValueError(
+        raise DonorGrowth(
             "the Python front end is frozen donor text and takes no new line: "
             + ", ".join(grown)
             + "; change the Rust producer instead"

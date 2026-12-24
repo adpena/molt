@@ -1275,6 +1275,86 @@ def _opt_in_fixture(old: ast.stmt, new: ast.stmt) -> bool:
     return True
 
 
+# Syntax whose value is never callable. A mark called with one positional
+# argument and no keyword decorates that argument when it is callable.
+_NEVER_CALLABLE = (
+    ast.Constant,
+    ast.JoinedStr,
+    ast.List,
+    ast.Tuple,
+    ast.Dict,
+    ast.Set,
+    ast.Compare,
+)
+
+
+def _imports_pytest(statements: Iterable[ast.stmt]) -> bool:
+    """Whether a top-level ``import pytest`` is the module's one binding of
+    that name, nested scopes included, and the module stores to none of its
+    attributes. A star import can bind any name, and so can an except clause
+    or a match pattern. A patch of pytest that reaches it another way (an
+    alias, ``setattr``, other code) changes every file of the session and is
+    not a fact this function reads."""
+    bound = [(statement, _bound_names(statement) or ()) for statement in statements]
+    bindings = [statement for statement, names in bound if "pytest" in names]
+
+    def rebinds(node: ast.AST) -> bool:
+        if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            return node.name == "pytest"
+        if isinstance(node, ast.MatchMapping):
+            return node.rest == "pytest"
+        if not isinstance(node, ast.Attribute) or isinstance(node.ctx, ast.Load):
+            return False
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        return isinstance(node, ast.Name) and node.id == "pytest"
+
+    return (
+        not any("*" in names for _, names in bound)
+        and not any(
+            rebinds(node) for statement, _ in bound for node in ast.walk(statement)
+        )
+        and len(bindings) == 1
+        and isinstance(bindings[0], ast.Import)
+        and any(
+            alias.name == "pytest" and alias.asname is None
+            for alias in bindings[0].names
+        )
+    )
+
+
+def _marks_only(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, pytest_imported: bool
+) -> bool:
+    """Whether each decorator only stores a pytest mark on the function and
+    returns that function, so no other code gains its body."""
+    for decorator in function.decorator_list:
+        mark = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if not (
+            pytest_imported
+            and isinstance(mark, ast.Attribute)
+            and isinstance(mark.value, ast.Attribute)
+            and mark.value.attr == "mark"
+            and isinstance(mark.value.value, ast.Name)
+            and mark.value.value.id == "pytest"
+        ):
+            return False
+        if not isinstance(decorator, ast.Call):
+            continue
+        # An unpacked argument hides how many arguments reach pytest.
+        unpacked = any(isinstance(a, ast.Starred) for a in decorator.args) or any(
+            keyword.arg is None for keyword in decorator.keywords
+        )
+        lone = (
+            len(decorator.args) == 1
+            and not decorator.keywords
+            and not isinstance(decorator.args[0], _NEVER_CALLABLE)
+        )
+        if unpacked or lone:
+            return False
+    return True
+
+
 def git_blob_reader(root: Path, revision: str) -> Callable[[str], bytes | None]:
     """Each path's content at ``revision``, or None where it did not exist."""
 
@@ -1378,7 +1458,8 @@ def changed_module_nodes(
             return [ast.dump(node) for node in statements]
 
         # Only erase bodies after checking references on both sides. Any
-        # shared setup, signature, decorator or ordering change stays whole.
+        # shared setup, signature, decorator or ordering change stays whole,
+        # and so does a test under a decorator that is not a pytest mark.
         if tests:
             tests = all(name.startswith("test_") for name in touched) and not any(
                 (isinstance(n, ast.Name) and n.id in touched)
@@ -1392,6 +1473,10 @@ def changed_module_nodes(
                 for statement in (*definitions.values(), *rest)
                 for n in ast.walk(statement)
             )
+        imported = tuple(
+            _imports_pytest((*definitions.values(), *rest))
+            for definitions, rest in (old, new)
+        )
         for name in touched:
             left, right = old[0][name], new[0][name]
             if not isinstance(
@@ -1401,7 +1486,9 @@ def changed_module_nodes(
             if fixtures:
                 if not _opt_in_fixture(left, right):
                     break
-            elif not tests or left.decorator_list or right.decorator_list:
+            elif not tests or not (
+                _marks_only(left, imported[0]) and _marks_only(right, imported[1])
+            ):
                 break
             left.body = []
             right.body = []
@@ -2681,7 +2768,6 @@ def graph_selection(
     controller_foreign: frozenset[str] = frozenset(),
     observations: ObservedTestInputs | None = None,
     base: str | None = None,
-    comparison: bool = False,
 ) -> GraphSelection:
     """``base``, the revision the change applies to, lets presubmit refine a
     changed module to the definitions it touches (``direct_readers``)."""
@@ -2709,13 +2795,7 @@ def graph_selection(
                 for target in readers.data_readers
                 if "::" in target and target in recent_nodes
             )
-            # Comparison replays this selection on the parent. An edited
-            # file may have lost nodes, so collect the entire file on both
-            # sides, keeping node precision for readers outside the diff.
-            own = frozenset(
-                target.partition("::")[0] if comparison else target
-                for target in readers.importers
-            )
+            own = frozenset(readers.importers)
             selected = tuple(
                 dict.fromkeys(
                     (
@@ -2777,8 +2857,12 @@ def graph_selection(
                 () if presubmit else postsubmit_select(envelope.select),
                 envelope.cells,
                 skip_slow=presubmit,
+                # A target is a file or one function; keep the skipped
+                # cases under either.
                 skip=tuple(
-                    node for node in envelope.skip if node.partition("::")[0] == test
+                    node
+                    for node in envelope.skip
+                    if node.partition("::")[0] == test or node.startswith(f"{test}[")
                 ),
             )
         else:

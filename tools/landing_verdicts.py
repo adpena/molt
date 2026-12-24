@@ -150,6 +150,7 @@ class Unit:
     failures: frozenset[FailureId]
     passed_tests: frozenset[str]
     pytest_grant: PytestGrant | None = None
+    skipped_tests: frozenset[str] = frozenset()
 
     def covers(self, failure: FailureId) -> bool:
         if self.cell != failure.cell:
@@ -598,12 +599,26 @@ def compare_selection(
         for part in _base_parts(parent, git.repo, cases, grant=grant):
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
-    # parent tests too, including parameter IDs no longer in a surviving file.
+    # parent tests too. A modified file replays through the candidate's own
+    # command, which the selection sized: `select_landing_gates` gives every
+    # modified test file a command, so any node of a file here means the
+    # selection sized that file. One that no candidate command names runs
+    # whole here.
+    named = {
+        argument.partition("::")[0]
+        for gate in trials
+        if gate.precheck
+        for argument in gate.argv
+        if argument.startswith("tests/")
+    }
     old = (
         []
         if approval
         else uncovered_red_failures(
-            [MainFailure(FailureKind.TEST, path) for path in sorted(changed("DM"))],
+            [
+                MainFailure(FailureKind.TEST, path)
+                for path in sorted(changed("D") | (changed("M") - named))
+            ],
             trials,
         )
     )
@@ -822,6 +837,87 @@ def _approved_comparison(
     return Decision(Outcome.LANDED, forced=evidence)
 
 
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """The lost passes of one test file on one cell, and the gains that answer them."""
+
+    cell: str
+    path: str
+    lost: tuple[str, ...]
+    gained: tuple[str, ...]
+
+
+def _answered_passes(
+    git: Git,
+    base: str,
+    head: str,
+    pairs: Iterable[tuple[Unit, Sequence[Unit], Iterable[str]]],
+    after: Iterable[Unit],
+    outcomes: Mapping[str, Retirement | RetirementRefusal],
+) -> list[Answer]:
+    """The lost passes that new passes of their file answer.
+
+    A renamed or replaced test needs no ledger row (owner, 2026-12-23). The
+    rule is a count: a file answers its lost passes when, on the same cell,
+    the candidate gained at least as many passing tests of that file. A gain
+    is a pass whose test the base run did not report at all, as passed,
+    failed or skipped, or one that is itself a lost pass under the file's
+    new name. Git's rename detection gives a renamed file its base path. The
+    base replays a deleted path in its own command, so the gains come from
+    every candidate command of the cell. A file that lost more than it
+    gained deleted a test, and none of its losses is answered here. A new
+    test that a row names as a replacement answers that row only. A loss is
+    open when the head no longer collects it and no row with a reason
+    retires it.
+    """
+    claimed = {
+        proof.replacement
+        for proof in outcomes.values()
+        if isinstance(proof, Retirement) and proof.replacement
+    }
+    reported: dict[str, set[str]] = {}
+    lost: dict[tuple[str, str], set[str]] = {}
+    for prior, _, missing in pairs:
+        reported.setdefault(prior.cell, set()).update(
+            prior.passed_tests,
+            prior.skipped_tests,
+            (f.subject for f in prior.failures),
+        )
+        for name in missing:
+            proof = outcomes.get(name)
+            if (
+                not (proof.replacement or proof.mechanism)
+                if isinstance(proof, Retirement)
+                else proof is not None
+                and proof
+                not in (RetirementRefusal.BROKEN, RetirementRefusal.NOT_COMPARED)
+            ):
+                lost.setdefault((prior.cell, name.partition("::")[0]), set()).add(name)
+    if not lost:
+        return []
+    fields = git._run(
+        ["diff", "--name-status", "-M", "-z", "--diff-filter=R", base, head, "--"]
+    ).stdout.split("\0")
+    renamed = dict(zip(fields[2::3], fields[1::3]))
+    passed: dict[str, set[str]] = {}
+    for unit in after:
+        passed.setdefault(unit.cell, set()).update(unit.passed_tests)
+    answers: list[Answer] = []
+    for (cell, path), names in sorted(lost.items()):
+        gained = []
+        for name in sorted(passed.get(cell, set()) - claimed):
+            file, _, node = name.partition("::")
+            if renamed.get(file, file) != path:
+                continue
+            # The base knew a test of a renamed file under its base path.
+            known = f"{path}::{node}"
+            if known in names or known not in reported[cell]:
+                gained.append(name)
+        if len(gained) >= len(names):
+            answers.append(Answer(cell, path, tuple(sorted(names)), tuple(gained)))
+    return answers
+
+
 def _compare_observations(
     git: Git,
     base: str,
@@ -891,7 +987,14 @@ def _compare_observations(
         missing.update(lost)
         pairs.append((prior, paired, lost))
     outcomes = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
-    accepted: list[str] = []
+    answers = _answered_passes(git, base, head, pairs, after, outcomes)
+    answered = {(answer.cell, name) for answer in answers for name in answer.lost}
+    accepted = [
+        f"{len(answer.lost)} lost pass(es) of {answer.path} on {answer.cell} "
+        f"answered by {len(answer.gained)} new passing test(s): "
+        f"lost {', '.join(answer.lost)}; gained {', '.join(answer.gained)}"
+        for answer in answers
+    ]
     refused: dict[str, RetirementRefusal] = {}
     for prior, paired, lost in pairs:
         for name in sorted(lost.union(f.subject for f in prior.failures)):
@@ -903,6 +1006,8 @@ def _compare_observations(
             ):
                 refused[name] = RetirementRefusal.REPLACEMENT
             elif name in lost:
+                if (prior.cell, name) in answered:
+                    continue
                 if not isinstance(proof, Retirement):
                     refused[name] = proof or RetirementRefusal.NO_ROW
                 elif not (proof.replacement or proof.mechanism):
@@ -949,9 +1054,13 @@ def _compare_observations(
             Outcome.UNDECIDED, "incomplete test comparison:\n" + "\n".join(reasons)
         )
 
+    # An answered pass is discharged. A red test of that name is not.
+    red = {f.subject for prior in before for f in prior.failures}
+    discharged = {name for _, name in answered} - red
     absent = {
         name: proof if isinstance(proof, Retirement) else None
         for name, proof in outcomes.items()
+        if name not in discharged
     }
     for prior, paired, _ in pairs:
         for failure in prior.failures:
@@ -1104,6 +1213,7 @@ def record_unit(
     name = f"gate-{ordinal:03d}"
     failures: list[tuple[str, str | dict[str, object] | None]] = []
     called: list[str] = []
+    skipped: list[str] = []
     if pytest:
         report = junit_path(directory, ordinal)
         try:
@@ -1115,6 +1225,8 @@ def record_unit(
         for node, result in results.items():
             if result.outcome is PytestOutcome.PASSED:
                 called.append(node)
+            elif result.outcome is PytestOutcome.SKIPPED:
+                skipped.append(node)
             elif result.outcome is PytestOutcome.FAILED:
                 if (call := result.failure) is None:
                     failures.append((node, None))
@@ -1191,6 +1303,7 @@ def record_unit(
         FailureKind.TEST if pytest else FailureKind.GATE,
         failures,
         called,
+        skipped=skipped,
         pytest_grant=pytest_grant,
     )
 
@@ -1218,6 +1331,7 @@ def _write_unit(
     failures: list[tuple[str, str | dict[str, object] | None]],
     called: list[str],
     *,
+    skipped: Sequence[str] = (),
     pytest_grant: PytestGrant | None = None,
 ) -> None:
     from molt.file_publication import atomic_write_bytes
@@ -1229,6 +1343,7 @@ def _write_unit(
         "kind": kind,
         "failed": failures,
         "passed": called,
+        "skipped": list(skipped),
         "pytest_grant": asdict(pytest_grant) if pytest_grant else None,
     }
     atomic_write_bytes(
@@ -1270,8 +1385,11 @@ def restore_unit(
     if record.get("cell") != execution_cell(gate):
         return False
     called = record.get("passed")
-    if not isinstance(called, list) or not all(
-        isinstance(node, str) for node in called
+    # A record from before the skipped list cannot answer a lost pass. Replay.
+    skipped = record.get("skipped")
+    if not all(
+        isinstance(nodes, list) and all(isinstance(node, str) for node in nodes)
+        for nodes in (called, skipped)
     ):
         return False
     try:
@@ -1351,6 +1469,7 @@ def recorded_units(output: Path, commit: str) -> Iterable[Unit]:
                 ),
                 frozenset(record["passed"]),
                 PytestGrant.read(record),
+                frozenset(record["skipped"]),
             )
 
 

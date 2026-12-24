@@ -297,3 +297,29 @@ def test_retired_hash_seed_settings_fail_before_cli_dispatch(
     assert name in diagnostic.err
     assert "Remove this variable" in diagnostic.err
     assert "no longer changes the host hash seed or restarts Python" in diagnostic.err
+
+
+@pytest.mark.parametrize(
+    ("names", "shape", "presentation", "refusal"),
+    [
+        (("--theme",), {}, ("--theme",), "names no choices"),
+        (("--quiet",), {"nargs": 2}, ("--quiet",), "has nargs 2"),
+        (("-qq", "--quiet"), {"action": "store_true"}, ("--quiet",), "is not `-x`"),
+        (("names",), {"nargs": "+"}, (), "has nargs '\\+'"),
+        (("--loud",), {"action": "store_true"}, ("--quiet",), "absent from build"),
+    ],
+)
+def test_the_launcher_table_refuses_a_grammar_its_reader_does_not_cover(
+    names: tuple[str, ...],
+    shape: dict[str, object],
+    presentation: tuple[str, ...],
+    refusal: str,
+) -> None:
+    # The launcher drops a presentation option from the request key, so the
+    # generator must refuse one whose bad value the launcher could not refuse.
+    import argparse
+
+    build = argparse.ArgumentParser()
+    build.add_argument(*names, **shape)
+    with pytest.raises(SystemExit, match=refusal):
+        G.build_option_rows(build, presentation)

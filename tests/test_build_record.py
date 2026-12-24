@@ -54,6 +54,13 @@ def _record_paths(record: BuildRecord) -> list[str]:
     return paths
 
 
+def _field(name: str) -> int:
+    """The position of a BuildRecord field in the record's raw array."""
+    from molt import build_record_schema_generated as schema
+
+    return schema.BuildRecord.__struct_fields__.index(name)
+
+
 def _rewrite_raw(record: Path, mutate: Callable[[list[object]], list[object]]) -> None:
     """Rewrite the record's raw MessagePack value (arrays of fields)."""
     import msgspec
@@ -1715,8 +1722,7 @@ def test_non_record_values_miss_without_failing_builds(
     assert isinstance(launcher_check(record, KEY), str)
 
 
-# BuildRecord field indices: files 8, directories 9, probes 10, listings 11.
-@pytest.mark.parametrize("field", [8, 9, 10, 11])
+@pytest.mark.parametrize("field", ["files", "directories", "probes", "listings"])
 @pytest.mark.parametrize(
     "value", [None, False, 42, "text", [None], [[2**40, [], None]], [[2**31, 0]]]
 )
@@ -1724,7 +1730,7 @@ def test_malformed_record_collections_miss_without_raising(tmp_path, field, valu
     _source, _tool, output, record = _fixture(tmp_path)
 
     def replace(raw: list[object]) -> list[object]:
-        raw[field] = value
+        raw[_field(field)] = value
         return raw
 
     _rewrite_raw(record, replace)
@@ -2632,7 +2638,7 @@ def test_unknown_file_validation_mode_refuses_record(tmp_path, mode):
     _source, _tool, output, record = _fixture(tmp_path)
 
     def replace(raw: list[object]) -> list[object]:
-        raw[8][0][2] = mode
+        raw[_field("files")][0][2] = mode
         return raw
 
     _rewrite_raw(record, replace)
@@ -2643,7 +2649,7 @@ def test_missing_file_validation_mode_refuses_record(tmp_path):
     _source, _tool, output, record = _fixture(tmp_path)
 
     def drop(raw: list[object]) -> list[object]:
-        raw[8][0].pop()
+        raw[_field("files")][0].pop()
         return raw
 
     _rewrite_raw(record, drop)

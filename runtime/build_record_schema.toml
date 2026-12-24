@@ -219,7 +219,6 @@ fields = [
   { name = "output", type = "u32", doc = "The selected output." },
   { name = "output_token", type = "StatToken" },
   { name = "consumer", type = "u32", doc = "The product a user runs: the output or one of the products." },
-  { name = "quiet", type = "bool", doc = "The request hides its success line." },
   { name = "products", type = "[ProductRow]" },
   { name = "files", type = "[FileRow]" },
   { name = "directories", type = "[DirectoryRow]" },
@@ -268,7 +267,7 @@ name = "KeyMaterial"
 doc = "Everything a request's key covers; the key is the SHA-256 of this value's encoding."
 fields = [
   { name = "schema_digest", type = "bytes32" },
-  { name = "argv", type = "[bytes]", doc = "The command's arguments after the program name." },
+  { name = "argv", type = "[bytes]", doc = "The command's arguments after the program name. For build: without the options that only change what it prints, each other option in one spelling." },
   { name = "cwd", type = "bytes" },
   { name = "environment", type = "[EnvEntry]", doc = "Sorted by name bytes, without session, output-neutral and handoff names." },
   { name = "mode", type = "LaunchMode" },

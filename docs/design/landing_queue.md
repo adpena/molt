@@ -428,11 +428,18 @@ fall into groups of at most two. Each stride closes under its own guard.
 Every attempt recollects the base, and every executed stride checks the
 same inventory digest. All strides must report before comparison. The
 5,400 second deadline applies to each attempt.
-Build one selection for both sides. In comparison, select each edited test
-file in full before grouping graph targets into commands. Only the base
-runs deleted files. A case still collected without a matching execution
-is NOT COMPARED and blocks admission. Only an absent ID can enter the
-retirement proof. Outside comparison, keep isolated body selection.
+Build one selection for both sides. The base replays the candidate's
+commands. An edited test file stands whole unless the dependency graph
+names single tests of it. The graph does so only when the change is the
+bodies of that file's own tests and nothing else the file reads changed.
+Every other statement is then equal, both revisions collect the same IDs
+and no case can leave the file unseen. A test under a decorator that is not
+a pytest mark keeps the file whole, because such a decorator may hand the
+body to other code. Only the base runs deleted files. A case still
+collected without a matching execution is NOT COMPARED and blocks
+admission. Only an absent ID can enter the retirement proof. Farm run
+`20261223T233655Z-384386cb` replayed 154 native-build test functions for 4
+edited bodies and could not close both sides inside the deadline.
 An unrelated postsubmit failure does not expand the selection. Main moving
 invalidates the comparison.
 
@@ -460,7 +467,41 @@ commit must cite its finding with a Git trailer such as `Retires: HF-1166`.
 Collection establishes absence. A changed file alone, a related test,
 a self-granted ruling or an uncited deletion leaves the obligation open.
 The receipt records the ruling, test path and deleting commit for a red test.
-A previously passing pytest case requires the same evidence and an explicit
+A renamed or replaced passing case needs no row (owner, 2026-12-23). The
+rule is a count. A test file answers its lost passes when, on the same cell,
+the candidate gained at least as many passing tests of that file. A gain is a
+pass whose test the base run did not report at all, as passed, failed or
+skipped. A command that runs with `--skip-slow` reports a slow case as
+skipped. A rule cohort that deselects with `-m "not slow"` does not report
+it, so on that cell a test that lost its slow mark counts as a gain; the
+cell of a command that skips still holds the loss open. No code reads the
+commit message. When it decides, the comparison prints the lost and the
+gained IDs of each answered file, and the reviewer checks that the gained
+tests replace the lost ones: the count cannot tell a replacement from a
+deletion beside an unrelated new test. A lost pass that a row with a reason
+retires is not counted, and a new test that such a row names answers that
+row only. A row that retires nothing (it changed, it is ambiguous, or it
+lacks its citing commit or its reason) leaves its loss open, so a gain can
+answer it. When the open losses of a file exceed its gains, rows must retire
+enough of them that the gains answer the rest.
+
+A renamed test file is half built. Git's rename detection gives the file its
+base path: a pass under the new path is a gain when it is one of the lost
+passes, or when the base did not report it under the base path. The base
+replays a deleted path in its own command, so the gains come from every
+candidate command of that cell. That command has no plan cell and no
+`--skip-slow`. A command that the dependency graph selects for the new path
+has both, so its cell differs and the rename is undecided. A `renamed to`
+row does not help: its replacement is looked up in the paired units, and
+the deleted path has none. Today a renamed file lands without rows only
+when a rule's `pytest` list runs the new path and the file has no slow
+case. The open slice (HF-1439) replays a renamed file through the
+candidate's own command with the new path mapped to the base path, so
+command, options and cell match. No commit renamed a test file on main in
+the 30 days to 2026-12-23 (4,824 commits), so the slice waits for its first
+client.
+A previously passing pytest case that no gain answers requires the same
+evidence as a red test and an explicit
 reason approved by the integrator (owner, 2026-12-21). Follow its quoted ID
 with `deleted with` and the backtick-quoted retired mechanism, or `renamed to`
 and the backtick-quoted new ID followed by `with the same assertions`.
@@ -1771,6 +1812,15 @@ remote ref is `refs/heads/main`, it runs `tools/landing_receipt.py check-push
 - the local sha is not the zero id (deleting main is refused);
 - the remote sha is not the zero id (main must already exist);
 - `git rev-parse <local sha>^{tree}` succeeds (an unknown object refuses);
+- the update adds no line under the frozen Python front end
+  (`refuse_donor_growth` compares the remote sha with the local sha). The
+  generated files excepted are the outputs that `tools/generator_manifest.toml`
+  lists on main and in the pushed commit. Every main update the hook sees
+  passes this check, whichever tool wrote its receipt. `land --fast` and
+  `integrate` ask the same function before their gates, so a refusal costs
+  no farm run and a queue batch bisects to the one request. The post-submit
+  auto-revert pushes without the hook, so it can restore donor lines that
+  its culprit deleted;
 - `landing-receipts/<tree>.<remote sha>.json` exists, parses, has
   an admitting status and lists the local sha in `commits`. The hook checks
   the comparison for `passed-on-red` and the owner evidence for `forced`.

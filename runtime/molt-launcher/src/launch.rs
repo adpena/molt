@@ -360,6 +360,7 @@ impl RecordMiss {
 }
 
 /// Admit the same record for any command that can consume its products.
+/// `args` are the arguments the request key covers.
 #[cfg(unix)]
 fn admit_record(
     args: &[OsString],
@@ -460,8 +461,13 @@ fn check_record(
     if args.first().is_none_or(|argument| argument != "build") {
         return Err(RecordMiss::Unrequested);
     }
+    let read = crate::build_arguments::read(args).ok_or(RecordMiss::Uncovered(
+        "the launcher does not read this form of the build arguments \
+         (an abbreviated option, clustered short options, a value that starts with `-` \
+         or a value outside an option's choices)",
+    ))?;
     let hit = admit_record(
-        args,
+        &read.keyed,
         mode,
         interpreter,
         compiler,
@@ -492,7 +498,7 @@ fn check_record(
         if writeln!(io::stdout().lock(), "{result}").is_err() {
             return Ok(1);
         }
-    } else if !hit.quiet {
+    } else if !read.quiet {
         let message = [
             b"Successfully built ".as_slice(),
             hit.consumer.as_os_str().as_bytes(),

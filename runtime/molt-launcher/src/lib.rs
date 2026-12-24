@@ -6,6 +6,8 @@
 //! or read there until the Windows stat and realpath ports land.
 
 #[cfg(unix)]
+mod build_arguments;
+#[cfg(unix)]
 mod key;
 pub mod launch;
 #[cfg(target_os = "macos")]

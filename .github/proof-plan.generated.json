@@ -12623,7 +12623,6 @@
         ],
         "name": "rust-clippy-changed",
         "paths_from": "src/molt/cargo_workspace.py:workspace_build_input_paths",
-        "precheck": true,
         "toolchains": [
           "python",
           "rustc",

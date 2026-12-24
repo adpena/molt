@@ -319,3 +319,17 @@ def generator_main(
     for path in write_outputs(outputs):
         print(f"wrote {display_path(path)}")
     return 0
+
+
+def row_in_check(row: Mapping[str, object]) -> bool:
+    """Whether a manifest row belongs to the check-mode generators."""
+    return bool(row.get("check_mode")) and not row.get("discovery_only")
+
+
+def row_reproducible(row: Mapping[str, object]) -> bool:
+    return bool(row.get("ci_checkable", True))
+
+
+def row_compared_by_check(row: Mapping[str, object]) -> bool:
+    """Whether ``generators.py check`` renders this row and compares its outputs."""
+    return row_in_check(row) and row_reproducible(row)

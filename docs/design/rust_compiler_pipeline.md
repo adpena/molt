@@ -1,6 +1,7 @@
 # The compiler pipeline moves from Python to Rust
 
-Front-half order updated 2026-12-12. The integrator accepted the architecture on 2026-11-28. Public main
+The order of work is [the switch](#the-switch-adopted-2026-12-23), adopted 2026-12-23. It replaces the front-half order of
+2026-12-12. The integrator accepted the architecture on 2026-11-28. Public main
 `4fc623e19fcc` carries the admitted Rust discovery and binding reuse slice (HF-938).
 Public main `db23eff1b68d` carries opaque Rust callable
 operations through Python module and program assembly. Whole-module Rust lowering (HF-981) and
@@ -24,6 +25,10 @@ design reaches it; the discovery lane measured the floor above.
 
 ## Decision
 
+Under [the switch](#the-switch-adopted-2026-12-23) there is one cut. Item 1
+is the earlier plan and is history: move no query group before the switch.
+Item 2 describes the boundary that remains until the switch.
+
 1. **Choose the product cut from the work it eliminates.** A typed query owns
    a content-addressed answer such as an import selection, a binding,
    an effect summary or one definition's lowering. Move groups of queries
@@ -45,11 +50,9 @@ design reaches it; the discovery lane measured the floor above.
    one request per build naming the entry and target, and receives one content-addressed result
    artifact holding exactly the answers its unported code reads, generated from the one boundary
    schema and read lazily, so Python decodes only what it touches. No per-wave or per-module round
-   trips, and no answer crosses back into Rust. Develop the Rust driver (HF-982) alongside
-   the query producers. Move each command when it can send the native compiler a complete
-   typed request and consume its result. Remove the corresponding Python producer and wire
-   fields in the same change. Compare ordinary build wall, CPU and peak memory including
-   the boundary, with the five-import program and SQLGlot.
+   trips, and no answer crosses back into Rust. This boundary serves only the period before
+   [the switch](#the-switch-adopted-2026-12-23), which deletes it with every other crossing in one change.
+   No producer moves alone.
 3. **Parser: Ruff's `ruff_python_parser` and `ruff_python_ast`** (MIT), the parser Ruff, ty and
    Pyrefly share. They are not on crates.io: pin a git revision with provenance, apply the
    newest-release-at-least-7-days rule, and record the license notice. Parse acceptance must match
@@ -495,8 +498,8 @@ None of them produces the typed, per-module, incremental design the targets need
 - **Self-hosting: compile the Python compiler with Molt.** Attractive later, but today the compiler
   uses Python outside the verified subset and Molt's generated code does not yet meet the C bar.
   Revisit when it does.
-- **Optimizing the Python implementation.** Kept only as bridge work that the Rust design reuses
-  (the discovery lane's typed premise questions, M1). The measured floor is still ~70 s.
+- **Optimizing the Python implementation.** Refused. The Python front end is frozen donor text,
+  and its discovery gets no more work. The measured floor was about 70 s.
 
 ## Open alternative: coarse stages with summaries
 
@@ -527,8 +530,11 @@ The corpus driver runs independent discovery operations in one source session. U
 Compare [hybrid incrementality](https://arxiv.org/abs/2002.06183), [Bazel workers](https://bazel.build/remote/persistent) (Apache-2.0) and [rustdoc](https://github.com/rust-lang/rust/blob/main/src/librustdoc/lib.rs) (MIT/Apache-2.0). No persistent result cache. Count direct live allocations separately from allocator churn and nested payloads.
 
 Baseline `41d9dfe873` has 197,063 authored Python lines in this boundary.
-The December 20 cutover is slipping. Completion requires every production
-row to have zero Python producers and no Python invocation from the driver.
+[The switch](#the-switch-adopted-2026-12-23) replaced the route-by-route cutover dated
+December 20. The order column below records that older plan. Read it as the
+remaining dependency of each stage, never as the order of work. Completion
+requires every production row to have zero Python producers and no Python
+invocation from the driver.
 The two native diagnostic cells do not cover packaging, extensions, JIT or
 Wasm. A percentage measures a timer interval, including nested Rust calls,
 never the share attributable to a language.
@@ -554,12 +560,28 @@ The unassigned shares were 0.45 / 0.40% and 5.09 / 10.22% respectively.
 Both pairs matched the CPython oracle. The diagnostic ready build enters
 the compiler and differs from an ordinary launcher hit. SQLGlot discovery
 alone took 251.507 / 235.382 seconds, with zero assessment rounds and
-0 / 109 Python worker cache hits out of 109 requests. Measure provider demand,
-binding closure and graph publication separately before changing reuse.
+0 / 109 Python worker cache hits out of 109 requests. These numbers are
+history. The solver replaces this discovery at the switch, and the old
+discovery gets no new measurement.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
 on stdin with `--corpus`. It emits one JSON line per program, distinguishing
-verified modules from partial and refused closures. The frontend stop is after
+partial and refused closures from failed checks and complete judgments.
+For each required stage, `not_examined` counts module occurrences that never
+entered it. Zero counts are omitted. A null map means no plan was available.
+Refused source leaves count as entering nothing. Stage counts use one occurrence
+per module per selector. Refusal groups count distinct module revisions across
+published selectors, including both provider and lowering refusals.
+Programs examined at a stage have entered it for every module occurrence.
+Unpublished programs remain in the selector total and have their own count,
+but contribute neither examined work nor refusal groups. A published selector
+without a plan counts as unknown. Source site counts remain independent. Reuse
+credits only the stages entered by that exact fragment. Only a
+complete closure with no diagnostics and no missing stage through image
+binding, sealing and judgment can contribute to `judged_complete`.
+The switch counts whole judged programs, currently zero because the route
+ends at verified fragments.
+The frontend stop is after
 the first lift. Optimization also runs each admitted fragment through the
 module pipeline. Neither constitutes a linked differential result. Compiler
 errors fail the run even when later programs finish. In `0e239b77` on
@@ -639,7 +661,7 @@ benchmark answers took 20.518 s and matched `ce77ab92` outside timers
 and selectors. The benchmark baseline was 17.010 s. These are single
 observations, without a speedup claim for the benchmark corpus.
 
-| Corpus | Partial | Source refusals | Verified / reached module occurrences | Imported bodies reused | Discovery s | Optimization s |
+| Corpus | Partial | Source refusals | Verified / planned occurrences (before refused leaves counted) | Imported bodies reused | Discovery s | Optimization s |
 |---|---:|---:|---:|---:|---:|---:|
 | Differential | 3,544 | 3 | 27,571 / 153,750 | 22,390 | 1,545.720 | 194.517 |
 | Benchmark | 65 | 0 | 329 / 1,901 | 218 | 17.061 | 2.727 |
@@ -665,11 +687,13 @@ entries and send one request per shared policy.
 ```sh
 jq '{target_minor,target_sys_platform,filesystem,through:"frontend"}' revision.json |
   molt-backend --corpus > rows.jsonl
-jq -c '{index,selector,outcome,diagnostics,declines,timings}' rows.jsonl
+jq -c '{index,selector,outcome,reached,not_examined,diagnostics,declines,timings}' rows.jsonl
 ```
 
-Use `through: "optimization"` to obtain pass declines. Only a complete
-closure may proceed to a result comparison. Report execution separately.
+Use `through: "optimization"` to obtain pass declines. The current route ends at
+fragment verification, so even a clean closure reports partial. Compare
+stage work on those rows. Result comparison requires a judged image and
+a separate execution record.
 The provider interval includes demand solves. Propagation, initializer
 evaluation and local scans can be nested in those solves. Count an observed
 transfer once per demand fixpoint, even if it is visited on each round.
@@ -1081,7 +1105,8 @@ The held Rust graph removes work from discovery. Retiring the last production
 TIR-to-SimpleIR translation changes neither Python column. Whole-module
 production, source and command admission, typed function and runtime identity
 (HF-1086), the native driver and persisted dependency queries (HF-982) remain
-open. The December 20 completion date will slip. The target remains zero
+open. The December 20 completion date passed, and
+[the switch](#the-switch-adopted-2026-12-23) now sets the order. The target remains zero
 Python producers and the matched cold and ready throughput goals below.
 
 Before extending call binding, preserve activation and descriptor identity.
@@ -1224,7 +1249,7 @@ unrelated earlier name, resolving a previously absent provider, withdrawing
 that provider and refusing an invalid successor without invalidating readers
 of the last successful revision.
 
-Use the warm native stdlib partition as the first product cut.
+Under step 6 of [the order](#execution-and-acceptance), the warm native stdlib partition is the first reuse cut.
 `read_daemon_job_document` reads the addressed lease and shipped bodies, then
 pins resident bodies. `PreparedLinkSession` obtains link requirements from
 admitted declarations and symbolic dependencies while the resident wire stays
@@ -1385,7 +1410,103 @@ wait for that solve. This breaks the apparent cycle between HF-981 and HF-938.
 HF-900 supplies the namespace proof for this same graph. HF-908 measures the work
 the entire change removes from real builds.
 
+### The switch (adopted 2026-12-23)
+
+One switch replaces the route-by-route cutover (owner, 2026-12-23). This
+section governs the order of work. Where another section of this document
+states a different order, this section decides.
+
+**Contract.** In: a Python 3.15.2 program in the verified subset, the pinned
+stdlib sources and a target. Out: judged TIR for every unit, or the complete
+list of typed refusals. A panic is caught per unit and counted as
+`InternalFault`. That count must be zero. `InternalFault` is not built yet.
+
+**One path.** Rust owns source to sealed, judged TIR. A refusal is one closed
+Rust type. It travels as a poison value, so later stages still run and report
+their own refusals, each tagged ROOT or DERIVED. Lowering is typed by facts
+(callee proven, layout proven, range proven), never by a syntax name. The
+generic body of each operation comes from one semantics table
+(`op_kinds.toml`, extended) through one generator. A case keyed on a name or
+a shape must not type-check.
+
+**The donor is text.** `src/molt/frontend` and `src/molt/compiler_analysis`
+are frozen: lines may leave, none enter. `refuse_donor_growth` in
+`tools/landing_receipt.py` refuses one, generated files excepted. Section 4.4
+of the [landing design](landing_queue.md) owns where that check runs. Compare
+behaviour with CPython only, through the judge and through the built program.
+Never compare TIR shape with the donor. That comparison rewards a port. At
+the switch the donor moves to a tree outside the product and does not run.
+
+**Clean room.** One agent reads the donor and writes the sheet: contract,
+cases deleted, derived bound, representation, prior art and one experiment
+with its refutation limits. The implementer works from the sheet. A fresh
+reviewer with no context reads the sheet, then the code. `land --fast`
+refuses a compiler change without that recorded review. Main's settings deny
+Edit and Write on both donor trees. They do not deny Read. The adopted design also asks for a hook
+that denies the implementer reads of the donor tree. That hook does not
+exist yet.
+
+**Census.** The census (`--corpus`) is the work order. It has two columns.
+REFUSED lists the mechanisms with no correct body, ranked by set cover toward
+the flagship programs. ABOVE BAR lists the sites that are correct and miss
+the performance bar of `AGENTS.md` for what the site proves. The ABOVE BAR
+column is not built yet. The census must run as a gate while Python still
+ships. It is not wired into `tools/proof_plan.toml` yet. The generic body is
+itself a fallback that works. It removes the pressure unless ABOVE BAR gates
+the flagship.
+
+**Threshold.** The switch happens when hello and the flagship programs reach
+judged TIR with zero ROOT refusals. Publication (step 5) must also work for
+these programs, because the switch deletes the only other build path. A unit
+that stops early hides the refusals of later stages. Zero refusals at an
+earlier stage do not show readiness.
+
+**Residents.** The Python driver (HF-982), the runtime toolchain and the link
+step sequence work and decide no semantics. They stay in Python until a Rust
+orchestrator takes their sequencing. The adopted design requires a ledger row
+and an exit date for each. HF-982 is the driver's row, HF-1434 the runtime
+toolchain's and HF-1435 the link step's. No exit date is set, because that
+orchestrator has no design yet. The owner of whole-image binding names the
+exit dates. An open defect
+whose cause is in the Python driver waits for that replacement (owner,
+2026-12-23). It stays open as one ledger row whose ending event is the
+replacement. A wrong program result, a crash and a runtime or provider
+failure are fixed at once.
+
+**Before the switch.** Inventory the importers of the donor. The adopted
+design counts 256 files by grep, about 30 of them in `src/molt/cli`, plus
+generators and gates such as `tools/gen_protocol.py` and
+`tools/check_stdlib_intrinsics.py`. Each gets one outcome: owned by Rust
+output, deleted, or donor only. The inventory is not started.
+
+**The switch itself** is one change. It deletes every crossing: the launcher's
+hand-off of a build miss to `python -m molt.cli`, the `--stdio` and daemon
+exchange in `src/molt/cli/syntax_facts.py`, the request that asks Python to
+diagnose a source Rust rejected, the `rust_owned_modules` routing predicate,
+the JSON projections and the donor's importers. No fallback stays on main.
+The owner ruled on 2026-12-23 to assume that nobody outside the team needs a
+working build in the red period.
+
+Open: the switch deletes the hand-off that starts the resident driver. Before
+the switch the owner of whole-image binding must state what starts a build
+miss. That owner names an image builder (admit, bind, seal, judge, publish)
+that the launcher calls. It has no design
+yet.
+
+**Risks.** Poison handling touches every pass. A fact can encode a case
+again under another name. A subtlety the donor handled can surface late,
+after the donor stopped running. The census, the fresh review and the
+CPython comparison are the checks for these three.
+
+**Verdict in the red period.** The set of programs judged correct never loses
+a member. No wrong result lands. Each landing shows work removed with
+counters: modules, bodies, crossings, wall time and peak memory, on a held-out
+workload as well.
+
 ### Execution and acceptance
+
+State on 2026-12-23: the route ends at verified fragments. The next work is
+step 3.
 
 1. **Produce bodies from the canonical tree.** Use lexical storage for every
    owner, preserve a callee across argument evaluation and bind from the resulting
@@ -1404,23 +1525,32 @@ the entire change removes from real builds.
    consumers. Keep the open-writer and unknown-owner cases conservative. Exercise
    PEP 562 cache reads from both sides of the module, rebinding, forwarded writes
    and a real builtin fold under the same revision.
-3. **Resolve the graph in waves.** A held resolver binds each import to its importer,
-   reach and provider. Feed it facts from the body, including argument flow and
-   string operations. A new binding can expose further imports. Publish only when
-   the source, filesystem observations and resolved graph still agree. Exercise
-   cold, retained and edited builds, including removal of a provider and replacement
-   at the same path. SQLGlot's computed dialect imports have to reach the actual
-   providers. An unresolved site requires a located diagnostic.
-4. **Replace the consumers together.** The normal build must consume the same
-   resolved graph and premise through stdio and the held session. Retire the
-   superseded Python graph production, premise replay and transport at that switch.
-   Bind every synchronous cell-free declaration to its published Rust body.
-   Keep generated code, suspension and closure counts separate. For each remaining owner explain where it left
-   the product path. Compare native and linked Wasm results with CPython, and
-   compare retired instructions and runtime calls on the receipt programs and
-   a held-out client. Measure cold, ready and edit work end to end.
+3. **Bind the whole image with one solve.** Steps 3 to 6 are the
+   integrator's order of 2026-12-23 under the adopted switch. The value-flow
+   solver is the stage after fragment verification. It binds what a fragment leaves open: imports,
+   globals, attributes and callees across modules. It hands on typed ids
+   (module, body ordinal, site), never spellings and never its own value
+   numbers. Its result is immutable, and one accessor answers every later
+   question, so a read can be recorded. It replaces the held resolver, its
+   waves and the demand loop. The old discovery gets no new diagnosis,
+   measurement or cache, and it ends at the switch. SQLGlot's computed dialect
+   imports have to reach the actual providers. An unresolved site requires a
+   located diagnostic, as a refusal of the one type.
+4. **Seal and judge.** Seal the bound image and run the judge on it. Hello's
+   judge output must equal CPython 3.15.2's. This is the first behaviour
+   verdict with no Python in it, and it is the unit the threshold counts.
+5. **Publish.** Hand the sealed image to the back ends and link. Build hello
+   with the donor imports forbidden, and state its exit code and first output
+   line. Compare native and linked Wasm results with CPython, and compare
+   retired instructions and runtime calls on the receipt programs and a
+   held-out client. Measure cold, ready and edit work end to end.
+6. **Add reuse to the same solver.** A sealed library layer and a per-program
+   delta are the solve with stored layers, not a second mechanism. They follow
+   the first judged program. Exercise cold, retained and edited builds,
+   including removal of a provider and replacement at the same path.
 
-The schema for all four steps lives in `runtime/backend_protocol.toml` (version
+The schema for the crossings that remain until the switch lives in
+`runtime/backend_protocol.toml` (version
 45 for source bodies and their tuple sites). Change the shape there and
 generate both language bindings
 and the daemon version together. The filesystem and namespace branches assigned
@@ -1428,6 +1558,9 @@ overlapping version numbers to different shapes. Importing a generated file from
 either branch would silently split the contract.
 
 ### Reuse of earlier work
+
+This subsection lists donors of the discovery that step 3 replaces. Read
+them as donor text for the solver. Do not extend that discovery.
 
 The discovery cut uses the resolver, import sites and publication fence
 from the work through `0c5b3f9c79`. The later work through `cc698cbd58`
@@ -1438,6 +1571,10 @@ protocol files. The separate fuzz workspace needs the filesystem dependencies
 from `671b2d1026` as well as the Python identity leaf.
 
 ### Filesystem and namespace publication
+
+Until the switch the Python driver supplies these inputs. After it the
+resident driver, and later the Rust orchestrator, supplies them. That
+orchestrator has no design yet.
 
 The driver supplies ordered roots, SDK membership, registry exports,
 admission policy and support roles. The Rust owner resolves entries and
@@ -1590,7 +1727,7 @@ order with the existing typed literal equality and publishes the
 source-site indices with the bodies. The application bootstrap installs
 the objects into interpreter-owned module slots. Nested functions read
 the defining source's slot, including after the initializer returns.
-The mixed Python and Rust emitters consume the same indices.
+Until the switch the mixed Python and Rust emitters consume the same indices.
 
 A tuple used just once as the immediate value of a module assignment
 or expression can stay at the use. A second equal site promotes both
@@ -2859,8 +2996,9 @@ closure.
 5. The Rust front end lowers `for` with a region marker and no release.
 
 Design B's slices touch `molt-discovery` (the interner, `scope.rs`, the
-class table). Design C's touch `molt-passes`, `molt-ir` and the Python
-front end. No file is in both, so the two interleave.
+class table). Design C's touch `molt-passes`, `molt-ir` and the Rust front
+end. The Python front end is frozen: no slice adds a line there. No file is
+in both, so the two interleave.
 
 #### Alternatives rejected
 
@@ -2887,7 +3025,7 @@ Use the source pin for each target minor. [Source pins](../../config/cpython_reg
 |---|---|---|
 | Binding | Resolve each name to a typed local, cell, free, explicit or implicit global, or class namespace access. Keep comprehension and annotation scopes explicit. Start from the existing Rust symbol table. | Compare each lexical scope and symbol with the selected CPython's `symtable` on its pinned `Lib` and the program corpus. Check cell ordering, implicit class cells and code-object free variables against the corresponding CPython compiled code objects. |
 | Scope storage | `closed_world::scope::ScopeTree` gives each name the storage lowering reads: fast, class namespace, global or a cell with its owner. Inlined comprehensions read their host. | `test_rust_scope_storage_matches_cpython_symtable` compares it with CPython 3.15's `symtable` on the pinned `Lib`, the Ruff corpus and the differential programs: 264,644 names, every remaining difference a stated class with its reason. |
-| Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Compare the old frontend IR to locate a discrepancy. |
+| Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Never compare with the old frontend's IR: that comparison rewards a port. |
 | Regions | Use typed transitions for `try`/`finally`, `with`, loops with `else`, generators and async. Model pending exits and cleanup, including a cleanup that replaces an exit or suspends. | Compare CPython's observable order, payloads and exceptions through normal and abrupt exits, nested cleanup, and suspension or resumption. |
 
 The Rust differential compares the module namespace summary separately from
@@ -2920,10 +3058,11 @@ track quoting and escapes in that projection.
 [CPython 3.12 tokenizer](https://github.com/python/cpython/blob/v3.12.16/Parser/tokenizer.c#L360-L417)
 · [CPython 3.15 tokenizer](https://github.com/python/cpython/blob/v3.15.2/Parser/lexer/lexer.c#L105-L220)
 
-Complete the node-and-context census before writing the emitter. Read the current
-frontend for observable behavior the model may have missed. Preserve required
+Complete the node-and-context census before writing the emitter. The agent that writes the
+sheet reads the frozen donor for observable behavior the model may have
+missed. The implementer works from the sheet ([clean room](#the-switch-adopted-2026-12-23)). Preserve required
 effects, record each Molt fact or refusal with its authority, and pair every
-discarded artifact of the old implementation with a behavior witness. Use the
+discarded artifact of the old implementation with a CPython witness. Use the
 existing `op_kinds.toml` authority for TIR operation kinds and effects. Keep one
 typed lowering dispatch over the reviewed rules.
 
@@ -3056,26 +3195,27 @@ The public cutover makes the new translator the only source frontend. Delete
 the Python frontend, SimpleIR and its lift in the same change after migrating the
 consumers and qualifying the ordinary native and linked Wasm routes. A verified
 build-record hit still returns before compilation. A miss must use the Rust
-owner. A pre-cutover comparison can execute both implementations as a test.
+owner. Add no test that compares the two implementations.
+`test_rust_static_truth_matches_python` still does; it leaves with the donor.
+CPython is the only oracle.
 
 - **Specification by recorded behavior.** Syzygy (arXiv 2412.14234) translates C to safe Rust by
   translating code and tests together, guided by I/O, types and aliasing mined from running the
-  original. Existing frontend inputs and outputs provide diagnostic vectors over the stdlib closure
-  and benchmark corpus.
+  original. Under the switch the recorded
+  behavior is CPython's, over the stdlib closure and the benchmark corpus, never the donor's.
 - **Equivalence by cross-language differential testing.** FLOURINE (arXiv 2405.11514) checks I/O
   equivalence of a translation by differential fuzzing, with no existing tests needed; VERT
   (arXiv 2404.18852, ASE 2025) verifies an idiomatic candidate against a mechanically produced
-  oracle. Before removing a Python phase, account for every recorded and generated vector. Where
-  the old producer is wrong, keep the old observation alongside a CPython witness, the corrected
-  expectation, and the affected product test.
+  oracle. Under the switch that oracle is CPython 3.15.2 and the judge. Where the
+  donor is wrong, keep a CPython witness, the corrected expectation and the affected product test.
 - **Dependency order, full context, compile feedback.** RustRepoTrans (arXiv 2411.13990) measures
   94.8% compile errors when repository context is missing. Implement dependencies in order,
-  with callers and callees in view. Deliver a complete exercised source owner and remove its
-  legacy compiler path when the owner passes the product checks.
+  with callers and callees in view. Deliver a complete exercised source owner; the switch
+  removes the legacy path.
 - **Design, not transliteration.** ty (Salsa queries over a per-module semantic index) and pytype
   (one file at a time against its dependencies' `.pyi` summaries) show the target structure:
   per-module results computed from source and dependency summaries. The Rust code is written to
-  that structure; the vectors, not the Python shape, decide equivalence.
+  that structure; CPython's behavior decides equivalence.
 
 ### The lowering model in Rust
 
@@ -3438,6 +3578,8 @@ LLVM exceptions). Molt uses its own function keys, row rebinding and provider ev
 
 ## Each migration closes debt
 
+Under [the switch](#the-switch-adopted-2026-12-23) the discovery, binding and lowering phases land as one change.
+The driver (HF-982) follows later. The accounting rule holds for both.
 A phase's move is the moment its debt is cheapest to pay. Before a phase's Rust implementation lands,
 its design accounts for every open ledger row touching that phase: closed by the new design (how,
 with its test), or out of scope with a reason and an owner. Nothing is carried silently. Approved
@@ -3504,11 +3646,12 @@ just to read the default Python version.
   rows at `72a4093a11` address source builds. They cannot establish installed
   runtime identity. The embedding SDK calls the CLI. The harness measures
   commands. None of those should become another graph owner.
-* Delete Python request parsing and dispatch with the ordinary command
-  cutover, backend transport with its last producer, then runtime planning,
-  link orchestration and the Python entry point with their remaining
-  package, SDK and command consumers. A development executable proves
-  integration only. Keep landing blocked while coverage needs two drivers.
+* [The switch](#the-switch-adopted-2026-12-23) deletes the Python request for
+  compilation and the backend transport in one change. Runtime planning, link
+  orchestration and the Python entry point are residents. They leave with the
+  Rust orchestrator, together with their remaining package, SDK and command
+  consumers. A development executable proves
+  integration only.
 
 The design borrows [Cargo fingerprints](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 (MIT or Apache-2.0) for unit boundaries and [Go actions](https://go.dev/src/cmd/go/internal/cache/cache.go)
@@ -3579,6 +3722,11 @@ alone. Both SQLGlot and orders ETL still require admitted import providers.
 The named cold and ready cells remain unmeasured on this path.
 
 ### Command and source admission
+
+Read the Python-side steps here as history. Under
+[the switch](#the-switch-adopted-2026-12-23) no Python consumer is rewired
+and no mixed program is extended. The source, provider and publication
+contracts still hold.
 
 The native command owns argument parsing, request submission and result
 rendering. The build driver owns tool selection, linking and transactional
@@ -3804,8 +3952,8 @@ response includes the lowering plan. Compare its ordered provider and graph
 decisions with the target oracle on cold and edited builds. Keep the eligible
 product-hit control and force an edit through
 the resident compiler to distinguish graph reuse from skipping the compiler
-entirely. Remaining body lowerers consume the settled result. Verify their
-cutover with tripwires at the replaced
+entirely. Until the switch the remaining Python body lowerers consume the
+settled result. The switch removes them together. Verify that with tripwires at the replaced
 IR assembly and body transport entrypoints. Treat refused imports as provider
 identities carrying the original diagnostics. They have no source-lowering
 job and raise in the guest when imported. Resolve the entry before admitting
@@ -3819,6 +3967,11 @@ and a held-out application. The command can render additional output from the
 same compiler result.
 
 ### Whole-module lowering and code generation
+
+Read the Python-side steps here as history. Under
+[the switch](#the-switch-adopted-2026-12-23) no Python consumer is rewired
+and no mixed program is extended. The source, provider and publication
+contracts still hold.
 
 Use the settled `ProgramSource` as the owner of source coordinates, lexical storage,
 scope graphs and declaration identities. Lower a module as a unit with its published
@@ -4161,9 +4314,9 @@ Discovery uses its existing reflection rows. A runtime-selected body
 requires an unbounded target set until the program proves a smaller one.
 The registry still admits exactly the same modules.
 
-This contract governs the Rust port of entry resolution and module discovery
-(slice 1a, then 1b). The pinned CPython of the target minor is the oracle.
-The Python discovery that the port replaces is a subject, never an oracle.
+This contract governs entry resolution and module discovery in Rust. Slices 1a
+and 1b built them. The pinned CPython of the target minor is the oracle. The
+Python discovery is donor text, never an oracle.
 
 **Inputs.** The entry selector (a script path or a `-m` module name), the
 invocation directory and `safe_path`. The target: platform, architecture and
@@ -4295,7 +4448,7 @@ patched stdlib, not exceptions.
   `tests/test_molt_discovery_parse_acceptance.py` compares admission with each minor's own `ast`
   over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
   3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
-  CPython's `ast` until the R4 switch deletes it.
+  CPython's `ast` until [the switch](#the-switch-adopted-2026-12-23) deletes it.
 - Rust text literals use Ruff's admitted token ranges and Molt's shared Unicode escape decoder.
   The syntax tree and scalar facts carry `PythonString`, preserving each Python code point across
   ordinary strings, implicit concatenation, f-strings and t-strings. Ordinary values use Ruff's
@@ -4323,8 +4476,8 @@ patched stdlib, not exceptions.
   from the store, against 1.8 s and 0.61 s in Python. CPython's `Lib/symtable.py` treats any table
   named `top` as module scope; the Rust port reads real scopes, so a `def top`'s locals no longer
   enter the universe.
-- The per-wave `syntax_facts` requests (0.18 ms each warm, 26 waves on five-import) become part of
-  the one request per build when the binding solve moves into the Rust process; batching waves
+- The per-wave `syntax_facts` requests (0.18 ms each warm, 26 waves on five-import) end at the switch,
+  which deletes that exchange; batching waves
   earlier was measured and refused (it described 308 sources instead of 42 and raised warm CPU).
 - Q1, the raw namespace summary (HF-938 R3, 2026-11-29): `molt-discovery` computes each source's
   namespace-write summary (`src/namespace_summary.rs`) over the canonical tree
@@ -4342,15 +4495,15 @@ patched stdlib, not exceptions.
   1,064 native support slices). Those recorded vectors were deleted on 2026-12-13 with the other
   Python-mirror tests. Measurements: see
   the HF-938 row.
-- Next (HF-938, integrator decision of 2026-11-30): the binding solve becomes Molt's single
+- Plan of 2026-11-30 (HF-938), replaced by step 3 of [the order](#execution-and-acceptance): the binding solve becomes Molt's single
   closed-world analysis, not a port of the Python fixpoint. Part 1 is per-module tables built from
   one source (scopes, graphs in evaluation order, SSA); part 2 is one least-fixpoint solve over the
   program's tables (Andersen-style points-to, an on-the-fly call graph, and the premise, demands and
   module graph as derived relations), whose typed facts TIR reads directly. Its crate-only parts
   land first: C1 tables, C2 unit transfer (with the recorded-premise adapter), C3 rules and final
   state, C4 the second stratum and the facts schema; then the switch deletes the Python producers;
-  then TIR consumers T1-T4. The recorded scan vectors (five-import 783, SQLGlot 10,673) stay the
-  exact oracle.
+  then TIR consumers T1-T4. CPython 3.15.2 is the only oracle. The recorded scan vectors
+  (five-import 783, SQLGlot 10,673) are history.
 - C1, tables (HF-938 core, 2026-11-30): `src/closed_world/` builds the scope tree and each name's
   storage, each scope's control-flow graph (effect points, exceptional edges preserving effects
   that may occur before a raise, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
@@ -4368,8 +4521,8 @@ patched stdlib, not exceptions.
   the builtin call and method shapes (`facts/builtin_shapes.rs`, ported from
   `python_builtin_shapes.py`), keyed `globals()` methods, and class bodies started from the bindings
   captured at their definition. The recorded-premise adapter (`premise.rs`) gives Python's
-  callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Oracle: the five-import
-  program's 163 module-body binding analyses recorded from the Python producer;
+  callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Compared at that time,
+  as history, with the five-import program's 163 module-body binding analyses recorded from the Python producer;
   35,245 of 35,377 module- and class-body expression identities agreed. On 2026-12-13 the
   recorded-vector agreement tests and their fixtures were deleted: they only mirrored the
   Python pipeline, and their recorder was gone. The Rust transfer also projects function,
@@ -4439,7 +4592,7 @@ patched stdlib, not exceptions.
   discrepancies matched between builds. The SQLGlot process peaked at 3.04 and
   2.91 GiB respectively, including the recording reader. These measurements cover
   the Rust discovery workload before the public owner transfer.
-- Spec vectors: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
+- Historical vectors, not a specification: 783 five-import and 10,673 SQLGlot scan vectors recorded from the Python
   implementation, identical across hash seeds.
 
 ### Resident binding for demanded function bodies
@@ -4659,8 +4812,8 @@ general solver for unresolved calls, class effects and runtime reflection.
   and typed bodies remain inside it through code generation and publication.
 - Every open row touching a migrated phase is closed or explicitly owned when the phase lands.
 - A migrated query preserves its observable contract across the stdlib closure and
-  benchmark corpus. Use CPython as the language oracle and compare internal
-  artifacts when locating a changed result. The acceptance gate checks the
+  benchmark corpus. Use CPython as the language oracle. Compare internal
+  artifacts only to locate a changed result, never with the donor's. The acceptance gate checks the
   compiled behavior and the active boundary contracts.
 - One typed boundary schema, generated from one source for both sides.
 - A semantic correction has a CPython witness and an executable differential on each affected

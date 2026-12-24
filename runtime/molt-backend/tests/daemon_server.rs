@@ -337,10 +337,14 @@ fn daemon_origin_tracks_production_workers_and_original_cache_entry() {
         serde_json::json!({"sha256": sha256, "size": bytes.len()})
     };
     let daemon = Daemon::start("origins");
-    for (key, kind, batch_size, batched) in [
-        ("direct-object", "object", "100", false),
-        ("direct-archive", "archive", "100", false),
-        ("worker-archive", "archive", "1", true),
+    // An object is compiled in the daemon. An archive with no object cache
+    // is compiled by workers, one for each batch: the two functions have no
+    // source file, so they are one unit, and at this operation budget only a
+    // batch limit of one function splits them.
+    for (key, kind, batch_size, worker_count) in [
+        ("direct-object", "object", "100", 0),
+        ("one-worker-archive", "archive", "100", 1),
+        ("two-worker-archive", "archive", "1", 2),
     ] {
         let output = daemon.dir.join(format!("{key}.artifact"));
         let mut request = native_compile_request(
@@ -376,10 +380,10 @@ fn daemon_origin_tracks_production_workers_and_original_cache_entry() {
         assert_eq!(origin["input"]["function_digests"], expected);
         let emitted = std::fs::read(&output).unwrap();
         assert_eq!(origin["output"], identity(&emitted));
-        if batched {
+        if worker_count > 0 {
             assert_eq!(origin["codegen"]["kind"], "native-workers");
             let workers = origin["codegen"]["workers"].as_array().unwrap();
-            assert_eq!(workers.len(), 2, "actual subprocess fixture must batch");
+            assert_eq!(workers.len(), worker_count, "one worker for each batch");
             let archive = object::read::archive::ArchiveFile::parse(emitted.as_slice()).unwrap();
             let members: Vec<_> = archive.members().map(Result::unwrap).collect();
             assert_eq!(members.len(), workers.len());

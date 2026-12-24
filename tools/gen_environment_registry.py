@@ -24,6 +24,7 @@ projection is current before it scans the source.
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import re
@@ -793,6 +794,63 @@ def render_guard_stems(payload: dict[str, Any]) -> str:
     )
 
 
+def build_option_rows(
+    build: argparse.ArgumentParser, presentation: tuple[str, ...]
+) -> dict[str, tuple[str, bool, str, tuple[str, ...]]]:
+    """The build command's grammar, as the launcher's request key reads it.
+
+    One row per option spelling: the spelling the key holds for it, whether
+    it takes a value, its role and its choices. `presentation` names the
+    options the key leaves out. An option of an arity the launcher's reader
+    does not cover stops the render. So does a presentation option that takes
+    a value and names no choices: the launcher drops the option from the key,
+    so it must refuse every value the parser refuses.
+    """
+    roles = {"--quiet": "Quiet"}
+    rows: dict[str, tuple[str, bool, str, tuple[str, ...]]] = {}
+    presenting: set[str] = set()
+    for action in build._actions:
+        if not action.option_strings:
+            if action.nargs != "?":
+                raise SystemExit(
+                    f"build positional {action.dest!r} has nargs {action.nargs!r}; "
+                    "the launcher reads at most one optional positional"
+                )
+            continue
+        if action.nargs not in (None, 0):
+            raise SystemExit(
+                f"build option {action.option_strings} has nargs {action.nargs!r}; "
+                "the launcher reads flags and one-value options"
+            )
+        long = [name for name in action.option_strings if name.startswith("--")]
+        listed = set(long) & set(presentation)
+        presenting.update(listed)
+        read = [roles[name] for name in long if name in roles]
+        if read and not listed:
+            raise SystemExit(f"the launcher reads {long}, so it must be presentation")
+        role = read[0] if read else "Presents" if listed else "Selects"
+        choices: tuple[str, ...] = ()
+        if listed and action.nargs is None:
+            if not action.choices or not all(
+                isinstance(choice, str) for choice in action.choices
+            ):
+                raise SystemExit(
+                    f"presentation option {long} takes a value and names no "
+                    "choices; the launcher cannot refuse a bad value"
+                )
+            choices = tuple(action.choices)
+        for spelling in action.option_strings:
+            if not spelling.startswith("--") and len(spelling) != 2:
+                raise SystemExit(f"build option {spelling!r} is not `-x` or `--name`")
+            # A short spelling is keyed as its option's first long spelling.
+            canonical = spelling if spelling.startswith("--") else long[0]
+            rows[spelling] = (canonical, action.nargs is None, role, choices)
+    missing = set(presentation) - presenting
+    if missing:
+        raise SystemExit(f"presentation options absent from build: {sorted(missing)}")
+    return rows
+
+
 def render_launcher_selection(payload: dict[str, Any]) -> str:
     """The facts the native launcher's request key and record location read.
 
@@ -828,6 +886,66 @@ def render_launcher_selection(payload: dict[str, Any]) -> str:
             "",
         ]
 
+    def build_options() -> list[str]:
+        """`BUILD_OPTIONS`, sorted by spelling for binary search."""
+        import argparse
+
+        from molt.cli.entrypoint_parser import (
+            BUILD_PRESENTATION_OPTIONS,
+            _build_build_parser,
+        )
+
+        commands = next(
+            action
+            for action in _build_build_parser()._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+        rows = build_option_rows(commands.choices["build"], BUILD_PRESENTATION_OPTIONS)
+        return [
+            "/// What a build option does to the request key.",
+            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
+            "pub(crate) enum BuildOptionRole {",
+            "    /// It selects the output: the key holds it.",
+            "    Selects,",
+            "    /// It changes only what the build prints: the key leaves it out.",
+            "    Presents,",
+            "    /// Presentation that hides the success line.",
+            "    Quiet,",
+            "}",
+            "",
+            "/// One spelling of a build option (entrypoint_parser's build grammar).",
+            "pub(crate) struct BuildOption {",
+            "    pub spelling: &'static str,",
+            "    /// The spelling the request key holds for this option.",
+            "    pub canonical: &'static str,",
+            "    /// It takes exactly one value.",
+            "    pub value: bool,",
+            "    pub role: BuildOptionRole,",
+            "    /// The values the parser accepts for an option the key leaves out.",
+            "    pub choices: &'static [&'static str],",
+            "}",
+            "",
+            "/// Every spelling of every build option, sorted by spelling.",
+            "pub(crate) const BUILD_OPTIONS: &[BuildOption] = &[",
+            *(
+                row
+                for spelling, (canonical, value, role, choices) in sorted(rows.items())
+                for row in (
+                    "    BuildOption {",
+                    f'        spelling: "{spelling}",',
+                    f'        canonical: "{canonical}",',
+                    f"        value: {str(value).lower()},",
+                    f"        role: BuildOptionRole::{role},",
+                    "        choices: &["
+                    + ", ".join(f'"{choice}"' for choice in choices)
+                    + "],",
+                    "    },",
+                )
+            ),
+            "];",
+            "",
+        ]
+
     return "\n".join(
         [
             "// @generated by tools/gen_environment_registry.py from",
@@ -848,6 +966,7 @@ def render_launcher_selection(payload: dict[str, Any]) -> str:
                 "dx.TRUE_VALUES, compared trimmed and lowercased.",
                 true_values,
             ),
+            *build_options(),
             *strings(
                 "COMPILE_CACHE_RELATIVE",
                 'storage_rule("compile-cache").relative under an artifact root.',
