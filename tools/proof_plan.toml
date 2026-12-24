@@ -5590,6 +5590,9 @@ globs = [
   "tests/test_runtime_build_python.py",
   "tests/cli/test_runtime_c_resource_custody.py",
   "tests/cli/test_runtime_build_identity.py",
+  "src/molt/cli/stdlib_c_archive.py",
+  "src/molt/stdlib_sources.py",
+  "tests/cli/test_stdlib_c_archive.py",
   "tests/cli/test_cargo_build_reads.py",
   "tests/cli/test_cargo_environment_inputs.py",
   "tests/cli/test_cargo_search_path.py",
@@ -5609,6 +5612,7 @@ gates = [
 ]
 pytest_select = [
   { m = "not slow", targets = [
+    "tests/cli/test_stdlib_c_archive.py",
     "tests/cli/test_cargo_build_reads.py",
     "tests/cli/test_cargo_environment_inputs.py",
     "tests/cli/test_cargo_search_path.py",
