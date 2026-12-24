@@ -289,11 +289,12 @@ def test_namespace_write_codec_rejects_a_non_string_construct() -> None:
 @pytest.mark.parametrize(
     ("source", "names"),
     [
-        # Deferred code rebinds what it declares global; a module-level
-        # ``global`` statement binds nothing new.
-        ("X = 1\ndef f():\n    global X, Y\n    X = 2\n", {"X", "Y"}),
+        # A global declaration determines the scope of a store or deletion.
+        # The declaration itself leaves the namespace untouched.
+        ("X = 1\ndef f():\n    global X, Y\n    X = 2\n", {"X"}),
         ("global X\nX = 1\n", set()),
-        ("class C:\n    def m(self):\n        global Z\n", {"Z"}),
+        ("class C:\n    def m(self):\n        global Z\n", set()),
+        ("class C:\n    def m(self):\n        global Z\n        del Z\n", {"Z"}),
         # Immediate item writes affect current bindings, not future callbacks.
         ('globals().pop("_require_intrinsic", None)\n', set()),
         ('globals()["k"] = 1\n', set()),
