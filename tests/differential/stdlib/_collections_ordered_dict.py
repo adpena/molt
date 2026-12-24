@@ -194,6 +194,34 @@ dict.__setitem__(o, "c", 3)
 attempt("step without a key", lambda: next(step))
 attempt("step after the error", lambda: next(step, "end"))
 
+
+
+def returned(first, second):
+    """`second` equals `first`, which left the dict alone, and takes its node."""
+    table = OrderedDict([(first, 1), ("b", 2)])
+    dict.__delitem__(table, first)
+    table[second] = 9
+    for n in range(4):
+        table[f"n{n}"] = n
+    return table
+
+
+o = returned("".join(["old", "key"]), "".join(["old", "key"]))
+print("equal key back", some(o), some(reversed(o)), o.popitem(), len(o))
+o = OrderedDict([("a", 1), ("b", 2)])
+dict.clear(o)
+print("plain clear", len(o), end=" ")
+attempt("iterate after the plain clear", lambda: some(o))
+o["c"], o["d"], o["e"] = 3, 4, 5
+attempt("iterate after new keys", lambda: some(o))
+attempt("back after new keys", lambda: some(reversed(o)))
+o = OrderedDict([("a", 1), ("b", 2)])
+print("plain popitem", dict.popitem(o), len(o))
+o["c"] = 3
+attempt("iterate after the plain popitem", lambda: some(o))
+o["d"] = 4
+attempt("back after the plain popitem", lambda: some(reversed(o)))
+
 o = OrderedDict(x=1, y=2)
 drained = OrderedDict.fromkeys(range(6))
 del drained[3], drained[2]
@@ -289,6 +317,70 @@ class Key:
     def __repr__(self):
         return self.name
 
+
+o = returned(Key("old"), Key("old"))
+print("equal object back", some(o), some(reversed(o)), o.popitem(), len(o))
+
+
+class Refusing(Key):
+    """Its comparison raises, or changes the dict, when a key looks for it."""
+
+    act = None
+
+    def __hash__(self):
+        return 8
+
+    def __eq__(self, other):
+        act, Refusing.act = Refusing.act, None
+        if act is not None:
+            act()
+        return isinstance(other, Refusing) and self.name == other.name
+
+
+def raising():
+    raise ValueError("no comparison")
+
+
+for label, act in (("raising", raising), ("changing", lambda: o.__setitem__("inner", 0))):
+    first = Refusing("old")
+    o = OrderedDict([(first, 1), ("b", 2)])
+    dict.__delitem__(o, first)
+    o[Refusing("old")] = 9
+    o["n0"], o["n1"] = 0, 1
+    # The next key rebuilds the storage, and the old node looks for its row.
+    Refusing.act = act
+    attempt(label + " comparison", lambda: o.__setitem__("n2", 2))
+    Refusing.act = None
+    print(label, some(o), len(o))
+
+
+class Moving:
+    """Its hash changes, or its hash call moves the iterator."""
+
+    value = 1
+    act = None
+
+    def __hash__(self):
+        act, Moving.act = Moving.act, None
+        if act is not None:
+            print("inner step", act())
+        return self.value
+
+    def __repr__(self):
+        return "moving"
+
+
+moving = Moving()
+o = OrderedDict([(moving, 1), ("b", 2), ("c", 3), ("d", 4)])
+step = iter(o)
+Moving.act = lambda: next(step)
+print("step in a hash", next(step), list(step))
+step = iter(OrderedDict([(moving, 1)]))
+Moving.act = lambda: next(step)
+print("last step in a hash", next(step, "end"), next(step, "end"))
+moving.value = 2
+attempt("iterate after a new hash", lambda: list(o))
+attempt("copy after a new hash", o.copy)
 
 k = [Key(n) for n in "abcd"]
 o = OrderedDict.fromkeys(k, 0)

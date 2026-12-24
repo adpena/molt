@@ -7,7 +7,7 @@
 //! lookup in the dict finds the node too (CPython's `od_fast_nodes`). A node
 //! owns its key.
 //!
-//! A key stands for the node at its slot: the row that holds the key now, or
+//! A key stands for the node at its slot: the row that holds an equal key now, or
 //! the next new row when no row holds it (CPython's `_odict_get_index_raw`). A
 //! plain dict method that removes a key leaves its node in the list. A rebuild
 //! of the storage puts that node at the next new row, so the next new key finds
@@ -41,6 +41,12 @@ const FREE_NODE: Node = Node {
     previous: FREE,
     next: NO_NODE,
 };
+
+/// A node whose key object no row holds, and the row of an equal key.
+pub(super) struct Stranger {
+    pub(super) node: usize,
+    pub(super) row: Option<usize>,
+}
 
 pub(super) struct KeyOrder {
     /// By slot. When two nodes have one slot, the last in the order has it and
@@ -122,14 +128,36 @@ impl KeyOrder {
         at
     }
 
-    /// Give every node the number of its slot in the present storage. No Python
-    /// code runs. None means that memory ran out, and nothing changed.
-    pub(super) unsafe fn follow(&mut self, dict: *mut u8) -> Option<()> {
-        let layout = Some(unsafe { dict_layout_epoch(dict) });
-        if self.layout == layout {
-            return Some(());
+    /// The nodes whose key object no row holds, from the last to the first. An
+    /// equal key can still hold a row for one. None means that memory ran out.
+    pub(super) unsafe fn strangers(&self, dict: *mut u8) -> Option<Vec<Stranger>> {
+        let mut found = Vec::new();
+        let mut at = self.last;
+        while at != NO_NODE {
+            let Node {
+                key,
+                hash,
+                previous,
+                ..
+            } = self.nodes[at];
+            if unsafe { dict_identity_row(dict, key, hash) }.is_none() {
+                found.try_reserve(1).ok()?;
+                found.push(Stranger {
+                    node: at,
+                    row: None,
+                });
+            }
+            at = previous;
         }
-        let (nodes, first, last) = unsafe { self.renumbered(dict) }?;
+        Some(found)
+    }
+
+    /// Give every node the number of its slot in the present storage.
+    /// `strangers` holds the row of each key that identity does not find. No
+    /// Python code runs. None means that memory ran out, and nothing changed.
+    pub(super) unsafe fn renumber(&mut self, dict: *mut u8, strangers: &[Stranger]) -> Option<()> {
+        let layout = Some(unsafe { dict_layout_epoch(dict) });
+        let (nodes, first, last) = unsafe { self.renumbered(dict, strangers) }?;
         let charged = size_of::<Self>() + nodes.capacity() * size_of::<Node>();
         if crate::resource::charge_allocation(charged).is_err() {
             return None;
@@ -150,7 +178,12 @@ impl KeyOrder {
 
     /// From the last node to the first, so the last of two nodes with one slot
     /// gets it.
-    unsafe fn renumbered(&self, dict: *mut u8) -> Option<(Vec<Node>, usize, usize)> {
+    unsafe fn renumbered(
+        &self,
+        dict: *mut u8,
+        strangers: &[Stranger],
+    ) -> Option<(Vec<Node>, usize, usize)> {
+        let mut strangers = strangers.iter().peekable();
         let capacity = dict_keys::row_capacity(unsafe { dict_keys::slots(storage_keys(dict)) });
         let next_row = unsafe { dict_keys::extent(storage_keys(dict)) };
         let mut nodes: Vec<Node> = Vec::new();
@@ -160,7 +193,10 @@ impl KeyOrder {
         let mut at = self.last;
         while at != NO_NODE {
             let node = self.nodes[at];
-            let row = unsafe { dict_identity_row(dict, node.key, node.hash) };
+            let row = match strangers.next_if(|stranger| stranger.node == at) {
+                Some(stranger) => stranger.row,
+                None => unsafe { dict_identity_row(dict, node.key, node.hash) },
+            };
             let slot = row.unwrap_or(next_row);
             let taken = nodes.get(slot).is_some_and(|node| node.previous != FREE);
             let target = if taken {
