@@ -178,7 +178,7 @@ impl ArgumentFormat {
                     cursor += 1;
                 }
                 Some(b'$') => {
-                    if !keywords || required.is_none() || positional.is_some() {
+                    if !keywords || positional.is_some() {
                         return format_error();
                     }
                     positional = Some(units.len());

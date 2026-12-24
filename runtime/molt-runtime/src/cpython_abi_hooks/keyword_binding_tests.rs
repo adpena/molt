@@ -232,6 +232,12 @@ fn c_argument_refusals_have_the_texts_and_order_of_cpython() {
                 parse_as(c"OO;why:g", [c"a", c"b"], 1, &[]),
                 Err("g() missing required argument 'b' (pos 2)".to_owned())
             );
+            // `$` without `|` makes a keyword-only parameter that is required.
+            assert_eq!(parse_as(c"O$O:f", [c"a", c"b"], 1, &[c"b"]), Ok(()));
+            assert_eq!(
+                parse_as(c"O$O:f", [c"a", c"b"], 1, &[]),
+                Err("f() missing required argument 'b' (pos 2)".to_owned())
+            );
             for (format, first, positional, keywords, text) in bounds {
                 assert_eq!(
                     parse_as(format, [first, c"b"], positional, keywords),
