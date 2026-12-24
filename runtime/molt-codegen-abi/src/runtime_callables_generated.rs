@@ -1235,6 +1235,7 @@ pub enum RuntimeCallable {
     molt_exception_init_owned = 0xFFFFFFBDB138E8DE,
     molt_exception_last = 0xFFFFFF634CFB5A1C,
     molt_exception_last_pending = 0xFFFFFF3442584E1A,
+    molt_exception_lost_stderr = 0xFFFFFFB930EC5C3F,
     molt_exception_match_handler = 0xFFFFFF1A691F70A1,
     molt_exception_member_delete = 0xFFFFFFE8A7965D99,
     molt_exception_member_get = 0xFFFFFF5B15EA0552,
@@ -4635,6 +4636,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_exception_init_owned.key() == runtime_callable_key("molt_exception_init_owned"));
     assert!(RuntimeCallable::molt_exception_last.key() == runtime_callable_key("molt_exception_last"));
     assert!(RuntimeCallable::molt_exception_last_pending.key() == runtime_callable_key("molt_exception_last_pending"));
+    assert!(RuntimeCallable::molt_exception_lost_stderr.key() == runtime_callable_key("molt_exception_lost_stderr"));
     assert!(RuntimeCallable::molt_exception_match_handler.key() == runtime_callable_key("molt_exception_match_handler"));
     assert!(RuntimeCallable::molt_exception_member_delete.key() == runtime_callable_key("molt_exception_member_delete"));
     assert!(RuntimeCallable::molt_exception_member_get.key() == runtime_callable_key("molt_exception_member_get"));
