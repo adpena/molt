@@ -4241,7 +4241,10 @@ def test_wasm_cxx_runtime_archives_resolve_matching_no_exception_variant(
     [
         ("source-compat", "PyLong_FromLong", True),
         ("cpython-abi", "PyOS_strtol", True),
-        ("source-compat", "PyOS_strtol", False),
+        # No header of this tier declares it, and the bridge exports it.
+        ("source-compat", "PyOS_strtol", True),
+        # The header declares it, and the bridge does not export it.
+        ("source-compat", "PyImport_GetMagicNumber", False),
     ],
 )
 def test_extension_build_wasm_target_emits_static_link_artifact_and_manifest(
