@@ -3368,6 +3368,8 @@ bodies comes from Molt's own module set, which is larger than CPython's: I count
 
 - **One kill line is crossed:** `P(1, 2)` is about 9 times slower than CPython. The text is not the cause, because `H` holds no text and costs the same. The cost belongs to
   each call of a tuple subclass (HF-1406), and stays open.
+- **Build time of a `functools` program: not decided.** The `module_graph` phase, which holds the solve, took 15.2 to 26.8 s in the lane (two runs) and 17.8 to 28.8 s in main
+  `9ab9947d76` (four runs), five warm builds in each run. The lane shows no loss, but the shared guest moves more than the limit of 5 %. A count of solver work must decide it, not a clock.
 
 **Kill lines:** more than 0 bytes in hello, 1 s of cold build or 5 % of solve time for `functools`, 5 µs for a hit in release, or `P(1, 2)` slower than CPython 3.15.2.
 
