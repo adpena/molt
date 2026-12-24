@@ -599,8 +599,10 @@ def compare_selection(
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too. A modified file replays through the candidate's own
-    # command, which the selection sized. One that no candidate command names
-    # runs whole here.
+    # command, which the selection sized: `select_landing_gates` gives every
+    # modified test file a command, so any node of a file here means the
+    # selection sized that file. One that no candidate command names runs
+    # whole here.
     named = {
         argument.partition("::")[0]
         for gate in trials
@@ -834,6 +836,47 @@ def _approved_comparison(
     return Decision(Outcome.LANDED, forced=evidence)
 
 
+def _replaced_passes(
+    pairs: Iterable[tuple[Unit, Sequence[Unit], Iterable[str]]],
+    outcomes: Mapping[str, Retirement | RetirementRefusal],
+) -> set[tuple[str, str]]:
+    """The lost passes, as (cell, test), that new passes of their file answer.
+
+    A renamed or replaced test needs no ledger row (owner, 2026-12-23). A
+    file replaced its lost passes when, on the same cell, it gained at least
+    as many passing tests that the base did not have. A file that lost more
+    than it gained deleted a test, and none of its losses is answered here.
+    A new test that a ledger row names as a replacement answers that row only.
+    """
+    claimed = {
+        proof.replacement
+        for proof in outcomes.values()
+        if isinstance(proof, Retirement) and proof.replacement
+    }
+    base: dict[str, set[str]] = {}
+    candidate: dict[str, set[str]] = {}
+    lost: dict[tuple[str, str], set[str]] = {}
+    for prior, paired, missing in pairs:
+        base.setdefault(prior.cell, set()).update(
+            prior.passed_tests, (f.subject for f in prior.failures)
+        )
+        candidate.setdefault(prior.cell, set()).update(
+            *(unit.passed_tests for unit in paired)
+        )
+        for name in missing:
+            if outcomes.get(name) is RetirementRefusal.NO_ROW:
+                lost.setdefault((prior.cell, name.partition("::")[0]), set()).add(name)
+    replaced: set[tuple[str, str]] = set()
+    for (cell, path), names in lost.items():
+        gained = sum(
+            name.partition("::")[0] == path
+            for name in candidate[cell] - base[cell] - claimed
+        )
+        if gained >= len(names):
+            replaced.update((cell, name) for name in names)
+    return replaced
+
+
 def _compare_observations(
     git: Git,
     base: str,
@@ -903,6 +946,7 @@ def _compare_observations(
         missing.update(lost)
         pairs.append((prior, paired, lost))
     outcomes = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
+    replaced = _replaced_passes(pairs, outcomes)
     accepted: list[str] = []
     refused: dict[str, RetirementRefusal] = {}
     for prior, paired, lost in pairs:
@@ -915,7 +959,12 @@ def _compare_observations(
             ):
                 refused[name] = RetirementRefusal.REPLACEMENT
             elif name in lost:
-                if not isinstance(proof, Retirement):
+                if (prior.cell, name) in replaced:
+                    accepted.append(
+                        f"{name} on {prior.cell} replaced by a new passing test "
+                        "of the same file"
+                    )
+                elif not isinstance(proof, Retirement):
                     refused[name] = proof or RetirementRefusal.NO_ROW
                 elif not (proof.replacement or proof.mechanism):
                     refused[name] = RetirementRefusal.NO_REASON
@@ -961,9 +1010,13 @@ def _compare_observations(
             Outcome.UNDECIDED, "incomplete test comparison:\n" + "\n".join(reasons)
         )
 
+    # A replaced pass is discharged. A red test of that name is not.
+    red = {f.subject for prior in before for f in prior.failures}
+    discharged = {name for _, name in replaced} - red
     absent = {
         name: proof if isinstance(proof, Retirement) else None
         for name, proof in outcomes.items()
+        if name not in discharged
     }
     for prior, paired, _ in pairs:
         for failure in prior.failures:

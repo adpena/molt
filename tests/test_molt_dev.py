@@ -844,7 +844,10 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
 
     assert compare(removed[0], new).outcome is admission.Outcome.UNDECIDED
     assert compare(removed[1], new).outcome is admission.Outcome.UNDECIDED
-    assert compare(removed[2], new).outcome is admission.Outcome.UNDECIDED
+    # A new pass of the same file answers one lost pass without a row. A
+    # file that only lost a pass deleted a test.
+    assert compare(removed[2], new).outcome is admission.Outcome.LANDED
+    assert compare(removed[2], None).outcome is admission.Outcome.UNDECIDED
     assert compare(old, None).outcome is admission.Outcome.UNDECIDED
     assert compare(old, None, failing=True).outcome is admission.Outcome.REFUSED
     assert compare(kept[0], new).outcome is admission.Outcome.UNDECIDED
@@ -852,6 +855,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     assert compare(old, new).outcome is admission.Outcome.LANDED
     record = capsys.readouterr().out
     assert old in record and new in record and head in record and "HF-1" in record
+    assert f"{removed[2]} on arm replaced by a new passing test" in record
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(
