@@ -4165,7 +4165,12 @@ pub unsafe extern "C" fn molt_capi_type_fully_qualified_name(
 }
 
 mod arguments;
+mod keywords;
 pub use arguments::{
-    PyArg_ValidateKeywordArguments, molt_pyarg_format_out_count, molt_pyarg_parse_tuple_inner,
+    molt_pyarg_format_out_count, molt_pyarg_parse_tuple_inner,
     molt_pyarg_parse_tuple_keywords_inner,
+};
+pub use keywords::{
+    _PyArg_BadArgument, _PyArg_CheckPositional, _PyArg_NoKeywords, _PyArg_UnpackKeywords,
+    PyArg_ValidateKeywordArguments, PyArgParser,
 };

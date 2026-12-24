@@ -186,7 +186,6 @@ extern int _PyLong_UnsignedInt_Converter(PyObject *obj, void *out);
 extern int _PyLong_UnsignedLong_Converter(PyObject *obj, void *out);
 extern int _PyLong_UnsignedLongLong_Converter(PyObject *obj, void *out);
 extern PyObject *_PyLong_FromByteArray(const unsigned char *bytes, size_t n, int little_endian, int is_signed);
-extern int _PyLong_AsByteArray(PyLongObject *obj, unsigned char *bytes, size_t n, int little_endian, int is_signed);
 extern PyObject *PyLong_GetInfo(void);
 static inline PyObject *PyNumber_Long(PyObject *obj);
 #include "shared/_sequence_exports.h"
@@ -209,6 +208,12 @@ extern PyObject *PySys_GetObject(const char *name);
 #define Py_FAILURE -1
 
 #include <_molt_python_version.generated.h>
+/* CPython 3.13 added `with_exceptions`. An earlier target always raises. */
+extern int _PyLong_AsByteArray(PyLongObject *v, unsigned char *bytes, size_t n, int little_endian, int is_signed, int with_exceptions);
+#if PY_VERSION_HEX < 0x030d0000
+#define _PyLong_AsByteArray(v, bytes, n, little_endian, is_signed) \
+    _PyLong_AsByteArray((v), (bytes), (n), (little_endian), (is_signed), 1)
+#endif
 #define Py_USING_UNICODE 1
 
 #define PyOS_snprintf snprintf

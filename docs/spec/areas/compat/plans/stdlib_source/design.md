@@ -345,8 +345,8 @@ an object.
 Their union is 135 called names, of which 112 exist. Their missing set is 32
 names. 21 are private: the three clinic functions and `_PyArg_Parser` again,
 `_PyArg_BadArgument`, `_PyLong_UInt64_Converter`, `_PyLong_AsByteArray` (six
-arguments at 3.15; the bridge exports five at `numbers.rs:1817`, so the 3.15
-header maps the name to a six-argument export and 3.12 callers keep theirs),
+arguments from 3.13; the bridge exports that form, and the header passes the sixth for
+the versions before 3.13),
 `_PyOnceFlag` and `_PyOnceFlag_CallOnce`, `_PyOS_URandomNonblock`,
 `_Py_FALLTHROUGH` and names already listed above. 11 are public at 3.15 and
 absent from the SDK: `PyBytesWriter` and its four functions, `PyTime_t`,
@@ -458,7 +458,8 @@ must still work.
   `PyType_Spec`, `PyModuleDef_Slot`, `PyModuleDef`) are admitted: nothing
   writes them after the initializer, and CPython shares them between
   interpreters. A `_PyArg_Parser` is admitted and is never written: the
-  bridge keeps its parsed form in a table of its own. Any other writable
+  bridge compares each keyword with the parser's own C names and keeps no
+  parsed form. Any other writable
   static stops the build and names the symbol.
 
 **Lifetime of each built thing.**

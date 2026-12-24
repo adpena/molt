@@ -6322,6 +6322,8 @@ mod immortal_ownership_tests;
 #[cfg(test)]
 mod inquiry_tests;
 #[cfg(test)]
+mod keyword_binding_tests;
+#[cfg(test)]
 mod native_deallocation_tests;
 #[cfg(test)]
 mod native_lifecycle_tests;
