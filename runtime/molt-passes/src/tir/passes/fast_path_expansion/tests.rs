@@ -534,7 +534,7 @@ fn a_function_without_eligible_ops_is_left_untouched() {
 }
 
 #[test]
-fn a_fast_path_pays_in_loops_and_in_ordinary_blocks_of_hot_code() {
+fn a_fast_path_pays_in_a_hot_function_with_a_loop_and_in_the_loops_of_run_once_code() {
     use crate::tir::blocks::TirBlock;
     // entry -> body <-> body, body -> exit; a raise in body enters `retry`,
     // which goes back to body, or `handler`, whose own loop is `scan`.
@@ -587,9 +587,16 @@ fn a_fast_path_pays_in_loops_and_in_ordinary_blocks_of_hot_code() {
         let placement = super::FastPathBlocks::of(func);
         [entry, body, exit, retry, handler, scan].map(|block| placement.contains(block))
     };
-    assert_eq!(placed(&func), [true, true, true, true, false, true]);
+    assert_eq!(placed(&func), [true; 6]);
     func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
     assert_eq!(placed(&func), [false, true, false, true, false, true]);
+    // Without its loops: only a raise reaches `retry`, `handler` and `scan`.
+    for block in [body, retry, scan] {
+        func.block_mut(block).terminator = branch(exit);
+    }
+    assert_eq!(placed(&func), [false; 6]);
+    func.code_temperature = molt_ir::ir::CodeTemperature::Hot;
+    assert_eq!(placed(&func), [true, true, true, false, false, false]);
 }
 
 /// `while True: try: yield; except: pass`: each path of the loop suspends, so

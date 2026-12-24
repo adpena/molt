@@ -807,7 +807,7 @@ fn closure_extraction_retains_only_bound_borrowed_results() {
 
 /// A release is inline only where it pays: `FastPathBlocks` is the rule, and
 /// each backend has a test that it reads the rule (HF-1480). The body releases
-/// before a loop, in the loop, and in a handler outside it.
+/// once, then in a loop if it has one, and in a handler outside the loop.
 #[test]
 fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
     let release = || OpIR {
@@ -826,10 +826,14 @@ fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
             },
         ]
     };
-    for (code_temperature, inline) in [
-        (molt_ir::ir::CodeTemperature::Hot, 2),
-        (molt_ir::ir::CodeTemperature::Cold, 1),
+    use molt_ir::ir::CodeTemperature::{Cold, Hot};
+    for (code_temperature, repeats, inline) in [
+        (Hot, false, 1),
+        (Hot, true, 3),
+        (Cold, false, 0),
+        (Cold, true, 1),
     ] {
+        let sites = 2 + usize::from(repeats);
         let mut ops = vec![
             OpIR::new(OpKind::DropInserted),
             OpIR {
@@ -837,17 +841,21 @@ fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
                 ..OpIR::new(OpKind::CheckException)
             },
             release(),
-            OpIR {
-                value: Some(8),
-                ..OpIR::new(OpKind::Label)
-            },
-            release(),
-            OpIR {
-                args: Some(vec!["again".into()]),
-                value: Some(8),
-                ..OpIR::new(OpKind::BrIf)
-            },
         ];
+        if repeats {
+            ops.extend([
+                OpIR {
+                    value: Some(8),
+                    ..OpIR::new(OpKind::Label)
+                },
+                release(),
+                OpIR {
+                    args: Some(vec!["again".into()]),
+                    value: Some(8),
+                    ..OpIR::new(OpKind::BrIf)
+                },
+            ]);
+        }
         ops.extend(return_none());
         ops.push(OpIR {
             value: Some(7),
@@ -882,13 +890,13 @@ fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
         assert_eq!(
             tag_tests,
             inline,
-            "{code_temperature:?}: {}",
+            "{code_temperature:?}, repeats={repeats}: {}",
             function.display()
         );
         let entry = compiled.import_ids[RuntimeFn::DecRefObj.symbol()];
         assert!(
-            call_sites_for_import(function, entry).len() >= 3 - inline,
-            "{code_temperature:?}: {}",
+            call_sites_for_import(function, entry).len() >= sites - inline,
+            "{code_temperature:?}, repeats={repeats}: {}",
             function.display()
         );
     }

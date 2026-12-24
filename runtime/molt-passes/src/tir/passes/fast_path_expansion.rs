@@ -130,11 +130,16 @@ use molt_ir::repr::Repr;
 use molt_ir::tir::call_targets::guarded_dispatch;
 
 /// Where an operation's inline fast path pays. The inline form is a speed
-/// choice, so it belongs in code that can repeat: every loop, and every
-/// ordinary block of hot code. Run-once code outside a loop takes the compact
-/// form, a call of the runtime entry, and so does a block that only an
-/// exception reaches: it runs once for each raise, which costs far more than
-/// the call. A handler that goes back into its loop is in the loop.
+/// choice, so it belongs in code that can repeat. Run-once code takes the
+/// compact form, a call of the runtime entry, outside its loops. A hot
+/// function without a loop takes it in the blocks that only an exception
+/// reaches: they run at most once for each call, after a raise that costs far
+/// more.
+///
+/// A hot function that holds a loop is inline in every block. A register
+/// allocator works on the whole function: compact code after the loop changed
+/// which loop values kept a register, by up to 6 percent of the loop's
+/// instructions (`docs/design/foundation/inline_refcount.md`).
 ///
 /// The one placement rule: value-level expansions, inline site bodies such as
 /// the sequence iterator step, and the reference-count transitions of every
@@ -149,21 +154,17 @@ pub enum FastPathBlocks {
 impl FastPathBlocks {
     /// The rule for `func`.
     pub fn of(func: &TirFunction) -> Self {
+        use crate::tir::dominators::{CfgEdgePolicy, reachable_blocks_with, repeated_blocks};
         if !func.code_temperature.inline_fast_paths() {
-            return Self::Only(crate::tir::dominators::repeated_blocks(func));
+            return Self::Only(repeated_blocks(func));
         }
-        let ordinary = crate::tir::dominators::reachable_blocks_with(
-            func,
-            crate::tir::dominators::CfgEdgePolicy::TerminatorOnly,
-        );
+        let ordinary = reachable_blocks_with(func, CfgEdgePolicy::TerminatorOnly);
         let mut exceptional: HashSet<BlockId> = func
             .block_ids()
             .filter(|block| !ordinary.contains(block))
             .collect();
-        if !exceptional.is_empty() {
-            for block in crate::tir::dominators::repeated_blocks(func) {
-                exceptional.remove(&block);
-            }
+        if !exceptional.is_empty() && !repeated_blocks(func).is_empty() {
+            exceptional.clear();
         }
         Self::Except(exceptional)
     }
@@ -425,7 +426,7 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
         let placed = if placement.contains(block) {
             "inline step placed"
         } else {
-            "runtime call kept: run-once or exceptional code outside a loop"
+            "runtime call kept: run-once code, or an exception path of a function without a loop"
         };
         text.push_str(&format!(
             "[iter_step] {} line {line}: unproven iterable ({reason}); {placed}\n",
