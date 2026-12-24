@@ -80,7 +80,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Instant;
 
-use crate::object::weakref::{WeakClear, weakref_clear_before_death, weakref_clear_garbage};
+use crate::object::weakref::{WeakClear, weakref_clear_garbage, weakref_end_links};
 use crate::object::{
     HEADER_FLAG_FINALIZER_RAN, HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_COLLECTING,
     HEADER_FLAG_GC_PINNED, HEADER_FLAG_HAS_ABI_VIEW, PtrSlot, dec_ref_ptr, header_from_obj_ptr,
@@ -3924,12 +3924,13 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             } else {
                 WeakClear::All
             };
-            weakref_clear_before_death(
+            weakref_end_links(
                 py,
-                &scratch.first_unreachable_nodes,
+                scratch.first_unreachable_nodes.iter().copied(),
                 weak_clear,
                 |wr_ptr| header_is_collecting(wr_ptr),
-            );
+            )
+            .run(py);
 
             for &candidate_index in &scratch.first_unreachable {
                 run_node_finalizer_once(py, scratch.candidates[candidate_index].node);
@@ -3951,13 +3952,18 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
                 return completed_collection(py, generation, started, 0, scanned, survivors);
             }
 
-            weakref_clear_garbage(
-                py,
-                scratch
-                    .final_unreachable
-                    .iter()
-                    .map(|&index| scratch.candidates[index].node),
-            );
+            // CPython 3.12 has no second pass: the callback of a reference that a
+            // finalizer made runs when its object dies.
+            let second_pass = crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
+            if second_pass {
+                weakref_clear_garbage(
+                    py,
+                    scratch
+                        .final_unreachable
+                        .iter()
+                        .map(|&index| scratch.candidates[index].node),
+                );
+            }
 
             let collected = scratch.final_unreachable.len();
             if gc_trace_enabled() || debug_flags & DEBUG_STATS != 0 {
@@ -4071,6 +4077,20 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
                 );
             }
 
+            // Those links also end before the first clear, so that no Python code
+            // reaches a half-cleared object. Nothing below returns before `run`.
+            let due = (!second_pass).then(|| {
+                weakref_end_links(
+                    py,
+                    scratch
+                        .final_unreachable
+                        .iter()
+                        .map(|&index| scratch.candidates[index].node),
+                    WeakClear::All,
+                    |wr_ptr| header_is_collecting(wr_ptr),
+                )
+            });
+
             for &candidate_index in &scratch.final_unreachable {
                 node_set_collecting(scratch.candidates[candidate_index].node, false);
             }
@@ -4080,6 +4100,9 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
                     clear_node(py, scratch.candidates[candidate_index].node, &mut detached);
             }
             molt_cpython_abi::api::errors::with_preserved_error(|| detached.release_all(py));
+            if let Some(due) = due {
+                due.run(py);
+            }
 
             if !cleared_all {
                 return CollectStats::failure(

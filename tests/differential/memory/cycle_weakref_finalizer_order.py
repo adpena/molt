@@ -1,7 +1,9 @@
 """Purpose: weak references across finalizers of cyclic garbage.
 
-CPython ends references that have a callback before the finalizers, and every
-other reference to the garbage after them, before it clears an object.
+CPython 3.15 ends references that have a callback before the finalizers, and
+every other reference to the garbage after them, before it clears an object.
+Earlier versions end all of them first. 3.12 has no second pass, so there the
+callback of a reference that a finalizer made still runs.
 """
 
 import gc
@@ -24,7 +26,7 @@ class Node:
 
 
 class Witness:
-    """Not a collected type: it dies while the collector clears its owner."""
+    """In an older generation it is no garbage: it dies while its owner is cleared."""
 
     __slots__ = ()
 
@@ -32,11 +34,11 @@ class Witness:
         log.append(("during clear", [ref() is None for ref in saved]))
 
 
-def run(title, build):
+def run(title, build, generation=2):
     saved.clear()
     log.clear()
     kept = build()
-    gc.collect()
+    gc.collect(generation)
     print(title, log)
     print("  after", [ref() is None for ref in saved])
     del kept
@@ -49,13 +51,16 @@ def run(title, build):
 def finalizer_saves_reference():
     def save(node):
         saved.append(weakref.ref(node))
-        saved.append(weakref.ref(node, lambda ref: log.append("never called")))
+        saved.append(weakref.ref(node, lambda ref: log.append("runs on 3.12 only")))
         saved.append(weakref.ref(node.partial))
         log.append(("saved", [ref() is None for ref in saved]))
 
+    # A clear on CPython 3.12 can reach a half-cleared object. Molt's cannot.
+    witness = Witness() if sys.version_info >= (3, 13) else None
+    gc.collect()
     node = Node("save", save)
     node.partial = partial(print, node)
-    node.witness = Witness()
+    node.witness = witness
 
 
 def resurrect(with_callback):
@@ -102,7 +107,7 @@ def report(unraisable):
 
 sys.unraisablehook = report
 gc.disable()
-run("finalizer saves a reference", finalizer_saves_reference)
+run("finalizer saves a reference", finalizer_saves_reference, 0)
 run("resurrected, no callback", resurrect(False))
 run("resurrected, callback", resurrect(True))
 run("reference inside the garbage", reference_inside_garbage)

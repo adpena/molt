@@ -65,14 +65,16 @@ WEAK REFERENCES, CPYTHON 3.15 (Python/gc.c at v3.15.2, read 2026-12-24; this rep
   2. Run the finalizers. A reference without a callback still reads its object, so a class cache that follows one stays correct.
   3. Partition the set again. A resurrected object keeps its references without a callback.
   4. Before the first clear, end every remaining reference to the final set, and every reference object inside it. No callback runs. A finalizer may have made new references.
-  5. Clear the objects. Python code that a clear runs cannot reach a half-cleared object. Molt takes steps 4 and 5 on every target; for a target before 3.15, step 1 ends all references, as 3.12.16 does.
+  5. Clear the objects. Python code that a clear runs cannot reach a half-cleared object.
+
+  Earlier targets differ in two places. Before 3.15, step 1 ends every reference into the set, with or without a callback. 3.13.18 and 3.14.10 then take step 4 as 3.15 does (read in their binaries, not in source). 3.12.16 has no step 4 (`Modules/gcmodule.c`, `gc_collect_main`): the callback of a reference that a finalizer made runs when its object dies. Molt keeps that callback for a 3.12 target and runs it after the clears. It still ends the link before the first clear, so on 3.12 only, Python code that a clear runs reads `None` where CPython gives a half-cleared object.
 
 DESTRUCTION ORDER (verbatim from CPython 3.12 gc_collect_main — the single most parity-sensitive contract; do NOT reorder):
   1. handle_weakrefs(unreachable): FIRST clear all weakrefs pointing INTO the unreachable set (so they read None / never expose a dying object); enqueue callbacks ONLY for weakrefs that are themselves reachable (a weakref unreachable in the same cycle has its callback DROPPED); THEN invoke those callbacks. Reuse weakref_clear_for_ptr / the runtime_state.weakrefs side-table. Weakref clearing STRICTLY PRECEDES finalizers.
   2. move_legacy_finalizers: molt has NO legacy tp_del (all finalizers are tp_finalize-class __del__), so this collapses and normal collection leaves gc.garbage empty (matching modern CPython post-PEP-442 where every __del__-bearing cycle IS collectable). DEBUG_SAVEALL is the explicit exception and retains every unreachable object in the canonical gc.garbage list.
   3. finalize_garbage(unreachable): for each object where `object_class_has_finalizer(ptr)` is true and `HEADER_FLAG_FINALIZER_RAN` is clear, set FINALIZER_RAN (PEP 442 run-once) and call THE EXISTING maybe_run_object_finalizer — NOT a second finalizer path — in deterministic GC allocation order, never address/hash order. Finalizer sensitivity is TYPE_ID_TYPE class metadata reached through the instance's typed class edge; it is not duplicated on the instance.
   4. handle_resurrected_objects: RE-RUN deduce_unreachable on the post-finalization set; anything a __del__ resurrected (re-incremented / re-linked to a live root) leaves the collectable set and merges into the old generation. This is the SET-level analogue of the existing single-object resurrection abort and is mandatory (omitting it = use-after-free on resurrected objects — the council P0 corruption surface).
-  5. clear any weakrefs created during finalizers.
+  5. Weak references made during finalizers: 3.12.16 has no pass for them. See the text above.
   6. delete_garbage(final_unreachable): call molt_clear (tp_clear) on each still-unreachable object — decref + empty its backing store in place WITHOUT freeing the container — so the RC cascade collapses the cycle. molt_clear MUST NOT free (freeing while on the unreachable list double-frees).
   gc.collect() returns n+m (n=uncollectable=0 in molt, m=collected).
 

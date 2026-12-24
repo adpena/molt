@@ -248,7 +248,7 @@ impl Drop for WeakBorrow<'_, '_> {
 }
 
 struct PendingWeakDeath {
-    /// The pin that `weakref_clear_before_death` took.
+    /// The pin that `weakref_end_links` took.
     weak_bits: u64,
     callback_bits: Option<u64>,
     cookie: Option<WeakContainerCookie>,
@@ -410,7 +410,7 @@ pub(crate) fn clear_native_weakrefs(py: &PyToken<'_>, address: usize) {
 }
 
 fn clear_weakrefs(py: &PyToken<'_>, target: GcNode) {
-    weakref_clear_before_death(py, &[target], WeakClear::All, |_| false);
+    weakref_end_links(py, std::iter::once(target), WeakClear::All, |_| false).run(py);
 }
 
 /// Which registrations end before the targets' finalizers run.
@@ -422,25 +422,27 @@ pub(crate) enum WeakClear {
     Watched,
 }
 
-/// End the registrations of `targets`, then run the callbacks of the
-/// references that outlive them, newest first. Every link ends before the
-/// first callback runs. A reference inside the garbage keeps its callback
-/// edge, and the callback never runs.
+/// The ended references whose callback must still run, as CPython's
+/// `wrcb_to_call`. Each is pinned, and its cleared link names the next one.
+#[must_use = "a due callback runs exactly once"]
+pub(crate) struct DueCallbacks(PtrSlot);
+
+/// End the registrations of `targets`. The callbacks of the references that
+/// outlive them are due, newest first for each target. A reference inside the
+/// garbage keeps its callback edge, and the callback never runs.
 ///
 /// This allocates nothing, so memory pressure cannot change the order.
-pub(crate) fn weakref_clear_before_death(
+pub(crate) fn weakref_end_links(
     py: &PyToken<'_>,
-    targets: &[GcNode],
+    targets: impl Iterator<Item = GcNode>,
     clear: WeakClear,
     is_collecting: impl Fn(*mut u8) -> bool,
-) {
-    // The references whose callback is due, as CPython's `wrcb_to_call`. Each
-    // is pinned, and its cleared link names the next one.
+) -> DueCallbacks {
     let end = PtrSlot(std::ptr::null_mut());
     let (mut due, mut due_tail) = (end, end);
     {
         let mut registry = runtime_state(py).weakrefs.lock().unwrap();
-        for &target in targets {
+        for target in targets {
             let Some(list) = registry.by_target.get_mut(&target) else {
                 continue;
             };
@@ -486,34 +488,42 @@ pub(crate) fn weakref_clear_before_death(
             }
         }
     }
-    while due != end {
-        let death = {
-            let mut registry = runtime_state(py).weakrefs.lock().unwrap();
-            let entry = registry
-                .by_ref
-                .get_mut(&due)
-                .expect("a pinned reference stays registered");
-            let WeakLink::Cleared { next } = std::mem::replace(&mut entry.link, WeakLink::DEAD)
-            else {
-                unreachable!("a cleared reference is not registered again");
+    DueCallbacks(due)
+}
+
+impl DueCallbacks {
+    pub(crate) fn run(self, py: &PyToken<'_>) {
+        let Self(mut due) = self;
+        while !due.0.is_null() {
+            let death = {
+                let mut registry = runtime_state(py).weakrefs.lock().unwrap();
+                let entry = registry
+                    .by_ref
+                    .get_mut(&due)
+                    .expect("a pinned reference stays registered");
+                let WeakLink::Cleared { next } = std::mem::replace(&mut entry.link, WeakLink::DEAD)
+                else {
+                    unreachable!("a cleared reference is not registered again");
+                };
+                // CPython runs weakref callbacks at most once.
+                let callback_bits =
+                    std::mem::replace(&mut entry.callback_bits, MoltObject::none().bits());
+                PendingWeakDeath {
+                    weak_bits: MoltObject::from_ptr(std::mem::replace(&mut due, next).0).bits(),
+                    callback_bits: (!obj_from_bits(callback_bits).is_none())
+                        .then_some(callback_bits),
+                    cookie: entry
+                        .container_cookie
+                        .take()
+                        .filter(|cookie| try_pin_cookie_state(*cookie)),
+                }
             };
-            // CPython runs weakref callbacks at most once.
-            let callback_bits =
-                std::mem::replace(&mut entry.callback_bits, MoltObject::none().bits());
-            PendingWeakDeath {
-                weak_bits: MoltObject::from_ptr(std::mem::replace(&mut due, next).0).bits(),
-                callback_bits: (!obj_from_bits(callback_bits).is_none()).then_some(callback_bits),
-                cookie: entry
-                    .container_cookie
-                    .take()
-                    .filter(|cookie| try_pin_cookie_state(*cookie)),
-            }
-        };
-        run_pending_weak_death(py, death);
+            run_pending_weak_death(py, death);
+        }
     }
 }
 
-/// CPython 3.15 `clear_weakrefs`: after the finalizers, end every link to and
+/// CPython 3.13 and later `clear_weakrefs`: after the finalizers, end every link to and
 /// from the garbage. `tp_clear` can run Python code, which must not reach a
 /// half-cleared object through a reference that a finalizer made. No callback
 /// runs.
