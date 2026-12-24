@@ -240,6 +240,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/attributes.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/exception_group.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/exception_state_abi.rs" merge=binary
+"/runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/main_exit.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/raise_protocol.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/unraisable.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/fcntl.rs" merge=binary

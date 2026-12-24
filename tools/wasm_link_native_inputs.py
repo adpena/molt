@@ -16,7 +16,7 @@ from molt._wasm_abi_generated import (
     WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES,
     WASM_EXTERNAL_NATIVE_LINK_IMPORTS,
 )
-from molt._wasm_runtime_exports import _CPYTHON_ABI_LINK_IMPORT_CLASS
+from molt._wasm_runtime_exports import cpython_abi_link_exports
 from molt.cli import wasm_link_inputs
 from molt.wasi_sdk_identity import WasiCAbiProjection
 from molt.cli.external_link_providers import (
@@ -46,8 +46,9 @@ def _external_native_host_link_imports(
     generated = {
         symbol
         for symbol in WASM_EXTERNAL_NATIVE_LINK_IMPORTS
-        if WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES.get(symbol)
-        not in {WASM_COMPILER_RT_LINK_IMPORT_CLASS, _CPYTHON_ABI_LINK_IMPORT_CLASS}
+        if symbol not in cpython_abi_link_exports()
+        and WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES[symbol]
+        != WASM_COMPILER_RT_LINK_IMPORT_CLASS
     }
     return tuple(sorted(generated | provider_symbols))
 

@@ -18,6 +18,7 @@ _MOLT_GETRECURSIONLIMIT = _require_intrinsic("molt_getrecursionlimit")
 _MOLT_SETRECURSIONLIMIT = _require_intrinsic("molt_setrecursionlimit")
 _MOLT_EXCEPTION_ACTIVE = _require_intrinsic("molt_exception_active")
 _MOLT_EXCEPTION_LAST = _require_intrinsic("molt_exception_last")
+_MOLT_EXCEPTION_LOST_STDERR = _require_intrinsic("molt_exception_lost_stderr")
 _MOLT_UNRAISABLE_HOOK_ARGS_IS_EXACT = _require_intrinsic(
     "molt_unraisable_hook_args_is_exact"
 )
@@ -495,16 +496,10 @@ def excepthook(exc_type: object, exc_value: object, exc_tb: object) -> None:
     err = _current_stream("stderr")
     if err is None:
         return
-    text = _exception_text(exc_type, exc_value, exc_tb)
     if err is _MISSING_STREAM:
-        try:
-            original = __stderr__  # noqa: F821
-        except NameError:
-            return
-        if original is not None:
-            original.write(text)
-            original.write("lost sys.stderr\n")
+        _MOLT_EXCEPTION_LOST_STDERR(exc_value)
         return
+    text = _exception_text(exc_type, exc_value, exc_tb)
     err.write(text)  # type: ignore[attr-defined]
     _flush_ignoring_errors(err)
 
