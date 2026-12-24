@@ -129,49 +129,36 @@ use molt_ir::ir::{CompiledCallArguments, GuardedDispatch};
 use molt_ir::repr::Repr;
 use molt_ir::tir::call_targets::guarded_dispatch;
 
-/// Where an operation's inline fast path pays. The inline form is a speed
-/// choice, so it belongs in code that can repeat. Run-once code takes the
-/// compact form, a call of the runtime entry, outside its loops. A hot
-/// function without a loop takes it in the blocks that only an exception
-/// reaches: they run at most once for each call, after a raise that costs far
-/// more.
+/// Where an operation's inline fast path pays: every block of hot code, and the
+/// loops of run-once code. The rest of run-once code takes the compact form, a
+/// call of the runtime entry.
 ///
-/// A hot function that holds a loop is inline in every block. A register
-/// allocator works on the whole function: compact code after the loop changed
-/// which loop values kept a register, by up to 6 percent of the loop's
-/// instructions (`docs/design/foundation/inline_refcount.md`).
+/// Hot code has no exception for the blocks that only a raise reaches. A
+/// register allocator works on the whole function, so compact code there
+/// changed loops and calls that hold none of it
+/// (`docs/design/foundation/inline_refcount.md`).
 ///
 /// The one placement rule: value-level expansions, inline site bodies such as
 /// the sequence iterator step, and the reference-count transitions of every
 /// backend read it.
 pub enum FastPathBlocks {
-    /// Hot code: every block but these.
-    Except(HashSet<BlockId>),
-    /// Run-once code: these blocks.
+    All,
     Only(HashSet<BlockId>),
 }
 
 impl FastPathBlocks {
     /// The rule for `func`.
     pub fn of(func: &TirFunction) -> Self {
-        use crate::tir::dominators::{CfgEdgePolicy, reachable_blocks_with, repeated_blocks};
-        if !func.code_temperature.inline_fast_paths() {
-            return Self::Only(repeated_blocks(func));
+        if func.code_temperature.inline_fast_paths() {
+            Self::All
+        } else {
+            Self::Only(crate::tir::dominators::repeated_blocks(func))
         }
-        let ordinary = reachable_blocks_with(func, CfgEdgePolicy::TerminatorOnly);
-        let mut exceptional: HashSet<BlockId> = func
-            .block_ids()
-            .filter(|block| !ordinary.contains(block))
-            .collect();
-        if !exceptional.is_empty() && !repeated_blocks(func).is_empty() {
-            exceptional.clear();
-        }
-        Self::Except(exceptional)
     }
 
     pub fn contains(&self, block: BlockId) -> bool {
         match self {
-            Self::Except(blocks) => !blocks.contains(&block),
+            Self::All => true,
             Self::Only(blocks) => blocks.contains(&block),
         }
     }
@@ -426,7 +413,7 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
         let placed = if placement.contains(block) {
             "inline step placed"
         } else {
-            "runtime call kept: run-once code, or an exception path of a function without a loop"
+            "runtime call kept: run-once code outside a loop"
         };
         text.push_str(&format!(
             "[iter_step] {} line {line}: unproven iterable ({reason}); {placed}\n",
@@ -524,7 +511,10 @@ pub fn run(
         .into_iter()
         .filter_map(|id| {
             let block = func.block(id);
-            let eligible = block.ops.iter().filter(|op| may_expand(op, targets));
+            let mut eligible = block.ops.iter().filter(|op| may_expand(op, targets));
+            if hot {
+                return eligible.next().map(|_| (id, false, true));
+            }
             let mut required = false;
             let mut optional = false;
             for op in eligible {

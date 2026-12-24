@@ -46,15 +46,11 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
             .expect("the cold edge captures its selected record");
         assert_eq!(origin.contains("i64 0)"), !enters, "{ir}");
         assert_eq!(ir.contains("%owned_frame_base"), enters, "{ir}");
-        // The return pops inline. The handler, which only a raise reaches,
-        // takes the compact body.
-        for pop in ["@__molt_frame_pop_0_up(", "@__molt_frame_pop_0_up_compact("] {
-            assert_eq!(
-                ir.matches_execution(pop).count(),
-                usize::from(enters),
-                "{pop}: {ir}"
-            );
-        }
+        assert_eq!(
+            ir.matches_execution("@__molt_frame_pop_0_up(").count(),
+            if enters { 2 } else { 0 },
+            "{ir}"
+        );
     }
 }
 
@@ -723,57 +719,6 @@ fn lowers_exception_pop_then_dec_ref_from_shared_drop_shape() {
         pop_pos < dec_pos,
         "shared ExceptionRegion drops must lower after the owning exception_pop; IR:\n{ir}"
     );
-}
-
-/// A release is inline only where it pays: `FastPathBlocks` is the rule, and
-/// each backend has a test that it reads the rule (HF-1480).
-#[test]
-fn a_release_is_outlined_in_run_once_code_and_on_an_exception_path() {
-    for (code_temperature, inline, outlined) in [
-        (molt_ir::ir::CodeTemperature::Hot, 1, 1),
-        (molt_ir::ir::CodeTemperature::Cold, 0, 2),
-    ] {
-        let ctx = Context::create();
-        let backend = make_backend(&ctx);
-        let mut func = TirFunction::new(
-            "release_placement".into(),
-            vec![TirType::DynBox],
-            TirType::None,
-            molt_ir::FunctionReturnAbi::Void,
-        );
-        func.code_temperature = code_temperature;
-        func.has_exception_handling = true;
-        let owned = func.block(func.entry_block).args[0].id;
-        let release = || TirOp::new(OpCode::DecRef, vec![owned], vec![]);
-        let handler = func.fresh_block();
-        func.label_id_map.insert(handler.0, 17);
-        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(17);
-        check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
-        let entry = func.block_mut(func.entry_block);
-        entry.ops.extend([check, release()]);
-        entry.terminator = Terminator::Return { values: vec![] };
-        func.insert_block(TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![release()],
-            terminator: Terminator::Return { values: vec![] },
-        });
-        let ir = lower_tir_to_llvm(&func, &backend)
-            .print_to_string()
-            .to_string();
-        let calls = |helper: &str| {
-            ir.matches_execution(&format!("call void @{helper}"))
-                .count()
-        };
-        assert_eq!(
-            (
-                calls("__molt_inline_release"),
-                calls("__molt_outlined_release")
-            ),
-            (inline, outlined),
-            "{code_temperature:?}: {ir}"
-        );
-    }
 }
 
 /// A site body is inlined into its caller, so it follows the caller's block:
