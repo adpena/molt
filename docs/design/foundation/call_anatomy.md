@@ -3039,7 +3039,7 @@ proven sites; differential tests over every typed member on native and LLVM (mis
 `del`, a user subclass that overrides a member, errno promotion, `characters_written`); an
 instruction A/B, interleaved, median of 3, output identical. Ledger rows HF-561 and HF-847.
 
-#### Proven instance layouts through a loop (HF-1406, 2026-12-23)
+#### Proven instance layouts through a loop (HF-1476, 2026-12-23)
 
 Follow the bound result and its storage through one shared late-TIR region.
 Stage 3 resolves binding, stage 4 guards facts a writer can change, stage 7
@@ -3060,8 +3060,9 @@ with live values and committed effects. Never replay arguments or construction.
 Scalar replacement separately requires unobservable allocation, identity,
 lifetime, GC and failure.
 
-Reuse `ClassReach` and C3 from 2d5665aea0 for definition, construction and escape
-eligibility. Eligibility alone cannot prove the result class. Use the initializer
+`ClassReach` and C3 for definition, construction and escape eligibility exist
+only in 2d5665aea0, which is not on main: derive them again from the value-flow
+solver's class facts, not from that commit. Eligibility alone cannot prove the result class. Use the initializer
 effects in `InitPlan` and `InitStore` (cdbb8636df, 1d5006e218), including frozen
 stores, and the epoch and offset validity in `field_sites.rs` (43, 112, 164, 254).
 A cache hit still pays dispatch. Use 7a4b2cbc58 for guarded calls and
@@ -3078,10 +3079,11 @@ that repair separately before Construct. Route destruction by proven ownership
 kind. Only exported opaque handles need reverse lookup and generation. Keep
 ordinary owned references in SSA, record diagnostic provenance once per
 allocation where required, and preserve raw clients and stale-handle rejection
-(be1155ce30, d43dab3cbf, 72c07bf1be).
+(be1155ce30, 72c07bf1be; d43dab3cbf is not on main).
 
-**Acceptance.** Repeat 79159190's matched release LLVM and clang `-O2`
-instruction slopes (33,172 vs 4.0 per iteration) with identical results and
+**Acceptance.** Measure the matched release LLVM and clang `-O2` instruction
+slopes again first. The earlier figures (33,172 vs 4.0 per iteration, run
+79159190) have no kept receipt and are a prediction, not a baseline. Then show identical results and
 escaping work. Hold out a plain `__slots__` class and a frozen dataclass. Count
 allocations, stores, attribute dispatch, module publications and registry probes
 separately. Check CPython parity after each mutation above, reentrancy, exceptions
