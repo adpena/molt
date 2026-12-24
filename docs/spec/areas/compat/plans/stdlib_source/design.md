@@ -462,6 +462,57 @@ must still work.
   parsed form. Any other writable
   static stops the build and names the symbol.
 
+**The producer row.** Status: design, December 24, not built. It has not had
+its fresh critic.
+
+End state: an admitted C module is one row that holds its name. Everything
+else is read from the pinned source. A build compiles the module only when
+the program reaches it, and a program that does not reach it pays nothing.
+
+| Fact | Source | Read when |
+| --- | --- | --- |
+| Source files and their hashes | The pin, as for the fetched C tree | Generation |
+| Public names | `config/cpython_stdlib_members.json` | Generation |
+| Python modules that the C code imports | The import calls in the C source | Generation |
+| Declared slots: isolates, no GIL | `PyModuleDef_Slot` in the C source | Generation |
+| Archive, initializer address, undefined symbols | The producer's archive | After discovery reaches the module |
+
+The seam exists. `_NativeArtifactCatalog` gives discovery one
+`ProgramFixedProvider` per artifact with `python_exports` and
+`runtime_imports`, and `plan(reached)` selects the artifacts afterwards
+(`src/molt/cli/module_graph.py`). One thing differs. An external package is
+compiled before the program build, so its provider row carries the digest of
+the archive. A pinned row carries the digest of its declared inputs, because
+its archive does not exist yet. `plan` then asks the producer for the archive
+of each reached row. The producer keys it as it keys a package extension.
+
+`runtime_imports` closes the program. At the pin the shipped `Modules/*.c`
+have 75 calls that import or look up a module at run time. 63 name it with a
+literal and 12 do not: `_asyncio`, `_pickle`, `posix`, `_sqlite`, and the
+three interpreter modules. `_struct`, `_random`, `_csv` and `_collections`
+have none. `_sre` has one, `re._compile_template`. The generator reads each
+literal. A call without one refuses the row and names the file and the line.
+The count is a text search over the sources and does not see macros; the
+generator must read preprocessed text.
+
+Four conditions hold before the first row enters a product build.
+
+1. A layout check compiles once per target cell. It compares the size and the
+   offsets of each C struct that the module reads with the linked header tier.
+2. One linked WASM program runs. No linked WASM program has run a pinned
+   module.
+3. The licence text of the pinned source ships with the archive.
+4. The writable-static gate above reads the archive's symbols.
+
+`_struct` proves the row, but the measurement above decides whether it ships.
+If R is over 1.0 its Rust provider stays, and then no product build uses the
+row. So the row lands with the first module that ships through it.
+
+Predictions, to be refuted by one run each. A program without the module
+links the same bytes as before the row. A program with `_struct` adds under
+2 seconds to a cold build and nothing to a second build. Refuted if a build
+that does not reach the module starts a C compiler.
+
 **Lifetime of each built thing.**
 
 | Thing | Owner | Bound | Ends when |
