@@ -1,5 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-297 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read,os.getpid
 """Purpose: `FileFinder` honors caller-supplied loader details (HF-297).
 
 `FileFinder(path, (Loader, suffixes))` builds a spec whose loader is
@@ -10,7 +9,6 @@ nothing for an absent name. The custom loader runs no compiled body.
 import importlib.machinery
 import importlib.util
 import os
-import tempfile
 
 
 class CustomLoader:
@@ -25,8 +23,14 @@ class CustomLoader:
         module.loaded_from = os.path.basename(self.path)
 
 
-root = tempfile.mkdtemp()
-with open(os.path.join(root, "thing.custom"), "w") as handle:
+# tempfile does not import on Molt yet (HF-1408).
+base = os.environ.get("TMPDIR", "/tmp")
+if not os.path.isdir(base):
+    base = os.getcwd()  # a WASI program sees no host temp directory
+root = os.path.join(base, f"custom_loader_{os.getpid()}")
+os.mkdir(root)
+thing = os.path.join(root, "thing.custom")
+with open(thing, "w") as handle:
     handle.write("data")
 finder = importlib.machinery.FileFinder(root, (CustomLoader, [".custom"]))
 spec = finder.find_spec("thing")
@@ -35,3 +39,5 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 print(module.__name__, module.loaded_from)
 print(finder.find_spec("absent"))
+os.remove(thing)
+os.rmdir(root)
