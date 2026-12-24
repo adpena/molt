@@ -469,14 +469,15 @@ a self-granted ruling or an uncited deletion leaves the obligation open.
 The receipt records the ruling, test path and deleting commit for a red test.
 A renamed or replaced passing case needs no row (owner, 2026-12-23). The
 rule is a count. A test file answers its lost passes when, on the same cell,
-it gained at least as many passing tests that the base run did not report as
-passed or failed. No code reads the commit message. The reviewer checks that
-the gained tests replace the lost ones. A lost pass that a valid row retires
-is not counted, and a new test that such a row names answers that row only.
-When the open losses of a file exceed its gains, each open loss needs a row.
-So does a test that moved to another file. Two cases are open: a test that
-the base skipped counts as a gain, and a rename whose row lacks its citing
-commit is refused although the same rename without a row lands.
+it gained at least as many passing tests that the base run did not report at
+all, as passed, failed or skipped. Git's rename detection carries a renamed
+test file. No code reads the commit message. The comparison prints the lost
+and the gained IDs of each file, and the reviewer checks that the gained tests
+replace the lost ones. A lost pass that a row with a reason retires is not
+counted, and a new test that such a row names answers that row only. A row
+that lacks its citing commit or its reason retires nothing, so a gain can
+answer that loss. When the open losses of a file exceed its gains, each open
+loss needs a row.
 A previously passing pytest case that no gain answers requires the same
 evidence as a red test and an explicit
 reason approved by the integrator (owner, 2026-12-21). Follow its quoted ID

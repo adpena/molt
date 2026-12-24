@@ -736,6 +736,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     owner = "src/molt/retired.py"
     gone = "tests/test_gone.py"
     module = "tests/test_kept.py"
+    moved, home = (f"tests/test_{name}.py" for name in ("moved", "home"))
     source = "import pytest\n\n@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_param(x):\n    pass\n"
     old, new = (f"{module}::test_param[{n}]" for n in (3, 4))
     files = {
@@ -755,6 +756,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
             "def test_obsolete():\n    from molt.retired import value\n    assert value()\n"
         ),
         module: source,
+        moved: "def test_one():\n    assert sorted([2, 1]) == [1, 2]\n",
     }
     for path, text in files.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
@@ -764,6 +766,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     git = drv.Git(work)
     base = git.head_sha()
     _git(work, "rm", "-q", owner, gone)
+    _git(work, "mv", moved, home)
     (work / module).write_text(source.replace("[1, 2, 3]", "[1, 4]"), encoding="utf-8")
     broken = "tests/test_broken.py"
     (work / broken).write_text("import missing_module_x\n", encoding="utf-8")
@@ -844,10 +847,31 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
 
     assert compare(removed[0], new).outcome is admission.Outcome.UNDECIDED
     assert compare(removed[1], new).outcome is admission.Outcome.UNDECIDED
-    # A new pass of the same file answers one lost pass without a row. A
-    # file that only lost a pass deleted a test.
+    # A new pass of the same file answers one lost pass without a row, and
+    # Git's rename carries a moved file. A file that only lost a pass
+    # deleted a test, and a test the base skipped is no gain.
     assert compare(removed[2], new).outcome is admission.Outcome.LANDED
     assert compare(removed[2], None).outcome is admission.Outcome.UNDECIDED
+    one = "::test_one"
+    assert compare(moved + one, home + one).outcome is admission.Outcome.LANDED
+    unskipped = admission._compare_observations(
+        git,
+        base,
+        head,
+        {gate: gate},
+        [
+            admission.Unit(
+                gate,
+                "arm",
+                frozenset(),
+                frozenset({removed[2]}),
+                skipped_tests=frozenset({new}),
+            )
+        ],
+        [admission.Unit(gate, "arm", frozenset(), frozenset({new}))],
+        [],
+    )
+    assert unskipped.outcome is admission.Outcome.UNDECIDED
     assert compare(old, None).outcome is admission.Outcome.UNDECIDED
     assert compare(old, None, failing=True).outcome is admission.Outcome.REFUSED
     assert compare(kept[0], new).outcome is admission.Outcome.UNDECIDED
@@ -855,7 +879,9 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     assert compare(old, new).outcome is admission.Outcome.LANDED
     record = capsys.readouterr().out
     assert old in record and new in record and head in record and "HF-1" in record
-    assert f"{removed[2]} on arm replaced by a new passing test" in record
+    assert (
+        f"answered by 1 new passing test(s): lost {removed[2]}; gained {new}" in record
+    )
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(

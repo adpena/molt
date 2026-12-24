@@ -1865,7 +1865,7 @@ def test_presubmit_selects_tests_that_reach_the_changed_definition(
 
 
 def test_only_isolated_test_body_edits_narrow_presubmit(tmp_path: Path) -> None:
-    from tools.test_dependency_graph import git_blob_reader
+    from tools.test_dependency_graph import changed_module_nodes, git_blob_reader
 
     path = "tests/test_pair.py"
     module = "src/pkg/value.py"
@@ -1910,6 +1910,17 @@ def test_unpacked_wrap(): assert value() == 8
     (root / module).write_text("def value(): return 5", encoding="utf-8")
     graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
     assert graph.direct_readers([path, module], before=prior).importers == (path,)
+    # Any other binding of the name, or a store to its attribute, hides what
+    # the decorator is.
+    for binding in (
+        "try: pass\nexcept Exception as pytest: pass\n",
+        "match 1:\n    case pytest: pass\n",
+        "pytest.mark.parametrize = wrap\n",
+    ):
+        text = source + binding
+        edited = text.replace("== 3", "== 30")
+        change = changed_module_nodes(path, text.encode(), edited.encode())
+        assert change.definitions and not change.isolated_test_bodies
 
 
 def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> None:

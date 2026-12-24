@@ -1290,11 +1290,27 @@ _NEVER_CALLABLE = (
 
 def _imports_pytest(statements: Iterable[ast.stmt]) -> bool:
     """Whether a top-level ``import pytest`` is the module's one binding of
-    that name, nested scopes included. A star import can bind any name."""
+    that name, nested scopes included, and the module stores to none of its
+    attributes. A star import can bind any name. A patch of pytest from other
+    code changes every file of the session and is not this file's fact."""
     bound = [(statement, _bound_names(statement) or ()) for statement in statements]
     bindings = [statement for statement, names in bound if "pytest" in names]
+
+    def root(node: ast.expr) -> ast.expr:
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        return node
+
     return (
         not any("*" in names for _, names in bound)
+        and not any(
+            isinstance(node, ast.Attribute)
+            and not isinstance(node.ctx, ast.Load)
+            and isinstance(owner := root(node), ast.Name)
+            and owner.id == "pytest"
+            for statement, _ in bound
+            for node in ast.walk(statement)
+        )
         and len(bindings) == 1
         and isinstance(bindings[0], ast.Import)
         and any(
@@ -1363,6 +1379,10 @@ def _bound_names(statement: ast.stmt) -> set[str] | None:
             )
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(node.name)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            names.update(filter(None, [node.name]))
+        elif isinstance(node, ast.MatchMapping):
+            names.update(filter(None, [node.rest]))
     if names:
         return names
     # A bare string (a module docstring) binds nothing and does nothing.
