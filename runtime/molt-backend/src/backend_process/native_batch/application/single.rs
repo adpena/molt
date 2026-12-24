@@ -6,7 +6,8 @@ use molt_backend::SimpleIR;
 use super::super::{NativeApplicationArtifactOptions, NativeApplicationArtifactResult};
 use crate::backend_process::{io_limits::write_output_path, origin::CodegenOrigin};
 
-pub(crate) fn compile_single_native_application_artifact_to_path(
+/// One relocatable object: the route of an explicit object output.
+pub(crate) fn compile_native_application_object_to_path(
     ir: SimpleIR,
     output_path: &Path,
     mut options: NativeApplicationArtifactOptions<'_>,
@@ -26,15 +27,8 @@ pub(crate) fn compile_single_native_application_artifact_to_path(
         backend.set_module_context(module_context);
     }
     let obj_output = backend.compile(ir);
-    let output = match options.native_output_kind {
-        crate::backend_process::NativeArtifactKind::Object => {
-            write_output_path(output_path, &obj_output.bytes)?;
-            crate::backend_process::input::ContentIdentity::of_bytes(&obj_output.bytes)
-        }
-        crate::backend_process::NativeArtifactKind::Archive => {
-            super::super::write_native_archive_bytes(output_path, &obj_output.bytes)?
-        }
-    };
+    write_output_path(output_path, &obj_output.bytes)?;
+    let output = crate::backend_process::input::ContentIdentity::of_bytes(&obj_output.bytes);
     eprintln!(
         "Successfully compiled to {} ({} functions)",
         output_path.display(),

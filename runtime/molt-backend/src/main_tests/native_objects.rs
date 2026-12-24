@@ -79,10 +79,29 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
         old[1].input, new[1].input,
         "edited source must compile a new input"
     );
-    let (_, fresh_bytes) = run(source, "fresh.a", &directory.join("fresh"), "program");
+    let (_, fresh_bytes) = run(
+        source.clone(),
+        "fresh.a",
+        &directory.join("fresh"),
+        "program",
+    );
     assert_eq!(
         edited_bytes, fresh_bytes,
         "cached edit must equal fresh compilation"
+    );
+    // No object cache (`--no-cache`, a diagnostic setting): the same objects.
+    let uncached = directory.join("uncached.a");
+    let result = compile_native_application_artifact_to_path(
+        source,
+        &uncached,
+        native_artifact_test_options(&resources, NativeArtifactKind::Archive),
+    )
+    .unwrap();
+    assert_eq!(result.batch_count, 2, "reuse policy picks no partition");
+    assert_eq!(
+        edited_bytes,
+        std::fs::read(uncached).unwrap(),
+        "an archive has the same bytes with and without an object cache"
     );
     let (metadata, metadata_bytes) = run(
         SimpleIR {
