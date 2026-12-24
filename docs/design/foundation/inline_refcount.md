@@ -112,13 +112,14 @@ loop that eleven programs share from 35 to 37. The forms that were counted again
 | Raise paths of hot code | Executed instructions of the compiled code | P389, Cranelift instructions |
 | --- | --- | ---: |
 | Compact call | loops from -7.7 to +6.6 % | -29.5 % |
-| Compact call that preserves every register | the same loops but two | -29.5 % |
-| Compact call, those blocks marked cold (Cranelift) | the same loops | not counted |
+| Compact call that preserves every register | `bench_attr_access` still 34 and 104; only `bench_str_count` on Cranelift and `bench_tuple_index` on LLVM return to main | -29.5 % |
+| Compact call, those blocks marked cold (Cranelift) | `bench_attr_access` still 34; no count changed | not counted |
 | Compact only in functions without a loop | loops equal; `bench_fib` one more for each call; a caught `KeyError` costs 6.2 % of the process on Cranelift and 3.6 % on LLVM | -22.7 % |
 | Inline, the rule above | hot code as before | -12.4 % |
 
-So compact raise paths are worth up to 19.7 million more instructions of P389, and they cost speed today. The way to
-get both is a shorter inline form, not a second placement rule.
+**Open.** Compact raise paths in hot code are worth up to 19.7 million more instructions of P389. Whole-function
+register allocation blocks them. The next step is a shorter inline form, first one shared exit block for each site,
+about 9 of its 42 instructions. Then count the raise paths again.
 
 Size, Cranelift, aarch64, `molt build` of main `3d11ecbc9e` against this rule (runs `20261224T180555Z-736f3f06` and
 `20261224T214739Z-95add861`). P389 is a program that reaches 389 modules of Lib:
@@ -132,17 +133,32 @@ Size, Cranelift, aarch64, `molt build` of main `3d11ecbc9e` against this rule (r
 
 Speed, executed instructions of the compiled code (Callgrind, all compiled symbols):
 
-- 48 benchmarks on each backend (run `20261224T214526Z-9ee43517`): no loop and no call changed. Each program differs by
-  the same startup code: 2,711 fewer on Cranelift and 2,076 more on LLVM, plus at most 552 more or fewer. For the 39
-  LLVM programs over a million instructions the mean is +0.02 % and the most is +0.21 %. Five programs that run
-  38,716 to 184,845 instructions show that constant as +1.1 to +5.4 %. The whole process, runtime included, moves by
-  0.03 % or less on LLVM and by -0.00 to +0.12 % on Cranelift.
+- 48 benchmarks on each backend (run `20261224T214526Z-9ee43517`): no loop and no call of hot code changed. Each
+  program differs by the same startup code: 2,711 fewer on Cranelift and 2,076 more on LLVM, plus at most 552 more or
+  fewer. The signs differ only because this count holds LLVM's out-of-line body and not Cranelift's, which is a
+  runtime function. The next table counts both.
 - `bench_struct` takes 260 instructions for one iteration on Cranelift and 335 on LLVM, `bench_attr_access` 33 and 100,
   before and after. A caught `KeyError` costs the same.
 - Four programs whose loop is in the module body (run `20261224T213922Z-f274d08c`): -2.0 to -3.5 % on Cranelift and
   -4.2 to -21.4 % on LLVM. LLVM made no release inline in run-once code before, not even in a loop. On Cranelift the
   gain is allocation again. With every block of such a module body inline, Cranelift equals main and P389 grows by
   2,955,851 instructions, so the rule keeps the block as the unit there.
+
+**What startup pays.** The rule trades executed instructions in run-once code for bytes. A compact site, and each site
+body that a compact block inlines, calls the transition that ran inline before. hello, three counts of the whole
+process for each build (run `20261224T222228Z-03bda8a2`):
+
+| hello | Cranelift before | after | LLVM before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Whole process, median | 40,197,087 | 40,245,513 | 40,156,970 | 40,159,664 |
+| Whole process, range of three | 3,474 | 5,866 | 14,918 | 2,645 |
+| Compiled code only | 31,372 | 28,661 | 38,338 | 40,402 |
+| Calls of the out-of-line release | 439 | 1,812 | 646 | 875 |
+| Calls of the out-of-line retain | 72 | 610 | 34 | 281 |
+
+Cranelift pays 48,426 instructions, 0.12 % of the process: `molt_dec_ref_obj` and `molt_inc_ref_obj` take about 35 for
+each call. LLVM pays 2,064 in compiled code, which the noise of the process hides: its compiled body takes about 14. A
+compiled out-of-line body on Cranelift would remove more than half of its cost.
 
 The size of LLVM objects and compile time are not measured.
 
