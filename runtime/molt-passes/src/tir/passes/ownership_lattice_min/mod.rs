@@ -801,6 +801,13 @@ impl<'a> DropEligibility<'a> {
                 || self.root_facts.is_held_view_root(root))
     }
 
+    /// A return of this value would need a reference that a binding view does
+    /// not hold (`ViewRefusal`). A raw scalar view may return.
+    pub(crate) fn returns_heap_view(&self, value: ValueId) -> bool {
+        self.return_requires_owned_publication(value)
+            && self.root_facts.is_binding_view_root(self.root(value))
+    }
+
     pub(crate) fn is_droppable(&self, value: ValueId) -> bool {
         let root = self.root(value);
         root == value

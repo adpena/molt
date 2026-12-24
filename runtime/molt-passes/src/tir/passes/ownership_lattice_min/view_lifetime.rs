@@ -40,8 +40,8 @@ use crate::tir::dominators::{
 use molt_ir::OpKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
-use super::{binding_view_roots, original_kind};
-use crate::tir::blocks::BlockId;
+use super::{DropEligibility, binding_view_roots, original_kind};
+use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::alias_analysis::AliasUnionFind;
@@ -71,23 +71,30 @@ pub(crate) struct ViewRefusal {
 }
 
 impl ViewRefusal {
-    /// The return of `value`, a view that is still fresh, from `block`.
+    /// The first heap view that `block` returns. It is still fresh:
+    /// [`expired_binding_view_read`] has refused the others.
     pub(crate) fn returned(
         func: &TirFunction,
         aliases: &AliasUnionFind,
+        eligibility: &DropEligibility<'_>,
         block: BlockId,
-        value: ValueId,
-    ) -> Self {
+    ) -> Option<Self> {
+        let Terminator::Return { values } = &func.block(block).terminator else {
+            return None;
+        };
+        let value = values
+            .iter()
+            .find(|value| eligibility.returns_heap_view(**value))?;
         let mut views = Views::compute(func, aliases);
-        let view = aliases.root(value);
+        let view = aliases.root(*value);
         let index = views.index[&view];
-        Self {
+        Some(Self {
             cause: ViewRefusalCause::Returned,
             block,
             op: None,
             view,
             slots: views.slots.swap_remove(index),
-        }
+        })
     }
 
     pub(crate) fn describe(&self, func: &TirFunction) -> String {

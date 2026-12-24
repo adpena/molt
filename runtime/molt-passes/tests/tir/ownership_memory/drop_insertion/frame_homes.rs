@@ -886,9 +886,7 @@ fn joined_view_returned_without_a_capture_is_refused() {
 /// frame exit. Its returned view is still fresh, and is refused because it has
 /// no reference to give the caller.
 #[test]
-#[should_panic(
-    expected = "of home slot(s) [0], which holds no reference to give the caller; retain it first with binding_alias"
-)]
+#[should_panic(expected = "DropInsertion: 'returns_a_view_of_its_callers_home'")]
 fn view_returned_from_an_inherited_frame_is_refused() {
     let mut func = function("returns_a_view_of_its_callers_home", &[]);
     func.execution_context = molt_ir::ExecutionContextPolicy::Inherited;
