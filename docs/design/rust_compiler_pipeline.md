@@ -3189,7 +3189,7 @@ in both, so the two interleave.
 - A verifier rule that rejects two releases of one root. It polices the
   defect after the fact; the type prevents it.
 
-## Text that a call evaluates (HF-1408, steps 1 and 3 partly built)
+## Text that a call evaluates (HF-1408, slice 1 built)
 
 Owner: w6. A fresh critic read this section on 2026-12-24: sound with ten named edits. They are in the text below.
 
@@ -3330,7 +3330,7 @@ The code object that holds the site is a fact of the capture, so slice 1 has no 
 
 | Step | Stage of [the switch](#the-switch-adopted-2026-12-23) | After the switch |
 | --- | --- | --- |
-| 1. The evaluator over the canonical tree. **Built** (`closed_world/evaluated_text.rs`, `facts/text.rs`), without `%`. No solver calls it yet | 1, bodies | Stays |
+| 1. The evaluator over the canonical tree. **Built** (`closed_world/evaluated_text.rs`, `facts/text.rs`), without `%` | 1, bodies | Stays |
 | 2. The open body and the two parse modes. **Built** (`source_bodies/module_initializer/text.rs`) | 1, bodies | Stays |
 | 3. `eval`, `exec`, the table and the typed refusal in the runtime. **Built: the refusal** (`builtins/functions/text_calls.rs`). **Built: the table** | Runtime | Stays |
 | 4a. `Source`, its identity, its reach and its entry state, defined once as the solver's input type. **Built** (`SourceIdentity`, `UnitEntry::PassedGlobals`) | 3, bind | Stays |
@@ -3344,7 +3344,7 @@ The code object that holds the site is a fact of the capture, so slice 1 has no 
 0 of 0 proves nothing. A control text, `__import__("sys").modules["math"].__dict__.update(pwn=1)`, must take the premise of `math`. One other lost premise refutes step 4, and I stop. The number of text
 bodies comes from Molt's own module set, which is larger than CPython's: I count it in the refused build first and predict it before the run.
 
-**Measured, 2026-12-24,** native ARM dev, 3.15.2, this lane at `c1eac914df` (run `eaa11744`) against the base `8b1025f910` (run `90a3e100`). One digest covers the premise rows of all modules.
+**Measured, 2026-12-24,** native ARM, release guest build, 3.15.2, this lane at `c1eac914df` (run `eaa11744`) against the base `8b1025f910` (run `90a3e100`). One digest covers the premise rows of all modules.
 
 | Program | Modules | Closed, base | Closed, lane | Digest |
 | --- | ---: | ---: | ---: | --- |
@@ -3358,6 +3358,16 @@ bodies comes from Molt's own module set, which is larger than CPython's: I count
 - The control text calls `__import__`, which no text knows. So it also reaches each module that the program could import: 7 modules become 388.
 - **Text count:** the 388 modules hold 32 texts for `collections:447`. 34 other sites have none. Each says why in the report.
 - **Size:** hello is 11,950,272 bytes, and 11,952,832 in the base. One literal text adds 5,888 bytes to the `math` program.
+- **Speed** (run `779e9f8d`, best of nine loops, two processes each):
+
+| One iteration | Molt | CPython 3.15.2 |
+| --- | ---: | ---: |
+| `eval` of a literal text, a hit | 1,449 and 1,451 ns | 4,423 and 4,495 ns |
+| `P(1, 2)`, `P` from `namedtuple` | 692 and 658 ns | 75 and 74 ns |
+| `H(1, 2)`, the same `__new__` written by hand | 673 and 675 ns | 74 and 76 ns |
+
+- **One kill line is crossed:** `P(1, 2)` is about 9 times slower than CPython. The text is not the cause, because `H` holds no text and costs the same. The cost belongs to
+  each call of a tuple subclass (HF-1406), and stays open.
 
 **Kill lines:** more than 0 bytes in hello, 1 s of cold build or 5 % of solve time for `functools`, 5 µs for a hit in release, or `P(1, 2)` slower than CPython 3.15.2.
 
@@ -3366,7 +3376,7 @@ bodies comes from Molt's own module set, which is larger than CPython's: I count
 1. **Decided by the integrator, 2026-12-24:** step 4b may touch today's discovery, and only 4b. HF-1408 stays open after slice 1 until the owner decides otherwise.
 2. **For the owner:** the words of contract 0216, section 4, and the pages that state the old rule. The answers of 2026-12-23 give the rule, and not the text.
 3. **Still refused after slice 1:** fields that a program computes, `rename=True` with more than three fields, `NamedTuple` classes, and dataclasses of the library (HF-1479).
-4. **Not checked:** any Molt program, the census on Linux and WASM, a real application, and whether `eval` can read the position of its caller in each backend. `typing` and `traceback` have
+4. **Not checked:** LLVM, the JIT, x86, the census on Linux and WASM, and a real application. `typing` and `traceback` have
    other stops (`_typing`, `_sre`, HF-1350) that this page does not remove.
 
 **End state, after the compare.** A call whose text arguments are build-time constants is specialized at build. The program then builds no text at run time, and the code that
