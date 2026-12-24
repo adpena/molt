@@ -5717,6 +5717,30 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
     history = molt_dev_gates.recorded_gate_history(
         tmp_path.glob("*.heavy.json")
     ).seconds
+
+    # A closed failed build is a demand. A run the memory guard stopped is not.
+    def stopped(name: str, violation: object) -> dict[str, object]:
+        return {
+            "argv": ["python", f"tools/{name}.py"],
+            "status": "failure",
+            "peak_rss_bytes": 75_538_456_576,
+            "build_growth_bytes": 1,
+            "guard_outcome": {
+                "descendants_closed": True,
+                "memory_violation": violation,
+            },
+        }
+
+    (tmp_path / "stops.gates.heavy.json").write_text(
+        json.dumps(
+            {"commands": [stopped("grew", None), stopped("ran_away", {"rss_kb": 1})]}
+        ),
+        encoding="utf-8",
+    )
+    demands = molt_dev_gates.recorded_gate_history(
+        tmp_path.glob("stops.*.heavy.json")
+    ).resources
+    assert [key.rsplit("/", 1)[-1] for key, _ in demands] == ["grew.py"]
     declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
     assert [
         g

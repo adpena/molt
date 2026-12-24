@@ -1410,6 +1410,11 @@ def recorded_gate_history(
                 outcome is GateVerdict.FAILED
                 and (record.get("guard_outcome") or {}).get("descendants_closed")
                 is True
+                # A run the memory guard stopped measured its own fault, not
+                # the command's demand. On 2026-12-23 one runaway program
+                # (75.5 GB) made its command ask 94.4 GB on a host that can
+                # free 91: it held the head of the queue for 16 minutes.
+                and (record.get("guard_outcome") or {}).get("memory_violation") is None
                 and type(record.get("build_growth_bytes")) is int
                 and record["build_growth_bytes"] > 0
             ):
