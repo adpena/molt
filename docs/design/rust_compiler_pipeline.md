@@ -3191,7 +3191,7 @@ in both, so the two interleave.
 
 ## Text that a call evaluates (HF-1408, design, not built)
 
-Owner: w6. A fresh critic reads this section before any code.
+Owner: w6. A fresh critic read this section on 2026-12-24: sound with ten named edits. They are in the text below.
 
 **Answer.** The build computes the text with a small pure evaluator in Rust, compiles it, and lists it at its call site. At run time the
 site compares the whole text. A hit runs the compiled body. A miss raises `NotImplementedError`. The evaluator is not trusted: if it is wrong,
@@ -3211,7 +3211,12 @@ The common fault is an executor. An executor has a host, effects and a target. T
 
 ### The object
 
-Let `s` be a call of `eval` or `exec` in the pinned library. Let `f` be the function that holds it. The text at `s` is `T(a, m)`: `a` is the
+A text has two sources, and `s` is the call of `eval` or `exec`.
+
+1. **A literal at `s`.** `exec("def f(): ...", ns)` holds its text. The build compiles it and evaluates nothing. `s` can be in any module, also a user's.
+2. **A computed text.** `s` is in the pinned library.
+
+For the second, let `f` be the function that holds it. The text at `s` is `T(a, m)`: `a` is the
 arguments of `f`, and `m` is the state of the modules. `T` is a constant of the program at one call of `f` if each path that reaches `s` builds it from
 constant arguments and the literals of `f`. The build holds a finite set `E(s)` of texts.
 
@@ -3224,14 +3229,21 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
 
 - **Input.** One function body from the pinned library capture, and arguments that are constants or displays of constants (`"x y"`, `["x", "y"]`, `("x",)`).
   A body from a user module or a package is never input. A user module gives literals only.
-- **Values.** Exact `str`, `int`, `bool`, `None`, tuple, list and dict, and *unknown*. `molt_discovery::value` already owns the scalar rules.
+- **One algebra.** `Results::expression` (`molt-discovery/src/facts/truth.rs`) already folds expressions over this tree, and `value.rs` owns the scalars. The new part is a
+  walker over statements that answers its `FactLookup` for names and calls. There is no second fold.
+- **One owner of string operations.** `split`, `join`, `replace`, `isidentifier`, `startswith` and `%` are pure functions in `molt-obj-model`, beside the Unicode tables of the target. Both the
+  evaluator and the runtime call them, so build and run cannot disagree. This crate survives the switch.
+- **Assumption.** An import alias and a builtin hold their initial value: `_sys.intern` is `sys.intern`, and `len` is `len`. A module can break this. Then the text differs, and the site refuses.
 - **Effects.** None can be written. A read of a mutable global, a class, a file, the clock, the environment, an address or the order of a set is *unknown*. So
   no trap is needed, and the answer is the same on each host.
 - **An unknown test** follows both arms. An arm that always raises is dropped, because no text comes after it. This answers `_iskeyword(name)`, whose value
   belongs to the initializer of `keyword`. A `try` follows its body and each handler.
 - **A call it does not know** gives *unknown* and empties each list or dict that it receives. A native whose effect row says "reads only" does not empty them.
-  Its operations are typed ids with one body each. None is a name of a library function.
-- **Limits.** 20,000 steps, 256 paths and 8 texts for each call. Over a limit the call gives no text. The build output names it.
+  These calls have a rule, and no other call does: `str`, `len`, `list`, `tuple`, `map` over `str` or `sys.intern`, `sys.intern`, `isinstance`, `type`, `enumerate`, and the string operations above. `reversed`,
+  `zip`, `dict`, `set` and `sorted` read their arguments and give *unknown*. "Reads only" is a column of this one table in the evaluator. HF-1445 owns the effects of all natives, and the
+  column goes when that table exists. The rules are typed ids. None names a library function.
+- **Limits.** 20,000 steps, 256 paths and 8 texts for each call. Over a limit the call gives no text, and the build says so. `rename=True` doubts every field: three fields give 8 texts, four
+  give 16 and refuse.
 - **Admission is a fixed analysis.** It runs in discovery. No backend, profile or optimization level changes it.
 
 **Measured.** I wrote this evaluator as a scratch program and compared it with the texts that CPython 3.15.2 evaluated. That is the census below.
@@ -3239,10 +3251,10 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
 ### The census
 
 CPython 3.15.2, macOS arm64, `-I -S -B`: 702 library modules, top level and inside packages, each imported in a process of its own. 687 import. 313 evaluate a
-text: 3,189 calls, **336 texts**, five sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules and `61249714a1` states
+text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules and `61249714a1` states
 337 on Linux for 704. I cannot repeat the first, because its module list was not kept.
 
-| Site | Texts | Constant arguments | Class facts | Refused | Mapping |
+| Site | Texts | Constant arguments | Class facts, not covered | Refused | Mapping |
 | --- | ---: | ---: | ---: | ---: | --- |
 | `collections/__init__.py:447` | 40 | **35** | 5 | 0 | fresh |
 | `multiprocessing/managers.py:978` | 70 | **70** | 0 | 0 | fresh |
@@ -3254,7 +3266,8 @@ text: 3,189 calls, **336 texts**, five sites. `antigravity`, `this`, `idlelib`, 
 
 - **Constant arguments: the evaluator gave all 107, and each equals CPython's.** It gave one more, from a call that does not run at import.
 - They complete 188 of the 313 modules, and 74 of the 88 at the top level. `functools` (1 text), `typing` (1), `pickle` (1) and `traceback` (3) are complete.
-- **Class facts** are the field names of a class body: `NamedTuple` (4), `inspect.py:1649` (1) and dataclasses (50). They are a later source of arguments for the same evaluator.
+- **Class facts** are the field names of a class body: `NamedTuple` (4), `inspect.py:1649` (1) and dataclasses (50). **This design does not cover them.** Dataclasses have their own row (HF-1479) and get
+  their own design. The walker does not grow objects or methods for them.
 - **`turtle`:** `:268` reads the signatures of live methods. `:4080` stores into its module. One rule refuses the second: the mapping is a module's namespace.
 - `eval` inside a function that no constant call reaches (`inspect.py:2204`, `annotationlib.py:222`) has an empty `E(s)`. It refuses.
 
@@ -3263,7 +3276,8 @@ text: 3,189 calls, **336 texts**, five sites. `antigravity`, `this`, `idlelib`, 
 - **Exactly that text:** the object's type is `str`, not a subclass, and its code points are equal in order and number. Surrogates count. No normalisation, no line-end change,
   no strip. A digest may choose a candidate and never decides.
 - **The site:** the owning module's source digest, the code object that holds the call, and the start and end of the call. The runtime takes both from the caller's frame. A copy of
-  the call for `finally`, or in a spliced body, has the same position and reads the same table. A call from native code, such as `map(eval, xs)`, has no site and refuses.
+  the call for `finally`, or in a spliced body, has the same position and reads the same table. A frame without a position has no site and refuses, and so does a call from native code, such as `map(eval, xs)`. The first
+  code step proves the position on each backend.
 - **The body:** site, `eval` or `exec`, inherited `__future__` flags, optimization, Python release, target and text. It names no program, so `"x y"` compiles once and programs share it.
   The table from a site to its texts belongs to the program.
 
@@ -3275,9 +3289,11 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
   has this read: `molt_module_get_global` uses the globals of the active frame.
 - So `ns = {"len": lambda x: 7}; exec("def f(): return len(())", ns); ns["f"]()` gives 7. With an empty `__builtins__`, `len` raises `NameError`. A later `ns["t"] = g` is seen.
 - `eval` parses an expression after leading blanks. `exec` parses a suite. `co_filename` is `<string>`, the first line is 1, the name is `<lambda>`, and `__module__` is the
-  mapping's `__name__`. A missing `__builtins__` is inserted. Each run makes new functions.
+  mapping's `__name__`, or `None` without one. A missing `__builtins__` is inserted. Each run makes new functions.
 - **Slice 1 admits** explicit globals in an exact dict, no locals and no closure. The dict must not be a module's namespace. The runtime marks these when it makes them
   (`alloc_namespace_dict`), so the test is one load. HF-1296 is an open edge: a loader can run a module on a dict without the mark.
+- **A miss** is one closed Rust enum: no site, no text for this site, a limit, an unknown argument, a module's namespace, separate locals, a text that does not parse. It holds the span of the call. The build
+  reports it as a diagnostic and never fails. At run time the same enum gives the message of `NotImplementedError`.
 - A text that does not parse gets no body. At run time it is a miss and raises `NotImplementedError`, as the owner ruled. CPython raises `SyntaxError`.
 
 ### What the solver must know
@@ -3296,11 +3312,12 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
 | --- | --- | --- | --- |
 | User `namedtuple("P", "x y")` | A child for each build | Yes | Runs user code |
 | Traps, target, host | Open in each page | None needed | Eight open conditions |
-| Texts of 336 | 336 recorded, with no user call | 107, then 162 with class facts | Not known |
+| Texts of 336 | 336 recorded, with no user call | 107 | Not known |
 | A producer fault gives | A refusal | A refusal | A wrong program |
 | Kept after the switch | No | Yes | Yes |
 
-**I choose B.** C can later give the evaluator module state. A fourth option, one text with holes for the names, is outside the owner's limits.
+**I choose B.** C can later give the evaluator module state. The critic named three more. The judge over TIR before bind is one semantics and the possible successor; today it refuses an unknown, has no
+mutable list and runs after the seal. Constant propagation in the solver needs list state and must not depend on work order. Texts stored by argument miss user calls. A fourth option, one text with holes for the names, is outside the owner's limits.
 
 ### First slice
 
@@ -3311,21 +3328,23 @@ The code object that holds the site is a fact of the capture, so slice 1 has no 
 | 1. The evaluator over the canonical tree | 1, bodies | Stays |
 | 2. The open body and the two parse modes | 1, bodies | Stays |
 | 3. `eval`, `exec`, the table and the typed refusal in the runtime | Runtime | Stays |
-| 4. `Source::Text`, reach and the wire row in today's discovery | 3, bind | **Goes.** The solver needs the same edge |
+| 4a. `Source`, its identity, its reach and its entry state, defined once as the solver's input type | 3, bind | Stays |
+| 4b. A thin adapter from that type to today's discovery and its wire row | 3, bind | **Deleted at the switch** |
 
 **Must run,** native and WASM, equal to CPython 3.15.2: `namedtuple("P", "x y")` inside a function, with `["x", "y"]`, with one field, with none; an `lru_cache` program that prints `cache_info()`;
 `import traceback`; the `len` program, whose text is a literal at the call.
 **Must refuse:** `namedtuple("P", input())`; a compiled text at another site; a `str` subclass; a module's `globals()`.
 
-**One predicted number: 0.** `import functools` with this slice has 1 text body, and 0 modules lose a namespace premise against the same build with the site refused. One lost premise
-refutes the plan for step 4, and I stop. **Kill lines:** more than 0 bytes in hello, 1 s of cold build or 5 % of solve time for `functools`, or 5 µs for a hit in release.
+**One predicted number: 0** modules lose a namespace premise in `import functools` against the same build with the site refused. The run also states how many premises the refused build holds, because
+0 of 0 proves nothing. A control text, `__import__("sys").modules["math"].__dict__.update(pwn=1)`, must take the premise of `math`. One other lost premise refutes step 4, and I stop. The number of text
+bodies comes from Molt's own module set, which is larger than CPython's: I count it in the refused build first and predict it before the run.
+**Kill lines:** more than 0 bytes in hello, 1 s of cold build or 5 % of solve time for `functools`, 5 µs for a hit in release, or `P(1, 2)` slower than CPython 3.15.2.
 
 ### Open
 
-1. **For the integrator:** step 4 adds to the discovery that the switch deletes. HF-1408 blocks each program that imports `functools`, so I propose to build it, with the switch as its end.
+1. **Decided by the integrator, 2026-12-24:** step 4b may touch today's discovery, and only 4b. HF-1408 stays open after slice 1 until the owner decides otherwise.
 2. **For the owner:** the words of contract 0216, section 4, and the pages that state the old rule. The answers of 2026-12-23 give the rule, and not the text.
-3. **Still refused after slice 1:** fields that a program computes, `rename=True` with more than three doubtful fields, `NamedTuple` classes and dataclasses of the library. HF-1408 can close without them, if
-   each has a row.
+3. **Still refused after slice 1:** fields that a program computes, `rename=True` with more than three fields, `NamedTuple` classes, and dataclasses of the library (HF-1479).
 4. **Not checked:** any Molt program, the census on Linux and WASM, a real application, and whether `eval` can read the position of its caller in each backend. `typing` and `traceback` have
    other stops (`_typing`, `_sre`, HF-1350) that this page does not remove.
 
