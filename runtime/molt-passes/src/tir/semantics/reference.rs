@@ -74,8 +74,9 @@ pub trait ExecutionHost {
         raised: bool,
     ) -> Result<(), String>;
 
-    /// Control leaves a block: it reads `passed` and binds `bound` to them,
-    /// or returns them when `bound` is empty.
+    /// Control leaves a block by its terminator: it reads `passed` and binds
+    /// `bound` to them, or returns them when `bound` is empty. A taken
+    /// exception edge binds its handler's parameters without this call.
     fn transfer(
         &self,
         _passed: &[ValueId],

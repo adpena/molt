@@ -635,8 +635,9 @@ fn allocates(func: &TirFunction, root: ValueId) -> bool {
         .any(|op| op.results.contains(&root))
 }
 
-/// What every candidate of one body reads. Built once per rewrite of the
-/// body: a candidate then reads only its own web's edges and uses.
+/// What every candidate of one body reads. Built again after each rewrite of
+/// the body. A plan that is not refused early still sweeps every executable
+/// block, and a refused candidate is planned again in each round.
 struct BodyFacts {
     has_handlers: bool,
     /// The blocks a path from the entry reaches.
