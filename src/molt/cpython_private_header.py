@@ -6,6 +6,10 @@ definitions of those names, and follows the names that they use. It stops at a
 name that the SDK declares and at a function prototype, which the C-API bridge
 must export. No list of names exists: the module's own text asks for each one.
 
+A private name has one shape per minor version: `_PyArg_UnpackKeywords` has nine
+arguments in 3.12 and ten in 3.15. The bridge exports one shape of each, so the
+projection refuses the headers of any other minor version.
+
 A definition that reaches `_PyRuntime` reads interpreter state that Molt does
 not have. An inline function there becomes a prototype for the bridge. The
 macros that name a global object become calls that name it to the bridge. A use
@@ -24,6 +28,9 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 _EXPORT_WRAPPER = re.compile(r"\bPy(?:API_FUNC|API_DATA|MODINIT_FUNC)\s*\(([^()]*)\)")
 _INTERPRETER_STATE = "_PyRuntime"
+_PATCHLEVEL = re.compile(r"^\s*#\s*define\s+PY_(MAJOR|MINOR)_VERSION\s+(\d+)", re.M)
+# The CPython version whose private entries `molt-cpython-abi` exports.
+_BRIDGE_PRIVATE_VERSION = (3, 15)
 
 
 class PrivateHeaderError(ValueError):
@@ -361,6 +368,19 @@ def _global_object_macros(include: Path, module: str) -> list[str]:
     return lines
 
 
+def _require_bridge_version(include: Path) -> None:
+    text = (include / "patchlevel.h").read_text(encoding="utf-8")
+    found = {name: int(value) for name, value in _PATCHLEVEL.findall(text)}
+    version = (found.get("MAJOR"), found.get("MINOR"))
+    if version != _BRIDGE_PRIVATE_VERSION:
+        expected = ".".join(map(str, _BRIDGE_PRIVATE_VERSION))
+        actual = ".".join(map(str, version))
+        raise PrivateHeaderError(
+            f"the C-API bridge exports the private entries of CPython {expected}; "
+            f"these headers are for {actual}"
+        )
+
+
 def write_private_headers(
     out: Path, *, include: Path, sources: Sequence[Path], sdk_headers: Iterable[Path]
 ) -> None:
@@ -371,6 +391,7 @@ def write_private_headers(
     the target Python version. Each internal header that the module includes
     becomes a file that includes the one projection.
     """
+    _require_bridge_version(include)
     walk = _HeaderWalk((include, include / "internal"))
     walk.read(include / "Python.h")
     module = ""
