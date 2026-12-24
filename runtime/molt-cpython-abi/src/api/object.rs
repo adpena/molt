@@ -2812,6 +2812,22 @@ pub unsafe extern "C" fn PySeqIter_New(seq: *mut PyObject) -> *mut PyObject {
     }
 }
 
+/// `iter(callable, sentinel)` without the callable check, as in CPython.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCallIter_New(
+    callable: *mut PyObject,
+    sentinel: *mut PyObject,
+) -> *mut PyObject {
+    let Some(callable) = (unsafe { crate::bridge::RuntimeValue::acquire(callable) }) else {
+        return ptr::null_mut();
+    };
+    let Some(sentinel) = (unsafe { crate::bridge::RuntimeValue::acquire(sentinel) }) else {
+        return ptr::null_mut();
+    };
+    let result = unsafe { (hooks_or_stubs().call_iter_new)(callable.bits(), sentinel.bits()) };
+    unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) }
+}
+
 unsafe fn new_admitted_sequence_iterator(seq: *mut PyObject) -> *mut PyObject {
     let ty = unsafe { molt_seqiter_type() };
     let object = unsafe { crate::api::memory::_PyObject_GC_New(ty) };

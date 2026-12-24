@@ -25,6 +25,7 @@ from shutil import disk_usage
 import stat
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
@@ -2530,6 +2531,83 @@ REMOTE_WAIT_S = 50
 # trip, then stops and the landing cancels the run.
 UNREACHABLE_LIMIT_S = 600
 UNREACHABLE_POLL_S = 10
+# A round of a waiting collector is one observation and, when a cancellation
+# was requested, the stop, log pull and retirement of the run. An observation
+# and a stop take about 1,130 s at worst (a WSL host, every retry failing just
+# before its timeout); a cell run that also pulls its log and retires could
+# reach about 3,180 s on that same improbable path. A round that outlasts the
+# limit is taken as stuck below Python (2026-12-24: directory system
+# calls of six collectors never returned), and no thread can interrupt it. The
+# process ends instead: the OS frees its leases, so `cancel` and a later
+# `collect` act on the run again (HF-1456).
+STALLED_ROUND_S = 1800
+# After the limit the stacks go to descriptor 2. A reader that stopped reading
+# must not keep the process alive, so the exit does not wait for that write.
+STALLED_EXIT_GRACE_S = 5
+_ROUND_DEADLINES: dict[object, float] = {}
+_ROUND_CHANGED = threading.Condition()
+_ROUND_WATCH: list[threading.Thread] = []
+
+
+def _end_stalled_process() -> NoReturn:
+    try:
+        threading.Timer(STALLED_EXIT_GRACE_S, os._exit, args=(1,)).start()
+        # `os.write` releases the interpreter while it blocks, so the timer
+        # above still ends the process when nobody reads descriptor 2.
+        names = {thread.ident: thread.name for thread in threading.enumerate()}
+        text = ["trunk-loop: a collector round outlasted its limit\n"]
+        for ident, frame in sys._current_frames().items():
+            text.append(f"Thread {names.get(ident, ident)}:\n")
+            text.extend(traceback.format_stack(frame))
+        os.write(2, "".join(text).encode("utf-8", "replace"))
+    finally:
+        os._exit(1)
+
+
+def _watch_round_deadlines() -> None:
+    """Sleep until the earliest open deadline; a blocked system call holds no
+    interpreter lock, so this thread runs while a collector is stuck in one."""
+    with _ROUND_CHANGED:
+        while True:
+            if not _ROUND_DEADLINES:
+                _ROUND_CHANGED.wait()
+                continue
+            remaining = min(_ROUND_DEADLINES.values()) - time.monotonic()
+            if remaining <= 0:
+                _end_stalled_process()
+            _ROUND_CHANGED.wait(remaining)
+
+
+@contextlib.contextmanager
+def round_deadline(limit_s: float = STALLED_ROUND_S) -> Iterator[Callable[[], None]]:
+    """End the process when one collector round outlasts `limit_s`.
+
+    The caller starts each round with the yielded function. Collectors of one
+    process run in threads; each holds its own deadline and the one watcher
+    follows the earliest.
+    """
+    key = object()
+
+    def start_round() -> None:
+        with _ROUND_CHANGED:
+            if not _ROUND_WATCH:
+                watch = threading.Thread(
+                    target=_watch_round_deadlines,
+                    name="collector-round-deadline",
+                    daemon=True,
+                )
+                watch.start()
+                _ROUND_WATCH.append(watch)
+            _ROUND_DEADLINES[key] = time.monotonic() + limit_s
+            _ROUND_CHANGED.notify_all()
+
+    try:
+        start_round()
+        yield start_round
+    finally:
+        with _ROUND_CHANGED:
+            _ROUND_DEADLINES.pop(key, None)
+            _ROUND_CHANGED.notify_all()
 
 
 def lima_launch_lock(stage: str) -> str:
@@ -2856,78 +2934,82 @@ def _collect_live(
             _stop_leased(record_path, record, host, transport, reason)
             raise RunCancelled(reason)
 
-    while True:
-        check_cancellation()
-        if limit.stopped():
-            raise RunSuperseded(
-                f"controller stopped {record['run_id']} at {record['commit']}"
-            )
-        try:
-            wait_s = int(limit.remaining(REMOTE_WAIT_S)) if wait else 0
-            if linux:
-                if fence_nonce is None:
-                    alive, terminal = observe_farm_service(
-                        transport, record["stage"], wait_s=wait_s
-                    )
-                else:
-                    alive, terminal = observe_farm_service(
-                        transport,
-                        record["stage"],
-                        wait_s=wait_s,
-                        fence_nonce=fence_nonce,
-                    )
-                current = None
-            else:
-                current, terminal = observe(host, transport, launched, wait_s=wait_s)
-                alive = (
-                    launched is not None
-                    and launched.identity is not None
-                    and current is not None
-                    and current.identity == launched.identity
+    with round_deadline() as start_round:
+        while True:
+            start_round()
+            check_cancellation()
+            if limit.stopped():
+                raise RunSuperseded(
+                    f"controller stopped {record['run_id']} at {record['commit']}"
                 )
-        except (authorities().HostUnreachable, subprocess.TimeoutExpired) as exc:
-            # An observation only reads, and the run is detached: a failed
-            # round trip says nothing about it (2026-12-08: one dropped SSH
-            # read cancelled a landing 18 minutes into its gates).
-            blind_since = time.monotonic() if blind_since is None else blind_since
-            if not wait or time.monotonic() - blind_since > UNREACHABLE_LIMIT_S:
-                raise
+            try:
+                wait_s = int(limit.remaining(REMOTE_WAIT_S)) if wait else 0
+                if linux:
+                    if fence_nonce is None:
+                        alive, terminal = observe_farm_service(
+                            transport, record["stage"], wait_s=wait_s
+                        )
+                    else:
+                        alive, terminal = observe_farm_service(
+                            transport,
+                            record["stage"],
+                            wait_s=wait_s,
+                            fence_nonce=fence_nonce,
+                        )
+                    current = None
+                else:
+                    current, terminal = observe(
+                        host, transport, launched, wait_s=wait_s
+                    )
+                    alive = (
+                        launched is not None
+                        and launched.identity is not None
+                        and current is not None
+                        and current.identity == launched.identity
+                    )
+            except (authorities().HostUnreachable, subprocess.TimeoutExpired) as exc:
+                # An observation only reads, and the run is detached: a failed
+                # round trip says nothing about it (2026-12-08: one dropped SSH
+                # read cancelled a landing 18 minutes into its gates).
+                blind_since = time.monotonic() if blind_since is None else blind_since
+                if not wait or time.monotonic() - blind_since > UNREACHABLE_LIMIT_S:
+                    raise
+                print(
+                    f"trunk-loop: {record['run_id']} host {host.name} unreachable "
+                    f"({failure_text(exc)[:200]}); the run continues there",
+                    flush=True,
+                )
+                time.sleep(limit.remaining(UNREACHABLE_POLL_S))
+                continue
+            blind_since = None
+            check_cancellation()
+            if terminal is not None:
+                break
+            if "launcher_pid" not in record and fence_nonce is None:
+                raise RuntimeError(
+                    f"{record['run_id']}: launch was never acknowledged, so no worker "
+                    f"identity exists and no terminal receipt was published; remote "
+                    f"stage {record['stage']} retained"
+                )
+            if not alive:
+                worker_vanished(
+                    record_path,
+                    record,
+                    host,
+                    transport,
+                    launched,
+                    current,
+                    closed_service=farm_service(record["stage"]) if linux else None,
+                )
+            if not wait:
+                print("trunk-loop: completion unknown; retain stage and collect later")
+                return 3
+            owner = farm_service(record["stage"]) if linux else record["launcher_pid"]
             print(
-                f"trunk-loop: {record['run_id']} host {host.name} unreachable "
-                f"({failure_text(exc)[:200]}); the run continues there",
+                f"trunk-loop: {record['run_id']} on {host.name} worker {owner} alive; "
+                "waiting for terminal receipt",
                 flush=True,
             )
-            time.sleep(limit.remaining(UNREACHABLE_POLL_S))
-            continue
-        blind_since = None
-        check_cancellation()
-        if terminal is not None:
-            break
-        if "launcher_pid" not in record and fence_nonce is None:
-            raise RuntimeError(
-                f"{record['run_id']}: launch was never acknowledged, so no worker "
-                f"identity exists and no terminal receipt was published; remote "
-                f"stage {record['stage']} retained"
-            )
-        if not alive:
-            worker_vanished(
-                record_path,
-                record,
-                host,
-                transport,
-                launched,
-                current,
-                closed_service=farm_service(record["stage"]) if linux else None,
-            )
-        if not wait:
-            print("trunk-loop: completion unknown; retain stage and collect later")
-            return 3
-        owner = farm_service(record["stage"]) if linux else record["launcher_pid"]
-        print(
-            f"trunk-loop: {record['run_id']} on {host.name} worker {owner} alive; "
-            "waiting for terminal receipt",
-            flush=True,
-        )
     if fence_nonce is not None and not alive:
         # The inactive guest is fenced before reading the terminal record.
         # Corrupt or foreign evidence cannot restart its writes.

@@ -895,8 +895,17 @@ unsafe extern "C" fn stub_dict_next(
     _position: *mut usize,
     _out_key: *mut u64,
     _out_val: *mut u64,
+    _out_hash: *mut i64,
 ) -> std::os::raw::c_int {
     0
+}
+unsafe extern "C" fn stub_dict_set_with_hash(
+    _dict_bits: u64,
+    _key_bits: u64,
+    _val_bits: u64,
+    _hash: i64,
+) -> std::os::raw::c_int {
+    -1
 }
 unsafe extern "C" fn stub_unicode_new(_len: usize, _maxchar: u32) -> OwnedHandleResult {
     OwnedHandleResult::error()
@@ -1272,6 +1281,12 @@ unsafe extern "C" fn stub_memoryview_snapshot(
     _snapshot: *mut MemoryViewSnapshot,
 ) -> MemoryViewSnapshotStatus {
     MemoryViewSnapshotStatus::Error
+}
+unsafe extern "C" fn stub_bytes_join(_separator: u64, _items: u64) -> OwnedHandleResult {
+    OwnedHandleResult::error()
+}
+unsafe extern "C" fn stub_call_iter_new(_callable: u64, _sentinel: u64) -> OwnedHandleResult {
+    OwnedHandleResult::error()
 }
 unsafe extern "C" fn stub_object_bytes(_obj: u64, _special: bool) -> OwnedHandleResult {
     OwnedHandleResult::error()
@@ -1715,6 +1730,7 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     mappingproxy_new: stub_mappingproxy_new,
     dict_resolve: stub_dict_resolve,
     dict_mutate: stub_dict_mutate,
+    dict_set_with_hash: stub_dict_set_with_hash,
     dict_get: stub_dict_get,
     dict_pop: stub_dict_pop,
     dict_len: stub_dict_len,
@@ -1861,6 +1877,8 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     tuple_uses_length_hint: stub_tuple_uses_length_hint,
     exception_group_admit: stub_exception_group_admit,
     private_c_heap_contains: stub_private_c_heap_contains,
+    bytes_join: stub_bytes_join,
+    call_iter_new: stub_call_iter_new,
     object_bytes: stub_object_bytes,
     memoryview_new: stub_memoryview_new,
     memoryview_release: stub_memoryview_new,

@@ -29,6 +29,11 @@ Rust admission table. The generator rejects an overlay for an admitted file.
 
 The command resolves the revision directory provisioned by
 `molt setup --install-stdlib-sources RELEASE` (HF-1341).
+For the release that the C-API bridge serves, the same command also fetches the
+pinned `Include/` headers and each admitted `Modules/` file into a directory
+beside `Lib`, named by the hash of their receipts. `molt.cpython_private_header`
+projects a module's private names from those headers. It refuses the headers of
+another minor version, because a private entry has one shape per version.
 Protocol 51 carries that release and root. Only Rust selects members. A root
 requires exactly one declaration for the target release and cannot appear in
 unrestricted search. After alias resolution the filesystem host uses the same

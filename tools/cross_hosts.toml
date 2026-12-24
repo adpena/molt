@@ -160,8 +160,10 @@ wsl_memory_gb = 24
 # mutable target. Independent scratch checks share the live budget.
 max_workers = 2
 # Platform coverage for the landing cells remains on the x86 host.
-# Either Linux host may take a worker proof or measurement.
-gate_purposes = ["landing", "precheck", "postsubmit", "exec", "measurement"]
+# A worker's command or measurement goes to the ARM guest only. On
+# 2026-12-24 one such run held this host's development window and a
+# landing waited 40 minutes behind it; a running job is never preempted.
+gate_purposes = ["landing", "precheck", "postsubmit"]
 wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"
 # Owner approval 2026-11-04: provision may apt-install the declared guest packages.
