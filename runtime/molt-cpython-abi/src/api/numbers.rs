@@ -496,11 +496,10 @@ unsafe fn layout_long_as_byte_array(
     n: usize,
     little_endian: c_int,
     is_signed: c_int,
-) -> c_int {
+) -> Result<(), &'static std::ffi::CStr> {
     let sign = tag.sign.as_number();
     if sign < 0 && is_signed == 0 {
-        set_long_overflow_msg(c"can't convert negative int to unsigned");
-        return -1;
+        return Err(c"can't convert negative int to unsigned");
     }
     let width = n.saturating_mul(8);
     if n != 0 {
@@ -555,10 +554,9 @@ unsafe fn layout_long_as_byte_array(
             || (num_bits == width && unsafe { layout_long_magnitude_is_power_of_two(op, tag) })
     };
     if fits {
-        0
+        Ok(())
     } else {
-        set_long_overflow();
-        -1
+        Err(c"int too big to convert")
     }
 }
 
@@ -594,7 +592,10 @@ pub(crate) unsafe fn copy_layout_long_to_exact(op: *mut PyObject) -> *mut PyObje
         return ptr::null_mut();
     }
     bytes.resize(width, 0);
-    if unsafe { layout_long_as_byte_array(op, tag, bytes.as_mut_ptr(), width, 1, 1) } != 0 {
+    if let Err(overflow) =
+        unsafe { layout_long_as_byte_array(op, tag, bytes.as_mut_ptr(), width, 1, 1) }
+    {
+        set_long_overflow_msg(overflow);
         return ptr::null_mut();
     }
     unsafe { _PyLong_FromByteArray(bytes.as_ptr(), width, 1, 1) }
@@ -1685,12 +1686,10 @@ unsafe fn layout_long_as_native_bytes(
         bits.saturating_add(1).div_ceil(8).max(1)
     };
     if n_bytes != 0 {
-        let rc = unsafe {
+        // A short buffer keeps the low bytes; the result reports the full width.
+        let _ = unsafe {
             layout_long_as_byte_array(op, tag, buffer.cast(), n_bytes as usize, little as c_int, 1)
         };
-        if rc != 0 {
-            unsafe { crate::api::errors::PyErr_Clear() };
-        }
     }
     native_bytes_width_result(required)
 }
@@ -1801,18 +1800,10 @@ pub unsafe extern "C" fn PyLong_AsInt(op: *mut PyObject) -> c_int {
     unsafe { _PyLong_AsInt(op) }
 }
 
-fn set_long_overflow() {
-    unsafe {
-        crate::api::errors::PyErr_SetString(
-            (&raw mut crate::abi_types::PyExc_OverflowError).cast::<crate::abi_types::PyObject>(),
-            c"int too big to convert".as_ptr(),
-        );
-    }
-}
-
 /// CPython fixed-width integer byte export. Magnitude overflow writes the low
 /// requested bytes before raising; unsigned-negative refusal leaves output
 /// untouched. Reads use canonical physical digits without runtime conversion.
+/// The header passes `with_exceptions` for the versions before 3.13.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyLong_AsByteArray(
     v: *mut crate::abi_types::PyLongObject,
@@ -1820,13 +1811,14 @@ pub unsafe extern "C" fn _PyLong_AsByteArray(
     n: usize,
     little_endian: c_int,
     is_signed: c_int,
+    with_exceptions: c_int,
 ) -> c_int {
     if v.is_null() || (bytes.is_null() && n != 0) {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }
     if let Some(tag) = unsafe { layout_long_shape(v.cast::<PyObject>()) } {
-        return unsafe {
+        let exported = unsafe {
             layout_long_as_byte_array(
                 v.cast::<PyObject>(),
                 tag,
@@ -1835,6 +1827,15 @@ pub unsafe extern "C" fn _PyLong_AsByteArray(
                 little_endian,
                 is_signed,
             )
+        };
+        return match exported {
+            Ok(()) => 0,
+            Err(overflow) => {
+                if with_exceptions != 0 {
+                    set_long_overflow_msg(overflow);
+                }
+                -1
+            }
         };
     }
     if crate::bridge::admit_reference(v.cast()) {

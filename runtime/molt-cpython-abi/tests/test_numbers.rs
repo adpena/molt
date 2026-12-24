@@ -891,6 +891,7 @@ fn test_pylong_as_unsigned_longlong_and_byte_array() {
             little.len(),
             1,
             0,
+            1,
         )
     };
     assert_eq!(little_rc, 0);
@@ -904,6 +905,7 @@ fn test_pylong_as_unsigned_longlong_and_byte_array() {
             big.len(),
             0,
             0,
+            1,
         )
     };
     assert_eq!(big_rc, 0);
@@ -916,16 +918,19 @@ fn test_pylong_as_byte_array_rejects_unsigned_negative() {
     let _abi_test = init();
     let py = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(-1) };
     let mut bytes = [0u8; 1];
-    let rc = unsafe {
+    let mut export = |with_exceptions| unsafe {
         molt_cpython_abi::api::numbers::_PyLong_AsByteArray(
             py.cast(),
             bytes.as_mut_ptr(),
             bytes.len(),
             1,
             0,
+            with_exceptions,
         )
     };
-    assert_eq!(rc, -1);
+    assert_eq!(export(0), -1);
+    assert!(unsafe { molt_cpython_abi::api::errors::PyErr_Occurred() }.is_null());
+    assert_eq!(export(1), -1);
     assert!(!unsafe { molt_cpython_abi::api::errors::PyErr_Occurred() }.is_null());
     unsafe {
         molt_cpython_abi::api::errors::PyErr_Clear();
@@ -951,7 +956,14 @@ fn test_pylong_from_unsigned_longlong_reads_physical_digits_without_runtime_adop
         assert_eq!(numbers::PyLong_AsUnsignedLongLong(py.as_ptr()), u64::MAX);
         let mut bytes = [0u8; 8];
         assert_eq!(
-            numbers::_PyLong_AsByteArray(py.as_ptr().cast(), bytes.as_mut_ptr(), bytes.len(), 1, 0),
+            numbers::_PyLong_AsByteArray(
+                py.as_ptr().cast(),
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                1,
+                0,
+                1
+            ),
             0
         );
         assert_eq!(bytes, [255; 8]);
@@ -1487,6 +1499,7 @@ fn exact_integer_normalization_preserves_prior_error_and_physical_owner() {
                     bytes.as_mut_ptr(),
                     bytes.len(),
                     1,
+                    1,
                     1
                 ),
                 0
@@ -1728,6 +1741,7 @@ fn test_wide_physical_integer_subtype_index_preserves_limbs_and_ownership() {
                     indexed.cast(),
                     bytes.as_mut_ptr(),
                     bytes.len(),
+                    1,
                     1,
                     1
                 ),

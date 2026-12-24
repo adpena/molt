@@ -286,7 +286,7 @@ fn byte_case(width: usize) -> Value {
             "runtime byte preflight failed for {width}"
         );
         assert_eq!(
-            _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0),
+            _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0, 1),
             0
         );
         assert_eq!(output, input, "runtime byte round-trip changed the value");
@@ -309,7 +309,8 @@ fn byte_case(width: usize) -> Value {
             if value.is_null() {
                 return 0;
             }
-            let export_status = _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0);
+            let export_status =
+                _PyLong_AsByteArray(value.cast(), output.as_mut_ptr(), width, 1, 0, 1);
             let num_bits = _PyLong_NumBits(value);
             let midpoint = width / 2;
             let valid = export_status == 0
