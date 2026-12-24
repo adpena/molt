@@ -747,7 +747,8 @@ def test_the_frozen_python_front_end_takes_no_new_line(
         _git(plain, "config", key, value)
     (plain / "tools").mkdir()
     (plain / "tools" / "generator_manifest.toml").write_text(
-        '[[generator]]\noutputs = ["src/molt/frontend/_protocol.py"]\n',
+        "[[generator]]\ncheck_mode = true\n"
+        'outputs = ["src/molt/frontend/_protocol.py"]\n',
         encoding="utf-8",
     )
     for name in ("_protocol.py", "notes_generated.py"):

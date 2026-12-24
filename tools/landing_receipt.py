@@ -812,32 +812,50 @@ class DonorGrowth(ValueError):
     """The change adds a line to the frozen Python front end."""
 
 
-def _manifest_outputs(commit: str, *, cwd: Path) -> set[str]:
-    """Generator outputs under the donor paths in one commit's manifest."""
-    shown = _git(["show", f"{commit}:{GENERATOR_MANIFEST}"], cwd=cwd)
-    if shown.returncode != 0:
-        return set()
+def _manifest_outputs(commit: str, *, cwd: Path, trusted: bool) -> set[str]:
+    """Checked generator outputs under the donor paths in one commit's manifest.
+
+    The base is main and is trusted: a manifest that cannot be read there
+    stops the check. The head is the candidate: one that cannot be read
+    excepts nothing. A commit with no manifest has no generated file.
+    """
+    # generator_io costs 1 ms to import. tools.generators costs 329 ms.
+    from tools.generator_io import row_compared_by_check
+
     donor = tuple(f"{path}/" for path in DONOR_PATHS)
     try:
+        listed = _git(["ls-tree", commit, "--", GENERATOR_MANIFEST], cwd=cwd)
+        if listed.returncode != 0:
+            raise ValueError(listed.stderr.strip())
+        if not listed.stdout.strip():
+            return set()
+        shown = _git(["show", f"{commit}:{GENERATOR_MANIFEST}"], cwd=cwd)
+        if shown.returncode != 0:
+            raise ValueError(shown.stderr.strip())
         return {
             output
-            for generator in tomllib.loads(shown.stdout).get("generator", ())
-            for output in generator.get("outputs", ())
+            for row in tomllib.loads(shown.stdout).get("generator", ())
+            if row_compared_by_check(row)
+            for output in row.get("outputs", ())
             if output.startswith(donor)
         }
-    except (tomllib.TOMLDecodeError, AttributeError, TypeError) as exc:
-        raise ValueError(f"cannot read the generator manifest: {exc}") from exc
+    except (AttributeError, TypeError, ValueError) as exc:
+        if trusted:
+            raise ValueError(f"cannot read the generator manifest: {exc}") from exc
+        return set()
 
 
 def _generated_donor_paths(base: str, head: str, *, cwd: Path) -> list[str]:
     """The generated files under the donor paths that both manifests list.
 
     The base is main, so a change cannot widen its own exception. The head
-    must still list the file, so the generator check still compares it with
-    its generator's output: a hand edit cannot hide in one. A commit with no
-    manifest has no generated file.
+    must still list the file in a row that the generator check compares, so
+    a hand edit cannot hide in one.
     """
-    return sorted(_manifest_outputs(base, cwd=cwd) & _manifest_outputs(head, cwd=cwd))
+    return sorted(
+        _manifest_outputs(base, cwd=cwd, trusted=True)
+        & _manifest_outputs(head, cwd=cwd, trusted=False)
+    )
 
 
 def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
