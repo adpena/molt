@@ -257,6 +257,7 @@ mod tests {
                 );
                 let hash = typeobj::PyObject_Hash(fresh);
                 assert_ne!(hash, C_SEQUENCE_HASH_UNSET);
+                assert_eq!(typeobj::Py_HashBuffer(ptr::null(), 0), 0);
                 assert_eq!(
                     (*physical)
                         .ob_shash

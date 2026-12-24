@@ -1811,6 +1811,7 @@ tests/differential/stdlib/socket_websocket_handshake_basic.py
 tests/differential/stdlib/socket_websocket_handshake_headers.py
 tests/differential/stdlib/socket_zero_length_io.py
 tests/differential/stdlib/sre_internal_basic.py
+tests/differential/stdlib/sre_pinned_c_module.py
 tests/differential/stdlib/ssl_alpn_selection_basic.py
 tests/differential/stdlib/ssl_context_basic.py
 tests/differential/stdlib/ssl_context_check_hostname_verify.py
