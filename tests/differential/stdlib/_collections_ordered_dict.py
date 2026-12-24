@@ -195,7 +195,6 @@ attempt("step without a key", lambda: next(step))
 attempt("step after the error", lambda: next(step, "end"))
 
 
-
 def returned(first, second):
     """`second` equals `first`, which left the dict alone, and takes its node."""
     table = OrderedDict([(first, 1), ("b", 2)])
@@ -323,35 +322,93 @@ print("equal object back", some(o), some(reversed(o)), o.popitem(), len(o))
 
 
 class Refusing(Key):
-    """Its comparison raises, or changes the dict, when a key looks for it."""
+    """Its comparison runs `act`, which can raise or change the dict."""
 
     act = None
+    seen = []
 
     def __hash__(self):
         return 8
 
     def __eq__(self, other):
-        act, Refusing.act = Refusing.act, None
-        if act is not None:
-            act()
+        Refusing.seen.append((self.name, str(other)))
+        if Refusing.act is not None:
+            Refusing.act()
         return isinstance(other, Refusing) and self.name == other.name
+
+
+def once(act):
+    def run():
+        Refusing.act = None
+        act()
+
+    return run
 
 
 def raising():
     raise ValueError("no comparison")
 
 
-for label, act in (("raising", raising), ("changing", lambda: o.__setitem__("inner", 0))):
-    first = Refusing("old")
-    o = OrderedDict([(first, 1), ("b", 2)])
-    dict.__delitem__(o, first)
-    o[Refusing("old")] = 9
-    o["n0"], o["n1"] = 0, 1
-    # The next key rebuilds the storage, and the old node looks for its row.
+def changing():
+    dict.__setitem__(o, "t", 0)
+    dict.__delitem__(o, "t")
+
+
+def adding_and_raising():
+    dict.__setitem__(o, "x", 0)
+    raising()
+
+
+def replacing():
+    dict.popitem(o)
+    dict.__setitem__(o, "x", 7)
+
+
+def replacing_and_raising():
+    replacing()
+    raising()
+
+
+def grown(names, act):
+    """The next key rebuilds the storage, and old nodes look for their rows."""
+    global o
+    first = [Refusing(name) for name in names]
+    o = OrderedDict([(key, 1) for key in first] + [("b", 2)])
+    for key in first:
+        dict.__delitem__(o, key)
+    for name in names:
+        o[Refusing(name)] = 9
+    # Five rows fill the first storage. Each name has taken two, and "b" one.
+    for n in range(4 - 2 * len(names)):
+        o[f"n{n}"] = n
+    Refusing.seen.clear()
     Refusing.act = act
-    attempt(label + " comparison", lambda: o.__setitem__("n2", 2))
+    try:
+        o["last"] = 2
+        print("stored", end=" ")
+    except Exception as error:
+        context = error.__context__
+        print(type(error).__name__, error, type(context).__name__, end=" ")
     Refusing.act = None
-    print(label, some(o), len(o))
+    print(Refusing.seen, "last" in o, len(o), [str(k) for k in dict.__iter__(o)])
+
+
+for label, act in (
+    ("raising", once(raising)),
+    ("changing", once(lambda: o.__setitem__("inner", 0))),
+    ("adding and raising", once(adding_and_raising)),
+    ("replacing", once(replacing)),
+    ("replacing and raising", once(replacing_and_raising)),
+    ("changing each time", changing),
+):
+    print(label, end=": ")
+    grown(["old"], act)
+    attempt("  keys after", lambda: some(o))
+    attempt("  back after", lambda: some(reversed(o)))
+for names in (["one", "two"], ["two", "one"]):
+    print("two absent keys", end=": ")
+    grown(names, None)
+    print(some(o), some(reversed(o)))
 
 
 class Moving:
