@@ -51,13 +51,18 @@ class _SourceTree(NamedTuple):
     files: Mapping[str, Member | SourcePin]
 
 
-def _c_tree(checkout: Path, index: ReleaseIndex) -> _SourceTree:
-    # The admitted C files change without a new revision, so their pins name
-    # the directory.
+def pinned_c_digest(index: ReleaseIndex) -> str:
+    """The identity of the C text that Molt admits from one release."""
     pins = "".join(
         f"{path} {pin.git_object}\n" for path, pin in sorted(index.c_sources.items())
     )
-    name = f"c-{hashlib.sha256(pins.encode('ascii')).hexdigest()[:16]}"
+    return hashlib.sha256(pins.encode("ascii")).hexdigest()
+
+
+def _c_tree(checkout: Path, index: ReleaseIndex) -> _SourceTree:
+    # The admitted C files change without a new revision, so their pins name
+    # the directory.
+    name = f"c-{pinned_c_digest(index)[:16]}"
     return _SourceTree(_directory(checkout, index) / name, "", index.c_sources)
 
 
@@ -69,6 +74,20 @@ def upstream_c_sources(checkout: Path, release: str) -> Path:
             f"missing pinned CPython {release} C sources at {root}. "
             f"Run molt setup --install-stdlib-sources {release}"
         )
+    return root
+
+
+def verified_c_sources(checkout: Path, release: str) -> Path:
+    """The same root, after a check of every file against its pin."""
+    root = upstream_c_sources(checkout, release)
+    try:
+        for _ in _verified_files(_c_tree(checkout, source_index(release)), root):
+            pass
+    except (OSError, ValueError) as error:
+        raise RuntimeError(
+            f"{error}. The build compiles only the pinned text. Run "
+            f"molt setup --install-stdlib-sources {release}"
+        ) from error
     return root
 
 

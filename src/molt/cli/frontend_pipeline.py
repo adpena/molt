@@ -68,6 +68,7 @@ from molt.cli.module_graph import (
     _prepare_import_plan,
 )
 from molt.cli.module_dependencies import _reverse_module_dependencies
+from molt.cli.stdlib_c_archive import pinned_c_modules
 from molt.cli.python_import_topology import PythonImportTopology
 from molt.cli.runtime_features import runtime_normal_none_intrinsics
 from molt.cli.module_source import (
@@ -749,6 +750,12 @@ def _prepare_frontend_stage_state(
             ),
             normal_none_intrinsics=runtime_normal_none_intrinsics(
                 target, stdlib_profile
+            ),
+            pinned_c=pinned_c_modules(
+                target,
+                prepared_build_config.target_python,
+                emit or "bin",
+                prepared_build_config.codegen.backend,
             ),
             syntax_facts=syntax_facts,
             module_reasons=module_reasons,

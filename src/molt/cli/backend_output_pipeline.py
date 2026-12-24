@@ -5,6 +5,7 @@ from molt.compilation_target import target_name
 from molt.compilation_target import Target
 
 import os
+import subprocess
 from pathlib import Path
 from dataclasses import replace
 import time
@@ -42,6 +43,10 @@ from molt.cli.build_output_layout import _BuildOutputLayout
 from molt.cli.native_toolchain import _run_bolt_post_link
 from molt.cli.output import fail as _fail
 from molt.cli.runtime_native_build import _ensure_native_runtime_lib_ready_before_link
+from molt.cli.source_extension_link_requirements import (
+    SourceExtensionLinkRequirements,
+)
+from molt.cli.stdlib_c_archive import ensure_stdlib_c_archive
 from molt.toolchain_identity import executable_content_identity
 
 
@@ -499,7 +504,7 @@ def _emit_backend_pipeline_outputs(
     if not capture_link_inputs and _link_pipeline._links_shared_runtime_image(
         profile=profile,
         target=native_target,
-        external_native_artifacts=bool(native_artifact_plan.artifacts),
+        external_native_artifacts=native_artifact_plan.links_native_code,
         bolt_requested=bolt_requested,
     ):
         try:
@@ -515,6 +520,26 @@ def _emit_backend_pipeline_outputs(
             prepared_backend_runtime_context.runtime_state.revoke_native_runtime_admission()
             return return_after_build_diagnostics(
                 _fail(f"Shared runtime image: {exc}", json_output, command="build")
+            )
+    pinned_c: tuple[SourceExtensionLinkRequirements, ...] = ()
+    if native_artifact_plan.pinned_c is not None:
+        try:
+            pinned_c = (
+                ensure_stdlib_c_archive(
+                    native_artifact_plan.pinned_c,
+                    project_root=prepared_build_roots.molt_root,
+                    target=native_target,
+                    cargo_profile=prepared_build_config.runtime_cargo_profile,
+                    cargo_timeout=prepared_build_config.cargo_timeout,
+                    json_output=json_output,
+                ),
+            )
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            prepared_backend_runtime_context.runtime_state.revoke_native_runtime_admission()
+            return return_after_build_diagnostics(
+                _fail(
+                    f"Standard library C archive: {exc}", json_output, command="build"
+                )
             )
     prepared_native_link, prepared_native_link_error = (
         _link_pipeline._prepare_native_link(
@@ -546,6 +571,7 @@ def _emit_backend_pipeline_outputs(
             if cache
             else None,
             runtime_image=runtime_image,
+            pinned_c=pinned_c,
         )
     )
     if prepared_native_link_error is not None:

@@ -1,0 +1,26 @@
+[package]
+name = "molt-stdlib-c"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "The standard library modules that Molt compiles from the pinned CPython C sources"
+
+[package.metadata.molt]
+# build.rs compiles the pinned sources against the bridge's headers. The driver
+# passes the private-name headers that cpython_private_header.py writes from
+# the same pins, so a change of that file is a change of this archive.
+build-inputs = [
+  "../build_support",
+  "../molt-cpython-abi/include",
+  "../../include/molt",
+  "../../src/molt/cpython_private_header.py",
+  "../../src/molt/c_api_headers.py",
+]
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true

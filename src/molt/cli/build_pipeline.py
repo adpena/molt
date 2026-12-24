@@ -133,7 +133,7 @@ def _run_build_pipeline(
         and output_layout.emit_mode in {"bin", "wasm"}
         and output_layout.emit_ir_path is None
         and (not output_layout.is_wasm or output_layout.linked)
-        and not prepared_frontend_pipeline_bundle.native_artifact_plan.artifacts
+        and not prepared_frontend_pipeline_bundle.native_artifact_plan.links_native_code
     )
     with ExitStack() as link_scope:
         link_host = None

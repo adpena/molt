@@ -41,6 +41,7 @@ members = [
     "runtime/molt-wasm-host",
     "runtime/molt-wasm-facts",
     "runtime/molt-cpython-abi",
+    "runtime/molt-stdlib-c",
     "runtime/molt-cext-discovery",
     "runtime/molt-discovery",
     "runtime/molt-embed",

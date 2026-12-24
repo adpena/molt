@@ -69,6 +69,9 @@ from molt.cli.link_selection_admission import (
     native_link_selection,
 )
 from molt.cli.runtime_native_codegen import NativeRuntimeCodegenBinding
+from molt.cli.source_extension_link_requirements import (
+    SourceExtensionLinkRequirements,
+)
 from molt.cli.atomic_io import _write_text_if_changed
 
 
@@ -191,6 +194,7 @@ def _prepare_native_link(
     compiler_cache_path: Path | None = None,
     stdlib_cache_path: Path | None = None,
     runtime_image: Path | None = None,
+    pinned_c: tuple[SourceExtensionLinkRequirements, ...] = (),
 ) -> tuple[_PreparedNativeLink | None, _CliFailure | None]:
     if diagnostics_enabled:
         phase_starts["link"] = time.perf_counter()
@@ -288,6 +292,7 @@ def _prepare_native_link(
                     staged_external_native_artifacts,
                     target_triple=target.triple,
                 ),
+                *pinned_c,
             ),
             bolt_requested=bolt_requested,
             runtime_image=runtime_image,
