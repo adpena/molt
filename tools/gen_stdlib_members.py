@@ -48,6 +48,10 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "    runtime_imports: tuple[str, ...]",
         "    git_object: str",
         "",
+        "class SourcePin(NamedTuple):",
+        "    sha256: str",
+        "    git_object: str",
+        "",
         "class StandaloneArchive(NamedTuple):",
         "    os: str",
         "    arch: str",
@@ -67,6 +71,7 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "    missing: frozenset[str]",
         "    standalone: StandaloneBuild | None",
         "    revision: str",
+        "    c_sources: Mapping[str, SourcePin] = MappingProxyType({})",
         "",
         "STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType({",
     ]
@@ -172,7 +177,21 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
             python.append(f"), MappingProxyType({environment!r})),")
         else:
             python.append("None,")
-        python.append(f"{snapshot.revision!r}),")
+        python.append(f"{snapshot.revision!r}, MappingProxyType({{")
+        for path, hashes in sorted(pin.get("c_sources", {}).items()):
+            if (
+                not re.fullmatch(
+                    r"(?:Include|Modules)(?:/[A-Za-z0-9_.-]+)+\.[ch]", path
+                )
+                or ".." in path
+                or not _GIT_OBJECT_ID.fullmatch(hashes["git_object"])
+                or not re.fullmatch("[a-f0-9]{64}", hashes["sha256"])
+            ):
+                raise ValueError(f"invalid {release} C source pin {path}")
+            python.append(
+                f'"{path}": SourcePin("{hashes["sha256"]}", "{hashes["git_object"]}"),'
+            )
+        python.append("})),")
     if pins:
         raise ValueError(f"unrecognized CPython releases: {sorted(pins)}")
     python.append("})")
