@@ -203,6 +203,7 @@ def test_workspace_dev_dependency_wildcard_preserves_workspace_policy() -> None:
         "molt-ir-verify": {"opt-level": 1, "debug": 0},
         "molt-codegen-abi": {"opt-level": 1, "debug": 0},
         "molt-artifact-publish": {"opt-level": 1, "debug": 0},
+        "molt-discovery": {"opt-level": 1, "debug": 0},
         "molt-runtime": {"opt-level": 2, "debug": 0},
         "molt-runtime-core": {"opt-level": 2, "debug": 0},
         "molt-lang-obj-model": {"opt-level": 2, "debug": 0},

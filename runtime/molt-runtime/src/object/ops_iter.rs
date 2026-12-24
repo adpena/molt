@@ -1116,6 +1116,10 @@ pub(super) fn iter_sentinel(_py: &PyToken<'_>, callable_bits: u64, sentinel_bits
     if !callable_ok {
         return raise_exception::<_>(_py, BuiltinExc::TypeError, "iter(v, w): v must be callable");
     }
+    call_iter_new(_py, callable_bits, sentinel_bits)
+}
+
+pub(crate) fn call_iter_new(_py: &PyToken<'_>, callable_bits: u64, sentinel_bits: u64) -> u64 {
     let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<CallIterPayload>();
     let iter_ptr = alloc_object(_py, total, TYPE_ID_CALL_ITER);
     if iter_ptr.is_null() {

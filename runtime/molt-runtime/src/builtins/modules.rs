@@ -871,6 +871,26 @@ fn molt_module_import_inner(name_bits: u64) -> u64 {
 /// ordered finder transaction as importlib. Missing remains a typed outcome so
 /// a fromlist probe can distinguish absence from a loader's actual exception.
 pub(crate) fn module_import_attempt(name_bits: u64) -> Result<ModuleImportOutcome, u64> {
+    module_import_attempt_as(
+        name_bits,
+        crate::builtins::platform::ImportlibImportMode::Builtin,
+    )
+}
+
+/// The submodule try of a from-import, eager or deferred. A cached child wins.
+/// Otherwise only a package can have the child, so any other parent is Missing
+/// and the later IMPORT_FROM read raises the ImportError.
+pub(crate) fn from_import_child_attempt(name_bits: u64) -> Result<ModuleImportOutcome, u64> {
+    module_import_attempt_as(
+        name_bits,
+        crate::builtins::platform::ImportlibImportMode::ChildProbe,
+    )
+}
+
+fn module_import_attempt_as(
+    name_bits: u64,
+    mode: crate::builtins::platform::ImportlibImportMode,
+) -> Result<ModuleImportOutcome, u64> {
     crate::with_gil_entry_nopanic!(py, {
         if exception_pending(py) {
             return Err(MoltObject::none().bits());
@@ -887,11 +907,7 @@ pub(crate) fn module_import_attempt(name_bits: u64) -> Result<ModuleImportOutcom
         };
         let pointer = ptr_from_bits(dictionary);
         crate::builtins::platform::importlib_import_resolved_attempt(
-            py,
-            &name,
-            name_bits,
-            pointer,
-            crate::builtins::platform::ImportlibImportMode::Builtin,
+            py, &name, name_bits, pointer, mode,
         )
     })
 }
@@ -2697,7 +2713,7 @@ pub(crate) fn prepare_from_import_child(
         }
     }
 
-    let ModuleImportOutcome::Imported(imported_bits) = module_import_attempt(child_name_bits)?
+    let ModuleImportOutcome::Imported(imported_bits) = from_import_child_attempt(child_name_bits)?
     else {
         return Ok(());
     };

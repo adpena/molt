@@ -703,6 +703,17 @@ pub unsafe extern "C" fn PyTuple_FromArray(
     tuple
 }
 
+/// A pair that takes both references, also when it fails.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyTuple_FromPairSteal(
+    first: *mut PyObject,
+    second: *mut PyObject,
+) -> *mut PyObject {
+    let pair = unsafe { PyTuple_FromArray([first, second].as_ptr(), 2) };
+    unsafe { crate::api::errors::release_preserving_error(&[first, second]) };
+    pair
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyTuple_GET_ITEM(op: *mut PyObject, i: Py_ssize_t) -> *mut PyObject {
     if op.is_null() || i < 0 {

@@ -447,7 +447,10 @@ and in a finalizer of a release that DropInsertion places later. So a pass
 that moves a read of a view takes an owner (`Replacements::record_held`) and
 does not search for the writes. A `Return`'s publication retain sits at the terminator, after the
 frame's exit has released the homes, so a returned binding is the frontend's
-owned capture (`binding_alias`), taken before the exit. DropInsertion refuses
+owned capture (`binding_alias`), taken before the exit. A body with an
+`Inherited` context has no exit, and its caller's frame still owns the home, so
+its view is fresh at the `Return`. The view has no reference to give, and the
+same capture is required. DropInsertion refuses
 a heap view that reaches a `Return` rather than emit that retain: no verifier
 after it knows views, and the SimpleIR frame-lifecycle rule checks only that
 `trace_exit` immediately precedes the return. Home accesses are impure: value

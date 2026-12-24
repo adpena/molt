@@ -922,6 +922,18 @@ unsafe fn set_digit_limit_error(limit: usize, digits: usize) {
     };
 }
 
+/// The cached zero, borrowed.
+#[unsafe(no_mangle)]
+pub extern "C" fn _PyLong_GetZero() -> *mut PyObject {
+    cached_small_int_ptr(0).expect("zero is in the small integer cache")
+}
+
+/// The cached one, borrowed.
+#[unsafe(no_mangle)]
+pub extern "C" fn _PyLong_GetOne() -> *mut PyObject {
+    cached_small_int_ptr(1).expect("one is in the small integer cache")
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyLong_FromLong(v: c_long) -> *mut PyObject {
     py_long_from_i64(crate::platform::c_long_to_i64(v))
