@@ -3372,7 +3372,7 @@ bodies comes from Molt's own module set, which is larger than CPython's: I count
 | `H(1, 2)`, the same `__new__` written by hand | 673 and 675 ns | 74 and 76 ns |
 
 - **One kill line is crossed:** `P(1, 2)` is about 9 times slower than CPython. The text is not the cause, because `H` holds no text and costs the same. The cost belongs to
-  each call of a tuple subclass (HF-1406), and stays open.
+  each call of a tuple subclass (HF-1489), and stays open.
 - **A hit still allocates** a string for the mode, a tuple of seven for the key, and a function. The target is one hash and one compare, with no allocation before the body runs. HF-1408 holds this.
 - **Build time of a `functools` program: not decided.** The `module_graph` phase, which holds the solve, took 15.2 to 26.8 s in the lane (two runs) and 17.8 to 28.8 s in main
   `9ab9947d76` (four runs), five warm builds in each run. The lane shows no loss, but the shared guest moves more than the limit of 5 %. A count of solver work must decide it, not a clock.
