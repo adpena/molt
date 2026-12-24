@@ -7,6 +7,7 @@ use molt_obj_model::byte_replace::replace_bytes;
 use molt_obj_model::unicode::UnicodeData;
 use ruff_python_ast::ConversionFlag;
 
+use super::builtin_shapes::split_parts;
 use super::result::{Item, Kind, ResultId, Results};
 use super::truth::BINARY_FOLD_MAX_SEQUENCE_LENGTH;
 use crate::PythonString;
@@ -92,14 +93,21 @@ impl Results {
                 );
                 self.text_result(&replaced)
             }
-            (StringMethod::Split, []) => {
-                let text = self.text(owner)?.as_surrogatepass_bytes().to_vec();
-                let words: Option<Vec<ResultId>> = unicode
-                    .whitespace_parts(&text, -1, false)
+            (StringMethod::Split, [] | [_] | [_, _]) => {
+                self.text(owner)?;
+                let parts = split_parts(
+                    self,
+                    unicode,
+                    owner,
+                    arguments.first().copied(),
+                    arguments.get(1).copied(),
+                    BINARY_FOLD_MAX_SEQUENCE_LENGTH as usize,
+                )?;
+                let parts: Vec<ResultId> = parts
                     .into_iter()
-                    .map(|(start, end)| self.text_result(&text[start..end]))
+                    .map(|part| self.scalar(part, true))
                     .collect();
-                Some(self.sequence(Kind::List, &words?))
+                Some(self.sequence(Kind::List, &parts))
             }
             _ => None,
         }

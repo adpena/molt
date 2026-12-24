@@ -208,8 +208,7 @@ pub fn evaluated_texts(
     let Node::FunctionDef { args, body, .. } = tree.node(function) else {
         return found;
     };
-    let unicode = UnicodeData::for_version((3, i64::from(tree.target.minor())))
-        .expect("every supported target has Unicode facts");
+    let unicode = tree.target.unicode();
     let locals = local_names(tree, *args, body);
     let mut pending = vec![Vec::new()];
     let mut paths = 0;

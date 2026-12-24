@@ -1698,12 +1698,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 let SourceAllExports::Known(names) = &exports.all_exports else {
                     continue;
                 };
-                let Some(unicode) = molt_obj_model::unicode::UnicodeData::for_version((
-                    3,
-                    i64::from(provider.source.target().minor()),
-                )) else {
-                    continue;
-                };
+                let unicode = provider.source.target().unicode();
                 for member in names.iter().filter(|name| {
                     name.split('.')
                         .all(|part| unicode.is_identifier(part.as_bytes()))

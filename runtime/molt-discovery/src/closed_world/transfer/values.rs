@@ -945,8 +945,14 @@ impl<'a> Evaluator<'a> {
             return unchanged;
         }
         let shaped = Self::shape_arguments(tree, &args, &keywords, &arguments);
-        match builtin_method_call_shape(results, previous.result, &attr, &shaped)
-            .and_then(|shape| shape.receiver_after)
+        match builtin_method_call_shape(
+            results,
+            tree.target.unicode(),
+            previous.result,
+            &attr,
+            &shaped,
+        )
+        .and_then(|shape| shape.receiver_after)
         {
             Some(after) => Resolution {
                 identities: previous.identities,
