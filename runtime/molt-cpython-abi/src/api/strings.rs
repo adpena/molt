@@ -1466,8 +1466,12 @@ pub unsafe extern "C" fn PyBytes_Join(
         return ptr::null_mut();
     }
     if unsafe { PyBytes_Check(separator) } == 0 {
+        let separator_type = unsafe { crate::bridge::native_type(separator) };
+        if separator_type.is_null() {
+            return ptr::null_mut();
+        }
         let message = format!("sep: expected bytes, got {}", unsafe {
-            crate::api::typeobj::type_fully_qualified_name((*separator).ob_type)
+            crate::api::typeobj::type_fully_qualified_name(separator_type)
         });
         unsafe {
             set_exc(

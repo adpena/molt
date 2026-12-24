@@ -73,13 +73,18 @@ pub(crate) fn admit_reference(pointer: *mut PyObject) -> bool {
     numeric || admit_foreign_pyobject(pointer).is_some()
 }
 
-/// Membership is queried only after managed identity misses, without holding
-/// any bridge lock. The runtime releases its registry lock before we allocate
-/// an error; source-buffer provenance cannot license a CPython layout cast.
+/// Refuse registered private storage as an object, with a TypeError.
+#[inline]
 fn admit_foreign_pyobject(ptr: *mut PyObject) -> Option<()> {
-    if unsafe { (crate::hooks::hooks_or_stubs().private_c_heap_contains)(ptr.addr()) } == 0 {
-        return Some(());
+    if private_storage::contains(ptr.addr()) {
+        refuse_private_storage()
+    } else {
+        Some(())
     }
+}
+
+#[cold]
+fn refuse_private_storage() -> Option<()> {
     if !crate::api::errors::raised_error_pending() {
         unsafe {
             crate::api::errors::PyErr_SetString(
@@ -91,13 +96,28 @@ fn admit_foreign_pyobject(ptr: *mut PyObject) -> Option<()> {
     None
 }
 
-/// The physical type of a C object argument, for an entry that has not resolved
-/// it. NULL means that the argument is private storage and its error is set, or
-/// that the object has no type yet. A managed address is never in that registry,
-/// so the one membership question serves every argument.
+/// The physical type of a C object argument, for an entry that only classifies
+/// it. NULL means that the argument is private storage, or that the object has
+/// no type yet. It sets no error, because a `Check` entry always succeeds.
 ///
 /// # Safety
 /// `ptr` names live storage: an object, or registered private storage.
+#[inline]
+pub(crate) unsafe fn object_type(ptr: *mut PyObject) -> *mut PyTypeObject {
+    if private_storage::contains(ptr.addr()) {
+        std::ptr::null_mut()
+    } else {
+        unsafe { (*ptr).ob_type }
+    }
+}
+
+/// `object_type` for an entry that can fail: private storage also sets the
+/// error. A managed address is never registered, so the one question serves
+/// every argument.
+///
+/// # Safety
+/// As for `object_type`.
+#[inline]
 pub(crate) unsafe fn native_type(ptr: *mut PyObject) -> *mut PyTypeObject {
     match admit_foreign_pyobject(ptr) {
         Some(()) => unsafe { (*ptr).ob_type },

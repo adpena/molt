@@ -3547,7 +3547,10 @@ fn attached_binary_dict_union_copy_and_update_admission_are_distinct() {
 #[test]
 fn object_entries_refuse_registered_private_storage() {
     use molt_cpython_abi::abi_types::PyExc_TypeError;
-    use molt_cpython_abi::api::{abstract_number, errors, memory, numbers, object};
+    use molt_cpython_abi::api::{abstract_number, errors, memory, numbers, object, strings};
+    unsafe extern "C" fn visit(_: *mut PyObject, _: *mut std::ffi::c_void) -> std::ffi::c_int {
+        unreachable!("private storage has no managed dictionary")
+    }
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     with_gil(|_py| unsafe {
         let mut storage = [0xa5a5_a5a5_a5a5_a5a5_u64; 8];
@@ -3567,8 +3570,6 @@ fn object_entries_refuse_registered_private_storage() {
             }
         };
         let context = std::ptr::null_mut();
-        refuse("Check", numbers::PyNumber_Check(private) == 0);
-        refuse("Index", abstract_number::PyIndex_Check(private) == 0);
         refuse("GetAttr", object::PyObject_GetAttr(private, name).is_null());
         refuse(
             "GetAttrString",
@@ -3596,8 +3597,20 @@ fn object_entries_refuse_registered_private_storage() {
         );
         object::_PyObject_ClearManagedDict(private);
         refuse("ClearManagedDict", true);
+        refuse(
+            "VisitManagedDict",
+            object::_PyObject_VisitManagedDict(private, Some(visit), context) == 0,
+        );
+        refuse("BytesJoin", strings::PyBytes_Join(private, args).is_null());
+        refuse(
+            "UnicodeCompare",
+            strings::PyUnicode_Compare(private, name) == -1,
+        );
+        refuse(
+            "ExceptionTraceback",
+            errors::PyException_GetTraceback(private).is_null(),
+        );
         refuse("GetIter", object::PyObject_GetIter(private).is_null());
-        refuse("IterCheck", object::PyIter_Check(private) == 0);
         refuse("IterNext", object::PyIter_Next(private).is_null());
         refuse(
             "IterSend",
@@ -3612,6 +3625,17 @@ fn object_entries_refuse_registered_private_storage() {
             "CallFinalizer",
             memory::PyObject_CallFinalizerFromDealloc(private) == 0,
         );
+        // A classifier always succeeds: it answers no, and it raises nothing.
+        for (entry, answer) in [
+            ("NumberCheck", numbers::PyNumber_Check(private)),
+            ("IndexCheck", abstract_number::PyIndex_Check(private)),
+            ("IterCheck", object::PyIter_Check(private)),
+        ] {
+            if answer != 0 || !errors::PyErr_Occurred().is_null() {
+                accepted.push(entry);
+            }
+            errors::PyErr_Clear();
+        }
         // Revoke the stack pointer before an assertion can unwind the frame.
         assert_eq!(crate::c_api::molt_c_heap_unregister(private.addr()), 0);
         molt_cpython_abi::api::refcount::Py_DECREF(args);

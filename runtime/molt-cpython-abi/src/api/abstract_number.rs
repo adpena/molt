@@ -1398,7 +1398,7 @@ pub unsafe extern "C" fn PyIndex_Check(o: *mut PyObject) -> c_int {
     // (numpy integer scalars define it). A native non-integer (float) has no
     // `nb_index` slot and correctly yields 0 — the prior code answered 0 for
     // every foreign object, stranding numpy's index-checks on its own scalars.
-    let tp = unsafe { crate::bridge::native_type(o) };
+    let tp = unsafe { crate::bridge::object_type(o) };
     if tp.is_null() {
         return 0;
     }

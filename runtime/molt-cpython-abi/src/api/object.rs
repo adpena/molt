@@ -2477,7 +2477,7 @@ pub unsafe extern "C" fn PyIter_Check(o: *mut PyObject) -> c_int {
         };
         return unsafe { (hooks_or_stubs().iter_check)(value.bits()) };
     }
-    let tp = unsafe { crate::bridge::native_type(o) };
+    let tp = unsafe { crate::bridge::object_type(o) };
     if tp.is_null() {
         return 0;
     }
@@ -2909,12 +2909,12 @@ pub unsafe extern "C" fn PyObject_Call(
     // `tp_call`. This is what makes the documented `tp_call = PyVectorcall_Call`
     // pattern TERMINATE: the object's own slot is read directly here, so we never
     // fall into `tp_call → PyVectorcall_Call → PyObject_Call → tp_call → …`.
-    if let Some(func) = unsafe { vectorcall_function(callable) } {
-        return unsafe { vectorcall_call_with_tuple(func, callable, args, kwargs) };
-    }
     let tp = unsafe { crate::bridge::native_type(callable) };
     if tp.is_null() {
         return ptr::null_mut();
+    }
+    if let Some(func) = unsafe { vectorcall_slot(callable, tp, true) } {
+        return unsafe { vectorcall_call_with_tuple(func, callable, args, kwargs) };
     }
     if let Some(call) = unsafe { (*tp).tp_call } {
         type Call =
@@ -3379,7 +3379,10 @@ unsafe fn tuple_from_vectorcall_args(args: *const *mut PyObject, nargs: isize) -
 /// under-aligned relative to `align_of::<*const ()>()` (the `bridge.rs`
 /// wasm32-alignment class). `read_unaligned` is correct on every target.
 unsafe fn vectorcall_function(callable: *mut PyObject) -> Option<AdmittedVectorcall> {
-    unsafe { vectorcall_slot(callable, true) }
+    if callable.is_null() {
+        return None;
+    }
+    unsafe { vectorcall_slot(callable, crate::bridge::native_type(callable), true) }
 }
 
 #[derive(Clone, Copy)]
@@ -3425,26 +3428,22 @@ fn declaring_vectorcall_thunk(tp: *mut PyTypeObject) -> Option<PyVectorcallFunc>
 
 /// Resolve storage once for both the flag-gated accessor and PyVectorcall_Call,
 /// whose documented tp_call entry deliberately does not require the flag.
+/// `tp` is the admitted type of `callable`, NULL after a refusal.
 unsafe fn vectorcall_slot(
     callable: *mut PyObject,
+    tp: *mut PyTypeObject,
     require_flag: bool,
 ) -> Option<AdmittedVectorcall> {
-    if callable.is_null() {
+    if tp.is_null() {
         return None;
     }
-    if std::ptr::eq(
-        unsafe { (*callable).ob_type },
-        &raw mut crate::abi_types::MoltManaged_Type,
-    ) && let Some(function) = GLOBAL_BRIDGE.runtime_vectorcall(callable)
+    if std::ptr::eq(tp, &raw const crate::abi_types::MoltManaged_Type)
+        && let Some(function) = GLOBAL_BRIDGE.runtime_vectorcall(callable)
     {
         return Some(AdmittedVectorcall::from_slot(
             function,
             Some(molt_runtime_vectorcall),
         ));
-    }
-    let tp = unsafe { crate::bridge::native_type(callable) };
-    if tp.is_null() {
-        return None;
     }
     if require_flag && unsafe { (*tp).tp_flags } & Py_TPFLAGS_HAVE_VECTORCALL == 0 {
         return None;
@@ -3747,7 +3746,9 @@ pub unsafe extern "C" fn PyVectorcall_Call(
     // support. A missing offset or NULL slot raises `TypeError`; it NEVER
     // re-enters `PyObject_Call`, so `tp_call = PyVectorcall_Call` TERMINATES
     // instead of `tp_call → PyVectorcall_Call → PyObject_Call → tp_call → …`.
-    let Some(func) = (unsafe { vectorcall_slot(callable, false) }) else {
+    let Some(func) =
+        (unsafe { vectorcall_slot(callable, crate::bridge::native_type(callable), false) })
+    else {
         if !exception_already_pending() {
             let type_name = unsafe { type_name_lossy(callable) };
             crate::capi_trace::record_silent_failure("PyVectorcall_Call", Some(&type_name));
