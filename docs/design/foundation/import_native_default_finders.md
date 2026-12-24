@@ -645,14 +645,21 @@ Extension. The parent must settle the typed C create/exec connection; a generic
 cache lookup or missing-body fallback would hide that boundary. Native finder
 bootstrap does not qualify this path.
 
-## 14. Sheet: the questions the file finder asks (HF-1418, 2026-12-23)
+## 14. Sheet: the questions the file finder asks (HF-1418, 2026-12-24)
 
-**End state.** `FileFinder` holds the names of its directory and an ordered table of (suffix, loader), as CPython's does.
-A search asks two things of the host: the directory's listing, when its modification time has changed, and "is this a file"
-for a name that the listing holds. It never opens a candidate. Opening, hashing and manifest checks belong to the load.
+**End state.** `FileFinder` holds the names of its directory and an ordered table of (suffix, loader), as CPython's does. A search
+asks the host for the directory's time, for its listing when that time has changed, and for the kind of a path that the rules below
+name. It never opens a candidate. Opening, hashing and manifest checks belong to the load.
 
-**What refutes it.** A program whose `spec`, exception or loaded module differs from CPython 3.15.2 in the matrix below;
-or more system calls per search than today on the same `sys.path`.
+**Which imports it serves.** The catalog finder runs first and answers each module that is in the image, without a file call. This
+finder serves the rest: names that the build did not see, changed paths, and direct calls.
+
+**What refutes it.** A spec, exception or loaded module that differs from CPython's in the matrix below; or more host calls than
+CPython's finder makes for the same search, counted apart for a first and a repeated search.
+
+**First, a hole that is larger than this row.** A hit needs loader classes. `importlib_file_loader_types` reads them from a slot
+that only `molt_importlib_file_loader_types_declare` fills, and commit 6997c9ea0d deleted its Python caller. Only a Rust test
+calls it (`platform_tests.rs:2786`). RUN_PENDING
 
 **What is wrong now** (`platform_importlib_support.rs`, read; CPython lines are 3.15.2 `importlib/_bootstrap_external.py`):
 
@@ -660,39 +667,84 @@ or more system calls per search than today on the same `sys.path`.
 | --- | --- | --- |
 | Which names does the directory hold? | `_fill_cache` lists it; unreadable is empty (`:1407`) | Never asked; `metadata` of each candidate |
 | In what order? | Extension, source, bytecode, for `__init__` and for the module (`:1563`) | Package source, package bytecode, source, extension, bytecode |
-| Which names are extensions? | The exact suffixes of the table | A name pattern, `importlib_is_extension_filename` |
-| Is it a file? | `stat`, through a symbolic link | Extension: the directory entry's own type, so a link is skipped |
-| May the candidate be opened? | Not asked | Hash and manifest check (`:881`), canonical path (`:914`) |
+| Which names are extensions? | The exact suffixes of the table | Two name patterns: `importlib_is_extension_filename`, `importlib_path_has_extension_suffix` |
+| Is it a file? | `stat`, through a symbolic link; an error is "no" | Extension: the entry's own type, so a link is skipped; another error raises, so mode 0600 raises |
+| May the candidate be opened? | Not asked | Hash and manifest check at `:881`, and again in `importlib_enforce_extension_spec_object_boundary` at `path_finder.rs:404`, `find_spec.rs:166`, `platform.rs:1959`; canonical path at `:914` |
 | Which loaders? | The `loader_details` of the finder | Ignored (HF-297) |
 
-**Mechanism.** One native record per `FileFinder`: `path`, `loaders: [(suffix, loader)]`, `mtime`, `names`. One function,
-`find_in_directory(record, tail)`, walks the table in order and is the only code that asks the host. Every fact has one owner:
+**The rules of one search**, in order. `tail` is the last part of the name.
 
-- The default table comes from `module_spec_suffix_value`, the owner of the suffix lists. The name pattern is deleted.
-- The record belongs to its `FileFinder` object and ends with it. Its bound is one listing. A changed time or
-  `invalidate_caches` replaces the listing.
-- The extension check stays at `create_module` and `exec_module`, which already make it
-  (`bootstrap_loader.rs:214`, `:344`). The copy in the search is deleted, not moved. No unchecked extension is loaded.
-- The provider exclusion compares paths. It asks for a canonical path only of the one catalog provider that is absent, and
-  takes a refusal as "not that provider".
-- The search over archives leaves this function: `zipimport` is CPython's own source and has its own hook. The callers that
-  pass whole dotted names (`payload.rs:198`) walk parents through the same function.
-- `molt_importlib_zip_archive_path` and its capability row are deleted: nothing calls them.
+1. The `fs.read` check comes first. A denied entry is a miss with its audit line. **Nothing is stored**, so a later grant sees the directory.
+2. `stat` of the directory. Any error gives the time -1. A changed time lists the directory. Not found, no permission and not a directory
+   give an empty listing; **any other error goes to the caller.**
+3. If the listing holds `tail`: for each suffix in table order, is `tail/__init__` + suffix a file? The first one is the package. If none is,
+   and `tail` is a directory, remember a namespace portion.
+4. For each suffix in table order: if the listing holds `tail` + suffix and it is a file, it is the module. **A module wins over a namespace
+   portion** in the same directory.
+5. Else the namespace portion, else a miss.
 
-**Options rejected.** (a) Open the directory before today's `metadata` calls: it repairs mode 0311 only and adds a system
-call to each search. (b) Run CPython's `FileFinder` source: it is the smallest text, but its class would run Python for every
-path entry before the program's first import, the cost section 7 removed. (c) Keep the order and document it: a wrong module.
+The name must match the listing exactly. Under `PYTHONCASEOK`, on macOS and Windows and with `-E` absent, it matches without case. Today
+`import Foo` can find `foo.py` on such a disk.
 
-**Acceptance.** Each row on CPython 3.15.2 first, then Molt native and linked WASM, as one differential program that builds its
-own directories: mode 0311 directory with a module; mode 000 extension, `find_spec` and import; `m.so` beside `m.py`;
-a link to a module; `__init__.pyc` beside `m.py`; a custom `loader_details`; a file added after a search, before and after
-`invalidate_caches`; a directory replaced by a file. Observed on 3.15.2 already: the first gives `ModuleNotFoundError`, the second a
-spec (`20261223T225301Z-c4836ad4aeafcbdaa47e99243d2fd818`).
+**Mechanism.** One native record per `FileFinder`: `path`, `mtime`, `names`, and a table that is one of two kinds.
 
-**Prediction, before code.** System calls for a miss in one directory fall from five `stat` calls and one listing to one `stat`.
+- `Default`: typed loader kinds, resolved to classes on a hit. The default hooks build finders with it, and no class is needed when a
+  finder is made (section 3.4).
+- `Given`: the pairs of the caller's `loader_details`. **An empty tuple is `Given` with no pair** and finds namespace portions only, as in CPython.
+
+| Fact | One owner |
+| --- | --- |
+| Source and bytecode suffixes | `module_spec_suffix_value` |
+| Extension suffixes for the target | One typed list by target, empty where the target loads no extension, WASM among them. `_imp.extension_suffixes()`, `EXTENSION_SUFFIXES`, `sysconfig` and the default table read it. **This closes HF-569** (`_imp` gives `[]` today). Both name patterns go |
+| Loader classes | The pinned `_frozen_importlib_external`, whose classes exist when the frozen modules load. The declare entry and its slot go |
+| The extension check | `create_module` and `exec_module` (`bootstrap_loader.rs:214`, `:344`). The copy at `:881` and the three calls of the boundary function go, with the function |
+| A listing | Its `FileFinder`. One listing; a changed time or `invalidate_caches` replaces it |
+
+- **What the extension check then covers:** `ExtensionFileLoader`, and nothing else. Today the boundary function also refuses a custom loader
+  whose origin ends in `.so`. CPython has no such rule, and such a loader opens files under `fs.read` like any program.
+- **The provider exclusion** compares paths. It asks for a canonical path only of the one catalog provider that is absent, and takes a refusal
+  as "not that provider".
+- **Archives leave this function.** `zipimport` is CPython's own source with its own hook. `FileLoaderKind::ZipSource`, the `zip_source` payloads and
+  `_ZipSourceLoader` go if the census of step 1 finds no caller. `payload.rs:198` is one: it serves `molt_importlib_resources_*`, and I find no
+  caller of these outside generated tables and tests. If that holds they go too, before the search changes.
+- `molt_importlib_zip_archive_path` has its own row, HF-1419.
+
+**Options rejected.** (a) Open the directory before today's `metadata` calls: it repairs mode 0311 only and adds a call to
+each search. (b) Run CPython's `FileFinder` source: the smallest text, but its class would run Python for every path
+entry before the program's first import, the cost that section 7 removed. (c) Keep the order and document it: a wrong module.
+
+**Steps.** 1. The producer of the loader classes, with a plain source hit as its witness, and the census of dead callers. 2. The extension suffix list
+(HF-569). 3. The search and the deletions. Each lands with its program.
+
+**Acceptance.** One differential program that builds its own directories, on CPython 3.12.16, 3.13, 3.14 where the farm has them and 3.15.2, then
+Molt native and linked WASM at 3.15.2:
+
+| Group | Rows |
+| --- | --- |
+| Permissions | Mode 0311 with a module; mode 0600 with `m.so`; mode 000 extension, `find_spec` and import, through `FileFinder` and `importlib.util` |
+| Order | `m.so` beside `m.py`; `__init__.pyc` beside `m.py`; a package beside a module; a namespace directory beside a module, and alone |
+| Table | A custom `loader_details`; an empty one; the default hook |
+| Names | A link to a module; a name with other case, with and without `PYTHONCASEOK` |
+| Time | A file added after a search, before and after `invalidate_caches`; a directory replaced by a file |
+| Capability | Denied, then granted: a miss with an audit line, then a hit |
+| Catalog | A module of the image: no file call |
+
+Observed on 3.15.2 already: mode 0311 gives `ModuleNotFoundError`, a mode 000 extension gives a spec (`20261223T225301Z-c4836ad4aeafcbdaa47e99243d2fd818`).
+`importlib_filefinder_custom_loader_details.py` loses its expected failure. **Tests that lose their subject:** the search refusals in
+`platform_tests.rs:1101-1300`, the boundary function at `:1318`, `:1361`, `:2693-2715`, the archive searches at `:1893-1978` and the declare at `:2786`.
+The refusals at load stay tested at `:1381-1525`. Each goes by a ledger row with its exact ID, after its program has run.
+
+**Prediction, before code.** Host calls, by the rules above, with a table of k extension suffixes, source and bytecode:
+
+| Search | Today | After | CPython |
+| --- | --- | --- | --- |
+| Miss, first | 5 `stat`, 1 listing | 1 `stat`, 1 listing | The same as after |
+| Miss, repeated | 5 `stat`, 1 listing | 1 `stat` | The same |
+| Source package, first | 1 `stat` | 1 `stat`, 1 listing, k + 1 `stat` | The same |
+| Source package, repeated | 1 `stat` | k + 2 `stat` | The same |
+
+A hit on a package costs more than today, because an extension package wins over a source package. That is CPython's order, and the row is a wrong result today.
 Lines: about 250 deleted in `platform_importlib_support.rs`, about 120 added.
 
-**Not known.** Whether a program on main depends on source before extension. How many of the Rust search tests (`platform_tests.rs:1101-1300`)
-keep a subject once the check leaves the search; the load has the same refusals tested at `:1381-1525`. The time resolution of a host's modification time: CPython has the same
-window, so a file added inside it may be missed by both.
-
+**Not known.** Whether a program on main depends on source before extension. The time resolution of a host, WASM hosts among them: CPython has
+the same window, so a file added inside it may be missed by both.
