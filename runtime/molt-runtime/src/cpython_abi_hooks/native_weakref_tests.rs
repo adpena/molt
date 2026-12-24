@@ -6,7 +6,7 @@ use molt_cpython_abi::abi_types::*;
 use molt_cpython_abi::api::weakref::{
     PyObject_ClearWeakRefs, PyWeakref_Check, PyWeakref_GetRef, PyWeakref_NewRef,
 };
-use molt_cpython_abi::api::{errors, mapping, memory, object, refcount, sequences, typeobj};
+use molt_cpython_abi::api::{errors, memory, object, refcount, sequences, typeobj};
 use refcount::OwnedPyObject;
 use std::ffi::c_void;
 use std::ptr;
@@ -164,7 +164,7 @@ fn collected_native_cycle_clears_its_weak_references_first() {
 }
 
 #[test]
-fn heap_subtypes_clear_the_weak_references_they_add() {
+fn heap_subtype_and_its_class_object_clear_their_weak_references() {
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     with_gil(|py| unsafe {
         // A spec without a destructor: subtype_dealloc owns the clear.
@@ -199,7 +199,7 @@ fn heap_subtypes_clear_the_weak_references_they_add() {
         let spec_class = OwnedPyObject::from_owned(typeobj::PyType_FromSpec(&raw mut spec));
         assert!(!spec_class.as_ptr().is_null());
 
-        // `class Python(Plain): pass` adds the capability, not a C slot.
+        // Without the declaration the reference is refused, as in CPython.
         let mut plain =
             NativeType::<PyTypeObject>::subtype(&raw mut PyBaseObject_Type, c"weak.Plain");
         plain.tp_basicsize = std::mem::size_of::<Node>() as isize;
@@ -212,49 +212,17 @@ fn heap_subtypes_clear_the_weak_references_they_add() {
         );
         errors::PyErr_Clear();
         drop(refused);
-        let bases = OwnedPyObject::from_owned(sequences::PyTuple_New(1));
-        assert_eq!(
-            sequences::PyTuple_SetItem(
-                bases.as_ptr(),
-                0,
-                object::Py_NewRef((&raw mut *plain).cast())
-            ),
-            0
-        );
-        let namespace = OwnedPyObject::from_owned(mapping::PyDict_New());
-        let name = OwnedPyObject::from_owned(molt_cpython_abi::api::strings::PyUnicode_FromString(
-            c"Python".as_ptr(),
-        ));
-        let args = OwnedPyObject::from_owned(sequences::PyTuple_New(3));
-        for (index, value) in [&name, &bases, &namespace].into_iter().enumerate() {
-            assert_eq!(
-                sequences::PyTuple_SetItem(
-                    args.as_ptr(),
-                    index as isize,
-                    object::Py_NewRef(value.as_ptr())
-                ),
-                0
-            );
-        }
-        let python_class = OwnedPyObject::from_owned(object::PyObject_CallObject(
-            (&raw mut PyType_Type).cast(),
-            args.as_ptr(),
-        ));
-        assert!(!python_class.as_ptr().is_null());
 
-        for class in [&spec_class, &python_class] {
-            let instance = new_node(class.as_ptr().cast());
-            let (list, append) = recorder();
-            let reference =
-                OwnedPyObject::from_owned(PyWeakref_NewRef(instance.as_ptr(), append.as_ptr()));
-            assert!(!reference.as_ptr().is_null());
-            assert_eq!(
-                referent(&reference).expect("a live referent").as_ptr(),
-                instance.as_ptr()
-            );
-            drop(instance);
-            assert_dead_and_recorded(&reference, &list);
-        }
+        let instance = new_node(spec_class.as_ptr().cast());
+        let (list, append) = recorder();
+        let reference =
+            OwnedPyObject::from_owned(PyWeakref_NewRef(instance.as_ptr(), append.as_ptr()));
+        assert_eq!(
+            referent(&reference).expect("a live referent").as_ptr(),
+            instance.as_ptr()
+        );
+        drop(instance);
+        assert_dead_and_recorded(&reference, &list);
 
         // The class object is itself a C object with a weak list.
         let (list, append) = recorder();
@@ -267,13 +235,6 @@ fn heap_subtypes_clear_the_weak_references_they_add() {
             crate::object::gc::GcCollectStatus::Completed
         );
         assert_dead_and_recorded(&reference, &list);
-        drop(args);
-        drop(bases);
-        drop(python_class);
-        assert_eq!(
-            crate::object::gc::collect_cycles(py).status,
-            crate::object::gc::GcCollectStatus::Completed
-        );
         assert!(!crate::exception_pending(py));
     });
 }

@@ -17,23 +17,13 @@ use std::num::NonZeroU64;
 /// object. Generated heap facts are native-constructor inputs, never a second
 /// builtin-vs-user registration policy. Missing construction metadata denies.
 ///
-/// A C object also follows its live C type, which may declare the capability
-/// without a managed class.
+/// A C object's live C type declares the capability itself.
 pub(crate) fn object_supports_weakrefs(_py: &PyToken<'_>, target_bits: u64) -> bool {
     let class_bits = match weak_target(target_bits) {
         None => return false,
         Some(GcNode::Runtime(_)) => crate::type_of_bits(_py, target_bits),
         Some(GcNode::Native(address)) => {
-            if unsafe { molt_cpython_abi::native_supports_weakrefs(address) } {
-                return true;
-            }
-            let Ok(class) = (unsafe { super::class_layout::real_type_bits(_py, target_bits) })
-            else {
-                return false;
-            };
-            // The live C object keeps its type, so the class stays borrowed.
-            dec_ref_bits(_py, class);
-            class
+            return unsafe { molt_cpython_abi::native_supports_weakrefs(address) };
         }
     };
     let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {

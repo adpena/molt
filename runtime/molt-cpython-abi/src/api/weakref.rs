@@ -67,31 +67,13 @@ pub unsafe fn native_publish_weakrefs(address: usize, registered: bool) {
     }
 }
 
-unsafe fn clear_registrations(object: *mut PyObject) {
-    // A destructor runs inside its caller's error state.
-    crate::api::errors::with_preserved_error(|| unsafe {
-        (hooks_or_stubs().native_weakrefs_clear)(object.expose_provenance());
-    });
-}
-
 /// Clear what a heap subtype added over `base`, which clears its own list.
-/// A Python class adds the capability without a slot in the C layout.
 pub(crate) unsafe fn clear_subtype_weakrefs(object: *mut PyObject, base: *mut PyTypeObject) {
     unsafe {
-        if !matches!(weak_list(base), WeakList::Unsupported) {
-            return;
-        }
-        let type_ = (*object).ob_type;
-        match weak_list(type_) {
-            WeakList::Unsupported => {
-                if GLOBAL_BRIDGE
-                    .managed_handle_for_pyobj(type_.cast())
-                    .is_some()
-                {
-                    clear_registrations(object);
-                }
-            }
-            WeakList::Managed | WeakList::Slot(_) => PyObject_ClearWeakRefs(object),
+        if matches!(weak_list(base), WeakList::Unsupported)
+            && !matches!(weak_list((*object).ob_type), WeakList::Unsupported)
+        {
+            PyObject_ClearWeakRefs(object);
         }
     }
 }
@@ -107,7 +89,12 @@ pub unsafe extern "C" fn PyObject_ClearWeakRefs(object: *mut PyObject) {
             WeakList::Unsupported => crate::api::errors::PyErr_BadInternalCall(),
             WeakList::Slot(offset)
                 if (*object.cast::<u8>().offset(offset).cast::<*mut PyObject>()).is_null() => {}
-            WeakList::Slot(_) | WeakList::Managed => clear_registrations(object),
+            // A destructor runs inside its caller's error state.
+            WeakList::Slot(_) | WeakList::Managed => {
+                crate::api::errors::with_preserved_error(|| {
+                    (hooks_or_stubs().native_weakrefs_clear)(object.expose_provenance());
+                });
+            }
         }
     }
 }
