@@ -553,7 +553,7 @@ producer is smaller now, because this version adds no producer.
 | Target | aarch64 Linux, Cranelift dev, Python 3.15.2 |
 | Differential | `import re`, one `search`, one `sub` with a template, one `finditer`, and `sorted(vars(_sre))`, equal to CPython 3.15.2 |
 | Refusing case | One changed byte in the fetched `sre.c`: the build stops and names the file and `molt setup` |
-| Kill number | Per match, over 2.0 times CPython's retired instructions, in either case of the table below |
+| Bar and kill number | Per match, in retired instructions: CPython's count is the bar. Over 2.0 times it, in either match case below, the module does not ship |
 
 One long scan measures the C text, which is the same on both sides. Matches
 measure the boundary. So the kill number is per match, as the difference of
@@ -565,8 +565,11 @@ two input lengths under valgrind.
 | `sub` with a Python callable, same input | One C object to Molt, one call from C, one string back | 1.5 to 2.5 |
 | One `search` over 1 MB without a match | None in the loop | 1.0 to 1.05. Over 1.10 is a defect of the compile or of the string view |
 
-Over 2.0 the module does not ship, and the word in the view comes first. The
-prediction allows that. Between 1.0 and 2.0 it ships with its ledger row open.
+CPython is the floor, so the bar is 1.0. At or under it the module ships
+clean. Between 1.0 and 2.0 it ships with an open release-blocking ledger row
+that names the boundary cost per call and the mechanism that removes it. Over
+2.0 it does not ship, and the word in the view comes first. The prediction
+allows that.
 
 *Isolates.* A static C extension raises `RuntimeError` in an isolated runtime
 (`cpython_abi_hooks.rs:5745`). `_sre` works in no runtime today, so that named
