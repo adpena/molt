@@ -16,6 +16,10 @@ use molt_codegen_abi::word::WordBuilder;
 pub(in crate::llvm_backend) struct LlvmRefcountSite<'ctx> {
     pub(in crate::llvm_backend) function: FunctionValue<'ctx>,
     pub(in crate::llvm_backend) admission: IntValue<'ctx>,
+    /// The attribute of a site in code that takes no inline fast path. LLVM
+    /// reads it as the frequency of the block, which places the block and
+    /// weighs its spills.
+    pub(in crate::llvm_backend) cold: Option<inkwell::attributes::Attribute>,
 }
 
 impl<'ctx> LlvmRefcountSite<'ctx> {
@@ -24,9 +28,12 @@ impl<'ctx> LlvmRefcountSite<'ctx> {
         builder: &Builder<'ctx>,
         value: BasicValueEnum<'ctx>,
     ) {
-        builder
+        let call = builder
             .build_execution_call(self.function, &[value.into(), self.admission.into()], "")
             .unwrap();
+        if let Some(cold) = self.cold {
+            call.add_attribute(AttributeLoc::Function, cold);
+        }
     }
 }
 
