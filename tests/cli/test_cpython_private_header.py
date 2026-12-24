@@ -50,7 +50,8 @@ def test_a_layout_that_the_sdk_does_not_declare_stays_with_the_bridge(
     tmp_path: Path,
 ) -> None:
     include = tmp_path / "Include"
-    include.mkdir()
+    (include / "internal").mkdir(parents=True)
+    (include / "internal/pycore_global_strings.h").touch()
     (include / "patchlevel.h").write_text(
         _FINAL.format(minor=15, level="PY_RELEASE_LEVEL_FINAL"), encoding="utf-8"
     )
