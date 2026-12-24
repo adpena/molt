@@ -1666,6 +1666,43 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
         close_owned_test_process(holder)
 
 
+def test_a_stalled_collector_round_ends_the_process_and_frees_its_lease(
+    tmp_path: Path,
+) -> None:
+    """A round stuck below Python cannot be interrupted, and its lease made
+    `cancel` a request nobody read (HF-1456). The process ends with every
+    stack on stderr although a second collector thread keeps starting rounds."""
+    record = tmp_path / "run.json"
+    record.write_text("{}", encoding="utf-8")
+    root = Path(trunk_loop.__file__).resolve().parents[1]
+    child = (
+        "import sys, threading, time; sys.path.insert(0, sys.argv[1]); "
+        "from pathlib import Path; from tools import trunk_loop\n"
+        "def live():\n"
+        "    with trunk_loop.round_deadline(1.0) as start_round:\n"
+        "        while True:\n"
+        "            start_round(); time.sleep(0.05)\n"
+        "threading.Thread(target=live, daemon=True).start()\n"
+        "with trunk_loop.collector_lease(Path(sys.argv[2])):\n"
+        "    with trunk_loop.round_deadline(1.0):\n"
+        "        time.sleep(300)\n"
+    )
+    holder = start_owned_test_process(
+        [sys.executable, "-c", child, str(root), str(record)],
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        _, stderr = holder.communicate(timeout=60)
+        assert holder.returncode == 1
+        assert "Timeout" in stderr
+        assert "time.sleep" in stderr or "<string>" in stderr
+        assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.RELEASED
+    finally:
+        close_owned_test_process(holder)
+
+
 def test_farm_request_launch_uses_the_inventory_it_routed_with(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

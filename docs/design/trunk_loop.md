@@ -496,6 +496,16 @@ retain the run if they lack a terminal receipt. A receipt that arrived first
 is collected. A verified result that refuses admission closes the run with
 `result_refused`. A transport or archive error retains the launched record.
 
+While a collector holds the lease, `cancel` only leaves a request that the
+collector reads at its next round. A collector that never reaches its next
+round therefore made `cancel` do nothing (HF-1456, 2026-12-24: directory
+system calls of six collectors never returned, for 34 minutes). No thread can
+interrupt a system call, so the bound is the process: each round of a waiting
+collector has `STALLED_ROUND_S`, and a round that outlasts it ends the process
+with every thread's stack on stderr and status 1. The OS then frees the
+leases, the run stays launched on its host, and `cancel` or a second
+`collect` acts on it.
+
 The collected terminal receipt records `slot_acquired_at` before worker
 provisioning. Compare it with launch and the first gate's start to measure
 the slot wait and the subsequent preparation separately. An admission that
