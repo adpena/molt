@@ -46,6 +46,14 @@ _CODEGEN_BACKEND_HELP = (
 )
 
 
+# The build options that change nothing but printed text: only the progress
+# renderer reads them. The launcher's request key leaves them out
+# (tools/gen_environment_registry.py renders the launcher's table from this
+# tuple and the build parser). `--verbose` is not one: it selects the link
+# policy (build_pipeline.defer_link_policy).
+BUILD_PRESENTATION_OPTIONS = ("--progress", "--headless", "--quiet")
+
+
 def _add_build_presentation(command_parser: argparse.ArgumentParser) -> None:
     command_parser.add_argument(
         "--progress",

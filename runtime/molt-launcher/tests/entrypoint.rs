@@ -267,11 +267,30 @@ fn an_unchanged_build_hits_in_the_launcher_without_starting_python() {
         )),
         "{hit}"
     );
+    let shown = run(&["build", "--progress", "off", "--headless", "app.py"]);
+    let quiet = run(&["build", "app.py", "-q"]);
+    assert_eq!(
+        starts(),
+        "NoRecord\n",
+        "what changes only printed text is not in the key"
+    );
+    assert!(shown.contains("(inputs unchanged)"), "{shown}");
+    assert_eq!(quiet, "", "a quiet hit prints nothing");
+    run(&["build", "app.py", "--progress=bogus"]);
+    assert_eq!(
+        starts(),
+        "NoRecord\nNoHandoff\n",
+        "a value the parser refuses gets no record: Python parses the request"
+    );
     run(&["build", "app.py", "--verbose"]);
-    assert_eq!(starts(), "NoRecord\nNoRecord\n", "argv is keyed");
+    assert_eq!(
+        starts(),
+        "NoRecord\nNoHandoff\nNoRecord\n",
+        "what selects the output is keyed"
+    );
     fs::write(&output, b"tampered").expect("tamper");
     run(&["build", "app.py"]);
-    assert_eq!(starts(), "NoRecord\nNoRecord\nOutputChanged\n");
+    assert_eq!(starts(), "NoRecord\nNoHandoff\nNoRecord\nOutputChanged\n");
     run(&["check", "app.py"]);
     assert_eq!(
         starts().lines().last(),

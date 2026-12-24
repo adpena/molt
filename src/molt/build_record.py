@@ -815,7 +815,6 @@ def write_record(
     the record's first check a miss.
     """
     from molt.checkout_state import use_stamp_path
-    from molt.cli import progress
 
     # No record holds an unbound cache: this binds what the executed-code
     # report added after the recording closed.
@@ -890,7 +889,6 @@ def write_record(
         output=table.intern(output.path),
         output_token=_wire_token(output_token),
         consumer=table.intern(consumer),
-        quiet=not progress.success_is_visible(),
         result_json=ledger.result_json,
         late_tir=ledger.late_tir_facts,
         products=tuple(products),

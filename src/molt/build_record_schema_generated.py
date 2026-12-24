@@ -10,7 +10,7 @@ import msgspec
 
 # The SHA-256 of the schema and pass-registry TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "2bc5f3ecf4e5b534961f7b672df199a9e1c32f54bc5ccde44ec566f0e500b077"
+    "64c7aff93010e2c9b721a7779f6b5f5dbb709dc3244d353befb02ed39a464acb"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
@@ -276,8 +276,6 @@ class BuildRecord(
     output_token: StatToken
     # The product a user runs: the output or one of the products.
     consumer: U32
-    # The request hides its success line.
-    quiet: bool
     products: tuple[ProductRow, ...]
     files: tuple[FileRow, ...]
     directories: tuple[DirectoryRow, ...]
@@ -358,7 +356,7 @@ class KeyMaterial(
     """Everything a request's key covers; the key is the SHA-256 of this value's encoding."""
 
     schema_digest: Bytes32
-    # The command's arguments after the program name.
+    # The command's arguments after the program name. For build: without the options that only change what it prints, each other option in one spelling.
     argv: tuple[bytes, ...]
     cwd: bytes
     # Sorted by name bytes, without session, output-neutral and handoff names.

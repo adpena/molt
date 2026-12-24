@@ -736,6 +736,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     owner = "src/molt/retired.py"
     gone = "tests/test_gone.py"
     module = "tests/test_kept.py"
+    moved, home = (f"tests/test_{name}.py" for name in ("moved", "home"))
     source = "import pytest\n\n@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_param(x):\n    pass\n"
     old, new = (f"{module}::test_param[{n}]" for n in (3, 4))
     files = {
@@ -755,6 +756,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
             "def test_obsolete():\n    from molt.retired import value\n    assert value()\n"
         ),
         module: source,
+        moved: "def test_one():\n    assert sorted([2, 1]) == [1, 2]\n",
     }
     for path, text in files.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
@@ -764,6 +766,7 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     git = drv.Git(work)
     base = git.head_sha()
     _git(work, "rm", "-q", owner, gone)
+    _git(work, "mv", moved, home)
     (work / module).write_text(source.replace("[1, 2, 3]", "[1, 4]"), encoding="utf-8")
     broken = "tests/test_broken.py"
     (work / broken).write_text("import missing_module_x\n", encoding="utf-8")
@@ -844,7 +847,51 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
 
     assert compare(removed[0], new).outcome is admission.Outcome.UNDECIDED
     assert compare(removed[1], new).outcome is admission.Outcome.UNDECIDED
-    assert compare(removed[2], new).outcome is admission.Outcome.UNDECIDED
+    # A new pass of the same file answers one lost pass without a row. A
+    # file that only lost a pass deleted a test, and a test the base skipped
+    # is no gain.
+    assert compare(removed[2], new).outcome is admission.Outcome.LANDED
+    assert compare(removed[2], None).outcome is admission.Outcome.UNDECIDED
+    # The base replays a deleted path in its own command, so a renamed
+    # file's passes come from another candidate command of the same cell.
+    replay = SelectedGate(("python", "-m", "pytest", moved), ("python",), pytest=True)
+    one, two = "::test_one", "::test_two"
+
+    def rename(
+        passed: str, cell: str = "arm", skipped: frozenset[str] = frozenset()
+    ) -> admission.Outcome:
+        prior = admission.Unit(
+            replay, "arm", frozenset(), frozenset({moved + one}), skipped_tests=skipped
+        )
+        candidate = admission.Unit(gate, cell, frozenset(), frozenset({passed}))
+        return admission._compare_observations(
+            git, base, head, {}, [prior], [candidate], []
+        ).outcome
+
+    assert rename(home + one) is admission.Outcome.LANDED
+    assert rename(home + one, cell="x86") is admission.Outcome.UNDECIDED
+    assert (
+        rename(home + two, skipped=frozenset({moved + two}))
+        is admission.Outcome.UNDECIDED
+    )
+    unskipped = admission._compare_observations(
+        git,
+        base,
+        head,
+        {gate: gate},
+        [
+            admission.Unit(
+                gate,
+                "arm",
+                frozenset(),
+                frozenset({removed[2]}),
+                skipped_tests=frozenset({new}),
+            )
+        ],
+        [admission.Unit(gate, "arm", frozenset(), frozenset({new}))],
+        [],
+    )
+    assert unskipped.outcome is admission.Outcome.UNDECIDED
     assert compare(old, None).outcome is admission.Outcome.UNDECIDED
     assert compare(old, None, failing=True).outcome is admission.Outcome.REFUSED
     assert compare(kept[0], new).outcome is admission.Outcome.UNDECIDED
@@ -852,6 +899,9 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
     assert compare(old, new).outcome is admission.Outcome.LANDED
     record = capsys.readouterr().out
     assert old in record and new in record and head in record and "HF-1" in record
+    assert (
+        f"answered by 1 new passing test(s): lost {removed[2]}; gained {new}" in record
+    )
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(
@@ -3773,6 +3823,29 @@ def test_integrate_refuses_unresolved_change_citations_before_gates(
     captured = capsys.readouterr()
     assert "integration-policy" not in captured.out + captured.err, "no gate may run"
     assert _git(work, "rev-parse", "HEAD").stdout.strip() == head_before
+    assert _git(work, "ls-remote", "origin", "refs/heads/main").stdout == origin_before
+
+
+def test_integrate_refuses_a_donor_line_before_gates(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The push refused it after the gates. The request stayed pending and the
+    # queue built the same batch again (review of a56d228f30).
+    _, work = origin_and_clone
+    donor = work / "src" / "molt" / "frontend"
+    donor.mkdir(parents=True)
+    (donor / "visitor.py").write_text("a = 1\n", encoding="utf-8")
+    _git(work, "add", "--", "src/molt/frontend/visitor.py")
+    _git(work, "commit", "-q", "--no-verify", "-m", "a donor line")
+    origin_before = _git(work, "ls-remote", "origin", "refs/heads/main").stdout
+
+    with pytest.raises(CandidateFailure, match="takes no new line"):
+        drv.cmd_integrate(_integrate_ns(drv, repo=str(work)))
+
+    captured = capsys.readouterr()
+    assert "integration-policy" not in captured.out + captured.err, "no gate may run"
     assert _git(work, "ls-remote", "origin", "refs/heads/main").stdout == origin_before
 
 
@@ -7268,23 +7341,29 @@ def test_integrate_dry_run_mutates_nothing(
     _assert_no_patch_diff_work(commands)
     assert not any(args[0] == "rebase" for args in commands)
 
-    # An unowned modified test runs whole during recovery, even if the
-    # ordinary selection contains no pytest gate.
+    # An unowned modified test file runs during recovery, even if the
+    # ordinary selection contains no pytest gate: the changed test when only
+    # its body changed, the whole file when a test left it.
     from tools import molt_dev_land_fast, molt_dev_queue
 
     path = "tests/test_changed.py"
-    _commit_file(work, path, "def test_x(): pass\n", "base witness")
-    base = git.head_sha()
-    _commit_file(work, path, "def test_x(): assert False\n", "change witness")
-    head = git.head_sha()
+    both = "def test_x(): pass\ndef test_y(): pass\n"
+    _commit_file(work, path, both, "base witness")
     _git(work, "update-ref", molt_dev_queue.LAST_GREEN_REF, head_before)
-    capsys.readouterr()
-    assert molt_dev_land_fast._dry_run(git, work, head=head, base=base) == EXIT_OK
-    assert any(
-        "try-run" in line and "pytest" in line and line.endswith(path)
-        for line in capsys.readouterr().err.splitlines()
-    )
-    assert git.head_sha() == head
+    for text, target in (
+        (both.replace("test_x(): pass", "test_x(): assert False"), f"{path}::test_x"),
+        ("def test_x(): assert False\n", path),
+    ):
+        base = git.head_sha()
+        _commit_file(work, path, text, "change witness")
+        head = git.head_sha()
+        capsys.readouterr()
+        assert molt_dev_land_fast._dry_run(git, work, head=head, base=base) == EXIT_OK
+        assert any(
+            "try-run" in line and "pytest" in line and line.endswith(target)
+            for line in capsys.readouterr().err.splitlines()
+        )
+        assert git.head_sha() == head
 
 
 @pytest.mark.parametrize("has_source", [False, True])

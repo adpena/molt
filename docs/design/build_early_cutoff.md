@@ -729,13 +729,25 @@ directory, in the Cargo target `molt.dx` selects). The environment launcher
 checks the record before Python starts. Release bundles check it after live
 bootstrap admission and before starting the final compiler:
 
-- The key is the SHA-256 of `KeyMaterial`: argv, the working directory, the
+- The key is the SHA-256 of `KeyMaterial`: the arguments that select the
+  output, the working directory, the
   environment sorted by name bytes (without terminal-session names, the
   registry's output-neutral names and the handoff), the canonical launcher
   path and file generation, the launch mode, the selected interpreter, the
   admitted bundle generation where applicable, and uname with the CPU identity.
   Python never computes it. Configuration and consumed source/tool facts are
-  recorded inputs. A different installation or a replaced launcher cannot reuse
+  recorded inputs. The launcher reads the `build` command line against the
+  build grammar (`build_arguments.rs`, from a table that
+  `tools/gen_environment_registry.py` renders out of the build parser). An
+  option that changes nothing but printed text (`--quiet`, `--progress`,
+  `--headless`: `BUILD_PRESENTATION_OPTIONS`) is not in the key, and its
+  value must be one of the parser's choices. Every other option is keyed in
+  one spelling, so `--out-dir=out` and `--out-dir out` are one request.
+  `--verbose` is keyed: it selects the link policy. The record holds no
+  presentation: the launcher reads `--quiet` from the request in front of
+  it. The reader is strict. An abbreviated option, clustered short options,
+  a value that starts with `-` or a value outside an option's choices gets
+  no record, and Python parses the request. A different installation or a replaced launcher cannot reuse
   another generation's result while its old input files remain present.
 - The record lives at `<compile cache>/build_records/v19/<xx>/<key>.rec`. The
   launcher projects `default_paths.user_state_location("compile-cache")`;
