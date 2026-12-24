@@ -1217,13 +1217,17 @@ unsafe fn dict_rebuild(
         for _ in 0..gap {
             crate::object::dict_keys::push_row(block, DictEntry::default());
         }
+        // With a gap, the new number of one row can be the old number of a later
+        // one, so the old numbers stay apart.
+        let mut sources = [None; DICT_STRING_BINDING_LIMIT];
+        sources[..resolved.len()].copy_from_slice(resolved);
         for (source, row) in crate::object::dict_keys::rows(old).iter().enumerate() {
             let Some(hash) = row.hash else {
                 continue;
             };
             let target = crate::object::dict_keys::push_row(block, *row);
-            for resolved in resolved.iter_mut() {
-                if *resolved == Some(source) {
+            for (resolved, &from) in resolved.iter_mut().zip(&sources) {
+                if from == Some(source) {
                     *resolved = Some(target);
                 }
             }
