@@ -675,7 +675,12 @@ pub unsafe extern "C" fn dict_next(
     position: *mut usize,
     out_key: *mut u64,
     out_value: *mut u64,
+    out_hash: *mut i64,
 ) -> i32 {
+    // This store compares keys by identity, so it keeps no hash.
+    if !out_hash.is_null() {
+        unsafe { *out_hash = 0 };
+    }
     if position.is_null() {
         return 0;
     }

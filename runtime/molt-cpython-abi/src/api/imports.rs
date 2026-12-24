@@ -82,6 +82,21 @@ pub unsafe extern "C" fn PyImport_ImportModule(name: *const c_char) -> *mut PyOb
     unsafe { import_module_bytes(name_bytes) }
 }
 
+/// Import a module and read one attribute of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyImport_ImportModuleAttrString(
+    module: *const c_char,
+    attribute: *const c_char,
+) -> *mut PyObject {
+    let module = unsafe { PyImport_ImportModule(module) };
+    if module.is_null() {
+        return ptr::null_mut();
+    }
+    let result = unsafe { crate::api::object::PyObject_GetAttrString(module, attribute) };
+    unsafe { crate::api::errors::release_preserving_error(&[module]) };
+    result
+}
+
 /// Resolve the interpreter's import dictionary without collapsing an
 /// execution error into an ordinary missing value.
 unsafe fn module_dictionary_result() -> hooks::DecodedHandleResult {
