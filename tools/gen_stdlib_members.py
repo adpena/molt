@@ -21,6 +21,7 @@ from tools.gen_stdlib_module_union import (  # noqa: E402
     SourceSnapshot,
     _GIT_OBJECT_ID,
     absent_stdlib_roots,
+    c_modules,
     pinned_snapshots,
     version_data,
 )
@@ -52,6 +53,11 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "    sha256: str",
         "    git_object: str",
         "",
+        "class CModule(NamedTuple):",
+        "    source: str",
+        "    includes: tuple[str, ...]",
+        "    runtime_imports: tuple[str, ...]",
+        "",
         "class StandaloneArchive(NamedTuple):",
         "    os: str",
         "    arch: str",
@@ -72,6 +78,7 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "    standalone: StandaloneBuild | None",
         "    revision: str",
         "    c_sources: Mapping[str, SourcePin] = MappingProxyType({})",
+        "    c_modules: Mapping[str, CModule] = MappingProxyType({})",
         "",
         "STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType({",
     ]
@@ -190,6 +197,25 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
                 raise ValueError(f"invalid {release} C source pin {path}")
             python.append(
                 f'"{path}": SourcePin("{hashes["sha256"]}", "{hashes["git_object"]}"),'
+            )
+        python.append("}), MappingProxyType({")
+        rows = pin.get("c_modules", {})
+        # One provider for each name. A module compiled from CPython's C has no
+        # Molt file, and the release does not ship it in Python.
+        if twice := sorted(set(rows) & (supplied | set(inventory.py_modules))):
+            raise ValueError(f"{release} C modules have a second provider: {twice}")
+        used = {path for path in pin.get("c_sources", {}) if path[:8] == "Include/"}
+        for name, row in sorted(rows.items()):
+            source, includes = row["source"], tuple(row["includes"])
+            imports = tuple(row["runtime_imports"])
+            if name not in c_modules(snapshot) or not set(imports) <= admitted:
+                raise ValueError(f"invalid {release} C module {name}")
+            used.update((source, *includes))
+            python.append(f'"{name}": CModule("{source}", {includes!r}, {imports!r}),')
+        if used != set(pin.get("c_sources", {})):
+            raise ValueError(
+                f"{release} C sources differ from the files of the C modules: "
+                f"{sorted(used ^ set(pin.get('c_sources', {})))}"
             )
         python.append("})),")
     if pins:

@@ -16,6 +16,12 @@ class SourcePin(NamedTuple):
     git_object: str
 
 
+class CModule(NamedTuple):
+    source: str
+    includes: tuple[str, ...]
+    runtime_imports: tuple[str, ...]
+
+
 class StandaloneArchive(NamedTuple):
     os: str
     arch: str
@@ -38,6 +44,7 @@ class ReleaseIndex(NamedTuple):
     standalone: StandaloneBuild | None
     revision: str
     c_sources: Mapping[str, SourcePin] = MappingProxyType({})
+    c_modules: Mapping[str, CModule] = MappingProxyType({})
 
 
 STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
@@ -4980,6 +4987,7 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
             ),
             "2c2462afc5d978d31f3d073001fc202d269917ff",
             MappingProxyType({}),
+            MappingProxyType({}),
         ),
         "3.13": ReleaseIndex(
             "3.13.18",
@@ -8862,6 +8870,7 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
             ),
             None,
             "0d4bd512fc429e3d4eacdd113c975e161f21644d",
+            MappingProxyType({}),
             MappingProxyType({}),
         ),
         "3.14": ReleaseIndex(
@@ -12870,6 +12879,7 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
             ),
             None,
             "b703b2c5e704341d61e367b9b940b77ed11dded0",
+            MappingProxyType({}),
             MappingProxyType({}),
         ),
         "3.15": ReleaseIndex(
@@ -18293,13 +18303,44 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
                         "bd4ccf51365dd9bd57da2df892c360e1a71c6c9be29faffad041847e03e9cd97",
                         "17fac62961c0fb8ec58a648605c5933b9fe952d7",
                     ),
-                    "Modules/_struct.c": SourcePin(
-                        "5ad1f58ddbd066b892a644bdbd7e68361040a42ca4d0dc416d2b6e92cd9afc00",
-                        "20955e9cc5563dff4d1a54e1ec31cc0858212a8f",
+                    "Modules/_sre/clinic/sre.c.h": SourcePin(
+                        "812ab8d15280351997453451509a395bc26e0027529d27ca227f2b4bc0b4eb55",
+                        "b49bf4e058b69b654146acf73e259a73253c241f",
                     ),
-                    "Modules/clinic/_struct.c.h": SourcePin(
-                        "738c0f05f7786f2c22fd30de50eb306624566867be16140be682309596373cfe",
-                        "22fec68a4e9ee63ce7a1b6f72ba4a7271eafe2dd",
+                    "Modules/_sre/sre.c": SourcePin(
+                        "862b4fc1b39f0c1cf6e14ef26725cac5fe4b077010f0027786d00b903fbcb176",
+                        "d372d6a03ab4ee459747e615c5844e22e19fc03e",
+                    ),
+                    "Modules/_sre/sre.h": SourcePin(
+                        "5e49a18e7ef0d12ecc7ff96b3875beb82d84972b8d2259ef121df0f55b1c0ffb",
+                        "42681c2addf3c2ccb3d4e290c7573acf8e9d1c19",
+                    ),
+                    "Modules/_sre/sre_constants.h": SourcePin(
+                        "47ea6d1cf1929dda7f43b862c428cb2793f475d0f36a16b3e65099fa12bf1c4a",
+                        "bd611b336145092bc2b07263a429f626abb43fef",
+                    ),
+                    "Modules/_sre/sre_lib.h": SourcePin(
+                        "a00d16099835eea54c0fdd031b8abb538fc35c516c4cff4f821e6eca91e7e753",
+                        "572901308509ccf723f83b3487e3fa400d5125a8",
+                    ),
+                    "Modules/_sre/sre_targets.h": SourcePin(
+                        "16a4928f5924d0e29e1874812b8d88201b91624e51ba9b186108efcf88db76d1",
+                        "62761a0000d8368f8c4f41ad32c2b5851a74dec7",
+                    ),
+                }
+            ),
+            MappingProxyType(
+                {
+                    "_sre": CModule(
+                        "Modules/_sre/sre.c",
+                        (
+                            "Modules/_sre/clinic/sre.c.h",
+                            "Modules/_sre/sre.h",
+                            "Modules/_sre/sre_constants.h",
+                            "Modules/_sre/sre_lib.h",
+                            "Modules/_sre/sre_targets.h",
+                        ),
+                        ("re",),
                     ),
                 }
             ),

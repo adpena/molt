@@ -52,7 +52,7 @@ pub(super) struct DiscoveredSources {
     sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
-    native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
+    native_artifacts: BTreeMap<String, (ModuleId, NativeBody)>,
     support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>>,
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     sdk_root: Option<PathBuf>,
@@ -155,8 +155,8 @@ impl DiscoveredSources {
         for (name, (_, portions)) in &self.namespaces {
             rows.insert(name.as_str(), roots.namespace_location(portions)?);
         }
-        for (name, (_, digest)) in &self.native_artifacts {
-            rows.insert(name.as_str(), native_location(*digest));
+        for (name, (_, body)) in &self.native_artifacts {
+            rows.insert(name.as_str(), body.location());
         }
         for (name, provider) in &self.refused {
             let (diagnostic, codegen_refusal) = match provider.diagnostic.as_ref() {
@@ -906,17 +906,49 @@ fn verify_source_digest(
     Ok(())
 }
 
+/// The body behind a native module's name. Its digest is the module's
+/// identity between two revisions of one program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NativeBody {
+    /// An admitted package artifact.
+    Artifact([u8; 32]),
+    /// Every candidate was refused. The name is still owned: the driver fails
+    /// the build if the program reaches it.
+    Refused,
+    /// A standard library module that the runtime build compiles from the
+    /// target release's own C text. The digest names that text.
+    PinnedC([u8; 32]),
+}
+
+impl NativeBody {
+    fn location(self) -> wire::ProgramFilesystemModule {
+        let (digest, provider) = match self {
+            Self::Artifact(digest) => (Some(digest), wire::ProgramProviderKind::NativeArtifact),
+            Self::Refused => (None, wire::ProgramProviderKind::RefusedNativeArtifact),
+            Self::PinnedC(digest) => (Some(digest), wire::ProgramProviderKind::PinnedC),
+        };
+        wire::ProgramFilesystemModule {
+            diagnostic: None,
+            codegen_refusal: None,
+            kind: wire::ProgramModuleKind::Extension,
+            location: None,
+            raw_sha256: digest.map(|bytes| bytes.to_vec()),
+            syntax_sha256: None,
+            portions: Vec::new(),
+            premise: None,
+            provider: Some(provider),
+        }
+    }
+}
+
 /// A target-qualified provider from the existing build input authority.
 /// Its choice precedes the filesystem finder.
 #[derive(Clone)]
 pub(super) enum FixedProvider {
     RuntimeOnly,
     PolicyExcluded,
-    /// An admitted artifact carries its digest. A refused one has none and
-    /// still owns its name: the driver fails the build if the program
-    /// reaches it.
     NativeArtifact {
-        digest: Option<[u8; 32]>,
+        body: NativeBody,
         runtime_imports: Arc<[ModuleName]>,
         /// The Python support sources the artifact's manifest pins.
         support: Arc<[ModuleName]>,
@@ -1152,7 +1184,7 @@ struct DiscoveryStage<'prior> {
     sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
-    native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
+    native_artifacts: BTreeMap<String, (ModuleId, NativeBody)>,
     providers: ProgramProviderReads,
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     work: VecDeque<Arc<Input>>,
@@ -1536,7 +1568,7 @@ impl DiscoveryStage<'_> {
             FixedProvider::RuntimeOnly => SourceAdmission::RuntimeOnly,
             FixedProvider::PolicyExcluded => SourceAdmission::PolicyExcluded,
             FixedProvider::NativeArtifact {
-                digest,
+                body,
                 runtime_imports,
                 support,
             } => {
@@ -1544,10 +1576,10 @@ impl DiscoveryStage<'_> {
                     .prior
                     .and_then(|prior| prior.native_artifacts.get(name))
                 {
-                    Some((id, old)) if old == digest => *id,
+                    Some((id, old)) if old == body => *id,
                     _ => Self::allocate_slot(&mut self.next_slot)?,
                 };
-                self.native_artifacts.insert(name.into(), (id, *digest));
+                self.native_artifacts.insert(name.into(), (id, *body));
                 if runtime_imports.is_empty() && support.is_empty() {
                     self.closed_native_imports.insert(id);
                 }
@@ -2387,8 +2419,8 @@ impl OwnerSession {
                         continue;
                     }
                     Some(FixedProvider::PolicyExcluded) => None,
-                    Some(FixedProvider::NativeArtifact { digest, .. }) => {
-                        Some(native_location(*digest))
+                    Some(FixedProvider::NativeArtifact { body, .. }) => {
+                        Some(body.location())
                     }
                     None => match plan.resolve(name).map_err(|error| error.to_string())? {
                         FilesystemProvider::Source { file, is_package } => {
@@ -2705,24 +2737,6 @@ fn absolute_path(value: &str) -> Result<PathBuf, String> {
 struct RootTable {
     roots: Vec<(wire::ProgramRootKind, PathBuf)>,
     physical: Vec<PathBuf>,
-}
-
-fn native_location(digest: Option<[u8; 32]>) -> wire::ProgramFilesystemModule {
-    wire::ProgramFilesystemModule {
-        diagnostic: None,
-        codegen_refusal: None,
-        kind: wire::ProgramModuleKind::Extension,
-        location: None,
-        raw_sha256: digest.map(|bytes| bytes.to_vec()),
-        syntax_sha256: None,
-        portions: Vec::new(),
-        premise: None,
-        provider: Some(if digest.is_some() {
-            wire::ProgramProviderKind::NativeArtifact
-        } else {
-            wire::ProgramProviderKind::RefusedNativeArtifact
-        }),
-    }
 }
 
 impl RootTable {
@@ -3082,11 +3096,16 @@ fn fixed_providers(
                         .filter(|name| native.provides_export(name)),
                 );
                 FixedProvider::NativeArtifact {
-                    digest: Some(digest),
+                    body: NativeBody::Artifact(digest),
                     runtime_imports: module_names(imports)?.into(),
                     support: Arc::from(native.roots(&digest)),
                 }
             }
+            (PinnedC, Some(bytes), imports, []) => FixedProvider::NativeArtifact {
+                body: NativeBody::PinnedC(digest(bytes)?),
+                runtime_imports: module_names(imports)?.into(),
+                support: Arc::default(),
+            },
             (Namespace | RefusedSource, _, _, _) => {
                 return Err(format!("{} cannot be a fixed provider", value.name));
             }
@@ -3105,14 +3124,17 @@ fn fixed_providers(
     // import. A name with only rejected candidates still blocks source lookup.
     for name in refusals {
         match result.get(name) {
-            Some(FixedProvider::NativeArtifact { .. }) => continue,
+            Some(FixedProvider::NativeArtifact {
+                body: NativeBody::Artifact(_),
+                ..
+            }) => continue,
             Some(_) => return Err(format!("duplicate fixed provider {name}")),
             None => {}
         }
         result.insert(
             name.to_owned(),
             FixedProvider::NativeArtifact {
-                digest: None,
+                body: NativeBody::Refused,
                 runtime_imports: Arc::default(),
                 support: Arc::default(),
             },

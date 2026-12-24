@@ -1486,7 +1486,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         (
             "process_bridge".into(),
             FixedProvider::NativeArtifact {
-                digest: Some([1; 32]),
+                body: NativeBody::Artifact([1; 32]),
                 support: Arc::default(),
                 runtime_imports: Arc::from([module_name("process_support").unwrap()]),
             },
