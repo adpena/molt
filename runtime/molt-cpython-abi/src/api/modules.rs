@@ -1,6 +1,9 @@
 //! Module API — PyModule_New, PyModule_AddObject, PyModuleDef_Init.
 
-use crate::abi_types::{MODULE_GIL_NOT_USED, ModuleSlotCode, PyMethodDef, PyModuleDef, PyObject};
+use crate::abi_types::{
+    ABI_INFO_FREETHREADED, ABI_INFO_GIL, ABI_INFO_INTERNAL, ABI_INFO_STABLE, MODULE_GIL_NOT_USED,
+    ModuleSlotCode, PyABIInfo, PyMethodDef, PyModuleDef, PyObject,
+};
 use crate::bridge::{GLOBAL_BRIDGE, RuntimeValue};
 use crate::hooks;
 use molt_codegen_abi::NameId;
@@ -730,6 +733,78 @@ unsafe fn add_module_functions(
     rc
 }
 
+/// Why CPython's `PyABIInfo_Check` refuses a module, or None. `version` is the
+/// target's `PY_VERSION_HEX`.
+fn abi_info_refusal(info: Option<&PyABIInfo>, version: u32) -> Option<String> {
+    let Some(info) = info else {
+        return Some("NULL PyABIInfo".into());
+    };
+    match info.abiinfo_major_version {
+        0 => return None,
+        1 => {}
+        _ => return Some("PyABIInfo version too high".into()),
+    }
+    let abi = info.abi_version;
+    let has = |flag| info.flags & flag != 0;
+    let release = |value: u32| value >> 16;
+    let spelled = format!("({}.{})", abi >> 24, abi >> 16 & 0xff);
+    if has(ABI_INFO_INTERNAL) && abi != 0 && abi != version {
+        return Some(format!(
+            "incompatible internal ABI (0x{abi:x} != 0x{version:x})"
+        ));
+    }
+    if has(ABI_INFO_STABLE) {
+        if abi != 0 && release(abi) > release(version) {
+            return Some(format!("incompatible future stable ABI version {spelled}"));
+        }
+        if abi != 0 && abi < 0x0302_0000 {
+            return Some(format!("invalid stable ABI version {spelled}"));
+        }
+        if has(ABI_INFO_INTERNAL) {
+            return Some("cannot use both internal and stable ABI".into());
+        }
+    } else if abi != 0 && release(abi) != release(version) {
+        return Some(format!("incompatible ABI version {spelled}"));
+    }
+    if has(ABI_INFO_FREETHREADED) && !has(ABI_INFO_GIL) {
+        return Some("only compatible with free-threaded CPython".into());
+    }
+    None
+}
+
+/// Check the ABI declaration of a definition. An earlier release has no such
+/// slot, and module execution refuses the number there.
+unsafe fn check_module_abi(def: *mut PyModuleDef, name: *mut PyObject) -> bool {
+    let target = hooks::target_python_version();
+    let mut cursor = unsafe { (*def).m_slots };
+    if cursor.is_null() || !target.at_least(3, 15) {
+        return true;
+    }
+    while unsafe { (*cursor).slot } != ModuleSlotCode::END {
+        if unsafe { (*cursor).slot } == ModuleSlotCode::ABI {
+            let info = unsafe { (*cursor).value.raw.cast::<PyABIInfo>().as_ref() };
+            if let Some(refusal) = abi_info_refusal(info, target.hex()) {
+                let name = unsafe { crate::api::strings::PyUnicode_AsUTF8(name) };
+                if name.is_null() {
+                    return false;
+                }
+                let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+                let message = CString::new(format!("{name}: {refusal}"))
+                    .expect("a C string and a refusal text hold no nul");
+                unsafe {
+                    crate::api::errors::PyErr_SetString(
+                        (&raw mut crate::abi_types::PyExc_ImportError).cast::<PyObject>(),
+                        message.as_ptr(),
+                    );
+                }
+                return false;
+            }
+        }
+        cursor = unsafe { cursor.add(1) };
+    }
+    true
+}
+
 unsafe fn module_from_def_and_slots(
     def: *mut PyModuleDef,
     _module_api_version: c_int,
@@ -741,6 +816,10 @@ unsafe fn module_from_def_and_slots(
     }
     let name = unsafe { crate::api::object::PyObject_GetAttrString(spec, c"name".as_ptr()) };
     if name.is_null() {
+        return ptr::null_mut();
+    }
+    if !unsafe { check_module_abi(def, name) } {
+        unsafe { crate::api::refcount::Py_XDECREF(name) };
         return ptr::null_mut();
     }
     // Record the module's free-threading declaration before creation, exactly
@@ -859,6 +938,8 @@ pub unsafe extern "C" fn PyModule_ExecDef(module: *mut PyObject, def: *mut PyMod
                     }
                 }
                 ModuleSlotCode::MULTIPLE_INTERPRETERS | ModuleSlotCode::GIL => {}
+                // Module creation checked it.
+                ModuleSlotCode::ABI if hooks::target_python_version().at_least(3, 15) => {}
                 _ => {
                     set_module_system_error(format!(
                         "unsupported PyModuleDef slot {}",

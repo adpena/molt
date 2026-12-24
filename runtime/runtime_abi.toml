@@ -1251,7 +1251,10 @@ PyType_Spec = [
 slot_ids = [
   ["CREATE", "Py_mod_create", 1, 84], ["EXEC", "Py_mod_exec", 2, 85],
   ["MULTIPLE_INTERPRETERS", "Py_mod_multiple_interpreters", 3, 86], ["GIL", "Py_mod_gil", 4, 87],
+  # New in 3.15, so it has one number.
+  ["ABI", "Py_mod_abi", 109, 109],
 ]
+abi_info_flags = [["STABLE", 1], ["GIL", 2], ["FREETHREADED", 4], ["INTERNAL", 8]]
 slot_values = [
   ["MULTIPLE_INTERPRETERS_NOT_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED", 0],
   ["MULTIPLE_INTERPRETERS_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED", 1],
@@ -1261,6 +1264,10 @@ slot_values = [
 
 [cpython_module.records]
 PyModuleDef_Slot = [["slot", "slot_code"], ["value", "slot_value"]]
+PyABIInfo = [
+  ["abiinfo_major_version", "u8"], ["abiinfo_minor_version", "u8"], ["flags", "u16"],
+  ["build_version", "u32"], ["abi_version", "u32"],
+]
 PyModuleDef_Base = [
   ["ob_base", "head"], ["m_init", "init"], ["m_index", "ssize"], ["m_copy", "object"],
 ]

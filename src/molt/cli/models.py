@@ -633,7 +633,7 @@ class _ExternalPackageNativeArtifactPlan:
         return bool(self.artifacts) or self.pinned_c is not None
 
     def digest_payload(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
+        payload: dict[str, object] = {
             "artifacts": [artifact.digest_payload() for artifact in self.artifacts]
         }
         if self.pinned_c is not None:

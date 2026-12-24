@@ -1693,7 +1693,7 @@ pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([
-        0x57651deccea1973c,
+        0x48c1fc143b9afd49,
         molt_codegen_abi::NameId::ABI_FINGERPRINT,
         molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint(),
         molt_codegen_abi::MOLT_REFCOUNT_ATOMIC as u64,

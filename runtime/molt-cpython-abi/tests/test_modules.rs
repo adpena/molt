@@ -2086,6 +2086,63 @@ fn test_module_create2_rejects_slots_before_module_construction() {
     assert!(message.contains("m_slots"), "{message}");
 }
 
+/// A module built for another internal ABI must not run: its structures differ.
+#[test]
+fn test_module_of_another_internal_abi_is_refused_before_creation() {
+    let _guard = init();
+    MODULE_CREATE_CALLED.store(0, Ordering::Relaxed);
+    let version = molt_cpython_abi::abi_types::PY_VERSION_HEX as u32;
+    let mut info = molt_cpython_abi::abi_types::PyABIInfo {
+        abiinfo_major_version: 1,
+        abiinfo_minor_version: 0,
+        flags: molt_cpython_abi::abi_types::ABI_INFO_INTERNAL
+            | molt_cpython_abi::abi_types::ABI_INFO_GIL,
+        build_version: version,
+        abi_version: version ^ 0x100,
+    };
+    let mut slots = [
+        PyModuleDef_Slot {
+            slot: ModuleSlotCode::CREATE,
+            value: ModuleSlotValue {
+                create: Some(fake_module_create_with_own_name),
+            },
+        },
+        PyModuleDef_Slot {
+            slot: ModuleSlotCode::ABI,
+            value: ModuleSlotValue {
+                raw: (&raw mut info).cast(),
+            },
+        },
+        PyModuleDef_Slot {
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
+        },
+    ];
+    let mut def = PyModuleDef {
+        m_base: PyModuleDef_Base {
+            ob_base: PyObject::new(1, ptr::null_mut()),
+            m_init: None,
+            m_index: 0,
+            m_copy: ptr::null_mut(),
+        },
+        m_name: c"qualified.requested".as_ptr(),
+        m_doc: ptr::null(),
+        m_size: 0,
+        m_methods: ptr::null_mut(),
+        m_slots: slots.as_mut_ptr(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
+    };
+    let module = unsafe { module_from_test_spec(&mut def) };
+    assert!(module.is_null());
+    assert_eq!(MODULE_CREATE_CALLED.load(Ordering::Relaxed), 0);
+    let message = support::take_current_error_text().expect("the refusal sets an error");
+    assert!(message.contains("incompatible internal ABI"), "{message}");
+}
+
 #[test]
 fn test_custom_module_create_preserves_own_name_but_methods_use_spec_name() {
     let _guard = init();

@@ -39,7 +39,10 @@ from molt.cli.runtime_fingerprints import (
     _runtime_artifact_fingerprint_matches,
     _write_runtime_fingerprint,
 )
-from molt.cli.runtime_identity_schema import runtime_build_fingerprint
+from molt.cli.runtime_identity_schema import (
+    RuntimeBuildIdentity,
+    runtime_build_fingerprint,
+)
 from molt.cli.runtime_paths import _cargo_target_root
 from molt.cli.runtime_source_closure import stdlib_c_source_paths
 from molt.cli.source_extension_link_requirements import (
@@ -198,7 +201,7 @@ def ensure_stdlib_c_archive(
         f"{target.triple}.stdlib-c",
     )
 
-    def identity():
+    def identity() -> RuntimeBuildIdentity:
         return resolve_stdlib_c_build_identity(
             project_root,
             cargo_plan=plan,
