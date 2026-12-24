@@ -2235,27 +2235,14 @@ pub(crate) unsafe fn dict_set_with_hash_in_place(
     }
 }
 
-unsafe fn dict_set_with_hash_deferred<'a, 'py>(
-    py: &'a PyToken<'py>,
-    ptr: *mut u8,
-    key: u64,
-    value: u64,
-    hash: u64,
-    allocation: DictAllocationFailure,
-) -> Result<DetachedDictReferences<'a, 'py>, ()> {
-    unsafe { dict_set_row_deferred(py, ptr, key, value, hash, allocation) }
-        .map(|(_, retired)| retired)
-}
-
-/// Store the pair and return the key's row with the displaced value.
-pub(crate) unsafe fn dict_set_row_deferred<'a, 'py>(
+pub(crate) unsafe fn dict_set_with_hash_deferred<'a, 'py>(
     _py: &'a PyToken<'py>,
     ptr: *mut u8,
     key_bits: u64,
     val_bits: u64,
     hash: u64,
     allocation: DictAllocationFailure,
-) -> Result<(usize, DetachedDictReferences<'a, 'py>), ()> {
+) -> Result<DetachedDictReferences<'a, 'py>, ()> {
     let hash = admit_stored_hash(_py, hash).ok_or(())?;
     unsafe {
         if !dict_require_writable(_py, ptr) {
@@ -2274,8 +2261,8 @@ pub(crate) unsafe fn dict_set_row_deferred<'a, 'py>(
         }
         let found = dict_find_entry_with_key_bytes(_py, ptr, key_bits, hash.get(), exact_str)?;
         if let Some(entry_idx) = found {
-            let retired = dict_commit_value_replacement(_py, ptr, entry_idx, val_bits);
-            return Ok((entry_idx, retired));
+            let val_idx = entry_idx;
+            return Ok(dict_commit_value_replacement(_py, ptr, val_idx, val_bits));
         }
 
         if convert_after_lookup && !allocation.admit(dict_prepare_key(_py, ptr, key_bits)) {
@@ -2284,12 +2271,11 @@ pub(crate) unsafe fn dict_set_row_deferred<'a, 'py>(
         if !allocation.admit(dict_reserve_entries(_py, ptr, 1, &mut [])) {
             return Err(());
         }
-        let row = dict_append_reserved_entry(_py, ptr, key_bits, val_bits, hash);
-        let retired = DetachedDictReferences {
+        dict_append_reserved_entry(_py, ptr, key_bits, val_bits, hash);
+        Ok(DetachedDictReferences {
             py: _py,
             bits: [0; 2],
-        };
-        Ok((row, retired))
+        })
     }
 }
 
@@ -2384,21 +2370,19 @@ pub(crate) unsafe fn dict_setdefault_with_hash_in_place(
     }
 }
 
-/// All capacity was admitted before this callback-free publication. Returns
-/// the row.
+/// All capacity was admitted before this callback-free publication.
 unsafe fn dict_append_reserved_entry(
     py: &PyToken<'_>,
     ptr: *mut u8,
     key: u64,
     value: u64,
     hash: StoredHash,
-) -> usize {
+) {
     unsafe {
         let index = dict_append_reserved_row(py, ptr, key, value, hash);
         dict_commit_insertion(py, ptr, key, value);
         crate::builtins::binding_guards::note_namespace_insert(py, ptr, key);
         crate::builtins::namespace_slots::note_insert(py, ptr, index, key, hash.get());
-        index
     }
 }
 
@@ -3061,17 +3045,6 @@ pub(crate) unsafe fn dict_remove_identity_with_hash_deferred<'a, 'py>(
 ) -> Option<DetachedDictReferences<'a, 'py>> {
     unsafe {
         assert!(!dict_storage_frozen(dict));
-        dict_identity_probe(dict, key, hash).map(|probe| dict_remove_row(py, dict, probe))
-    }
-}
-
-/// The row whose stored key is this object. It calls no hash and no equality.
-pub(crate) unsafe fn dict_identity_row(dict: *mut u8, key: u64, hash: u64) -> Option<usize> {
-    unsafe { dict_identity_probe(dict, key, hash) }.map(|probe| probe.row)
-}
-
-unsafe fn dict_identity_probe(dict: *mut u8, key: u64, hash: u64) -> Option<HashProbe> {
-    unsafe {
         let block = dict_keys(dict);
         let len = crate::object::dict_keys::slots(block);
         if len == 0 {
@@ -3087,10 +3060,14 @@ unsafe fn dict_identity_probe(dict: *mut u8, key: u64, hash: u64) -> Option<Hash
             if entry != TABLE_TOMBSTONE {
                 let row = crate::object::dict_keys::rows(block)[entry - 1];
                 if row.key == key && row.hash.map(StoredHash::get) == Some(hash) {
-                    return Some(HashProbe {
-                        row: entry - 1,
-                        slot,
-                    });
+                    return Some(dict_remove_row(
+                        py,
+                        dict,
+                        HashProbe {
+                            row: entry - 1,
+                            slot,
+                        },
+                    ));
                 }
             }
             slot = next_probe_slot(slot, &mut perturb, len - 1);
@@ -3191,20 +3168,6 @@ unsafe fn dict_remove_row<'a, 'py>(
     }
 }
 
-/// Remove live row `row`. None means that the row is not live.
-pub(crate) unsafe fn dict_remove_row_at<'a, 'py>(
-    py: &'a PyToken<'py>,
-    ptr: *mut u8,
-    row: usize,
-) -> Option<DetachedDictReferences<'a, 'py>> {
-    unsafe {
-        let block = dict_keys(ptr);
-        let hash = crate::object::dict_keys::rows(block).get(row)?.hash?;
-        let slot = hash_slot_for_row(&DictIndex(block), row, hash)?;
-        Some(dict_remove_row(py, ptr, HashProbe { row, slot }))
-    }
-}
-
 /// The caller prepares its result before committing this nonfallible removal.
 pub(crate) unsafe fn dict_remove_last<'a, 'py>(
     py: &'a PyToken<'py>,
@@ -3214,7 +3177,9 @@ pub(crate) unsafe fn dict_remove_last<'a, 'py>(
         let block = dict_keys(ptr);
         let rows = crate::object::dict_keys::rows(block);
         let row = rows.iter().rposition(|row| row.hash.is_some())?;
-        let removed = dict_remove_row_at(py, ptr, row)?;
+        let hash = rows[row].hash?;
+        let slot = hash_slot_for_row(&DictIndex(block), row, hash)?;
+        let removed = dict_remove_row(py, ptr, HashProbe { row, slot });
         // Earlier holes remain part of the physical cursor extent. Popitem
         // does not refund consumed append capacity.
         crate::object::dict_keys::truncate(block, row);

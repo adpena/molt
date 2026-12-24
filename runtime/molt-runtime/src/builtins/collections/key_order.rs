@@ -2,20 +2,17 @@
 //! as in pinned CPython Objects/odictobject.c.
 //!
 //! The rows of the storage keep the insertion order of the plain dict, which
-//! `dict.__iter__(od)` and the C-API show. A move changes the list alone. The
-//! nodes lie in one array, and a node has the number of its key's row, so a key
-//! lookup in the dict finds the node too (CPython's `od_fast_nodes`). A node
-//! owns its key.
+//! `dict.__iter__(od)` and the C-API show. A move changes the list alone. A node
+//! owns its key and keeps its number while it lives, so a walk can hold one
+//! across Python code.
 //!
-//! A key stands for the node at its slot: the row that holds an equal key now, or
-//! the next new row when no row holds it (CPython's `_odict_get_index_raw`). A
-//! plain dict method that removes a key leaves its node in the list. A rebuild
-//! of the storage puts that node at the next new row, so the next new key finds
-//! a node there and gets none of its own. CPython does the same.
-use crate::dict_keys as storage_keys;
-use crate::object::dict_keys;
-use crate::object::ops::{dict_identity_row, dict_layout_epoch};
-
+//! The index is a cache (CPython's `od_fast_nodes`): it gives the node of a key
+//! by the key's slot. The slot is the row that holds an equal key, or the next
+//! new row when no row does (CPython's `_odict_get_index_raw`). The index is
+//! valid for one layout of the storage, as CPython's is for one key table. A
+//! plain insert or delete keeps it valid. A plain delete leaves the node of its
+//! key in the list. The next rebuild puts that node at the next new row, so the
+//! next new key finds a node there and gets none of its own, as in CPython.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum End {
     First,
@@ -24,7 +21,7 @@ pub(super) enum End {
 
 /// No node: the neighbour of an end, and the end of an empty order.
 pub(super) const NO_NODE: usize = usize::MAX;
-/// The `previous` of a row that has no node.
+/// The `previous` of a node that is free. Its `next` is the next free node.
 const FREE: usize = usize::MAX - 1;
 
 #[derive(Clone, Copy)]
@@ -35,38 +32,28 @@ pub(super) struct Node {
     next: usize,
 }
 
-const FREE_NODE: Node = Node {
-    key: 0,
-    hash: 0,
-    previous: FREE,
-    next: NO_NODE,
-};
-
-/// A node whose key object no row holds, and the row of an equal key.
-pub(super) struct Stranger {
-    pub(super) node: usize,
-    pub(super) row: Option<usize>,
-}
-
 pub(super) struct KeyOrder {
-    /// By slot. When two nodes have one slot, the last in the order has it and
-    /// the other one lies after the last possible slot.
     nodes: Vec<Node>,
-    charged: usize,
-    /// The storage layout that gave the row numbers.
-    layout: Option<u64>,
+    free: usize,
     first: usize,
     last: usize,
+    /// The node at each slot, or `NO_NODE`.
+    index: Vec<usize>,
+    /// The storage layout that `index` belongs to. None: the next use rebuilds.
+    layout: Option<u64>,
+    charged: usize,
 }
 
 impl Default for KeyOrder {
     fn default() -> Self {
         Self {
             nodes: Vec::new(),
-            charged: 0,
-            layout: None,
+            free: NO_NODE,
             first: NO_NODE,
             last: NO_NODE,
+            index: Vec::new(),
+            layout: None,
+            charged: 0,
         }
     }
 }
@@ -77,11 +64,24 @@ impl Drop for KeyOrder {
     }
 }
 
-impl KeyOrder {
-    pub(super) fn layout(&self) -> Option<u64> {
-        self.layout
-    }
+/// An index of `slots` empty places. None means that memory ran out.
+pub(super) fn empty_index(slots: usize) -> Option<Vec<usize>> {
+    let mut index = Vec::new();
+    place(&mut index, slots.checked_sub(1)?, NO_NODE)?;
+    Some(index)
+}
 
+/// Put `node` at `slot`. None means that memory ran out.
+pub(super) fn place(index: &mut Vec<usize>, slot: usize, node: usize) -> Option<()> {
+    if index.len() <= slot {
+        index.try_reserve_exact(slot + 1 - index.len()).ok()?;
+        index.resize(slot + 1, NO_NODE);
+    }
+    index[slot] = node;
+    Some(())
+}
+
+impl KeyOrder {
     pub(super) fn end(&self, end: End) -> usize {
         match end {
             End::First => self.first,
@@ -93,18 +93,23 @@ impl KeyOrder {
         self.nodes[node]
     }
 
+    /// Whether `node` is still the node of this key object.
+    pub(super) fn holds(&self, node: usize, key: u64) -> bool {
+        self.live(node) && self.nodes[node].key == key
+    }
+
+    fn live(&self, node: usize) -> bool {
+        self.nodes
+            .get(node)
+            .is_some_and(|node| node.previous != FREE)
+    }
+
     /// The neighbour on the side of `end`.
     pub(super) fn toward(&self, node: usize, end: End) -> usize {
         match end {
             End::First => self.nodes[node].previous,
             End::Last => self.nodes[node].next,
         }
-    }
-
-    pub(super) fn has(&self, row: usize) -> bool {
-        self.nodes
-            .get(row)
-            .is_some_and(|node| node.previous != FREE)
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = u64> + '_ {
@@ -116,158 +121,120 @@ impl KeyOrder {
         })
     }
 
-    /// The node `passed` steps after the first.
-    pub(super) fn nth(&self, passed: usize) -> usize {
-        let mut at = self.first;
-        for _ in 0..passed {
-            if at == NO_NODE {
-                break;
-            }
-            at = self.nodes[at].next;
-        }
-        at
+    pub(super) fn layout(&self) -> Option<u64> {
+        self.layout
     }
 
-    /// The nodes whose key object no row holds, from the last to the first. An
-    /// equal key can still hold a row for one. None means that memory ran out.
-    pub(super) unsafe fn strangers(&self, dict: *mut u8) -> Option<Vec<Stranger>> {
-        let mut found = Vec::new();
-        let mut at = self.last;
-        while at != NO_NODE {
-            let Node {
-                key,
-                hash,
-                previous,
-                ..
-            } = self.nodes[at];
-            if unsafe { dict_identity_row(dict, key, hash) }.is_none() {
-                found.try_reserve(1).ok()?;
-                found.push(Stranger {
-                    node: at,
-                    row: None,
-                });
-            }
-            at = previous;
-        }
-        Some(found)
-    }
-
-    /// Give every node the number of its slot in the present storage.
-    /// `strangers` holds the row of each key that identity does not find. No
-    /// Python code runs. None means that memory ran out, and nothing changed.
-    pub(super) unsafe fn renumber(&mut self, dict: *mut u8, strangers: &[Stranger]) -> Option<()> {
-        let layout = Some(unsafe { dict_layout_epoch(dict) });
-        let (nodes, first, last) = unsafe { self.renumbered(dict, strangers) }?;
-        let charged = size_of::<Self>() + nodes.capacity() * size_of::<Node>();
-        if crate::resource::charge_allocation(charged).is_err() {
+    /// Take a new index. None means that memory ran out, and nothing changed.
+    pub(super) fn install(&mut self, index: Vec<usize>, layout: Option<u64>) -> Option<()> {
+        let old = std::mem::replace(&mut self.index, index);
+        if self.charge().is_none() {
+            self.index = old;
             return None;
         }
-        crate::resource::release_allocation(self.charged);
-        *self = {
-            self.charged = 0;
-            Self {
-                nodes,
-                charged,
-                layout,
-                first,
-                last,
-            }
-        };
+        self.layout = layout;
         Some(())
     }
 
-    /// From the last node to the first, so the last of two nodes with one slot
-    /// gets it.
-    unsafe fn renumbered(
-        &self,
-        dict: *mut u8,
-        strangers: &[Stranger],
-    ) -> Option<(Vec<Node>, usize, usize)> {
-        let mut strangers = strangers.iter().peekable();
-        let capacity = dict_keys::row_capacity(unsafe { dict_keys::slots(storage_keys(dict)) });
-        let next_row = unsafe { dict_keys::extent(storage_keys(dict)) };
-        let mut nodes: Vec<Node> = Vec::new();
-        // The next new row of a full table is one past its last row.
-        nodes.try_reserve_exact(capacity + 1).ok()?;
-        let (mut first, mut last) = (NO_NODE, NO_NODE);
-        let mut at = self.last;
-        while at != NO_NODE {
-            let node = self.nodes[at];
-            let row = match strangers.next_if(|stranger| stranger.node == at) {
-                Some(stranger) => stranger.row,
-                None => unsafe { dict_identity_row(dict, node.key, node.hash) },
-            };
-            let slot = row.unwrap_or(next_row);
-            let taken = nodes.get(slot).is_some_and(|node| node.previous != FREE);
-            let target = if taken {
-                nodes.len().max(capacity + 1)
-            } else {
-                slot
-            };
-            if nodes.len() <= target {
-                nodes.try_reserve(target + 1 - nodes.len()).ok()?;
-                nodes.resize(target + 1, FREE_NODE);
-            }
-            nodes[target] = Node {
-                previous: NO_NODE,
-                next: first,
-                ..node
-            };
-            if first == NO_NODE {
-                last = target;
-            } else {
-                nodes[first].previous = target;
-            }
-            first = target;
-            at = node.previous;
+    fn charge(&mut self) -> Option<()> {
+        let used = size_of::<Self>()
+            + self.nodes.capacity() * size_of::<Node>()
+            + self.index.capacity() * size_of::<usize>();
+        if used > self.charged {
+            crate::resource::charge_allocation(used - self.charged).ok()?;
+        } else {
+            crate::resource::release_allocation(self.charged - used);
         }
-        Some((nodes, first, last))
+        self.charged = used;
+        Some(())
     }
 
-    /// Put a node for `row` at one end. The order takes a reference to `key`
-    /// from the caller. The order follows the storage already, so the array has
-    /// room for each of its rows.
-    pub(super) fn insert(&mut self, row: usize, key: u64, hash: u64, end: End) {
-        if self.nodes.len() <= row {
-            self.nodes.resize(row + 1, FREE_NODE);
+    pub(super) fn at(&self, slot: usize) -> Option<usize> {
+        self.index
+            .get(slot)
+            .copied()
+            .filter(|&node| self.live(node))
+    }
+
+    /// Add a node at the end and in the index at `slot`. The order takes a
+    /// reference to `key` from the caller. A freed number is used again only
+    /// when `reuse` is set. None means that memory ran out, and nothing changed.
+    pub(super) fn append(&mut self, slot: usize, key: u64, hash: u64, reuse: bool) -> Option<()> {
+        let free = Some(self.free).filter(|&free| reuse && free != NO_NODE);
+        let node = free.unwrap_or(self.nodes.len());
+        if free.is_none() {
+            self.nodes.try_reserve(1).ok()?;
         }
+        if self.index.len() <= slot {
+            self.index
+                .try_reserve_exact(slot + 1 - self.index.len())
+                .ok()?;
+        }
+        self.charge()?;
+        place(&mut self.index, slot, node)?;
+        let entry = Node {
+            key,
+            hash,
+            previous: FREE,
+            next: NO_NODE,
+        };
+        if free.is_none() {
+            self.nodes.push(entry);
+        } else {
+            self.free = self.nodes[node].next;
+            self.nodes[node] = entry;
+        }
+        self.link(node, End::Last);
+        Some(())
+    }
+
+    fn link(&mut self, node: usize, end: End) {
         let old = self.end(end);
         let (previous, next) = match end {
             End::First => (NO_NODE, old),
             End::Last => (old, NO_NODE),
         };
-        self.nodes[row] = Node {
-            key,
-            hash,
-            previous,
-            next,
-        };
-        let (near, far) = match end {
-            End::First => (&mut self.first, &mut self.last),
-            End::Last => (&mut self.last, &mut self.first),
-        };
-        *near = row;
-        if old == NO_NODE {
-            *far = row;
-        } else {
-            match end {
-                End::First => self.nodes[old].previous = row,
-                End::Last => self.nodes[old].next = row,
+        self.nodes[node].previous = previous;
+        self.nodes[node].next = next;
+        match end {
+            End::First => self.first = node,
+            End::Last => self.last = node,
+        }
+        match (old, end) {
+            (NO_NODE, _) => {
+                self.first = node;
+                self.last = node;
             }
+            (_, End::First) => self.nodes[old].previous = node,
+            (_, End::Last) => self.nodes[old].next = node,
         }
     }
 
-    /// Take a node out. The caller receives its reference to the key.
-    pub(super) fn remove(&mut self, node: usize) -> Node {
-        let taken = std::mem::replace(&mut self.nodes[node], FREE_NODE);
-        match taken.previous {
-            NO_NODE => self.first = taken.next,
-            previous => self.nodes[previous].next = taken.next,
+    fn unlink(&mut self, node: usize) {
+        let Node { previous, next, .. } = self.nodes[node];
+        match previous {
+            NO_NODE => self.first = next,
+            previous => self.nodes[previous].next = next,
         }
-        match taken.next {
-            NO_NODE => self.last = taken.previous,
-            next => self.nodes[next].previous = taken.previous,
+        match next {
+            NO_NODE => self.last = previous,
+            next => self.nodes[next].previous = previous,
         }
-        taken
+    }
+
+    pub(super) fn relink(&mut self, node: usize, end: End) {
+        self.unlink(node);
+        self.link(node, end);
+    }
+
+    /// Take the node at `slot` out of the order and the index. The caller
+    /// receives its reference to the key.
+    pub(super) fn remove(&mut self, slot: usize) -> Option<u64> {
+        let node = self.at(slot)?;
+        self.index[slot] = NO_NODE;
+        self.unlink(node);
+        self.nodes[node].previous = FREE;
+        self.nodes[node].next = std::mem::replace(&mut self.free, node);
+        Some(self.nodes[node].key)
     }
 }
