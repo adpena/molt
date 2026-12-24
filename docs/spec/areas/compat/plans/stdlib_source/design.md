@@ -572,8 +572,8 @@ producer is smaller now, because this version adds no producer.
 
 One long scan measures the C text, which is the same on both sides. Matches
 measure the boundary. So the kill number is per match, as the difference of
-two input lengths under `perf stat -e instructions:u`. Valgrind cannot run a
-Molt program on this guest: it does not know an atomic instruction there.
+two input lengths under callgrind, for the LLVM release build. Valgrind does
+not decode one store that Cranelift emits on this guest (HF-1203).
 
 | Case | Crossings per match | Prediction against CPython |
 | --- | --- | --- |
