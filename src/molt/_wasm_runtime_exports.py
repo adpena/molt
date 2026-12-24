@@ -30,8 +30,6 @@ from molt._wasm_abi_generated import (
     runtime_execution_abi,
 )
 
-_CPYTHON_ABI_LINK_IMPORT_CLASS = "molt_cpython_abi_link_import"
-
 _INTRINSIC_LOADER_CALL_NAMES = frozenset(
     {
         "_intrinsic_require",
@@ -46,11 +44,22 @@ _INTRINSIC_LOADER_CALL_NAMES = frozenset(
 )
 
 
-def _raw_is_cpython_abi_link_import(name: str) -> bool:
-    return (
-        WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES.get(name)
-        == _CPYTHON_ABI_LINK_IMPORT_CLASS
+@typed_cache(maxsize=1)
+def cpython_abi_link_exports() -> frozenset[str]:
+    """The C symbols that Molt's CPython ABI bridge exports, on every target.
+
+    The generated table also holds names that a WASM module imports from its
+    host or its linker. Those names belong to nobody on a native target.
+    """
+    return frozenset(
+        name
+        for name, owner in WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES.items()
+        if owner == "molt_cpython_abi_link_import"
     )
+
+
+def _raw_is_cpython_abi_link_import(name: str) -> bool:
+    return name in cpython_abi_link_exports()
 
 
 def wasm_split_runtime_canonical_import_name(name: str) -> str:
