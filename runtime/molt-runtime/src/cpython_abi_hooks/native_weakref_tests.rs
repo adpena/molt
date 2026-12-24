@@ -252,12 +252,13 @@ fn a_reference_inside_garbage_stays_silent_when_a_clear_frees_its_object() {
             transaction.with_target_python_minor(py, minor, || {
                 let (list, append) = recorder();
                 // The collector cannot see `outside`. Only the clear of
-                // `holder` frees it, while the garbage list holds `inside`.
+                // `holder` frees it. Clears run in allocation order, so
+                // `holder` comes before `inside`.
+                let holder = new_node(&raw mut *class);
                 let outside = new_node(&raw mut *class);
                 memory::PyObject_GC_UnTrack(outside.as_ptr().cast());
                 let inside =
                     OwnedPyObject::from_owned(PyWeakref_NewRef(outside.as_ptr(), append.as_ptr()));
-                let holder = new_node(&raw mut *class);
                 (*holder.as_ptr().cast::<Node>()).child = object::Py_NewRef(outside.as_ptr());
                 drop(outside);
                 let garbage = OwnedPyObject::from_owned(sequences::PyList_New(0));
