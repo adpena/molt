@@ -226,9 +226,26 @@ impl Drop for StatefulLocalsLease<'_, '_> {
     }
 }
 
+/// What a weak reference object names.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WeakLink {
+    Live(crate::object::gc::GcNode),
+    /// The referent is gone. A reference whose callback is due names the next
+    /// one that is due; `null` ends that queue.
+    Cleared {
+        next: PtrSlot,
+    },
+}
+
+impl WeakLink {
+    pub(crate) const DEAD: Self = Self::Cleared {
+        next: PtrSlot(std::ptr::null_mut()),
+    };
+}
+
 #[derive(Clone)]
 pub(crate) struct WeakRefEntry {
-    pub(crate) target: PtrSlot,
+    pub(crate) link: WeakLink,
     pub(crate) callback_bits: u64,
     pub(crate) container_cookie: Option<WeakContainerCookie>,
 }
@@ -264,6 +281,15 @@ impl ExitRegistry {
     }
 }
 
+impl WeakRefEntry {
+    pub(crate) fn target(&self) -> Option<crate::object::gc::GcNode> {
+        match self.link {
+            WeakLink::Live(target) => Some(target),
+            WeakLink::Cleared { .. } => None,
+        }
+    }
+}
+
 pub(crate) struct WeakBorrowEntry {
     pub(crate) generation: u64,
     pub(crate) borrowers: usize,
@@ -271,7 +297,9 @@ pub(crate) struct WeakBorrowEntry {
 
 pub(crate) struct WeakRefRegistry {
     pub(crate) by_ref: HashMap<PtrSlot, WeakRefEntry>,
-    pub(crate) by_target: HashMap<PtrSlot, Vec<PtrSlot>>,
+    /// A C object is keyed by its own address: its runtime wrapper can die and
+    /// be made again while the object lives.
+    pub(crate) by_target: HashMap<crate::object::gc::GcNode, Vec<PtrSlot>>,
     // Internal allocation-lifetime observation. These are not Python weakrefs:
     // public weakref admission, enumeration and callbacks use only by_ref/target.
     pub(crate) borrowed_targets: HashMap<PtrSlot, WeakBorrowEntry>,

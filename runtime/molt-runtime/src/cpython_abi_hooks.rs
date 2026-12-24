@@ -1893,6 +1893,38 @@ unsafe extern "C" fn hook_native_gc_claim_finalizer(address: usize) -> c_int {
     with_gil(|_| crate::object::gc::native_gc_claim_finalizer(address))
 }
 
+unsafe extern "C" fn hook_native_weakrefs_clear(address: usize) {
+    with_gil(|py| crate::object::weakref::clear_native_weakrefs(py, address));
+}
+
+unsafe extern "C" fn hook_weakref_new(
+    object: u64,
+    callback: u64,
+    proxy: bool,
+) -> OwnedHandleResult {
+    with_gil(|py| {
+        owned_result_from_pending(if proxy {
+            crate::builtins::weakref_type::molt_weakref_proxy_attached_body(py, object, callback)
+        } else {
+            crate::builtins::weakref_type::new_reference(py, object, callback)
+        })
+    })
+}
+
+unsafe extern "C" fn hook_weakref_check(bits: u64) -> c_int {
+    with_gil(|_| c_int::from(crate::object::weakref::is_weak_handle(bits)))
+}
+
+unsafe extern "C" fn hook_weakref_referent(bits: u64) -> OwnedHandleResult {
+    with_gil(
+        |py| match crate::object::weakref::weakref_peek_owned(py, bits) {
+            Ok(Some(referent)) => OwnedHandleResult::ok(referent),
+            Ok(None) => OwnedHandleResult::missing(),
+            Err(_) => OwnedHandleResult::error(),
+        },
+    )
+}
+
 unsafe extern "C" fn hook_gc_collect() -> isize {
     with_gil(|_py| {
         let outcome = unsafe { crate::object::gc::collect_cycles(_py) };
@@ -6220,6 +6252,10 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 native_gc_is_tracked: hook_native_gc_is_tracked,
                 native_gc_is_finalized: hook_native_gc_is_finalized,
                 native_gc_claim_finalizer: hook_native_gc_claim_finalizer,
+                native_weakrefs_clear: hook_native_weakrefs_clear,
+                weakref_new: hook_weakref_new,
+                weakref_check: hook_weakref_check,
+                weakref_referent: hook_weakref_referent,
                 gc_collect: hook_gc_collect,
                 gc_enable: hook_gc_enable,
                 gc_disable: hook_gc_disable,
@@ -6297,6 +6333,8 @@ mod native_namespace_tests;
 mod native_raised_state_tests;
 #[cfg(test)]
 pub(crate) mod native_test_fixture;
+#[cfg(test)]
+mod native_weakref_tests;
 #[cfg(test)]
 mod pending_cleanup_tests;
 #[cfg(test)]

@@ -28,7 +28,7 @@ use crate::{
 
 use super::weakref::{
     WeakContainerCookie, weakref_attach_container_cookie, weakref_container_cookie,
-    weakref_detach_container_cookie, weakref_has_live_target, weakref_peek_owned,
+    weakref_detach_container_cookie, weakref_has_live_target, weakref_is_dead, weakref_peek_owned,
     weakref_seed_cached_hash,
 };
 
@@ -1040,19 +1040,20 @@ fn find_matching(
         };
         let (id, next_probe_step, weakref_bits, aux_bits) = snapshot;
         let compare_bits = if state.kind == WeakContainerKind::ValueDict {
-            Some(aux_bits)
+            Ok(Some(aux_bits))
         } else {
             weakref_peek_owned(_py, weakref_bits)
         };
-        let matched = if let Some(compare_bits) = compare_bits {
+        let matched = compare_bits.and_then(|compare_bits| {
+            let Some(compare_bits) = compare_bits else {
+                return Ok(false);
+            };
             let matched = py_eq_checked(_py, compare_bits, key_bits);
             if state.kind != WeakContainerKind::ValueDict {
                 dec_ref_bits(_py, compare_bits);
             }
             matched
-        } else {
-            Ok(false)
-        };
+        });
         dec_ref_bits(_py, weakref_bits);
         if state.kind == WeakContainerKind::ValueDict {
             dec_ref_bits(_py, aux_bits);
@@ -1414,17 +1415,20 @@ pub(crate) fn molt_weakcontainer_get_attached_body(
                 (entry.weakref_bits, entry.aux_bits)
             })
         };
-        let result = snapshot.and_then(|(weakref_bits, aux_bits)| match state.kind {
-            WeakContainerKind::KeyDict => Some(aux_bits),
+        let result = snapshot.map_or(Ok(None), |(weakref_bits, aux_bits)| match state.kind {
+            WeakContainerKind::KeyDict => Ok(Some(aux_bits)),
             WeakContainerKind::ValueDict | WeakContainerKind::Set => {
                 let result = weakref_peek_owned(_py, weakref_bits);
                 dec_ref_bits(_py, weakref_bits);
                 result
             }
         });
-        result.unwrap_or_else(|| {
-            raise_exception::<u64>(_py, BuiltinExc::KeyError, "weak container key not found")
-        })
+        match result {
+            Ok(Some(bits)) | Err(bits) => bits,
+            Ok(None) => {
+                raise_exception::<u64>(_py, BuiltinExc::KeyError, "weak container key not found")
+            }
+        }
     })
 }
 
@@ -1462,12 +1466,12 @@ pub(crate) fn molt_weakcontainer_take_attached_body(
             Ok(detached) => detached,
             Err(error) => return raise_table_error(_py, error),
         };
-        let result = detached.and_then(|entry| match state.kind {
+        let result = detached.map_or(Ok(None), |entry| match state.kind {
             WeakContainerKind::KeyDict => {
                 weakref_detach_container_cookie(_py, entry.weakref_bits);
                 dec_ref_bits(_py, entry.weakref_bits);
                 // Transfer the state's owned value edge to the caller.
-                Some(entry.aux_bits)
+                Ok(Some(entry.aux_bits))
             }
             WeakContainerKind::ValueDict | WeakContainerKind::Set => {
                 let result = weakref_peek_owned(_py, entry.weakref_bits);
@@ -1475,13 +1479,13 @@ pub(crate) fn molt_weakcontainer_take_attached_body(
                 result
             }
         });
-        result.unwrap_or_else(|| {
-            if raise_missing {
+        match result {
+            Ok(Some(bits)) | Err(bits) => bits,
+            Ok(None) if raise_missing => {
                 raise_exception::<u64>(_py, BuiltinExc::KeyError, "weak container key not found")
-            } else {
-                MoltObject::none().bits()
             }
-        })
+            Ok(None) => MoltObject::none().bits(),
+        }
     })
 }
 
@@ -1687,7 +1691,16 @@ pub(crate) fn weakcontainer_iter_next_value(
         let Some((id, next, weakref_bits, aux_bits)) = snapshot else {
             return Ok(None);
         };
-        let referent = weakref_peek_owned(_py, weakref_bits);
+        let referent = match weakref_peek_owned(_py, weakref_bits) {
+            Ok(referent) => referent,
+            Err(error) => {
+                dec_ref_bits(_py, weakref_bits);
+                if !obj_from_bits(aux_bits).is_none() {
+                    dec_ref_bits(_py, aux_bits);
+                }
+                return Err(error);
+            }
+        };
         if referent.is_none() {
             dec_ref_bits(_py, weakref_bits);
             if !obj_from_bits(aux_bits).is_none() {
@@ -1871,7 +1884,10 @@ pub(crate) fn molt_weakcontainer_pop_attached_body(
                 }
                 (entry.weakref_bits, entry.aux_bits, entry.content_version)
             };
-            let referent = weakref_peek_owned(_py, snapshot.0);
+            let (referent, failed) = match weakref_peek_owned(_py, snapshot.0) {
+                Ok(referent) => (referent, false),
+                Err(_) => (None, true),
+            };
             let result = match state.kind {
                 WeakContainerKind::KeyDict => referent.and_then(|key| {
                     let tuple = alloc_tuple(_py, &[key, snapshot.1]);
@@ -1889,7 +1905,7 @@ pub(crate) fn molt_weakcontainer_pop_attached_body(
             if !obj_from_bits(snapshot.1).is_none() {
                 dec_ref_bits(_py, snapshot.1);
             }
-            if result.is_none() && exception_pending(_py) {
+            if failed || (result.is_none() && exception_pending(_py)) {
                 return MoltObject::none().bits();
             }
             let detached = match state
@@ -1962,9 +1978,10 @@ pub(crate) fn molt_weakcontainer_dead_attached_body(
         // Manual callback parity: WeakValue only removes a genuinely dead,
         // still-current KeyedRef. WeakKey/WeakSet callbacks remove immediately.
         if state.kind == WeakContainerKind::ValueDict
-            && let Some(target_bits) = weakref_peek_owned(_py, weakref_bits)
+            && obj_from_bits(weakref_bits)
+                .as_ptr()
+                .is_some_and(|ptr| !weakref_is_dead(_py, ptr))
         {
-            dec_ref_bits(_py, target_bits);
             return MoltObject::none().bits();
         }
         {
