@@ -749,7 +749,7 @@ const NO_FRAME_FAILURE: i64 = 2;
 enum InlineTarget {
     Home,
     BorrowedCell(String),
-    Local(String),
+    Local { slot: String, bound: bool },
     Cell(String),
 }
 
@@ -1085,6 +1085,7 @@ impl<'t> Emitter<'t> {
                 home.args = Some(vec![cell]);
                 home.value = Some(slot as i64);
                 let view = emitter.value(home, None).name;
+                let view = emitter.cell_reference(frame.variables[slot], view);
                 emitter.mark_cell(slot);
                 emitter.cells.push((frame.variables[slot], view.clone()));
                 emitter.operands.push(view);
@@ -1882,23 +1883,27 @@ impl<'t> Emitter<'t> {
     // A PEP 709 target occupies a host slot even if the same name
     // outside this comprehension has global storage.
     fn inline_place(
-        &self,
+        &mut self,
         site: NodeId,
         operation: NameOperation,
-    ) -> Lowered<Option<&InlineTarget>> {
+    ) -> Lowered<Option<&mut InlineTarget>> {
         let Some(key) = self.source.lexical_scopes().symbols().binding_id(site) else {
             return Ok(None);
         };
-        let Some((_, _, place)) = self.inline_slots.iter().rev().find(|(id, _, _)| *id == key)
+        let Some((_, _, place)) = self
+            .inline_slots
+            .iter_mut()
+            .rev()
+            .find(|(id, _, _)| *id == key)
         else {
             return Ok(None);
         };
         // The operation describes the lexical target. A suspended frame
         // publishes its physical cells even while a fast target borrows
         // the slot. Both reads and writes must use that representation.
-        match (place, operation) {
+        match (&*place, operation) {
             (InlineTarget::Home, _)
-            | (InlineTarget::Local(_), NameOperation::Fast)
+            | (InlineTarget::Local { .. }, NameOperation::Fast)
             | (InlineTarget::Cell(_), NameOperation::Deref)
             | (InlineTarget::BorrowedCell(_), NameOperation::Fast) => {}
             _ => return Err(BodyRefusal::BindingStorage),
@@ -1960,7 +1965,21 @@ impl<'t> Emitter<'t> {
                 .push((id, shadow, ReboundCell::Frame(slot)));
             self.transport_view(slot, view.name, None);
         } else {
-            self.cells.push((id, view.name));
+            let cell = self.cell_reference(id, view.name);
+            self.cells.push((id, cell));
+        }
+    }
+
+    // The frame's view expires as soon as a comprehension takes the
+    // slot. Handler cleanup can be reached before the normal restore.
+    fn cell_reference(&mut self, id: BindingId, view: String) -> String {
+        if self
+            .home(id)
+            .is_some_and(|home| self.source.lexical_scopes().symbols().lends_home(home))
+        {
+            self.emit_value(OpKind::BindingAlias, [view], None)
+        } else {
+            view
         }
     }
 
@@ -2489,7 +2508,10 @@ impl<'t> Emitter<'t> {
                     Ctx::Store,
                 );
                 match self.inline_place(site, operation)? {
-                    Some(InlineTarget::Local(slot)) => {
+                    Some(InlineTarget::Local { slot, bound }) => {
+                        // Successful assignment dominates the filters, inner iterators
+                        // and result of this comprehension clause.
+                        *bound = true;
                         let mut store = OpIR::new(OpKind::StoreVar);
                         store.var = Some(slot.clone());
                         store.args = Some(vec![value]);
@@ -2497,7 +2519,8 @@ impl<'t> Emitter<'t> {
                         return Ok(());
                     }
                     Some(InlineTarget::Cell(cell) | InlineTarget::BorrowedCell(cell)) => {
-                        self.runtime_call(RuntimeFn::CellSet, [cell.clone(), value], Some(pos));
+                        let cell = cell.clone();
+                        self.runtime_call(RuntimeFn::CellSet, [cell, value], Some(pos));
                         return Ok(());
                     }
                     Some(InlineTarget::Home) => {
@@ -2913,14 +2936,19 @@ impl<'t> Emitter<'t> {
             return Err(BodyRefusal::UnresolvedOwner);
         }
         match self.inline_place(id, operation)? {
-            Some(InlineTarget::Local(slot)) => {
+            Some(InlineTarget::Local { slot, bound }) => {
                 let mut load = OpIR::new(OpKind::LoadVar);
                 load.var = Some(slot.clone());
-                return Ok(self.value(load, pos));
+                let check = !*bound;
+                let value = self.value(load, pos);
+                if check {
+                    self.check_local(&value, name, pos);
+                }
+                return Ok(value);
             }
             Some(InlineTarget::Cell(cell) | InlineTarget::BorrowedCell(cell)) => {
-                let value =
-                    Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell.clone()], pos));
+                let cell = cell.clone();
+                let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
                 self.check_local(&value, name, pos);
                 return Ok(value);
             }

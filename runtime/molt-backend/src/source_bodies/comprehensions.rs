@@ -97,11 +97,18 @@ impl Emitter<'_> {
             // A mapping or a separately owned activation cannot lend us
             // one of the emitting function's physical slots.
             let Some(host_key) = self.home(key) else {
+                let missing = self.value(OpIR::new(OpKind::Missing), None).name;
                 let target = if captured {
-                    let missing = self.value(OpIR::new(OpKind::Missing), None).name;
                     InlineTarget::Cell(self.runtime_call(RuntimeFn::CellNew, [missing], Some(pos)))
                 } else {
-                    InlineTarget::Local(self.temp())
+                    // Initialize once per evaluation. An inner iterator can read its
+                    // target before assignment, including on a later outer iteration.
+                    let slot = self.temp();
+                    let mut store = OpIR::new(OpKind::StoreVar);
+                    store.var = Some(slot.clone());
+                    store.args = Some(vec![missing]);
+                    self.push(store, Some(pos));
+                    InlineTarget::Local { slot, bound: false }
                 };
                 self.inline_slots.push((key, None, target));
                 continue;
