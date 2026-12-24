@@ -35,6 +35,10 @@ const MUTATED: &str = "deque mutated during iteration";
 #[repr(C)]
 struct Deque {
     /// Absent until the first item arrives and after retirement.
+    #[expect(
+        clippy::box_collection,
+        reason = "zeroed storage must be a valid value: None of a box is zero, None of a VecDeque is not"
+    )]
     items: Option<Box<VecDeque<u64>>>,
     /// Changes with every structural change; iterators and searches compare it.
     state: u64,
