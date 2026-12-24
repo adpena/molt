@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Edit the v1.0 findings ledger by row: open, close, merge, note, class, next-key.
+"""Edit the v1.0 findings ledger by row: open, close, merge, note, restate, class,
+next-key.
 
 ``docs/agent/V1_HANDOFF_FINDINGS.md`` owns the burndown. Its protocol moves a
 row, its family in the dependency order and the generated finding identities
@@ -16,6 +17,7 @@ release engineering" [--after HF-587] --defect ... --evidence ... --next ...
 [--evidence-note ...] [--next-note ...]
     ledger_edit.py note HF-185 [--defect-note ...] [--evidence-note ...] \
 [--next-note ...]
+    ledger_edit.py restate HF-185 [--defect ...] [--evidence ...] [--next ...]
     ledger_edit.py class HF-605 --v1-class release_apparatus
     ledger_edit.py v01 set HF-605 tier2
     ledger_edit.py v01 apply classification.json
@@ -315,6 +317,30 @@ def note_row(text: str, args: argparse.Namespace) -> str:
     return "\n".join(lines)
 
 
+def restate_row(text: str, args: argparse.Namespace) -> str:
+    """Replace the given cells of open finding ``key``; Git keeps the old text.
+
+    A row whose text turned out false says the true thing once. A note would
+    leave the false sentence for its first reader.
+    """
+    stated = {1: args.defect, 2: args.evidence, 3: args.next}
+    if not any(stated.values()):
+        raise LedgerEditError("restate needs --defect, --evidence or --next")
+    status = finding_status.project(text)
+    if args.key not in status.open_keys:
+        raise LedgerEditError(f"{args.key} is not an open row")
+    lines = text.split("\n")
+    index = _row_index(lines, args.key)
+    cells = finding_status.cells(lines[index])
+    if len(cells) != 4:
+        raise LedgerEditError(f"{args.key} has {len(cells)} cells; a finding has four")
+    for position, cell in stated.items():
+        if cell:
+            cells[position] = cell
+    lines[index] = _row(cells)
+    return "\n".join(lines)
+
+
 def merge_rows(text: str, args: argparse.Namespace) -> str:
     status = finding_status.project(text)
     open_keys = set(status.open_keys)
@@ -598,6 +624,10 @@ def main(argv: list[str] | None = None, *, root: Path = _REPO_ROOT) -> int:
     )
     noted = sub.add_parser("note")
     noted.add_argument("key")
+    restated = sub.add_parser("restate", help="replace cells of an open finding")
+    restated.add_argument("key")
+    for name in ("defect", "evidence", "next"):
+        restated.add_argument(f"--{name}")
     classified = sub.add_parser("class", help="restate an open row's v1 class")
     classified.add_argument("key")
     classified.add_argument(
@@ -684,6 +714,7 @@ def main(argv: list[str] | None = None, *, root: Path = _REPO_ROOT) -> int:
             "close": close_row,
             "merge": merge_rows,
             "note": note_row,
+            "restate": restate_row,
             "class": classify_row,
         }[args.command]
         subject = args.key

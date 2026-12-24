@@ -69,6 +69,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             }
         };
         let signature = prepend_execution_context(logical_signature);
+        let name = self.site_body_symbol(&name);
         if let Some(function) = self.module.get_compiled_function(&name) {
             return require_llvm_function_type(&name, function, signature);
         }
@@ -101,8 +102,8 @@ impl<'ctx> LlvmBackend<'ctx> {
             function,
             entry,
             admission,
-            retain: self.ensure_refcount_helper(RefcountOperation::Retain),
-            release: self.ensure_refcount_helper(RefcountOperation::Release),
+            retain: self.site_body_refcount(RefcountOperation::Retain, None),
+            release: self.site_body_refcount(RefcountOperation::Release, None),
             enter: self.runtime_import(RuntimeFn::FrameRecordEnter),
             exit: self.runtime_import(RuntimeFn::FrameRecordExit),
             attempts: Vec::new(),
@@ -138,8 +139,8 @@ impl<'ctx> FramePlacement for LlvmCodegen<'_, 'ctx> {
     fn thread(&mut self) -> Self::Word {
         self.thread_record_word()
     }
-    fn admission(&mut self, op: RefcountOperation) -> Self::Word {
-        self.llvm_refcount_site(op).admission
+    fn admission(&mut self, _op: RefcountOperation) -> Self::Word {
+        self.site_body_admission()
     }
     fn zero(&mut self) -> Self::Word {
         self.backend.context.i64_type().const_zero()
@@ -155,7 +156,7 @@ impl<'ctx> FramePlacement for LlvmCodegen<'_, 'ctx> {
             .into_int_value()
     }
     fn place(&mut self, body: FrameBody, args: [Self::Word; 3]) -> Option<Self::Word> {
-        let callee = self.backend.ensure_frame_helper(body);
+        let callee = self.site_body(|| self.backend.ensure_frame_helper(body));
         let name = if callee.get_type().get_return_type().is_some() {
             "frame_base"
         } else {
@@ -458,9 +459,7 @@ impl<'ctx> FrameBuilder for LlvmFrameBuilder<'_, 'ctx> {
         operation: RefcountOperation,
         owner: molt_codegen_abi::frame_record::FrameOwner,
     ) {
-        let callee = self
-            .backend
-            .ensure_owner_refcount_helper(operation, Some(owner));
+        let callee = self.backend.site_body_refcount(operation, Some(owner));
         self.words
             .builder
             .build_execution_call(callee, &[bits.into(), self.admission.into()], "")

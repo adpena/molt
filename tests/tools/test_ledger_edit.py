@@ -235,8 +235,19 @@ def test_note_appends_to_a_release_requirement_and_refuses_a_next_step(
     assert "| HF-2 | Two. | E2. | N2. |" in text
 
 
+def test_restate_replaces_only_the_given_cell(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+
+    assert ledger_edit.main(["restate", "HF-2", "--evidence", "True."], root=root) == 0
+    text = (root / ledger_edit.LEDGER).read_text(encoding="utf-8")
+    assert "| HF-2 | Two. | True. | N2. |" in text
+    assert _family_keys(root) == {"A": ("HF-1",), "B": ("HF-2",)}
+
+
 def test_a_note_on_a_fixed_row_or_without_text_writes_nothing(tmp_path: Path) -> None:
     root = _root(tmp_path)
+
+    assert ledger_edit.main(["restate", "HF-0", "--defect", "x"], root=root) == 2
 
     assert ledger_edit.main(["note", "HF-0", "--defect-note", "x"], root=root) == 2
     assert ledger_edit.main(["note", "HF-1"], root=root) == 2

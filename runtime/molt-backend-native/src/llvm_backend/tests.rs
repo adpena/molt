@@ -247,6 +247,81 @@ fn refcount_sites_past_the_inline_budget_call_one_outlined_transition() {
     backend.module.verify().unwrap();
 }
 
+/// The budget counts inline sites. The run-once prefix of a module body calls
+/// the outlined copy, so it leaves the budget to the loop after it (HF-1480).
+#[test]
+fn outlined_refcount_sites_leave_the_inline_budget_to_a_later_loop() {
+    use crate::tir::blocks::{Terminator, TirBlock};
+    use crate::tir::function::TirFunction;
+    use crate::tir::ops::{OpCode, TirOp};
+    use crate::tir::types::TirType;
+
+    let ctx = Context::create();
+    let mut backend = LlvmBackend::new(Default::default(), &ctx, "rc_cold_prefix");
+    let mut func = TirFunction::new(
+        "rc_cold_prefix".into(),
+        vec![TirType::DynBox, TirType::Bool],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
+    let [owner, again] = [0, 1].map(|index| func.block(func.entry_block).args[index].id);
+    let release = || TirOp::new(OpCode::DecRef, vec![owner], vec![]);
+    let [repeated, exit] = [(); 2].map(|()| func.fresh_block());
+    let sites = 600;
+    let entry = func.block_mut(func.entry_block);
+    entry.ops.extend((0..sites).map(|_| release()));
+    entry.terminator = Terminator::Branch {
+        target: repeated,
+        args: vec![],
+    };
+    for (id, ops, terminator) in [
+        (
+            repeated,
+            vec![release()],
+            Terminator::CondBranch {
+                cond: again,
+                then_block: repeated,
+                then_args: vec![],
+                else_block: exit,
+                else_args: vec![],
+            },
+        ),
+        (exit, vec![], Terminator::Return { values: vec![] }),
+    ] {
+        func.insert_block(TirBlock {
+            id,
+            args: vec![],
+            ops,
+            terminator,
+        });
+    }
+    backend.function_repr_facts.insert(
+        func.name.clone(),
+        crate::representation_plan::ProducerCarrierPlan::build(&func),
+    );
+    super::lowering::lower_tir_to_llvm(&func, &backend);
+    backend.module.verify().unwrap();
+    let body = backend
+        .module
+        .get_compiled_function("rc_cold_prefix")
+        .expect("lowered function")
+        .print_to_string()
+        .to_string();
+    let calls = |helper: &str| {
+        let symbol = molt_ir::runtime_callable_abi_generated::compiled_execution_symbol(helper);
+        body.matches(&format!("call void @{symbol}")).count()
+    };
+    assert_eq!(
+        (
+            calls("__molt_inline_release"),
+            calls("__molt_outlined_release")
+        ),
+        (1, sites),
+        "{body}"
+    );
+}
+
 #[test]
 fn test_backend_module_name() {
     let ctx = Context::create();

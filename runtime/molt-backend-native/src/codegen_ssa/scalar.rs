@@ -438,6 +438,7 @@ pub(crate) mod tests {
             // function body to run later; helper tests run on a machine.
             panic!("the model cannot define helper {name}")
         }
+        fn set_inline_fast_paths(&mut self, _inline: bool) {}
         fn refcount_site(&mut self, operation: RefcountOperation) -> RefcountOperation {
             operation
         }
