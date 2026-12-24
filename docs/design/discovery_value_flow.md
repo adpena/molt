@@ -1,0 +1,1377 @@
+# Rust shape review, sheet 1: discovery as one value-flow analysis
+
+Status: accepted with changes, 2026-12-23. A fresh critic read it; its ten changes are in this
+version. The solver exists on `lane/discovery-value-flow` as an experiment, and no product reads it.
+A fresh review refused its first results; see "The first code". It replaces the demand solver of
+HF-938. `rust_compiler_pipeline.md` chose this shape on 2026-11-30 ("one least-fixpoint solve,
+Andersen-style points-to, an on-the-fly call graph"). `demand.rs` drifted from it into global
+flags and rules. This page returns to it.
+
+## Contract
+
+**In:** the program entry, the pinned sources, the runtime roots, the bodies of native operations and the target.
+**Out:** live modules and bodies, call targets, and which cells are exact, each with its first cause.
+
+The page closes two ledger rows. **HF-718**: today the write collector looks at how the receiver is
+spelled, so it misses real writes. **HF-872**: a `globals` builtin that is taken as a value hid the
+names of a module. Here a write follows the value of its receiver, so spelling has no part in it.
+
+## Finding
+
+**We ported the Python algorithm.** In `molt-discovery`, 18 files (17,053 lines) say in their own
+header which Python function, Python module or CPython pass they follow. The port kept the shape:
+evaluate each unit under a premise, join, change the premise, and evaluate again.
+
+**The premise rounds cause the width.** On `import functools` (3.15.2, real solver) the first of the
+logged passes reaches 28 modules and 645 bodies. Later passes turn global flags on ("some code may
+write any module"), and one flag opens every module. The program ends with 388 modules and 11,386
+bodies. CPython loads 36 modules. Four rules are each enough alone to keep the result wide. (The pass
+log comes from a probe run with star imports of dunder names switched off; that run ends at 384.)
+
+## (a) Values, objects and cells
+
+- **Object:** one per creation site. Kinds are module, class, function, bound method, mapping or
+  other container, and native object. Instances share one object per class.
+- **Value:** a set of objects, a set of constants, and one "any" bit per constant type. A constant is
+  `None`, a bool, an int, a str, or a tuple of constants. This is the only definition. One folding
+  table serves branches, names and version tests, so `if TYPE_CHECKING:` is dead.
+- **Widening:** an operator that makes a new constant inside a cycle of values gives "any" of that
+  type. So `while c: s += '_x'` ends. There is no numeric limit.
+- **Cell:** (object, key). An object has one cell per known key and one `rest` cell. A read of key
+  `k` gives cell `k` and `rest`. A read of an unknown key gives every cell. A write of an unknown
+  key goes to `rest` and ends the exactness of every key of that object only.
+- **Missing:** each cell has an `absent` bit, and a read of it may miss. A miss goes on: to the class,
+  to `__getattr__`, to the builtins, and to the `raised` cell. The bit is off only with a proof: the
+  name is definitely assigned at the end of the module body, no delete reaches the cell, and the
+  reader cannot run while that body still runs (the body does not reach the reader through live
+  edges). Each of these facts can only turn the bit on, so the solve stays monotone. "Call
+  `__getattr__` only if the cell is empty" is not monotone, and we do not use it.
+- **Namespace:** `m.__dict__`, `globals()` and `f.__globals__` give a namespace object. It is not
+  the module object, but it names the same cells. So `g.get('x')` gives the content of a cell. It
+  never gives `g`, and it never gives the module.
+- **Open:** a mark `*` in one value. It means "any object that unseen code can read". The set is never
+  listed in a value (PIP [11]).
+
+**Escape has one mark.** Unseen code that holds an object can call it, read it and write it. A native that
+does less says so in a body, and a body makes edges. So three marks would never differ. "What open
+means" has the full rule, with process state.
+
+Unseen code has these inputs and outputs:
+
+- the result and the exception of an open native are `*`;
+- a callable object gets `*` for each parameter, and its result and exceptions become readable;
+- if the callee is `*`, the arguments escape and the result is `*`;
+- a store through `*` puts the stored value in every writable cell;
+- a module that the user adds with an include option (`SupportRole::Explicit`) has an unseen caller.
+  Its body is live and its module object escapes. The earlier text said that the program
+  itself is never open. That was wrong for these modules.
+
+## (b) Effects are edges
+
+Each site adds edges: read(key set), write(key set), delete(key set), call, return, raise.
+A callee needs no summary when its body is in the graph. A native operation without a body is `open`:
+sound and wide, and the build names it. See "Native code: the end state".
+
+- **Delete** sets `absent` on the cell. It removes no value.
+- **A new class:** `x.__class__ = C` adds `C` to the classes of that object. A store to `__bases__` adds
+  to the bases. A lookup then uses every class in the set.
+- **Implicit calls are slot calls:** `__get__`, `__set__`, `__delete__`, metaclass `__call__`,
+  `__prepare__`, `__new__`, `__init__`, `__set_name__`, `__init_subclass__`, `__mro_entries__`,
+  `__class_getitem__`, `__instancecheck__` and `__getattr__`.
+
+### Native code: the end state
+
+**Finding.** Whole-function facts about the runtime are too wide to use. I withdraw the hand table and
+the generator. The solver reads the *body* of a native operation, at the level of Python objects. An
+operation without such a body is open.
+
+**What I measured** (molt-runtime at 746e445d63, dev profile, ARM; LLVM IR of 395 MiB in 25.4 s):
+
+| Question | Answer |
+| --- | ---: |
+| Exported `molt_*` entries | 2,584 |
+| Entries that reach any call through a pointer | 2,437 (94 %) |
+| Entries that reach one of the 207 pointer calls that may enter Python | 2,390 (92.5 %) |
+| The same, with every reference release removed | 2,370 |
+| The same, with exception creation removed too | 2,169 |
+| Runtime functions that reach one of the 207 | 10,714 of 21,084 |
+| Entries left after I cut the ten busiest functions, one by one | 2,369 |
+
+`list.append` shows why. It can fail to allocate, so it can release an old exception. That can retire a
+C extension module, and that calls a pointer. The path is real and useless. The runtime is one knot, so
+no analysis of whole functions is narrow, whoever writes the facts.
+
+Limits of this count: I chose the 207 with a filter on symbol names; tables of function pointers and
+27,623 calls into other crates are not followed. More paths can exist, so 194 entries that reach
+nothing is an upper bound.
+
+**1. End state.** An operation has one body over primitives (AGENTS.md, "Operations"), at two levels:
+
+- **Object level.** Calls of slots, loads and stores of a field or a key, allocation, raise, release.
+  The solver reads this level. Each step makes the same edge as in a Python body.
+- **Machine level.** Tags, probes, bounds, words. A check compares it with the object level. The solver
+  never reads it: a dictionary lookup in machine loads hides the (object, key) cell.
+
+**One source, several products.** A body is written once. It gives the edges for the solver, the
+out-of-line entry, the inline code at proven sites, and a program for the differential oracle. I choose
+**TIR first**: a Rust function builds a TIR function once, and the result is data that all four read.
+The other candidate is restricted Rust that we translate to TIR. That is a second language with its own
+compiler, which is the regret of V8 Torque. The cost of TIR first is longer source per body. If the
+first three bodies are more than twice as long as their Rust, this choice comes back.
+
+**`flow` is a list per operation.** One operation can load or store, call a slot, and raise. The items
+are closed: `load`, `store`, `delete` (object, key), `slot_call`, `call`, `alias(result, operand)`,
+`allocate`, `retain`, `release`, `raise`. The primitive set is about 25 to 35 (the critic's judgement):
+type of; field load and store; lookup by MRO and version; keyed cell load, store and delete; hash probe
+step; slot call; direct and indirect call; argument binding; allocation; retain and release; raise and
+pending test; identity; tag and box; frame access.
+
+**Who owns which fact today.** `flow` must not become a second authority.
+
+| Authority | What it says | Boundary |
+| --- | --- | --- |
+| `python_effects.toml` | 21 effects | The one vocabulary. The mask is derived from `flow` where a body exists. |
+| `op_kinds.toml` | `may_call_python`, `may_throw`, `side_effecting` | Become projections of the mask |
+| `op_kinds.toml` | `purity` | Keeps "two reads give the same value". No effect says that: `SplicedFrameSlot` cannot throw or call and is still impure |
+| `op_kinds.toml` | `operand_ownership`, `container_absorb` | `StoreIndex` already says "stores operand 2". Derived from `store` and `retain` |
+| `runtime_abi.toml` | `effects`, 8 rows, read by `call_runtime_facts` and the LLVM declarations | Derived when the entry has a body. A claim until then |
+| `runtime_abi.toml` | `runtime_roots`, 15 rows, 11 modules | Stays. It is an import edge of the entry, in every run |
+| `manifest.pyi` | `release-observer` | Derived from `release` when the entry has a body |
+
+22 opcodes have a TIR body today. 21 of them have fast arms and a last arm that calls the runtime. That
+arm is open unless the types at the site remove it. I have not counted the complete ones.
+
+**2. Effects as Rust types.** Feasible for primitives. Not useful for the whole runtime.
+
+- **Cost of the full split.** 8,016 of 14,906 runtime functions take a token (source count over all
+  runtime crates). A "may run Python" token would go to about half of the runtime. After this work
+  92.5 % of the entries would still hold it, and that would be correct. We would pay and learn nothing.
+- **Withdrawn: the `Leaf` token.** The absence of a token forbids nothing. There are about 60 safe
+  `pub extern "C" molt_*` functions, and `from_attached_context` takes a plain `u64`. Any function can
+  use them.
+- **What the compiler can enforce:** a separate leaf crate that does not depend on the runtime. It
+  cannot name a function that runs Python. Machine-level helpers live there. They return a failure or a
+  reference to drop as a result, and the body raises or releases.
+- **Finalizers.** A release can run `__del__`. That is a property of the *object*, not of the native
+  that drops it. The solver makes `__del__` of each live class a root, once. A cycle collection does
+  not run inside an allocation; the runtime only requests it for a later safe point.
+
+**3. The slice.** Every native operation starts open. There is no hand row and no list of names. An
+operation leaves the open list in one way only: it gets a body. Open means:
+
+- each argument escapes, and the result is `*`;
+- **process state** escapes too: the caller's frame and globals, `sys.modules` and the registries. No
+  argument reaches these. A run without this part is a diagnostic;
+- the `runtime_roots` of the entry are import edges. They hold even when the entry is silent.
+
+**Size of the work.** Not 2,584 bodies. I expect a power law, and perhaps 40 to 100 operations for
+functools, re and json (the critic's estimate). OS calls, codecs and numeric kernels stay Rust. The
+order is joint module removal first, then executed calls. A body is out of line once and inline only at
+proven sites. Code size and compile time are gates: `fast_path_expansion.rs` has 2,739 lines already.
+
+**4. The experiment: a bracket.** Three kinds of run, before any body moves:
+
+1. **All silent.** A native keeps its import edges and does nothing else; its result stays `*`. This
+   tests the solver alone. **Limit: 60 modules for functools. Above it, the core is wrong.**
+2. **All open.** Reported, not judged. This is the most that natives can cost.
+3. **All silent, one entry open at a time.** This gives the cost of each entry alone. Then a greedy
+   order: from all open, close the *set* that removes the most modules together.
+
+I first planned to silence one entry at a time from all open. That is wrong. Four causes each keep
+today's result wide alone, so each single removal would show about zero.
+
+Silent runs are measurements, never a mode of the product. The number and the names of the operations
+that need bodies for the judged run come from run 3, and I write them here before the judged run.
+
+**A cheap check of a flow fact.** An instrumented run records which objects and slots a native touches.
+It can refute a false fact. It cannot prove a true one.
+
+**What it deletes.** Nothing by itself. The end state deletes `facts/builtin_shapes.rs` (1,661 lines),
+the four effect columns as hand input, and each runtime entry whose operation has a complete body. A
+type-only row in the intrinsic manifest goes with its entry. `python_effects.toml` stays: it is the one
+vocabulary.
+
+**5. Prior art and regrets.**
+
+- **SpiderMonkey** decides "can this function collect garbage" from a call graph. Each call through a
+  pointer counts as yes, so the tree needs annotations by hand for the ones that cannot [18]. We saw
+  the same result here, and we stop before the annotations.
+- **RPython** has an ordered effect level per call, with "can do anything" at the top [19]. The JIT
+  reads the interpreter's own body, and a call that it may not enter stays a call.
+- **Truffle** marks a method with `@TruffleBoundary` and the compiler does not look inside [20]. The
+  regret is ours to avoid: a boundary is quick to add, and each one is an `open` entry for ever.
+- **Koka** infers effects as types; `total` is the empty row [21]. Its lesson is inference: people do
+  not write the effects of inner functions. In Rust we cannot infer, so we type only the leaves.
+- **Haskell's ST, OCaml 5 effects, Rust keyword generics:** I did not read sources for these today, so
+  I claim nothing from them.
+
+## (c) Liveness is derived
+
+A body is live if and only if a call edge from a live body, or a runtime root, reaches it. For
+`x.m()`, each object in the value of `x` looks up `m` by its own MRO. An operator, `for`, `with`,
+`hash` or `isinstance` is a call of a slot on its operands. A module is live if a live body imports
+it or reads its lazy name. `__name__` is exact if its cell holds one string and has no other write.
+
+| Today's rule or loss | In this design |
+| --- | --- |
+| Any-module writers (36 sites, one flag) | Gone. A write reaches the objects in its receiver. |
+| Escaped module object | Gone. It is a module with an escape mark. |
+| Unbounded `sys.modules[...]` (HF-900) | A mapping with one cell per live module. A computed read gives values. It writes nothing. |
+| Call by name to a class with no instance | Gone. No instance means no object at the receiver. |
+| Exposed class, protocol and implied members | Slot calls on objects that arrive. Every member only if the class is marked callable. |
+| Star import of dunder names | A copy of the exact cells named by `__all__`, or of all public cells. |
+| `needs_spawn` name match | The body of the spawn call. It also writes the child's `__name__`. Until then the call is open. |
+
+**Six things do not fall out of the definition:**
+
+1. `if __name__ == '__main__':` needs predicate edges (SkipFlow): a branch is live only when its
+   test may be true.
+2. Import order. Cells ignore order, so a name that is written twice is not exact. The SSA of the
+   module body stays the owner of order inside one module.
+3. Runtime roots and callbacks (`__del__`, `atexit`, signals) need the one typed root table.
+4. Caught exceptions need one `raised` cell, filtered by the class in the handler.
+5. `pickle.loads` really can call every top-level callable of every live module. Programs that
+   reach it stay wide, and the build names the site. GraalVM asks the user to register such names.
+   A similar step here is an owner decision, and I do not assume it.
+
+6. `eval` in `namedtuple` (`collections/__init__.py:447`), which `functools.py:520` calls. The source
+   text is built from arguments, so this design does not fold it. The owner approved evaluation at
+   build time for constant source on 2026-12-22, but it does not exist yet. Until then the site is a
+   **named open cause**: the result is `*`, and the namespace dict escapes. That dict
+   holds only strings, an empty `__builtins__` and `tuple.__new__`, so the opening is small. All
+   named tuples come from one `type(...)` site, so they are one class object here. This is sound. It
+   loses the field names and the exact `__module__` of each.
+
+## (d) Bound against measurement
+
+Counts are from the pinned 3.15.2 source. Sizes are derived, not measured.
+
+| | functools set (12 modules) | Lib without tests (612 modules) |
+| --- | ---: | ---: |
+| Source | 0.33 MB | 11.6 MB |
+| Functions / classes / displays | 828 / 91 / 440 | 15,651 / 2,559 / 14,684 |
+| Objects, and bytes for one dense row | 1,462, 184 B | 36,065, 4,512 B |
+| Value nodes before copy cycles are merged | 13,226 | 388,572 |
+| Dense state | 2.4 MB | 1.75 GB |
+
+**The 30 MB bound does not cover this state.** It is right for a function-by-function closure
+(15,522 rows of 243 words). A set per value is larger. For functools, dense rows are enough. For all
+of Lib we must merge copy cycles, share equal sets, and use a dense row only when it is smaller than
+a sorted list. An object crosses an edge once. The unknown is the number of load and store edges
+that appear during the solve; the experiment counts them.
+
+**Dense rows alone are not enough above the narrow set.** The 88-module program has 57 Python files,
+5,746 objects (720 B per row) and at most 69,905 expression and name nodes. That is 50 MB, the full
+limit of the experiment. So the solver uses sparse chunks from the start.
+
+**Measured** for `import functools`: molt-linux ARM, lane head `32567c16c8`, two runs. The module
+graph takes 41.3 and 39.4 s for 388 modules. The first run splits as follows:
+
+| Part | Time | What it is |
+| --- | ---: | --- |
+| Read, parse, bind | 0.23 s | 388 sources, each read and parsed once |
+| Propagation | 25.67 s | 156 demand rounds in 31 settling passes, 64,296 unit visits |
+| Body evaluation | 8.77 s | 33,751 evaluations of units under a premise |
+| Local and initializer solves | 1.10 s, 0.85 s | 973 local solves |
+| Namespace writers, lowering plans | 1.89 s, 1.17 s | 8 namespace passes, 2 plans |
+
+Propagation costs 399 us per unit visit. The donor walk below costs 1.8 us per body. The solver also
+joined names 8,581,133 times, although all module tables together hold 276,819 names. At the donor's
+rate the 11,386 bodies of this program take about 20 ms, so **the solve is about 1,800 times over that
+floor**. The floor is derived: the donor ran other programs and carries no sets. The input is not the cost: parsing is 0.3% of the time. Peak memory was
+4.26 GiB in an earlier run of the same program, against 2.4 MB of dense state for the narrow set.
+
+**Milliseconds are possible, and we measured them once.** The unlanded donor `d83a75aabc` walks
+3,464 bodies in 116 modules in 6.25 ms, with no value sets. `9922fa7148` stores edge lists per pinned
+source: 24 MB mapped, 1.59 ms on reuse, 23.4 ms to publish cold. No product uses either.
+
+## (e) The Rust representation
+
+- **Ids.** A `u32` newtype for each of module, scope, body, value, object, cell and site, dense per
+  build. Today a value is `(ModuleId, SourceKey)`: a `usize` and a source range of four `u32` and a
+  kind, hashed at each step. A source position is for messages only, in a side column.
+- **Stored edges.** One extent per source: columns of `u32` for copy, load, store, call and import
+  edges, relative to the module. Loading is a map and a base offset. Nothing is parsed or cloned.
+- **Solver state.** Struct of arrays: `parent[]` for merged cycles, `set[]` as an id into an arena of
+  shared sets, `delta[]`. No `Box`, `Arc` or `HashMap` per node. The only hash tables are the set
+  interner and the (object, key) cell table, both open-addressed over integers.
+- **Sets.** Sparse chunks of bits. Send only the new objects of a set (difference propagation). Share
+  a set in the interner only after it stops growing.
+- **Cycles.** Merge copy cycles before the first pass. Loads and calls make new cycles during the
+  solve, so also detect them online: when an edge moves nothing between two equal sets, look for a
+  cycle there (lazy cycle detection [14]).
+- **Hubs we expect:** `type.__call__`, a shared `self`, `**kwargs`, `rest` cells, decorator wrappers
+  and the open mark.
+- **Names.** Interned once per source (`LocalSymbol`) and relocated once per build (`Symbol`). Both
+  types exist and stay. No string is a key after load.
+- **Rounds.** None. Constants, branches, reach and sets grow in one fixed point.
+- **Edits.** Dense ids and merged cycles cannot be taken back. So the first version has two paths. An
+  unchanged build reuses the whole result by one key over all inputs. An edit solves again from the
+  stored extents. A finer method needs a measurement that shows the need.
+- **Threads.** Extents are built in parallel per source. The solve starts with one thread. More need
+  a measurement first.
+
+Today `closed_world/program/demand.rs` has 81 lines that name a map or set type, and
+`transfer/mod.rs` has 60.
+
+## (e, files) What stays and what goes (main 8ee3ed3195, total 53,916 lines with tests)
+
+| Files | Lines | Decision |
+| --- | ---: | --- |
+| `closed_world/program.rs`, `program/*` | 10,205 | Delete. The solver replaces them. |
+| `closed_world/transfer/*` | 10,200 | Delete. An emitter writes edges once per body, with no premise. |
+| `scan`, `premise`, `partitions`, `exports`, `regions`, `deferred`, `incidences` | 4,627 | Delete. |
+| `facts/truth.rs`, `facts/result.rs` | 2,578 | Delete. A value holds a set and a finite constant. |
+| `namespace_summary.rs`, `namespace_graph.rs` | 4,611 | Delete. Writes are edges. |
+| **Sum to delete** | **32,221** | I do not know the size of the replacement. |
+| `tree`, `lower`, `canonical`, `lexical`, `symbol`, `string_set`, `cfg`, `ssa`, `scope`, `resolved`, `table` | 8,676 | Keep. They depend on the source only. |
+| `facts/builtin_shapes.rs`, catalogs, `module_names`, `symtable`, `admission`, `filesystem` | rest | Keep for now. Builtin shapes go when the operations have TIR bodies. |
+
+- Outside the crate, `owner_scans/program/filesystem/namespace.rs` (570 lines) goes too.
+- Every Must row stays as the oracle.
+- **The bound on two analyses.** The Python front end gets nothing new. The new solver is a test that
+  no product reads, then it feeds the Rust lowering only. The commit that makes the Rust route the
+  only route also deletes the 32,221 lines. If the experiment is refuted, the commit that reports it
+  deletes the new solver.
+## (f) Prior art, and where we differ
+
+| | GraalVM Native Image | Doop (Datalog) | RPython annotator | We take |
+| --- | --- | --- | --- | --- |
+| Heap and fields | A set of types per flow; one flow per field [1, 2] | Allocation site; field per base object [3] | One `ClassDef` per class; one annotation per attribute, with its readers [4] | Allocation site for modules, classes, functions and mappings (Doop). One object per class for instances (RPython). |
+| Dictionary contents | A Java map is library code (my inference) | The same (my inference); one cell for all array indexes [3] | One key cell and one value cell per dict; no per-key content [5] | One cell per finite key, plus `rest`. |
+| Dynamic dispatch | Receiver types; a saturated call shares its callees [1, 6] | Receiver objects build the call graph during the solve [3] | A set of known functions; methods filtered by class [4] | Receiver objects, during the solve. |
+| Reflection, unknown callers | Constant names found; others registered, or an error at run time [7]; reachability callbacks [8] | String analysis for reflection [9] | Not allowed; module globals are constants [10] | Finite string sets. Then `*` with a named site. Never a silent gap. |
+
+**We differ because a Python module is a mutable object.** Java static fields have no dictionary
+view, and RPython forbids a changed global. Here `m.x`, `globals()['x']`, `setattr(m, n, v)`, an
+import and `sys.modules` all reach the same cell. So modules get object identity and keyed cells.
+An import is a call that runs a body, and it also writes cells.
+
+- **Used:** Andersen inclusion without call contexts. VTA for calls by name. RTA is not enough: it
+  asks only if an instance exists somewhere. PIP [11] marks what outside code can reach without
+  listing it, and reports a solver about 15 times faster; the open mark is that idea. SkipFlow [12] gives
+  predicate edges, with 9% fewer reachable methods on average.
+- **Rejected:** saturation [6]. Its limit is a fixed number (20 by default, from a secondary
+  source). Design 78 refuses fixed limits, and a saturated value is again a global answer. Set
+  sharing must control the cost. If it cannot, this decision comes back. Defensive analysis [13]
+  gives no answer for an open value, but discovery must include that code.
+- **Donors:** `9922fa7148` for the stored extents and `e733382f7a` for packed edges by row id.
+  `d83a75aabc` for the walk: it is the lower bound on time, and it has no value sets, so it cannot
+  answer who writes a module. `2d5665aea0` (`ClassReach`) for its construction and inherited-factory
+  tests; its class-wide eligibility is RTA.
+- **Tried before:** on 2026-12-18 a value-set solve was stopped in favour of the linear walk. It ran
+  224.8 s on a larger program, and one queue took 136.4 s of that. So value sets alone are no answer.
+  The time limit below is a refutation, not a target.
+
+## (g) One experiment
+
+**Order.** The bracket first, then the first bodies, then the judged run. There is no summary file.
+
+**Programs.** The solver is a test beside the old one. It reads the real tables and stored edges.
+
+1. `import functools, re, json` in one program, and each of the three alone.
+2. Six small programs from the critic: a `from a import flag` that fails inside an import cycle; a
+   `__getattr__` that imports; `del B.m` that uncovers `A.m`; `x.__class__ = C`; a string that grows
+   in a loop; `if TYPE_CHECKING:`.
+3. Four programs that main gets wrong today: `globals().get('flag')` after a store; a class body that
+   reads such a flag; a changed `__package__` before `from . import y`; a changed module name that is
+   then passed to a call. They are Must rows and differentials.
+4. A callback passed to an open native.
+5. The bracket of "Native code: the end state" on program 1.
+
+**Output.** Modules, bodies, solve time after load and peak memory. Edges for copy, load, store and
+call that the solve made. Objects that escaped, cycles found online, words joined, and the ten
+largest sets with the site of each.
+
+**Pass limits, fixed before the run.** The 60-module limit judges two runs: all silent, and the run after
+the first bodies. The all-open run is a measurement. My guess for it was 80 to 88 modules for
+functools. That is refuted: it gave 437.
+
+**Prediction for functools: 40 modules, solved in less than 10 ms after load.** With every rule
+switched off the current solver gives 88 modules and 624 bodies.
+
+**Prediction for the three together (GUESS): 80 modules in less than 50 ms.** CPython loads 49. This program
+is wider for a real reason: `re/_parser.py` can call `warnings.warn`, and `warnings` uses `linecache`
+to format a message, which uses `tokenize`. This number is a guess with a reason, not a derived bound.
+
+**The basis of 40.** CPython has 36 modules, and 28 are among the 88. The other 8 are not a loss:
+
+- `__main__` is the program, under another name in our plan;
+- `collections.abc` is a second name for `_collections_abc`;
+- `encodings`, `encodings.aliases`, `encodings.utf_8`, `_signal`, `time` and `zipimport` belong to
+  the start of the interpreter. Molt starts in Rust and does not run them.
+
+The other 60 form one import knot (`warnings`, `re`, `inspect`, `typing`, `ast`). Eight of the 28
+enter it:
+
+- `_collections_abc`, `codecs`, `collections`, `functools` and `linecache` enter it only in function
+  bodies or lazy imports that this program does not run;
+- `abc` enters it by `_py_abc`, in an `except ImportError` arm. The names that it imports are all in
+  `_abc`, so the read cannot miss and the arm is dead. This needs a body for the intrinsic lookup;
+- `_frozen_importlib` and `_frozen_importlib_external` are hand facades that call
+  `__import__("importlib.machinery")`. This edge is real until the approved deletion of the facades.
+  It brings the `importlib` modules, and they are in the 40.
+
+**The design is refuted if:**
+- one module or body that CPython enters is not live, or one Must row is missed. This is the lower
+  limit; there is no lower number. CPython enters 152 bodies for this import. I check the 86 outside
+  its Python importer. One of these is the text of the `eval` above. The 66 importer bodies are in
+  the table below;
+- the result for functools is above 60 modules, with the extra ones reported apart. At 88 or more it
+  adds nothing to the switches;
+- the solve needs more than 100 ms or 50 MB for functools.
+
+| Importer bodies of CPython | Count | What Molt does in their place |
+| --- | ---: | --- |
+| Locks (`_ModuleLock`, `_BlockingOnManager`, `_ImportLockContext`, `KeyedRef`) | 14 | `run_init_transaction` in `module_table.rs` |
+| Load steps (`_find_and_load`, `_load_unlocked`, `module_from_spec`, ...) | 10 | `molt_module_ensure`, then `dispatch_module_body` |
+| `ModuleSpec`, `spec_from_loader`, `spec_from_file_location` | 5 | `molt_module_initialization_spec` |
+| `_handle_fromlist` | 1 | `molt_module_import_from` |
+| `BuiltinImporter`, `FrozenImporter`, `_requires_builtin` | 9 | A row of the module table, made at build time |
+| Path finder, file loaders and path helpers | 27 | The same row. The build finds and compiles the source. |
+
+These 66 must still match in one thing: **the set of modules that they load**. Discovery gives the rows
+of the table, so a module that CPython loads and we do not find is a miss, as above.
+
+A refuted run is reported as refuted. I do not tune it. A fresh reviewer reads the code before the
+result counts. The likely way to miss 40 is `linecache`: if a runtime root keeps `updatecache` live,
+`tokenize`, `re` and `warnings` come back. Before any deletion the solver runs once on all of Lib.
+
+### Open wrong results of the current solver
+
+A fresh reviewer found these on `lane/initializer-store-any`. They stay open there. We do not patch
+them in the current solver. The new solver has no premise, so it has no reader that can forget to ask.
+Each row closes when its program passes on the new solver.
+
+| Reader (under `closed_world/`) | What it forgets |
+| --- | --- |
+| `transfer/call_shapes.rs:492-530`, `current_globals_item` | A store that the initializer makes through `globals()` |
+| `transfer/mod.rs:2941-3001`, `__package__` of a relative import | The same store |
+| `transfer/creation.rs:242-298` and `677-745`: `bound_class`, `bound_entry`, `module_may_bind`, `exported_classes`; `header_class` at `205` | The same store; the old class comes back |
+| `transfer/values.rs:1253-1275` | The same store |
+| `premise.rs:294-297`, `replaced_hooks` | `None` means "not stated", but reads as "not replaced"; the owner-scan path (`owner_scans/mod.rs:592-598`) never states it |
+
+### The first code, and what the review changed
+
+**The first numbers do not count.** At `8cd05fa3b5` the all-silent run gave functools 25 modules and 44
+bodies. This page says that a correct result has 28 of CPython's modules and 86 of its bodies. So the
+run was too small, and I read it as narrow. The cause was silent arms: 13 places dropped an object that
+no rule covered, and an empty value stopped both arms of a branch.
+
+**The rules that came from this:**
+
+1. An operation without a rule goes to one function. Unseen code gets the operands and the result is `*`.
+2. Each run compares its modules and bodies with the ones that CPython enters, by name. No size counts
+   before that comparison passes.
+3. A silent run is not sound, so it is never a result. It tests the core only.
+4. A module without source here is native or absent. Its name binds `*`, not nothing.
+5. The report lists each live test of a value without an object.
+
+**What the slice leaves out.** Each row is wider than the page. The last two are narrower and are open defects:
+
+| The page says | The slice does |
+| --- | --- |
+| An `absent` bit for each cell | No bit. A read always goes on to the next place. |
+| A handler filters `raised` by class | Every handler gets every raised value. |
+| A folding table for constants | Comparison, `is` and truth of constants. Other operators give an unknown constant. |
+| Constant tuples | A tuple is a container with one cell for all parts. |
+| A write by a native through `f_locals` | Not modelled. The names of a caller are held when a native is open. |
+| A metaclass with its own `mro()` | Not modelled. `super()` uses the computed order. |
+
+`atexit` and signal handlers need no root in the slice: a function reaches them only as an argument of
+an open native, and that makes it live.
+
+**Which operations are object level.** For the five that the silent run missed:
+
+| Operation | Body over primitives | Level |
+| --- | --- | --- |
+| `classmethod`, `staticmethod` | Allocate; store the function; `__get__` binds the class, or gives the function | Object |
+| `property` | Allocate; store three functions; each access is one call | Object |
+| `super` | Lookup by MRO after a class; bind | Object |
+| `isinstance`, `issubclass` | One slot call, `__instancecheck__` or `__subclasscheck__`; the default gives a bool | Object |
+| `partial` | Allocate; store; one call with joined arguments. `functools.py:369` has it in Python | Object |
+
+None of the five needs a machine-level body for the solver.
+
+### What "open" means
+
+A fresh critic read the first text of this section. Three of its claims were wrong, and they are gone:
+the split of open values into seen and made objects (it gains nothing: each open value is in the last
+row), the "smallest sound set", and result types taken from annotations.
+
+**The invariant.** Open has three sources only:
+
+1. the result or the exception of an operation without a body;
+2. an argument from a caller that we do not see;
+3. a named open site: `eval`, or a module without source here.
+
+It spreads only through the external object `U`. An operation with a complete body removes its own
+source. With no source, `U` is empty. `getattr` with an unknown *name* is wide, not open: it reads
+every cell of an object that we know.
+
+**`U` is one object with cells, not a flag** (a most-general client). Its summary nodes are:
+
+| Node | Holds |
+| --- | --- |
+| `arg(slot, position or keyword)` | What unseen code gets when seen code calls that slot of an open value |
+| `result` | What open calls, reads and exceptions give |
+| `load(key)`, `store(key)` | What is read from, or written to, a cell of an open value |
+
+A member joins `U` once, and its slots link to the nodes once. So the edges are calls plus members,
+never calls times members. Membership is one bit. A value holds `U`, and never the list behind it. Seen
+code still filters by operation: a call of an open value needs `__call__`, not every method.
+
+**What joins `U` when one object joins:**
+
+- a container, module or instance: the content of each cell, now and later;
+- a bound method: `__self__` and `__func__`;
+- a class: its bases and metaclass, one instance of it, `__init__`, `__new__` and
+  `__init_subclass__` with open arguments;
+- a function: its defaults, its result and its exceptions; each parameter is open;
+- a generator or coroutine: what it yields and returns. A resume sends or throws an open value;
+- a function or an exception with a traceback: process state, as below.
+
+**Implicit calls count.** `native_int() + Obj()` runs `Obj.__radd__` with an open argument.
+`setattr(o, 'x', v)` can run a property setter, `__set__` or `__setattr__`. A body for `setattr` is
+the full attribute store, not one cell.
+
+**Process state is included.** Unseen code can read `cb.__globals__`, a closure cell, a frame of a
+traceback and `sys.modules`. Nothing proves that a native does not. So the sound rule holds the globals
+and closure of each function in `U`, the caller's frame and the module registry. The line "no mark
+passes through `__globals__`" is withdrawn. A run without process state is a diagnostic. It shows the
+price, and it is not a result.
+
+**A result type counts only if something enforces it.** The annotation in `manifest.pyi` is a claim, and
+three are false: the borrowed getters say `-> int` and return an element (`:5754-5756`). I counted all
+2,386 entries at `7d64dd95fa`:
+
+| Annotated result | Entries | Rust return type |
+| --- | ---: | --- |
+| `None`, `int`, `bool`, `str`, `bytes`, `float` | 915 | `u64`: enforces nothing |
+| `int` | 6 | `i64` or `u32`: a machine number |
+| `bytes` | 2 | My scan did not find the function |
+
+So result types close nothing today. They need a Rust return type that only the right constructor can
+make, or a check in the generated wrapper. Each entry earns that alone. A type covers the result only:
+`molt_weakref_register(...)` gives a bool and still keeps its callback, and its exception is open. A
+subclass also breaks an inexact type: `class S(str)` can define `__hash__`. The builtins have no type
+column, so `getattr` and `object.__new__` need bodies, and those come first.
+
+**The arms, fixed before the run.** My earlier guess for all open, 80 to 88 modules for functools, is
+**refuted**: the core at `8cd05fa3b5` gave 437.
+
+| Arm | Sound | Prediction for functools |
+| --- | --- | --- |
+| (a) All open, with process state | Yes | 500 to 580 modules |
+| (b) All open, without process state | No | 430 to 480 |
+| (c) As (a), with enforced result types | Yes | As (a): six entries change nothing |
+| (d) As (a), but each native result is an unknown constant | No | 150 to 300 |
+
+**How (d) can refute the rule.** Above 60 modules, the escape rule itself is too wide, and bodies that fix
+only results cannot save it. Below 60 with (a) wide, the results and the missing bodies are at fault. I
+expect the first: one class that goes to `isinstance` makes all its methods live. One module or body that
+CPython enters and arm (a) or (c) misses refutes soundness, at any size.
+
+### What the sound core gives, and where the width comes from
+
+Measured on molt-linux ARM at `b84c12fcc3`. The sound arm (a) has 387 modules and 11,053 bodies for functools,
+re and json, in 1.7 to 1.9 s, and misses nothing that CPython enters. So it is **sound and refuted on size,
+time and memory**.
+
+**Correction.** Earlier pages gave 476 modules and 13,160 bodies. My search path held the repository's `src`,
+and `site` imports `sitecustomize`. That brought in 90 modules, most of them Molt's own.
+
+**Why one edge is enough.** 314 of 391 modules form one import cycle. With imports at module level only, the
+largest cycle has 4 modules. The block comes from imports in function bodies, in branches and in lazy
+statements. For a program that uses `re`, 40 edges leave the set that CPython loads, and 18 of them each
+admit all 388 modules alone. Cuts of single edges cannot work. Which bodies run decides the result.
+
+**The library solved once.** All of Lib is 761 modules and 3 s. A small program then adds 1.3 to 3.3 ms, and
+gives the same modules and bodies as a solve from nothing. So time is a matter of reuse. Width is a matter
+of binary size. A walk from the entry reaches 5 modules for hello and 388 for the programs that import.
+
+### Initializers run at build time (the first experiment, unsound)
+
+Most objects that leak are made while modules initialize: `enum.property` getters, registries, class
+dicts. After initialization they are concrete. So I imported each module in CPython 3.15.2 with `-I -S`,
+walked the objects of the loaded modules, and gave the solver one object per real object. The solver then
+ran no initializer of these modules.
+
+Each cell is wrong bodies / wrong modules. **This arm has seen code only and is not sound; it ranks rules.**
+The middle column was cut at 15 s.
+
+| Root | From nothing | From the heap | All modules | ms |
+| --- | --- | --- | --- | --- |
+| `import re` | 645 / 61 | 2 / 2 | 36 | not timed |
+| `import json` | 624 / 61 | 2 / 2 | 41 | not timed |
+| a program that uses re | 619 / 58 | 98 / 13 | 52 | 14.4 |
+| a program that uses json | 635 / 58 | 11 / 1 | 42 | 3.6 |
+| a program that uses functools | 662 / 64 | 1 / 1 | 30 | 2.4 |
+
+A bare import has almost no code left to run, so the first two rows say little. The programs miss 7, 1 and 7
+bodies that CPython runs, because natives do not call their arguments in this arm.
+
+**What it does not do.** The sound arm with the same heap keeps 386 to 387 modules. Unseen code holds each
+function of each loaded module, and the heap does not change that.
+
+### Sound build-time initialization (shelved 2026-12-23; no code)
+
+**A fresh critic refused this sheet, and it is shelved.** The text below stays as the record. Three faults are in
+its contract, each with a program that CPython 3.15.2 confirms:
+
+1. **The final heap is not the heap that an initializer sees.** `enum.py` sets `Enum = None` and tests
+   `if Enum is not None` while it creates `Enum`. The final heap says that the test is always true. In the first slice
+   the program still runs this code, so the other arm would be missing.
+2. **An initializer can run twice.** After `del sys.modules["json.scanner"]` a second import runs it again, with the
+   `re.compile` that the program put there. So "the initializer that imports the module first" protects nothing.
+3. **The read set misses what is not there.** `sys.modules["_json"] = None` selects `py_make_scanner`: a failed import
+   is a read. `sys.set_lazy_imports_filter` runs user code inside the initializer of `collections`.
+
+**It reopens only if a new sheet meets all eight conditions:**
+
+1. The seed holds each value that each cell ever held, and each branch and call target taken.
+2. No exemption for a store "after the import", unless the initializer is proved to run once.
+3. The read set also holds failed lookups, enumerations, MRO reads, import hooks, the lazy-import mode and filter, the
+   warning filters and the trace hooks.
+4. The guard of section 5 is transitive over the modules that a seed read. A check at run time cannot replace it:
+   the missing body is not in the binary.
+5. The compiled initializer runs, in a closed child process, with each namespace access logged. The reference
+   interpreter does not cover enough. CPython stays the oracle.
+6. Refusal without replay stays. The new sheet states how many real programs lose, since argparse imports `os`.
+7. A measurement shows that width costs the product something. Bytes per body come first.
+8. The key also holds CPU features, optimization level, runtime features, the digests of the C providers, the
+   patches, the compiler and the solver, the lazy-import mode and the failed lookups.
+
+**Finding.** Seeds are necessary and not enough. After them, functools needs 14 complete native bodies, json 24
+to 32
+and re 109 to 145. With a sound start and no complete native body, the sound arm stays at 386 to 387 modules.
+This sheet alone moves no acceptance number.
+
+**The new charge.** The solver starts from the heap after the initializers. A held function now also opens its
+module globals. No arm here has a path to the registry, a frame or the heap, so each count is a lower bound for the
+sound start.
+
+| Program | All natives given | Natives | Each makes it wide alone | Given until it is narrow |
+| --- | --- | ---: | ---: | --- |
+| functools | 30 modules / 22 bodies | 125 | 14 | 14 |
+| json | 42 / 31 | 143 | 24 | 32 |
+| re | 52 / 170 | 259 | 109 | 145 |
+
+"Given" means the best case: the native keeps nothing and returns a constant. A true body can keep more, as
+`getattr`
+does with an unknown name. "Wide" is over 60 modules. The fourth column is a lower bound for the natives that need
+a body, and the last is one order that works, so an upper bound for this arm. Together the three programs name
+119 and 153 different natives. The earlier table, without the edge from a function to its globals, had 5 for
+functools. That number was too low.
+
+#### 1. The contract
+
+The Lib is sealed: fixed sources, fixed target. The toolchain runs each initializer once and records two things.
+
+- **The heap after it.** One abstract object per real object, with its class, cells and identity.
+- **The bodies that it entered.**
+
+**First slice: a seed for the analysis only.** The solver starts from the heap, adds the entered bodies as live, and
+does not analyse the initializer. The program still runs its initializers at each start, as today. So no value
+is baked into a program. A wrong seed can still leave out a body that the program needs, so the traps stay
+strict. **Later slice: the image.** The objects themselves ship as
+data, for the startup cost of HF-673. It needs all of section 3; the first slice needs only that the initializer
+takes the same path and builds the same graph.
+
+#### 2. What is trapped
+
+**A trap means refuse, always.** The module keeps its initializer and the solver analyses it from its source. There
+is no record and replay: a replayed value is a claim about a machine that we have not seen.
+
+| Trap | Found in the initializers of the library |
+| --- | --- |
+| File, directory, dynamic library | `sysconfig`, `ctypes`, `ctypes.util`, `zoneinfo._tzpath`, `pydoc`, `_ios_support` |
+| Environment, argv, `sys.path`, `sys.flags`, prefixes, standard streams | 23 files read one as an attribute |
+| Clock, time zone, locale | `logging` (start time), `_strptime` |
+| Entropy | `random`, `multiprocessing.process` |
+| Process and thread | `subprocess` (`getpid`), `threading`, `multiprocessing.process` |
+| Kernel objects | `subprocess` and `selectors` (`kqueue`) |
+| A hook registered with the process | `random`, `threading`, `logging`, `asyncio.events` (fork), `logging` and `rlcompleter` (exit) |
+| Network | none seen |
+| An address: `id`, the default `repr`, an identity hash | `ctypes` keeps function addresses |
+| **The order of a set** | `tokenize` joins a set of strings into a pattern |
+| Any native without a stated effect | default |
+
+The set order is a trap that no list of effects names. `tokenize.StringPrefix` is a different string for hash
+seeds 0,
+1 and 2. A build would freeze one of them.
+
+**Coverage.** I hooked the native calls of 344 initialized modules in CPython 3.15.2 on macOS. 19 read the
+machine, 9
+register a hook or warn, 23 in all. If each module that imports a refused one is refused too, 141 of 344 fall
+and 203
+stay. functools, re, json, enum, typing, dataclasses, datetime and decimal stay. **argparse, pathlib, inspect and
+asyncio fall**, and `os` is the main cause: without `os` in the refused set 73 fall. The hook does not see attribute
+reads or the order of sets, so 141 is a lower bound, and one host is not the target.
+
+**A general way to win `os` back, not in this slice.** `os` only *stores* the encoding of the file system and the
+environment. A *late cell* is a trapped value that is stored and never tested, compared or passed on. The seed keeps
+the cell with the type of the value and an open content. A test on a late cell refuses the module.
+
+#### 3. What makes a seed wrong at run time
+
+- **The target is not the host.** `sre.h` defines `MAXREPEAT` and `MAXGROUPS` by the size of `size_t`, so `re`
+  itself
+  has other constants on wasm32. `collections` reads `sys.maxsize`. 58 files test a target fact at their top level;
+  `sys.platform` is in 33.
+- **Launch facts.** Hash seed, `sys.flags`, `-O`, warning options, paths, environment. None may be read: they trap.
+- **The other modules.** I imported 277 modules in alphabetical order, in reverse order, and each alone. With a
+  fixed
+  hash seed, 14 differ between the two orders, 4 of which differ between any two runs. 40 differ between alone and
+  after all others. They are caches (`re._cache`, `linecache`), tables that others fill (`copyreg.dispatch_table`),
+  and packages that receive a child as an attribute.
+
+**So a seed has two parts:** the objects that the module made, and an ordered list of writes to objects of other
+modules. The solver takes the union of both over the modules it keeps. It only adds, so order does not matter to the
+analysis. The image would need the order, and that is one more reason to hold it back. A module that *reads* a cell
+that another module's write can change is refused, unless each possible value was evaluated.
+
+**Import cycles.** 314 of 391 modules are in one cycle. A module is evaluated by a plain import of it in a new
+process. A module that another entry point finds half initialized takes another path. The read set of section 5
+finds
+this, because the registry entry is a cell that the import reads.
+
+**The key.** Source digest of the module and of each module that it read, Python version, target triple, runtime
+digest, evaluator digest, schema. The seed names no host fact. A second evaluation under another hash seed, another
+directory and another environment must give the same bytes, or the build of the toolchain fails.
+
+#### 4. Who runs the initializers
+
+**Not CPython, and not the user's build.** The Lib is sealed, so seeds are a toolchain artifact, as the stdlib plan
+says for summaries. The toolchain build runs them **on the target**: a native cell for a native triple, a Wasm
+engine
+for wasm32. Then the host never answers for the target.
+
+| Executor | What exists | Verdict |
+| --- | --- | --- |
+| TIR reference interpreter on the target's runtime | `tir_reference.rs`, test only. It sees each operation and each call, so it is the one place for traps. On 2026-12-14 it judged 10 of 3,472 programs; I did not measure it again | The executor |
+| The compiled initializer on the target | Native and Wasm backends. It sees a trap only where a native reports one | The independent check: both heaps must be equal |
+| The JIT tier | macOS arm64 only | No: one host |
+| CPython 3.15.2 | The heaps of this page | Oracle in tests, never a source of seeds |
+
+**What is missing.** Molt does not import functools today: it stops at the `eval` in `namedtuple`. 48 of 280 modules
+call `eval` at import, 224 calls. The evaluator needs the front end for a source that it holds as a value, and each
+new function needs a body in the tables of the solver. `require_operation` guards 51 call sites, for
+capabilities. It does
+not cover reads such as the file system encoding. So the default for a native is a trap, and the effect rows of
+`python_effects.toml` lift it.
+
+#### 5. Reuse stays monotone
+
+The evaluator records each cell that an initializer **read** and did not make. The seed holds only if these cells
+have the same value when the program first imports the module.
+
+- **A write after the import** is an ordinary store. The solver adds it to the seeded cell. Nothing is invalid.
+- **A write that can come before the import** (`builtins.len = f`, a patched class, an entry in `sys.modules`, a
+  changed `sys.path`) and that hits a read cell breaks the seed. The solver then also analyses the initializer from
+  its source. It keeps the seeded objects, so facts are only added.
+- **"Before" is not proved in this slice.** Each live store to a read cell counts as before, unless the store is in
+  an initializer that imports the module first.
+- **The risk:** an open value that holds `builtins` can write each name in it, and each seed reads `builtins`. Then
+  one open native loses every seed. The experiment counts this first. If it happens, the bodies of section 6 are a
+  condition for the seeds, not a later gain.
+- A program that replaces a module of the sealed Lib by a file of its own has another key and gets no seed.
+
+#### 6. What the solver may assume about natives
+
+Nothing new. A native that ran at build time was concrete for *those* arguments. At run time it is open again
+until it
+has a complete body. The table above gives the work: 14 natives decide functools, and most are reads of one field
+(`type.__name__`, `function.__module__`). For re, most are operators on `int` and `list`, reached because one
+operand
+is open. The order of the bodies comes from this table, after a run with the true roots.
+
+#### 7. Regrets of others
+
+- **GraalVM Native Image** narrowed its rule release by release. Version 23.0 made
+  `--initialize-at-build-time` without a list an error. Version 24.0 made the strict image heap the default, and an
+  object of an unlisted class in the image became an error. Version 25 has an option that moves most of the JDK back
+  to run time [24]. A Windows image printed the same `SecureRandom` values in each run, because the seed was in the
+  image [25]. **Taken:** refuse by default, no list that a user writes, entropy traps.
+- **V8** put hash tables in the snapshot, so a Node release had one fixed hash seed and the defence against
+    hash flooding was gone. The defence was turned off and on several times. V8 now picks a new seed after
+  loading and builds the tables again [26]. A custom snapshot
+    fixes `Math.random` and `Date.now` at the time of capture [27]. **Taken:** no hash and no order of a set in
+  a seed.
+- **CPython** turned off deep-freezing of code objects: slow to build, outside the normal build, more complex
+  start and
+  end because the objects are mutable, and a bit slower than loading [28]. **Taken:** the image is a later slice
+  with its own measurement.
+- **Emacs** wrote its process image to disk (`unexec`). It needed address randomization off and the internal state
+  of malloc. The portable dumper walks the heap and writes objects with relocations [29]. **Taken:** typed objects,
+  never memory.
+- **Wizer** traps each import during initialization by default, and warns that a random value from that time is the
+  same in every instance [30]. **Taken:** the same default.
+- **Our own:** I ranked natives from a heap that CPython made and called it a result. A seed from CPython never
+  enters a product table.
+
+#### 8. Contract sentences (OWNER ONLY)
+
+I changed no contract text. The owner decides whether each sentence needs a change.
+
+| Sentence | Question |
+| --- | --- |
+| 0215: "Preserve specified observable behavior, including errors, side effects and callback order, while optimizing the implementation." | The analysis seed changes no behavior. The later image runs initializers early. Is that allowed when each effect traps? |
+| 0215: "Compiled outputs never depend on a host or fallback Python interpreter." | No change. The evaluator is Molt's |
+| 0216: "unrestricted `eval`/`exec` execution paths" | On 12-22 the owner allowed `eval` and `exec` at build time on constant source. The text does not say so. Is a source that the evaluator computed from constants "constant"? `namedtuple` needs yes |
+| 0216: "An alias or a literal alone establishes none of those other facts." | No change. The evaluator has the actual callable, globals and locals |
+| 0216: "Until these gates are satisfied, dynamic execution and unrestricted reflection remain policy-deferred." | Does build-time evaluation of the sealed Lib pass the gate, or is it outside it? |
+| 0216: "runtime monkeypatching as a general semantic compatibility goal" | A patch of a sealed module: this sheet runs it correctly and loses the seed. No new exclusion |
+
+**Other owner decisions carried here:** the reflective roots in the table of "Process state: roots are objects".
+The 85 entries that hold
+a root (3.3 % of the exported ones) and the eleven primitives that cover 93 of re's 96 natives are in the same
+place.
+
+#### The options, and one experiment
+
+| Option | For | Against |
+| --- | --- | --- |
+| **A. Seed for the analysis, image later** | Smallest claim. No relocation, no hash problem | Startup does not improve yet |
+| B. Image at once | Startup too | Every item of section 3 at once |
+| C. Evaluate the whole program at its build | Real order of imports, no writes to join | The user's build pays, and user code would run at build time |
+| D. Snapshot of Wasm memory | Exists today | One target, and no typed objects for the solver |
+
+I proposed A.
+
+**The experiment, before any product code.** Two parts, both on the farm guest:
+
+1. *The seeds that survive.* Record the read cells of each initializer in the present heaps. Run the sound
+solver with
+   the rule of section 5 and all roots as objects, first with every native open, then with the wide natives given.
+   Print the seeds lost, the modules, and the live holders of the registry and the heap.
+   **Prediction:** with every native open, all seeds are lost. With the wide natives given, functools keeps all.
+2. *The evaluator.* Run the initializers of functools, re and json in the reference interpreter on Linux arm64.
+   Print each refused operation with its count, and compare the heap with CPython's.
+   **Prediction:** it stops before the end of `collections`, at `eval`.
+
+**It was to be refuted if** functools loses a seed with its 14 natives given, or if an initializer that met no trap gives a
+heap that differs from CPython's in anything but a documented implementation detail.
+
+### The three proposed changes, after the critic (no code)
+
+**None of the three is the next step.** Heap seeds remove the initializer leaks that items 2 and 3 aim at, and
+the import handlers that item 1 aims at. Neither the seeds nor the three items narrow the sound arm.
+**Bodies for native operations** can, and they come first.
+
+| Item | Needed now | When it comes back |
+| --- | --- | --- |
+| 1. Raised values by handler type | No. One program keeps 2 wrong bodies through handlers. | A handler of run-time code admits a module in the sound arm |
+| 2. One instance per site, store on the call edge | No, not for the library. | Instances that a program makes merge their callbacks |
+| 3. Receivers of bound methods | No. The seeded run ends in 2 to 14 ms. | A run with bodies meets many receivers again |
+
+The rest of the program that uses re is mainly tests of containers: 75 wrong bodies and 12 modules alone.
+`re.split` alone makes 67 and 13: it tests whether its tuple of extra arguments is empty. None of the three
+items covers it.
+
+If one comes back, it has the form below. The earlier text of this page was wrong in the marked places.
+
+#### 1. Raised values are filtered by the type of the handler
+
+Each code body and each `try` body has a value `raised`. An operation without a body raises `*`. A call adds
+the values of its callees. A handler is live if an object in the `raised` of its `try` can match its type.
+An object goes outward unless a clause surely catches it. A match uses the real MRO of the class, and
+neither `__instancecheck__` nor `__subclasscheck__`.
+
+- **Wrong before: "surely caught" with no type yet.** An empty type set proves nothing. The objects wait until
+  the set has a member, and the ones a clause withheld stay recorded. A second type releases them.
+- **Missing before: lazy imports.** A lazy statement raises `ImportError` where its name is first read. So
+  the read of the name raises, in the body that reads.
+- **Missing before: `__context__`.** A caught exception goes into `__context__` of each exception that the
+  handler raises. It stays reachable there.
+- **Missing before: `except*`.** It calls `split`, and so a `derive` that the user wrote. It wraps an exception
+  that is not a group in a new group.
+- **Missing before: `mro()` of a metaclass.** It can add a class to the MRO of an exception. Such a class
+  matches every handler.
+- **Absent facts are triggers.** "No `ImportError`" is never stored. Each fact that ends the proof (another
+  writer of the registry, a deleted member, an open init) adds a raise. So the solve stays monotone.
+- **The cost to reuse:** one module of the library that writes the registry revives the import handlers of
+  every program. A sealed solve needs the reason of such a fact, per module, or it loses this item.
+- **The gain was stated too wide.** The measured rule counted only `try` bodies made of imports.
+- **Prior art:** Doop joined exceptions with points-to sets, filtered by handler [23].
+
+#### 2. One instance per construction site, with stores moved to the call
+
+The object is (class, site). A store `p.k = q` of two parameters runs at the call edge with the arguments of
+that edge, as in Cut-Shortcut [22].
+
+- **Wrong before: defaults.** A default enters its parameter when the function is defined, not at a call. Every
+  inflow of a parameter feeds the store: an argument, a default, and a call by unseen code.
+- **Wrong before: `__new__`.** It can return an instance that exists already. `__init__` then runs on that object.
+  So the rule is: for each result `r` of `__new__` that is an instance of the class, run `type(r).__init__`
+  on `r`.
+- **Sites** include `tuple.__new__`, `Exception.__new__`, `raise C` and `__reduce_ex__`. `copy.copy` needs a body
+  or stays open.
+- **Cycles.** A store that moves up a recursive cycle stops at a pair that it has seen. The result must not depend
+  on which pair came first. So all functions of the cycle keep the store in the body.
+- **Bound:** objects at most sites times classes; moved stores at most stores times call edges. The base is
+  already 608 MB, so a count comes before any code.
+
+#### 3. The receiver travels on the call edge
+
+- **Wrong before: one bound object per function.** One bound `__init__` would have every receiver in one cell.
+  Each store of item 2 would then write each getter to every property. It destroys item 2.
+- **Now:** `x.m()` and an implicit slot carry (function, receiver) on the edge and make no object. Only a bound
+  method that escapes as a value becomes an object, and only those merge per function.
+- **Native methods keep their receiver.** The body of a native operation depends on it.
+- **`__self__` has its own column.** It is not a name in the namespace that a bound method shares with its
+  function.
+
+**Four programs** hold the counterexamples, with answers from CPython 3.15.2: `discovery_default_feeds_store`,
+`discovery_new_returns_cached_instance`, `discovery_lazy_import_error_at_use` and
+`discovery_context_carries_exception`. The present solver misses nothing on them. They have not run on Molt.
+
+**Alternatives kept open.** Guarded facts: tag a sealed fact with the modules that justify it, and activate it
+per program. Refinement on demand: compute more only for an edge that admits a suspect module.
+
+### Process state: roots are objects
+
+**The one-bit right is withdrawn.** A fresh critic refuted it. `attrgetter("__globals__")(cb)["sys"].modules` reads
+the registry, and no native in that line needs the right. The model is now **object capability**: a native reaches
+only what it can reach from what it holds. The registry, the frames, the handled exception, the heap, the
+subclass lists and the standard streams are ordinary objects with edges. A special native is one that holds a
+*root* to one of them.
+
+**The roots do not make the width.** I solved from the sources, with every native open:
+
+| Program | Sound arm | No path to any root | The same, native results constant |
+| --- | --- | --- | --- |
+| functools | 387 modules, 11,053 bodies | 387 / 11,053 | 387 / 10,927 |
+| re | 387 / 11,053 | 387 / 11,053 | 387 / 10,930 |
+| json | 387 / 11,053 | 387 / 11,053 | 387 / 10,930 |
+| hello | 5 / 54 | 5 / 54 | 5 / 54 |
+
+The middle arm removes the registry, every frame, and each read of `f_globals` or `__globals__` on an open value.
+The solver only adds, so a model with roots as objects cannot give less than this arm: 387 or more. No code for the
+roots is needed to know it. The model stays, because it is the sound one.
+
+**What makes the width is the arguments.** When natives keep no argument, functools has 226 modules or more with
+open results, and 94 or more with constant results. Both runs stopped at their 20 s limit, so these are lower
+bounds. An open native calls each function and builds each class that it holds.
+
+**Correction.** The table that stood here gave functools 30 modules after 5 bodies. That run started from the heap of
+CPython after its imports. It ranks natives, and it says nothing about a start from the sources.
+
+**How many entries hold a root.** I followed the callers of 26 accessors through the runtime source and read the
+direct ones. The limits: names with more than three definitions and function pointers are not followed, and I read
+four of the eight exception entries.
+
+| What comes out | Entries |
+| --- | ---: |
+| The whole of it: globals, locals, frame, traceback | 8 |
+| The heap | 4 |
+| The handled or pending exception | 8 |
+| What an operand names: a module, a global | 8 |
+| Import and `runpy` | 32 |
+| `pickle`, by a name in the data | 6 |
+| One object that the source fixes (`sys.stdout`, `copyreg`, the owner module) | 19 |
+| Total | 85 |
+
+That is 2.6 % of 3,320 entries with a body, or 3.3 % of the 2,584 exported. It is under a tenth. It does not
+count that every raise stores the frame stack in the exception. Those frames are cells of the exception.
+
+**Which authority carries the fact.** The words exist in `python_effects.toml`: `reads_frame_state`,
+`reads_global_namespace`, `reflects_namespace`, `invokes_import_system`. They say *reads*. The solver needs *hands
+out*, which is one more effect there. The value per entry goes in `runtime_abi.toml`. Its `effects` column now has 8
+rows and other words (`may_raise`, `nothrow_read`), so it must move to the one vocabulary first. `runtime_roots`
+stays what it is, an import edge. `op_kinds.toml` gets a projection.
+
+**What the contract says about each root:**
+
+| Root | Contract 0216 | State |
+| --- | --- | --- |
+| `f_locals` of a class frame in a traceback, body proved free of callbacks and reflection | Excluded, raises `TypeError` | Refused at run time |
+| Other `f_locals`, `f_globals`, `f_back`, `sys._getframe` | Not named. "Bodies that can reflect or run callbacks retain their live mapping" | OWNER DECISION, an object meanwhile |
+| Handled exception, traceback | Not named | OWNER DECISION, an object meanwhile |
+| `gc.get_objects`, `gc.get_referrers` | Not named. The module matrix lists them as a gap to close | OWNER DECISION, an object meanwhile |
+| `__subclasses__` | Not named | OWNER DECISION, an object meanwhile |
+| `sys.settrace`, `sys.setprofile` | Not named | OWNER DECISION. The runtime stores the hook and never calls it (`noop_stub_inventory.md`, P1) |
+
+"Unrestricted reflection that blocks static reasoning" is the only general sentence. It names no operation, so it
+decides none of these rows.
+
+**Seven programs** hold the critic's cases, with answers from CPython 3.15.2: `discovery_globals_through_native_getter`,
+`discovery_heap_walk`, `discovery_subclasses_walk`, `discovery_generator_frame_locals`,
+`discovery_signal_frame_locals`, `discovery_module_name_object` and `discovery_traceback_frame_locals`. The sound arm
+has each body that these programs enter. They have not run on Molt.
+
+**The bodies, by primitive.** For re, 96 open natives each add a module (seeded run). Three are operations on an open value,
+so they need no body. By my reading of CPython's semantics, eleven primitives cover the other 93. In greedy
+order: scalar arithmetic and boxing completes 16, field load 12, slot call 3, keyed cells 9, allocation 20, identity 21.
+Those six cover 81. Lookup by MRO, raise, type of, call and frame access cover the last 12. 34 of the 96 give the
+same 248 modules and 4,516 bodies: one open value in the parser of re is enough.
+
+**Bodies alone are not enough.** I gave one side of the natives the best case: they keep nothing and return a
+constant. No arm has a root.
+
+| Best case for | functools, re, json | hello |
+| --- | --- | --- |
+| Every builtin function and every member of a builtin type | 387 modules, 11,044 bodies | 5 / 12 |
+| Every runtime entry (`molt_*`) | 387 / 11,053 | 5 / 54 |
+
+Each side carries the full width alone. And with *all* natives silent and constant, functools from its sources has 94
+modules or more, above the limit of 60. The same solver gave 30 modules after 5 bodies when it started from the state
+after the initializers. So the order is: initializers that run at build time, made sound first; then the bodies, in
+the order of a new charge on that sound start.
+
+### What the solve is made of
+
+At `14b638f122` one solve of the library takes 0.84 s, for 761 modules. It has 831,577 nodes and 128,922
+different sets. 0.2 % of the nodes lay in cycles, so faster cycle detection [14] gives nothing. Of 542 MB, syntax
+trees are 225. As flat columns with shared sets the state was about 34 MB, by arithmetic.
+
+**One lowering made 97 % of the constraint work.** Each key of a dict or set display had its own copy of the
+contents of the table: 15.3 million pairs, 8.3 million of them in `html5`. Now all keys share one value. The solve
+fell from 3.1 s to 0.84 s and the unions from 49.0 to 3.12 million. Every name in the result is the same.
+
+News already moves alone along edges. 82 % of those unions still change nothing. All of them take 169 ms, so
+no change there can save more than about 137 ms.
+
+## (h) Regrets
+
+- **Avoided:** a precise fact joined to a global flag. Each step was correct and moved nothing.
+- **Avoided:** one mark for "escaped". One callback kept by a native would have opened its module and
+  all that the module names. That is today's global flag again.
+- **Made:** I read a small number as a good one. A discovery result that is too small looks the same as
+  a precise one. Only the comparison with CPython tells them apart, so it runs first.
+- **Made:** I traced one leak at a time and predicted each gain by judgement. Four predictions in a row
+  were wrong. One table over all rules gave the order by measurement.
+- **Made:** I measured with a search path that held our own `src`. The comparison with CPython looks for missing
+  bodies only, so it could not see 90 modules too many. The list of modules now gets a reading by name.
+- **Risked:** values merge in shared helpers (`wraps`, `partial`, `copy.copy`, `**kwargs`), because
+  calls have no context. Then one hub holds most objects and we get a wide answer again, at a higher
+  price. The experiment prints the ten largest value sets and the site that made each one. A hub
+  gets context for that callee, chosen by a general rule. It never gets a named exception.
+
+## Sheet: the solver replaces discovery (2026-12-23; for a fresh critic, no code)
+
+**Finding.** The solver can replace the reach analysis of `molt-discovery`. It cannot do so today: the front end
+reads facts that the solver does not give. Discovery is also not the largest cost. The compile of the wide set is.
+
+### Measured on ARM (`molt-linux`, main 18d09201d3, full stdlib)
+
+**Discovery against the solver.** The product runs its dev build plan. The solver runs its sound arm from the
+sources, with no sealed state.
+
+| Program | Product modules / bodies | Product time, cold / same input again | Solver modules / bodies | Solver solve + load |
+| --- | --- | --- | --- | --- |
+| hello | 5 / 22 | 0.028 / 0.029 s | 5 / 54 | 0.004 s |
+| functools | 388 / 11,395 | 23.5 / 23.2 s | 388 / 11,063 | 0.76 s |
+| re | 388 / 11,386 | 25.7 / 25.8 s | 388 / 11,054 | 0.74 s |
+| json | 388 / 11,388 | 26.0 / 26.3 s | 388 / 11,056 | 0.78 s |
+
+- The largest product process holds 3,301 to 3,307 MB. The solver holds 345 to 349 MB.
+- This is 31 to 35 times faster, not three orders. A user program added to a sealed Lib in memory took 1.3 to
+  2.5 ms. That number leaves out the load of the sealed state, which no one has measured.
+- The product alone lists 348 generator expressions. The solver analyses them inside their owner. It also lists
+  two bodies of `string.templatelib`, which CPython does not enter here. I did not find what roots that module.
+- **The product misses bodies that CPython enters.** `json.dump` to a stream and `Path.rglob` enter
+  `_iterencode`, `_iterencode_dict`, `_iterencode_list` and `glob`'s `select_recursive_step`. In a program of eleven
+  lines, `yield from second()` loses `second` and the helper `_leaf` that it calls. The solver has the first four. It has not run the last program.
+- **No wrong program follows that I can show.** Demand drops only a top-level, undecorated function with a trivial
+  body (`flat_callable_declarations`). All other bodies of a listed module are compiled. The eleven-line binary
+  prints `[7]`, as CPython does. I did not find why `_leaf` was kept.
+- `trunk_landing.py` supports neither side. It extends `sys.path` at run time, and both miss `tools.*`.
+
+**What the width costs.** `wide` is hello with `import functools` behind a test that is false at run time.
+
+| Release build | Narrow hello | Wide hello | Difference |
+| --- | ---: | ---: | ---: |
+| Stripped bytes | 12,498,168 | 222,732,600 | +210,234,432 |
+| Instructions to exit | 41,885,335 | 59,358,622 | +41.7 % |
+| First line | 2.96 ms | 7.28 ms | +4.32 ms |
+| Build | 5.5 s | 414.2 s | +408.7 s |
+
+- The dev image has 12,488 Lib bodies with 290,258,896 bytes: 23.2 KB for each, median 12.0 KB. Module
+  initializers add 71,453,580 bytes. So 11,053 bodies cost about 257 MB in dev.
+- Release has no symbols. All 210 MB over those 12,488 bodies is 16.8 KB for each, initializers included.
+- CPython runs far less. In dev bytes, the matched rows cost 2.7 to 2.8 MB for functools, 8.3 to 11.5 MB for re and
+  9.0 to 12.5 MB for json. These are low: 83 to 120 rows of each program did not match, most of them in the frozen
+  bootstrap.
+- functools, re and json stop at known errors (`eval` in `namedtuple`, no `_sre`). So their start-up is not
+  measured. Wide hello is the clean pair.
+
+**Where a build spends its time (cold discovery each time).**
+
+| Build | Discovery | Lowering | Held compile | Total |
+| --- | ---: | ---: | ---: | ---: |
+| functools, dev, first | 21.6 s | 7.1 s | 75.6 s | 111.9 s |
+| re, dev, same cache | 25.9 s | 8.7 s | 50.3 s | 92.4 s |
+| functools, release, first | 26.4 s | 8.7 s | 269.9 s | 310.8 s |
+| re, release, same cache | 21.9 s | 8.0 s | 51.6 s | 88.1 s |
+
+The second program needs the same 388 modules and still compiles for 50 s. The amendment below names the cause.
+
+### Rulings this sheet asks for
+
+1. **Width does not block the replacement.** The product is as wide today, so the change adds no byte.
+2. **Width is not a small item.** It costs 210 MB and 409 s in release. Precision ranks above discovery speed.
+3. **No adapter to the old wire.** The replacement feeds the Rust lowering only, as section (e, files) says.
+
+### What is missing before discovery can go
+
+The front end reads these from the plan. The solver gives none of them yet:
+
+- The writers of each module name, each builtin and each import redirect, with the first writer as a message.
+- Own names, deletes, namespace reflection, frame-local writers and rebinding of code.
+- Import edges, their closures and the stage order; open imports and provider queries.
+- The receiver facts, the declarations, and the runtime roots (3 core, 4 import, 1 native, 1 spawn).
+
+Each is a read over the cells and edges that the solver holds. None may become a second analysis.
+
+### Acceptance: the work that goes
+
+| Work | Today | After |
+| --- | ---: | ---: |
+| `molt-discovery`: `program`, `transfer`, `scan` and its siblings, `truth`, `result`, `namespace_*` | 32,372 lines | 0 |
+| `closed_world/tests.rs` | 2,216 lines | 0, by the ledger rule for tests |
+| `owner_scans/program/filesystem/namespace.rs` | 574 lines | 0 |
+| The solver (`flow/`), new | 0 on main | 7,320 lines today, without the missing reads |
+| Crossings into Python for discovery | 1 request, 3,739 bytes | 0 |
+| Response | 47,219,866 bytes | 0 |
+| Discovery, functools | 20.8 to 23.5 s | under 50 ms, load included |
+| Largest process | 3,301 MB | under 350 MB |
+
+- One field, `escape_writes`, is 41,174,172 of the response bytes (87 %). It repeats (name, first writer) in each
+  module, and only diagnostics read it. Python decodes the whole response in 0.115 s, so these bytes are not
+  the 21 s.
+- Soundness comes first: no module or body that CPython enters may be missing, by name, on every program.
+
+### The sealed state
+
+- **Form.** One file of flat `u32` columns with offsets and no pointers: extents, parents, edges, watchers,
+  sets, objects, cells and the frozen hash tables. The program maps it read-only and writes to a private overlay.
+- **Size.** The live solver holds 546 MB for 761 modules. Of that, 226 MB is syntax trees, which a delta of a sealed
+  module does not need. The arithmetic for the flat form is about 34 MB. It is not measured.
+- **Key.** Digests of the Lib sources, the patches, the C providers, the native effect table, the solver and the
+  compiler; Python version, target, CPU features, optimization level and runtime features; the search order; the
+  lazy-import mode; and each failed lookup. A new file that shadows a sealed module changes a failed lookup.
+- **Delta.** Load the program's extents, add its edges, run to the fixed point, then walk from `__main__`. The
+  solve only grows, so a shadowed or replaced sealed module cannot be taken back. That program solves from the
+  extents: 0.76 s.
+- **Life.** The toolchain writes one file per key and owns it. The file goes with its toolchain.
+
+### Options
+
+I read abstracts and search results for these sources, not the full papers.
+
+| Option | For | Against | The one experiment |
+| --- | --- | --- | --- |
+| **A. Worklist over flat arrays**, with cycle merging [14] | It exists, it is sound on our programs, and a delta takes 1.3 to 2.5 ms | It can only grow | Write the file, map it, solve hello. Pass: under 10 ms and 60 MB |
+| **B. Sparse boolean matrices**: CFL reachability as matrix closure [31, 32] | Unions become word operations on many cores. The 2024 work reports large gains over other solvers | Our calls make new edges during the solve. A dense matrix of 705,211 values by 86,948 objects is 7.7 GB. The merged sets of that solve use 31 MB | Dump the final copy edges and compute the closure alone. Pass: under 1/5 of the time A spends on copies |
+| **C. Differential dataflow**: Laddder [33] | It takes facts back, so it answers shadowing with no new solve. It reports most updates within 10 ms | It must keep a history for each fact | Count programs that shadow or patch a sealed module. Pass: over 5 % of the corpus |
+| **D. Decision diagrams** [34] | Small when sets are regular | Doop reports explicit sets ten times faster [35]. The sets of the sealed Lib are 60 MB | Encode the final sets. Pass: under 1/4 of the size of the shared chunks |
+| **E. A build is a query**: key the machine code of each body by its operations and the facts it used; early cutoff [36] | It attacks the 50 to 374 s. Cranelift has such a cache for each function [37]. It works with either front end | Useless if a program changes the facts of most Lib bodies. It removes no byte from the binary | Compile functools and re. Count the Lib bodies with equal operations and facts, by bytes |
+
+**What I would build first: E, if its experiment passes.** Held compile is 1.9 to 10 times discovery in the table above.
+Among the solvers I would build **A** and none of the others now.
+
+**The number that changes my mind: 90 %.** If fewer than 90 % of the Lib bytes are equal between functools and re, A
+goes first, because the facts must become stable before their code can be shared. *Prediction, weakly held:* over
+95 % of the operations are equal, and the 50 s come from a key over the whole program.
+
+**E does not replace precision.** It makes the wide set cheap to build. The binary still carries 210 MB until fewer
+bodies are reached, or until the Lib code stays in one shared image.
+
+### Amendment after the first critic (2026-12-23)
+
+**Finding.** The largest build cost was one pass on one application body, not discovery and not library code. The
+library code is already reused in full. With that pass repaired, discovery is the largest row of a second build, and
+the replacement in this sheet is the next large item.
+
+**The trace.** ARM, one cache, two programs that import `functools`. The columns are the second program.
+
+| Phase, second build | dev, before | dev, pass repaired | release, before |
+| --- | ---: | ---: | ---: |
+| Discovery (`module_graph`) | 21.89 s | 23.60 s | 20.96 s |
+| Lowering | 7.23 | 7.97 | 6.95 |
+| Prepare backend input | 3.93 | 4.00 | 3.47 |
+| Held compile | 38.99 | 5.68 | 35.51 |
+| of which `partial_escape` | about 34.5 | under 0.1 | 31.30 |
+| Link | 1.58 | 2.00 | 1.08 |
+| Resolve entry | 0.81 | 0.43 | 0.83 |
+| Cache write, runtime set-up, seal, analysis | 0.54 | 0.26 | 1.47 |
+| **Sum** | **74.97** | **43.95** | **70.27** |
+
+| Work, second build | Count |
+| --- | ---: |
+| Library bodies compiled | 0 of 12,875, dev and release |
+| Library object batches | 1,134 hits, 0 misses |
+| Application objects | 1 hit, 3 misses: the program, its entries, its bootstrap |
+| Library bytes restored | 569,160,424 dev; 345,671,760 release |
+| Bytes written by write calls, dev, no probe files | 3.35 GB: backend 1.49, Python 1.86 |
+| Processes that did work | 2: one Python, one backend. The linker ran under 0.1 s of processor time |
+
+- `partial_escape` made 3,429 rewrites of `molt_isolate_bootstrap`, and each walked the whole body. That function
+  builds every tuple constant of every listed module. `lane/partial-escape-line` repairs the pass.
+- **Crossings into Python are not counted yet.** Discovery is one request. Lowering and prepare are unmeasured.
+
+**Is a library body's code valid for every program?** I compiled six programs against one cache in dev: two
+`functools` users, json, subclasses of `enum.Enum` and `collections.abc.Mapping`, a program that rebinds
+`os.fspath`, `functools.WRAPPER_ASSIGNMENTS` and `types.FunctionType`, and `tools/trunk_landing.py`. re and a subclass of `OrderedDict` ran before.
+
+- **World premises broken: 0 of 12,875 bodies in every program**, the adversarial ones included. The fan-out through
+  inlining is therefore 0.
+- **This is not a proof of good code.** All 101 library bodies of hello differ from the same bodies in the wide
+  build. `frame_locals_exposed` differs in 97 of them. The wide library already holds the weak facts, so a program
+  has little left to break. The price is the speed of library code, and no one has measured it.
+- **Parameter facts at an entry: about 10 of 12,875 bodies** declare a type other than the plain word. A generic public
+  entry is what we have today.
+- **Premises that link time cannot decide.** I found none in these programs. A plugin or a name that arrives at run
+  time stays outside the verified subset. A name computed from data that the solver cannot bound is a refusal, not a guard.
+
+**Where hello's bytes are.** Release, 12.5 MB. In `.text`, 7.95 MB:
+
+| Owner | Bytes |
+| --- | ---: |
+| `molt_runtime` | 4,488,724 |
+| `molt_cpython_abi` | 532,348 |
+| `molt_*` exports | 516,376 |
+| Python bodies, 199 symbols | 420,624 |
+| `rustpython_parser` | 384,104 |
+| `core`, `std`, `alloc` | 583,688 |
+| `num_bigint`, `simdutf` | 268,864 |
+| Other | about 757,000 |
+
+The largest parts of `molt_runtime` are `builtins::exceptions` 261 KB, `builtins::types` 232 KB, `builtins::io` 178 KB
+and `object::ops_arith` 153 KB. `.rodata` is 2,803,651 bytes, and symbols name only about 300,000 bytes of all data. Its owner
+is open. Outside `.text` and `.rodata`: `.eh_frame` 634,028, `.rela.dyn` 441,240, `.data.rel.ro` 413,280.
+
+#### One consumer, one source, one deletion
+
+There is no second path. The solver replaces the producer of a row when the Rust lowering is the only reader of that
+row. Until then discovery stays whole, because the Python front end takes no new line.
+
+| Consumer today | Fact | New source | Deleted with it |
+| --- | --- | --- | --- |
+| `module_graph.py`, `module_graph_cache.py` | modules, reasons, dependencies | the walk from the root over import edges | the plan request and its cache |
+| `closed_world_bindings.py` | own names, deletes, foreign writers | stores to a module cell | `namespace_*` |
+| `backend_ir.py`, `_select_demanded_bodies` | demanded callables | entered bodies of the walk | the selection; today it can act only on the entry module |
+| `frontend_pipeline.py` | premise of each module | the four kinds below | `ModuleNamespaceFacts` and the premise wire |
+| `source_body_publication.py` | import closure and order | components of the import edges | `closures`, `closure_of` |
+| `static_module_cells.py` | first writer, for a message | a query on demand | `escape_writes`, 41,174,172 bytes |
+| `syntax_facts.py` | the response decoder | nothing: the reader is in the same process | 47,219,866 bytes per request |
+
+#### The four kinds are not all reads
+
+The critic is right: four things must be emitted, and the solver emits none of them today.
+
+1. **Writers of a name.** Each store row must keep its site. The first writer is the least (module name, line, column)
+   among the rows, so it does not depend on the order of the solve. It is computed only when a message needs it.
+2. **Premises.** A cell needs one more bit: *may be absent*, set by a delete, a store on some paths only, or a clear.
+   A write through `frame.f_locals` must become a store to the cells of that frame. An unknown frame marks every frame.
+3. **Import order.** The import edges need their kind (at initialization, lazy, inside a body). The stages are the
+   strongly connected components of the first kind, in dependency order, with the module name as tie-break.
+4. **Receivers.** An entry edge must keep (call site, callee, receiver set). One object per class loses the site, so a
+   site must be a key of the edge, not of the object.
+
+Each is a column of the solver's own tables. If one needs a second pass over the syntax, this sheet is wrong.
+
+#### The key, and revocation
+
+- **The key holds by construction today.** An object's key is the SHA-256 of the whole closed job that its code
+  generator reads: the operations, inlined bodies, extern rows, linkage and slots, with the target, the flags and the
+  backend. A fact that changes code must be in the job. So a forgotten fact cannot give a wrong hit, unless the
+  generator reads something outside the job. *The rule: the generator receives the job and nothing else.*
+- **Revocation follows from it.** A program that breaks a premise changes the job of the body that used it, and that
+  body alone compiles again. No guard is needed: the build sees every store.
+- **The weak place is the inverse.** A fact with a wide reach, such as `frame_locals_exposed`, changes many
+  jobs at once. Scala.js optimizes again only the parts that a change affects, and reports 10 to 100 times
+  less time than a batch run [38]. A record of the facts each body used would name the cause of a miss. We need it
+  for that, not for soundness.
+- **A sealed solve is sound for additions only.** A program that shadows a library module solves from the extents, 0.76 s.
+- **The test compares facts.** Modules, bodies, the four kinds and the closed jobs must equal those of a full solve,
+  on ordinary programs and on programs that subclass, patch and shadow.
+
+#### End-to-end target
+
+| Counter, second dev build of a `functools` user | Today, pass repaired | Target of this sheet |
+| --- | ---: | ---: |
+| Wall inside the build | 43.95 s | under 21 s |
+| Discovery | 23.60 s | under 0.05 s |
+| Library bodies compiled | 0 | 0 |
+| Response bytes | 47,219,866 | 0 |
+| Largest discovery process | 3,301 MB | under 350 MB |
+
+The rest, about 20 s, is lowering 7.97, held compile 5.68, prepare 4.00 and link 2.00. Most of it plans, copies and
+digests 12,875 bodies that did not change. That is the next sheet. 1,000 times on a first dev build is about
+0.11 s, and only a library that ships already compiled can come near it.
+
+#### Corrections to the text above
+
+- "Compiles for 50 s; not traced" and option E's prediction are wrong. No key covered the whole program. **Option E
+  exists.** What remains of it is to ship the objects, so that a *first* build compiles none.
+- "Adds no byte" is not shown. For hello the solver lists 54 bodies and discovery 22.
+- `_leaf` was kept because every imported module is a dispatch root (`module_graph.py:920`), and the selection skips
+  dispatch roots. The four missed functions stay as differentials.
+- **Native Image Layers is the shipped library, with its price** [39]: the base layer gets no closed-world optimization, a base is fixed
+  at build time, the images together are expected to be 2.5 to 5 times larger, and peak speed may fall by up to about 20 %.
+- Cheaper analysis is not the main build lever there either: RTA cut analysis time by 64 % and the build by 35 %, for
+  a 15 % larger image [2]. TPDE reports 8 to 24 times less compile time than LLVM `-O0` [40]; it can matter for the
+  bodies of the user's program, which take about 10 ms here.
+
+**Not in this sheet:** wasm, the latency of an edit, a parallel solve, and the move of the Python discovery tests. Each
+needs an owner before the code starts.
+
+**Refuted if:** one of the four kinds needs a second analysis; a program changes the job of over 5 % of the library
+bodies; or a module or body that CPython enters is missing.
+
+### Regrets to avoid
+
+- We designed a cache for a cost that we had not traced. The cache existed, and its hidden log said so. The backend
+  writes its reuse lines to a file that a successful build deletes (`syntax_facts.py:154`).
+- We compared solvers for three days and did not measure what a wide set costs. One pair of builds showed it.
+- "Three orders faster" compared a delta in memory with a full product run. Compare like with like.
+- A fact that no consumer reads can be wrong for a long time. The demand set is one. The new solver's set must
+  decide what is compiled, or no test can find its faults.
+
+## Sources
+
+I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For
+[2, 6, 9, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23] I read only the abstract, a summary or a search extract.
+
+1. `TypeFlow.java`, <https://github.com/oracle/graal>, `com.oracle.graal.pointsto/flow`
+2. RTA and points-to in Native Image, <https://arxiv.org/abs/2308.16566>
+3. `context-sensitivity.dl`, <https://github.com/plast-lab/doop-mirror>, `souffle-logic/main`
+4. `classdesc.py`, `description.py`, <https://github.com/pypy/pypy>, `rpython/annotator`
+5. `dictdef.py`, the same directory
+6. Wimmer et al., PLDI 2024, <https://doi.org/10.1145/3656417>; <https://github.com/oracle/graal/issues/2384>
+7. <https://www.graalvm.org/latest/reference-manual/native-image/metadata/>
+8. `Feature.registerReachabilityHandler`, `org.graalvm.nativeimage.hosted`
+9. Smaragdakis et al., APLAS 2015, <https://doi.org/10.1007/978-3-319-26529-2_26>
+10. <https://rpython.readthedocs.io/en/latest/rpython.html>
+11. PIP, CGO 2026, <https://arxiv.org/abs/2512.07299>
+12. SkipFlow, <https://arxiv.org/abs/2501.19150>
+13. Smaragdakis and Kastrinis, ECOOP 2018, <https://doi.org/10.4230/LIPIcs.ECOOP.2018.23>
+14. Hardekopf and Lin, PLDI 2007, <https://doi.org/10.1145/1250734.1250767>
+15. Monat, Ouadjaout and Miné, SAS 2021, <https://zenodo.org/record/5140774>
+16. Dr Wenowdis, <https://arxiv.org/abs/2403.02420>
+17. pyo3 `marker`, <https://docs.rs/pyo3/latest/pyo3/marker/index.html>
+18. <https://bugzilla.mozilla.org/show_bug.cgi?id=829243>
+19. `effectinfo.py`, <https://sources.debian.org/src/pypy/7.3.3%2Bdfsg-2/rpython/jit/codewriter/effectinfo.py>
+20. <https://www.graalvm.org/truffle/javadoc/com/oracle/truffle/api/CompilerDirectives.TruffleBoundary.html>
+21. Koka, <https://arxiv.org/abs/1406.2061>
+22. Ma et al., PLDI 2023, <https://arxiv.org/abs/2304.12034>
+23. Bravenboer and Smaragdakis, ISSTA 2009, <https://yanniss.github.io/doop-issta09prelim.pdf>
+24. GraalVM change log, <https://github.com/oracle/graal/blob/master/substratevm/CHANGELOG.md>; class initialization, <https://www.graalvm.org/latest/reference-manual/native-image/optimizations-and-performance/ClassInitialization/>
+25. <https://oss.oracle.com/pipermail/graalvm-dev/2020-April/000049.html>
+26. <https://v8.dev/blog/hash-flooding>
+27. <https://v8.dev/blog/custom-startup-snapshots>
+28. <https://github.com/python/cpython/issues/108716>
+29. <https://lwn.net/Articles/707619/>
+30. <https://docs.rs/wizer/latest/wizer/struct.Wizer.html>
+31. <https://arxiv.org/abs/1707.01007>
+32. <https://arxiv.org/abs/2401.11029>
+33. <https://www.pl.informatik.uni-mainz.de/files/2021/04/inca-whole-program.pdf>
+34. <https://cs.ubc.ca/wiki/core/pub/SPL/BDDBDDB/pldi04.pdf>
+35. <https://courses.cs.washington.edu/courses/cse503/10wi/readings/p243-bravenboer.pdf>
+36. <https://www.microsoft.com/en-us/research/uploads/prod/2018/03/build-systems-a-la-carte.pdf>
+37. <https://docs.wasmtime.dev/api/src/cranelift_codegen/incremental_cache.rs.html>
+38. Doeraene and Schlatter, OOPSLA 2016, <https://2016.splashcon.org/details/splash-2016-oopsla/36/Parallel-Incremental-Whole-Program-Optimizations-for-Scala-js>
+39. Native Image Layers, <https://github.com/oracle/graal/issues/7626>
+40. TPDE, <https://arxiv.org/abs/2505.22610>
