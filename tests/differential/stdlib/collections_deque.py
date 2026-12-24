@@ -15,7 +15,7 @@ print(d[1], d[-1])
 d[1] = 10
 print(list(d))
 print(d.count(1))
-print(d.index(3))
+print(d.index(2))
 try:
     print(d.index(3, 2, 2))
 except ValueError:
