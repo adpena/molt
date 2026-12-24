@@ -1256,26 +1256,42 @@ def resolve_stdlib_c_build_identity(
     """
     root = project_root.resolve(strict=False)
     logical_target = target_triple or "native"
+    target_is_wasm = logical_target.startswith("wasm32-")
     projection = _RuntimeFlagProjection.capture(
         (*cargo_plan.logical_paths, ("source", root)), cargo_plan=cargo_plan
     )
-    manifest = provision_native_runtime_toolchain_content_manifest(
-        project_root=root,
-        env=cargo_plan.environment,
-        target_triple=target_triple,
-        cargo_command=cargo_plan.command,
-        cargo_plan=cargo_plan,
+    if target_is_wasm:
+        manifest = provision_wasm_cpython_abi_toolchain_content_manifest(
+            project_root=root,
+            env=cargo_plan.environment,
+            cargo_plan=cargo_plan,
+            target_triple=logical_target,
+            wasi_sysroot=wasi_c_abi_projection(cargo_plan.environment).sysroot,
+        )
+        _verify_plan_toolchain_manifest(cargo_plan, manifest)
+    else:
+        manifest = provision_native_runtime_toolchain_content_manifest(
+            project_root=root,
+            env=cargo_plan.environment,
+            target_triple=target_triple,
+            cargo_command=cargo_plan.command,
+            cargo_plan=cargo_plan,
+        )
+    transform = (
+        RuntimePublicationTransform.WASM_STATICLIB
+        if target_is_wasm
+        else RuntimePublicationTransform.NATIVE_STATICLIB
     )
     member = RuntimeBuildMemberPlan(
         kind="staticlib",
         resolved_rustflags=tuple(projection.rustflags(cargo_plan.rustflags)),
         link_args=(),
         publication=RuntimePublicationAction(
-            RuntimePublicationTransform.NATIVE_STATICLIB,
+            transform,
             cargo_plan.preserve_debug_for_profile(cargo_profile),
-            capture_runtime_publication_executor(
-                root, RuntimePublicationTransform.NATIVE_STATICLIB
-            ),
+            None
+            if target_is_wasm
+            else capture_runtime_publication_executor(root, transform),
         ),
     )
     return _resolve_runtime_build_family_identities(
@@ -1294,7 +1310,9 @@ def resolve_stdlib_c_build_identity(
             ),
             "build_script_environment": {
                 "schema": STDLIB_C_BUILD_SCRIPT_SCHEMA,
-                WASI_C_ABI_PLAN_ENV: {"state": "ignored-for-target"},
+                WASI_C_ABI_PLAN_ENV: _wasi_c_abi_environment_identity(
+                    cargo_plan.environment, logical_target
+                ),
                 **inputs,
             },
         },

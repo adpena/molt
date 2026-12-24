@@ -13,6 +13,7 @@ description = "The standard library modules that Molt compiles from the pinned C
 # the same pins, so a change of that file is a change of this archive.
 build-inputs = [
   "../build_support",
+  "../../src/molt/wasi_c_abi_protocol.txt",
   "../molt-cpython-abi/include",
   "../../include/molt",
   "../../src/molt/cpython_private_header.py",

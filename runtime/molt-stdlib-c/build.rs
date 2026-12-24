@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "../build_support/c_codegen.rs"]
 mod c_codegen;
+#[path = "../build_support/wasi_sysroot.rs"]
+mod wasi_sysroot;
 
 /// The driver (`molt.cli.stdlib_c_archive`) names every input. This script
 /// does no search and has no default.
@@ -82,12 +84,27 @@ fn main() {
     let headers = PathBuf::from(input("MOLT_STDLIB_C_HEADERS"));
     let version = input("MOLT_STDLIB_C_PYTHON");
     let checkout = manifest.join("../..");
-    let mut archive = cc::Build::new();
+    let wasi = (env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32"))
+        .then(wasi_sysroot::WasiCAbiPlan::from_environment);
+    let new_build = || {
+        let mut build = cc::Build::new();
+        if let Some(plan) = &wasi {
+            build
+                .target(plan.c_target())
+                .compiler(&plan.driver)
+                .flag("--no-default-config")
+                .flag("--sysroot")
+                .flag(&plan.root)
+                .include(&plan.include_dir);
+        }
+        build
+    };
+    let mut archive = new_build();
     // Each line is a module and its C source. One object for each module.
     for row in input("MOLT_STDLIB_C_MODULES").lines() {
         let (module, source) = row.split_once('=').expect("a module=source row");
         let private = headers.join(module);
-        let mut build = cc::Build::new();
+        let mut build = new_build();
         build
             .file(sources.join(source))
             .std("c11")

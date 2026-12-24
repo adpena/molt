@@ -528,7 +528,7 @@ def _emit_backend_pipeline_outputs(
                 ensure_stdlib_c_archive(
                     native_artifact_plan.pinned_c,
                     project_root=prepared_build_roots.molt_root,
-                    target=native_target,
+                    target=target,
                     cargo_profile=prepared_build_config.runtime_cargo_profile,
                     cargo_timeout=prepared_build_config.cargo_timeout,
                     json_output=json_output,

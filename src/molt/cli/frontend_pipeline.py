@@ -54,6 +54,7 @@ from molt.cli.build_output_layout import (
     _resolve_out_dir,
     _resolve_output_roots,
     artifacts_identity,
+    resolve_build_output_options,
 )
 from molt.cli.external_native import (
     _external_native_artifact_error_summary,
@@ -735,6 +736,15 @@ def _prepare_frontend_stage_state(
     if diagnostics_enabled:
         phase_starts["module_graph"] = time.perf_counter()
     discovery_started = time.perf_counter()
+    is_linked, emit_mode = resolve_build_output_options(
+        target=target,
+        trusted=trusted,
+        split_runtime=split_runtime,
+        require_linked=require_linked,
+        linked=linked,
+        linked_output=linked_output,
+        emit=emit,
+    )
     try:
         import_plan = _prepare_import_plan(
             resolved_build_entry=resolved_build_entry,
@@ -754,8 +764,9 @@ def _prepare_frontend_stage_state(
             pinned_c=pinned_c_modules(
                 target,
                 prepared_build_config.target_python,
-                emit or "bin",
-                prepared_build_config.codegen.backend,
+                emit=emit_mode,
+                linked=is_linked,
+                backend=prepared_build_config.codegen.backend,
             ),
             syntax_facts=syntax_facts,
             module_reasons=module_reasons,

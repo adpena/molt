@@ -20,11 +20,13 @@ from pathlib import Path
 from molt._stdlib_members_generated import STDLIB_INDEX, CModule, ReleaseIndex
 from molt._wasm_runtime_exports import cpython_abi_link_exports
 from molt.c_api_headers import c_api_header_closure
-from molt.cargo_execution_policy import cargo_profile_directory
+from molt.cargo_execution_policy import (
+    cargo_profile_directory,
+    source_build_disabled_reason,
+)
 from molt.cli.artifact_state import _runtime_fingerprint_path
 from molt.cli.atomic_io import _atomic_copy_file
 from molt.cli.build_locks import _build_lock
-from molt.cli.build_request import EmitMode
 from molt.cli.cargo_build_reads import (
     build_script_out_dir,
     cargo_build_reads,
@@ -53,7 +55,7 @@ from molt.cli.source_extension_target import (
     SourceExtensionLinkDialect,
     source_extension_link_dialect,
 )
-from molt.compilation_target import Target, is_wasm_target, native_target_spec
+from molt.compilation_target import Target, artifact_triple, resolve_artifact_target
 from molt.cpython_private_header import write_private_headers
 from molt.file_hashing import _sha256_file
 from molt.native_target import NativeTargetSpec
@@ -65,19 +67,22 @@ _ARCHIVE = "libmolt_stdlib_c.a"
 _HEADERS = "molt-stdlib-c-headers"
 # A cell enters when its differential has passed there. In every other cell the
 # module stays without a provider, and an import raises ModuleNotFoundError.
-_QUALIFIED_CELLS = frozenset({("aarch64", "linux", "gnu", "cranelift")})
+_QUALIFIED_CELLS = frozenset({("aarch64-unknown-linux-gnu", "bin", "cranelift")})
 _C_IMPORT = re.compile(r"\b_?PyImport_(?:Import\w*|Get(?:ModuleAttr|Attr)\w*)\s*\(\s*")
 _C_LITERAL = re.compile(r'"([A-Za-z0-9_.]+)"')
 
 
 def pinned_c_modules(
-    target: Target, target_python: TargetPythonVersion, emit: EmitMode, backend: str
+    target: Target,
+    target_python: TargetPythonVersion,
+    *,
+    emit: str,
+    linked: bool,
+    backend: str,
 ) -> ReleaseIndex | None:
     """The release whose C modules this build may link, or None."""
-    if emit != "bin" or is_wasm_target(target):
-        return None
-    native = native_target_spec(target)
-    cell = (native.arch, native.os, native.triple.rsplit("-", 1)[-1], backend)
+    artifact = artifact_triple(resolve_artifact_target(target))
+    cell = (artifact, "linked" if linked else emit, backend)
     index = STDLIB_INDEX.get(target_python.short)
     if cell not in _QUALIFIED_CELLS or index is None or not index.c_modules:
         return None
@@ -162,12 +167,17 @@ def ensure_stdlib_c_archive(
     pinned: PinnedCPlan,
     *,
     project_root: Path,
-    target: NativeTargetSpec,
+    target: Target,
     cargo_profile: str,
     cargo_timeout: float | None,
     json_output: bool,
 ) -> SourceExtensionLinkRequirements:
     """Build or reuse the archive, and ask the link for the reached modules."""
+    artifact = resolve_artifact_target(target)
+    triple = artifact_triple(artifact)
+    cargo_target = (
+        artifact.cargo_target if isinstance(artifact, NativeTargetSpec) else triple
+    )
     index = source_index(pinned.release)
     sources = verified_c_sources(project_root, pinned.release)
     target_root = _cargo_target_root(project_root)
@@ -182,23 +192,21 @@ def ensure_stdlib_c_archive(
     )
     command = [env.get("CARGO", "cargo"), "rustc", "--package", _PACKAGE, "--lib"]
     command += ["--profile", cargo_profile, "--message-format=json-render-diagnostics"]
-    if target.cargo_target is not None:
-        command += ["--target", target.cargo_target]
+    if cargo_target is not None:
+        command += ["--target", cargo_target]
     plan = resolve_runtime_cargo_plan(
         project_root,
         env=env,
         cargo_command=command,
-        requested_target=target.cargo_target,
+        requested_target=cargo_target,
     )
     source_paths = stdlib_c_source_paths(project_root)
-    archive = (
-        target_root / target.triple / cargo_profile_directory(cargo_profile) / _ARCHIVE
-    )
+    archive = target_root / triple / cargo_profile_directory(cargo_profile) / _ARCHIVE
     fingerprint_path = _runtime_fingerprint_path(
         project_root,
         archive,
         cargo_profile,
-        f"{target.triple}.stdlib-c",
+        f"{triple}.stdlib-c",
     )
 
     def identity() -> RuntimeBuildIdentity:
@@ -206,7 +214,7 @@ def ensure_stdlib_c_archive(
             project_root,
             cargo_plan=plan,
             cargo_profile=cargo_profile,
-            target_triple=target.cargo_target,
+            target_triple=cargo_target,
             source_paths=source_paths,
             inputs={
                 "python": pinned.release,
@@ -229,7 +237,9 @@ def ensure_stdlib_c_archive(
             environment=plan.environment,
             require_artifact_digest=True,
         ):
-            return _link_requirements(archive, pinned.modules, target)
+            return _link_requirements(archive, pinned.modules, triple)
+        if reason := source_build_disabled_reason("the standard library C archive"):
+            raise ValueError(reason)
         _write_headers(headers, project_root, index, sources)
         build = _run_resolved_cargo_plan(
             plan,
@@ -281,19 +291,17 @@ def ensure_stdlib_c_archive(
             artifact=archive,
             cargo_environment=reads.environment,
         )
-        return _link_requirements(archive, pinned.modules, target)
+        return _link_requirements(archive, pinned.modules, triple)
 
 
 def _link_requirements(
-    archive: Path, modules: tuple[str, ...], target: NativeTargetSpec
+    archive: Path, modules: tuple[str, ...], triple: str
 ) -> SourceExtensionLinkRequirements:
     """The link takes only the objects whose `PyInit` the program names."""
-    macho = (
-        source_extension_link_dialect(target.triple) is SourceExtensionLinkDialect.MACHO
-    )
+    macho = source_extension_link_dialect(triple) is SourceExtensionLinkDialect.MACHO
     prefix = "_PyInit_" if macho else "PyInit_"
     return SourceExtensionLinkRequirements(
-        target.triple,
+        triple,
         (SourceExtensionLinkInput(str(archive), _sha256_file(archive)),),
         tuple(sorted(prefix + name for name in modules)),
     )
