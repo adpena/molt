@@ -65,6 +65,16 @@ while len(queue) > 1:
 print("queue", total, queue)
 
 o = OrderedDict(x=1, y=2)
+drained = OrderedDict.fromkeys(range(6))
+del drained[3], drained[2]
+drained.popitem(last=False)
+seen = []
+while drained:
+    key = next(reversed(drained))
+    seen.append((key, next(iter(drained))))
+    del drained[key]
+drained["again"] = 1
+print("drained", seen, drained, list(reversed(drained)), drained.popitem(last=False), drained)
 print("view types", type(o.keys()), type(o.values()), type(o.items()), type(iter(o)), type(iter(o.items())), type(reversed(o.values())))
 print("views", o.keys(), o.values(), o.items(), type(o.keys()).__mro__)
 keys, values, items = o.keys(), o.values(), o.items()

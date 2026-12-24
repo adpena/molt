@@ -3191,20 +3191,45 @@ unsafe fn dict_remove_row<'a, 'py>(
 
 /// The first live row at or after `from`.
 pub(crate) unsafe fn dict_first_row(ptr: *mut u8, from: usize) -> Option<usize> {
+    if unsafe { dict_len(ptr) } == 0 {
+        return None;
+    }
     let rows = unsafe { crate::object::dict_keys::rows(dict_keys(ptr)) };
     (from..rows.len()).find(|&row| rows[row].hash.is_some())
 }
 
 /// The last live row before `end`.
 pub(crate) unsafe fn dict_last_row(ptr: *mut u8, end: usize) -> Option<usize> {
+    if unsafe { dict_len(ptr) } == 0 {
+        return None;
+    }
     let rows = unsafe { crate::object::dict_keys::rows(dict_keys(ptr)) };
     rows[..end.min(rows.len())]
         .iter()
         .rposition(|row| row.hash.is_some())
 }
 
-/// Remove live row `row`. The caller prepares its result first.
+/// Remove live row `row` and drop the deleted rows that then end the order, so
+/// that no later search for the last row reads them again. Each dropped row was
+/// read once. An open plain iterator can see where a new row goes after a
+/// removal, so only a type that owns its order may use this.
 pub(crate) unsafe fn dict_remove_at<'a, 'py>(
+    py: &'a PyToken<'py>,
+    ptr: *mut u8,
+    row: usize,
+) -> Option<DetachedDictReferences<'a, 'py>> {
+    unsafe {
+        let removed = dict_remove_live_row(py, ptr, row)?;
+        // An empty dictionary keeps its extent at `row`: a caller can hold the
+        // fact that every row before `row` is deleted.
+        let extent = dict_last_row(ptr, usize::MAX).map_or(row, |last| last + 1);
+        crate::object::dict_keys::truncate(dict_keys(ptr), extent);
+        Some(removed)
+    }
+}
+
+/// Remove live row `row`. The caller prepares its result first.
+unsafe fn dict_remove_live_row<'a, 'py>(
     py: &'a PyToken<'py>,
     ptr: *mut u8,
     row: usize,
@@ -3310,7 +3335,7 @@ pub(crate) unsafe fn dict_remove_last<'a, 'py>(
 ) -> Option<DetachedDictReferences<'a, 'py>> {
     unsafe {
         let row = dict_last_row(ptr, usize::MAX)?;
-        let removed = dict_remove_at(py, ptr, row)?;
+        let removed = dict_remove_live_row(py, ptr, row)?;
         // Earlier holes remain part of the physical cursor extent. Popitem
         // does not refund consumed append capacity.
         crate::object::dict_keys::truncate(dict_keys(ptr), row);
