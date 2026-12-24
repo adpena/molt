@@ -95,7 +95,11 @@ fn main() {
                 .flag("--no-default-config")
                 .flag("--sysroot")
                 .flag(&plan.root)
-                .include(&plan.include_dir);
+                .include(&plan.include_dir)
+                // CPython's configure sets this for WASI: its headers read the
+                // signal declarations. The link gets no emulation library, so
+                // a module that calls one fails there with the name.
+                .define("_WASI_EMULATED_SIGNAL", None);
         }
         build
     };
