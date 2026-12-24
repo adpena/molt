@@ -179,7 +179,9 @@ def test_materialization_requests_completed_application_bodies_once(
         receipts = application_entry_receipts(
             tmp_path, expected["functions"], held=True
         )
-        return tmp_path, receipts, ProgramTexts((), ("main.py:1: no text",))
+        return tmp_path, receipts, ProgramTexts(
+            bodies=(), report=("main.py:1: no text",)
+        )
 
     monkeypatch.setattr(frontend_execution, "_run_frontend_pipeline", lower)
     bundle = SimpleNamespace(
