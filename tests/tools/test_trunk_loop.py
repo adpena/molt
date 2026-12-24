@@ -1679,7 +1679,7 @@ def test_a_stalled_collector_round_ends_the_process_and_frees_its_lease(
         "import sys, threading, time; sys.path.insert(0, sys.argv[1]); "
         "from pathlib import Path; from tools import trunk_loop\n"
         "def live():\n"
-        "    with trunk_loop.round_deadline(1.0) as start_round:\n"
+        "    with trunk_loop.round_deadline(120.0) as start_round:\n"
         "        while True:\n"
         "            start_round(); time.sleep(0.05)\n"
         "threading.Thread(target=live, daemon=True).start()\n"
@@ -1696,8 +1696,8 @@ def test_a_stalled_collector_round_ends_the_process_and_frees_its_lease(
     try:
         _, stderr = holder.communicate(timeout=60)
         assert holder.returncode == 1
-        assert "Timeout" in stderr
-        assert "time.sleep" in stderr or "<string>" in stderr
+        assert "a collector round outlasted its limit" in stderr
+        assert stderr.count("Thread 0x") + stderr.count("Current thread") >= 3
         assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.RELEASED
     finally:
         close_owned_test_process(holder)

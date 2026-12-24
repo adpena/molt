@@ -2532,25 +2532,43 @@ REMOTE_WAIT_S = 50
 # trip, then stops and the landing cancels the run.
 UNREACHABLE_LIMIT_S = 600
 UNREACHABLE_POLL_S = 10
-# One round of a waiting collector is one SSH round trip of REMOTE_WAIT_S and
-# a few local file reads. A round that takes this long is stuck below Python
-# (2026-12-24: directory system calls of six collectors never returned), and
-# no thread can interrupt it. The process ends instead: the OS frees its
-# leases, so `cancel` and a second `collect` act on the run again (HF-1456).
-STALLED_ROUND_S = 600
-_ROUND_DEADLINES: dict[int, float] = {}
-_ROUND_LOCK = threading.Lock()
+# A round of a waiting collector is one observation and, when a cancellation
+# was requested, the stop, log pull and retirement of the run. Their own
+# timeouts add up to about 1,130 s at worst (a WSL host with every retry). A
+# round that outlasts this is stuck below Python (2026-12-24: directory system
+# calls of six collectors never returned), and no thread can interrupt it. The
+# process ends instead: the OS frees its leases, so `cancel` and a later
+# `collect` act on the run again (HF-1456).
+STALLED_ROUND_S = 1800
+# After the limit the stacks go to descriptor 2. A reader that stopped reading
+# must not keep the process alive, so the exit does not wait for that write.
+STALLED_EXIT_GRACE_S = 5
+_ROUND_DEADLINES: dict[object, float] = {}
+_ROUND_CHANGED = threading.Condition()
+_ROUND_WATCH: list[threading.Thread] = []
 
 
-def _arm_round_deadlines() -> None:
-    """Point the one process timer at the earliest open deadline."""
-    if not _ROUND_DEADLINES:
-        faulthandler.cancel_dump_traceback_later()
-        return
-    remaining = min(_ROUND_DEADLINES.values()) - time.monotonic()
-    # The timer runs in C without the interpreter, writes every thread's
-    # stack and leaves with status 1.
-    faulthandler.dump_traceback_later(max(remaining, 0.001), exit=True)
+def _end_stalled_process() -> NoReturn:
+    threading.Timer(STALLED_EXIT_GRACE_S, os._exit, args=(1,)).start()
+    try:
+        os.write(2, b"trunk-loop: a collector round outlasted its limit\n")
+        faulthandler.dump_traceback(file=2, all_threads=True)
+    finally:
+        os._exit(1)
+
+
+def _watch_round_deadlines() -> None:
+    """Sleep until the earliest open deadline; a blocked system call holds no
+    interpreter lock, so this thread runs while a collector is stuck in one."""
+    with _ROUND_CHANGED:
+        while True:
+            if not _ROUND_DEADLINES:
+                _ROUND_CHANGED.wait()
+                continue
+            remaining = min(_ROUND_DEADLINES.values()) - time.monotonic()
+            if remaining <= 0:
+                _end_stalled_process()
+            _ROUND_CHANGED.wait(remaining)
 
 
 @contextlib.contextmanager
@@ -2558,23 +2576,31 @@ def round_deadline(limit_s: float = STALLED_ROUND_S) -> Iterator[Callable[[], No
     """End the process when one collector round outlasts `limit_s`.
 
     The caller starts each round with the yielded function. Collectors of one
-    process run in threads and share one timer, so each thread records its
-    own deadline and the timer follows the earliest.
+    process run in threads; each holds its own deadline and the one watcher
+    follows the earliest.
     """
-    key = threading.get_ident()
+    key = object()
 
     def start_round() -> None:
-        with _ROUND_LOCK:
+        with _ROUND_CHANGED:
+            if not _ROUND_WATCH:
+                watch = threading.Thread(
+                    target=_watch_round_deadlines,
+                    name="collector-round-deadline",
+                    daemon=True,
+                )
+                watch.start()
+                _ROUND_WATCH.append(watch)
             _ROUND_DEADLINES[key] = time.monotonic() + limit_s
-            _arm_round_deadlines()
+            _ROUND_CHANGED.notify_all()
 
-    start_round()
     try:
+        start_round()
         yield start_round
     finally:
-        with _ROUND_LOCK:
-            del _ROUND_DEADLINES[key]
-            _arm_round_deadlines()
+        with _ROUND_CHANGED:
+            _ROUND_DEADLINES.pop(key, None)
+            _ROUND_CHANGED.notify_all()
 
 
 def lima_launch_lock(stage: str) -> str:

@@ -501,10 +501,20 @@ collector reads at its next round. A collector that never reaches its next
 round therefore made `cancel` do nothing (HF-1456, 2026-12-24: directory
 system calls of six collectors never returned, for 34 minutes). No thread can
 interrupt a system call, so the bound is the process: each round of a waiting
-collector has `STALLED_ROUND_S`, and a round that outlasts it ends the process
-with every thread's stack on stderr and status 1. The OS then frees the
-leases, the run stays launched on its host, and `cancel` or a second
-`collect` acts on it.
+collector has `STALLED_ROUND_S` (1,800 s; the timeouts of one observation and
+one cancellation add up to about 1,130 s at worst). A watcher thread ends the
+process with status 1 when a round outlasts it; it writes every thread's stack
+to descriptor 2 and does not wait more than 5 s for that write. The OS then
+frees the leases and the run stays launched on its host. The retirement
+watcher, which waits on the starter lease, collects or cancels it; `cancel`
+by hand works again.
+
+The exit runs no `finally` block. A landing is this same process, so it
+leaves no stop row, its candidate and base runs keep their farm slots until
+the retirement watcher closes them, and its `molt-landing-base-*` worktree
+stays registered. Still without a bound, and so still able to hold the lease:
+`transfer_for_record` before the first round, the archive copy after the last
+one, and final retirement.
 
 The collected terminal receipt records `slot_acquired_at` before worker
 provisioning. Compare it with launch and the first gate's start to measure
