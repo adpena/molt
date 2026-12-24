@@ -86,6 +86,55 @@ Hash-map storage order cannot change an immutable stdlib constituent's object
 bytes. The regression emits and compares objects at O0, O2 and O3 and checks
 that dynamic cold transitions survive without residual RC wrapper symbols.
 
+## Where the inline form belongs (HF-1480)
+
+The inline form is a speed choice, so it belongs in code that can repeat: in every loop, and in the ordinary blocks
+of hot code. A handler that goes back into its loop is in the loop. The inline form does not belong in run-once code
+outside a loop, or in a block that only an exception reaches. There a site is one call: `molt_dec_ref_obj` on
+Cranelift, which takes any word, and the outlined body of the transition on LLVM.
+
+`FastPathBlocks` (`fast_path_expansion.rs`) is that one rule. The value expansions, the iterator step and the
+reference counts of both code generators read it. Cranelift once had the rule for run-once code (`bb45b3ffee`) and
+lost it when `5144080ca6` replaced its function compiler: the rule was a field that a backend could leave unread.
+It is now a required method of the shared builder, which the walk calls for each block, and each backend has a test
+that counts the two forms. The program entries that an interpreter runs once are marked as run-once code where they
+are made.
+
+Size, Cranelift, aarch64, `molt build` of main `3d11ecbc9e` against this change (runs `20261224T180555Z-736f3f06`
+and `20261224T185544Z-78f276ab`). P389 is a program that reaches 389 modules of Lib:
+
+| | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| P389, Cranelift instructions, 12,841 functions | 114,866,193 | 80,904,105 | -29.6 % |
+| P389, library objects, bytes | 573,059,401 | 475,886,818 | -17.0 % |
+| hello, Cranelift instructions, 105 functions | 272,654 | 161,831 | -40.6 % |
+| hello, library objects, bytes | 1,576,581 | 1,250,189 | -20.7 % |
+
+Executed instructions of the compiled code for one iteration, Callgrind (run `20261224T185615Z-eaac2e9c`):
+
+| | Cranelift before | after | LLVM before | after |
+| --- | ---: | ---: | ---: | ---: |
+| `bench_struct` | 260 | 260 | 335 | 335 |
+| `bench_attr_access` | 33 | 34 | 100 | 104 |
+| `bench_exception_heavy`, one raise in three iterations | 92.00 | 93.67 | 54.67 | 53.67 |
+
+The loops do the same work in both builds: the inline releases and the runtime calls are the same. The difference is
+register allocation and block layout, because the code around the loop changed. On Cranelift `bench_attr_access`
+reads one value from the stack that was in a register. A `cold` mark on the new call does not change one count
+(run `20261224T190559Z-6dc047dd`), so it is not in the code.
+
+47 benchmarks without imports, counted to the end (run `20261224T195213Z-fce3c7aa`), show changes in both
+directions. For the programs with over a million instructions of their own:
+
+| | Programs | Fewer | Equal | More | Median | Mean | Range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cranelift | 40 | 16 | 10 | 14 | 0.0 % | -0.28 % | -6.0 to +2.9 % |
+| LLVM | 37 | 11 | 8 | 18 | 0.0 % | +1.31 % | -7.7 to +6.6 % |
+
+Eleven of the LLVM programs run one string loop, which takes 5.7 % more. With each distinct result counted once the
+LLVM mean is +0.37 %. For the whole process, runtime included, the mean is +0.09 % on Cranelift and -0.10 % on LLVM.
+The size of LLVM objects and compile time are not measured.
+
 ## Execution admission and diagnostics
 
 `molt_refcount_admission` borrows the current execution authority for one
