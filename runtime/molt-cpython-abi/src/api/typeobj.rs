@@ -4228,6 +4228,18 @@ pub unsafe extern "C" fn PyType_GetFlags(tp: *mut PyTypeObject) -> std::os::raw:
     unsafe { (*tp).tp_flags }
 }
 
+/// The part of `tp_name` after its last dot, borrowed from the type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyType_Name(tp: *mut PyTypeObject) -> *const c_char {
+    let name = unsafe { (*tp).tp_name };
+    let bytes = unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes();
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b'.')
+        .map_or(0, |dot| dot + 1);
+    unsafe { name.add(start) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyType_GetName(tp: *mut PyTypeObject) -> *mut PyObject {
     if tp.is_null() {
