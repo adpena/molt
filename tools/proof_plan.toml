@@ -4701,6 +4701,7 @@ cargo_target_access = "shared"
 globs = [
   "runtime/molt-discovery/src/namespace_summary.rs",
   "runtime/molt-discovery/src/closed_world/program/demand.rs",
+  "runtime/molt-discovery/src/closed_world/program/demand/runtime_reach.rs",
   "runtime/molt-backend/src/backend_process/owner_scans/program/filesystem.rs",
   "tests/namespace_summary_test_support.py",
   "src/molt/compiler_analysis/python_namespace_graph.py",
@@ -6983,6 +6984,7 @@ globs = [
   "runtime/molt-discovery/src/closed_world/program.rs",
   "runtime/molt-discovery/src/closed_world/program/publication.rs",
   "runtime/molt-discovery/src/closed_world/program/demand.rs",
+  "runtime/molt-discovery/src/closed_world/program/demand/runtime_reach.rs",
   "runtime/molt-backend/src/backend_process/owner_scans/program/filesystem.rs",
   "src/molt/cli/module_graph.py",
   "tests/differential/basic/unicode_surrogate_handling.py",
