@@ -534,6 +534,67 @@ fn a_function_without_eligible_ops_is_left_untouched() {
 }
 
 #[test]
+fn a_fast_path_pays_in_loops_and_in_ordinary_blocks_of_hot_code() {
+    use crate::tir::analysis::{Analysis, LoopForest};
+    use crate::tir::blocks::TirBlock;
+    // entry -> body <-> body, body -> exit; a raise in body enters `retry`,
+    // which goes back to body, or `handler`, whose own loop is `scan`.
+    let mut func = TirFunction::new(
+        "f".into(),
+        vec![TirType::Bool],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let condition = func.block(func.entry_block).args[0].id;
+    let [body, exit, retry, handler, scan] = [(); 5].map(|()| func.fresh_block());
+    let branch = |target| Terminator::Branch {
+        target,
+        args: vec![],
+    };
+    let split = |then_block, else_block| Terminator::CondBranch {
+        cond: condition,
+        then_block,
+        then_args: vec![],
+        else_block,
+        else_args: vec![],
+    };
+    func.has_exception_handling = true;
+    func.label_id_map.insert(retry.0, 1);
+    func.label_id_map.insert(handler.0, 2);
+    let checks = [1, 2]
+        .map(|label| {
+            let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
+            check.set_exception_label(Some(label));
+            check
+        })
+        .to_vec();
+    for (id, ops, terminator) in [
+        (body, checks, split(body, exit)),
+        (exit, vec![], Terminator::Return { values: vec![] }),
+        (retry, vec![], branch(body)),
+        (handler, vec![], branch(scan)),
+        (scan, vec![], split(scan, exit)),
+    ] {
+        func.insert_block(TirBlock {
+            id,
+            args: vec![],
+            ops,
+            terminator,
+        });
+    }
+    let entry = func.entry_block;
+    func.block_mut(entry).terminator = branch(body);
+    let placed = |func: &TirFunction| {
+        let loops = LoopForest::compute(func);
+        let placement = super::FastPathBlocks::of(func, || &loops);
+        [entry, body, exit, retry, handler, scan].map(|block| placement.contains(block))
+    };
+    assert_eq!(placed(&func), [true, true, true, true, false, true]);
+    func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
+    assert_eq!(placed(&func), [false, true, false, true, false, true]);
+}
+
+#[test]
 fn a_cold_module_chunk_calls_the_runtime_instead_of_inlining_fast_paths() {
     // `CodeTemperature`: a module-body chunk runs once, so its Add keeps the
     // runtime call; the same body in an ordinary function expands.

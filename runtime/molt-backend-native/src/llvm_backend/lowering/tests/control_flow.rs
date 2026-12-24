@@ -721,6 +721,57 @@ fn lowers_exception_pop_then_dec_ref_from_shared_drop_shape() {
     );
 }
 
+/// A release is inline only where it pays: `FastPathBlocks` is the rule, and
+/// each backend has a test that it reads the rule (HF-1480).
+#[test]
+fn a_release_is_outlined_in_run_once_code_and_on_an_exception_path() {
+    for (code_temperature, inline, outlined) in [
+        (molt_ir::ir::CodeTemperature::Hot, 1, 1),
+        (molt_ir::ir::CodeTemperature::Cold, 0, 2),
+    ] {
+        let ctx = Context::create();
+        let backend = make_backend(&ctx);
+        let mut func = TirFunction::new(
+            "release_placement".into(),
+            vec![TirType::DynBox],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        func.code_temperature = code_temperature;
+        func.has_exception_handling = true;
+        let owned = func.block(func.entry_block).args[0].id;
+        let release = || TirOp::new(OpCode::DecRef, vec![owned], vec![]);
+        let handler = func.fresh_block();
+        func.label_id_map.insert(handler.0, 17);
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(17);
+        check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
+        let entry = func.block_mut(func.entry_block);
+        entry.ops.extend([check, release()]);
+        entry.terminator = Terminator::Return { values: vec![] };
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![],
+            ops: vec![release()],
+            terminator: Terminator::Return { values: vec![] },
+        });
+        let ir = lower_tir_to_llvm(&func, &backend)
+            .print_to_string()
+            .to_string();
+        let calls = |helper: &str| {
+            ir.matches_execution(&format!("call void @{helper}"))
+                .count()
+        };
+        assert_eq!(
+            (
+                calls("__molt_inline_release"),
+                calls("__molt_outlined_release")
+            ),
+            (inline, outlined),
+            "{code_temperature:?}: {ir}"
+        );
+    }
+}
+
 #[test]
 fn missing_value_id_is_fatal_lowering_error() {
     let ctx = Context::create();

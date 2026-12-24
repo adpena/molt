@@ -11,6 +11,8 @@ pub(crate) struct NativeFunctionImports {
     refcount_admission: Option<Value>,
     thread_record: Option<Value>,
     pending_work: Option<Value>,
+    /// Whether the code being emitted takes its inline fast paths.
+    pub(crate) inline_fast_paths: bool,
 }
 
 impl Default for NativeFunctionImports {
@@ -20,6 +22,7 @@ impl Default for NativeFunctionImports {
             refcount_admission: None,
             thread_record: None,
             pending_work: None,
+            inline_fast_paths: true,
         }
     }
 }
@@ -88,6 +91,9 @@ impl NativeFunctionImports {
 #[derive(Clone, Copy)]
 pub(crate) struct NativeRefcountSite {
     pub(crate) slow: FuncRef,
+    /// Whether the transition is emitted here (`FastPathBlocks`). Otherwise
+    /// the site is one call of `slow`, the runtime entry, which takes any word.
+    pub(crate) inline: bool,
     pub(crate) admission: Value,
     pub(crate) operation: RefcountOperation,
 }
@@ -104,6 +110,10 @@ pub(super) fn emit_refcount_for_owner(
     site: NativeRefcountSite,
     owner: Option<molt_codegen_abi::frame_record::FrameOwner>,
 ) {
+    if !site.inline {
+        builder.ins().call(site.slow, &[value]);
+        return;
+    }
     let storage = RefcountStorage::for_build(molt_codegen_abi::MOLT_REFCOUNT_ATOMIC);
     let mut emitter = NativeRefcountBuilder {
         words: NativeWords { builder },

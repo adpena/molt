@@ -129,37 +129,52 @@ use molt_ir::ir::{CompiledCallArguments, GuardedDispatch};
 use molt_ir::repr::Repr;
 use molt_ir::tir::call_targets::guarded_dispatch;
 
-/// Where an optional fast path pays, by code temperature: every block of a
-/// function whose temperature inlines fast paths, else the natural-loop bodies
-/// of run-once code. The one placement rule for value-level expansions and for
-/// inline site bodies such as the sequence iterator step.
-pub(crate) enum FastPathBlocks {
-    All,
-    Repeated(HashSet<BlockId>),
+/// Where an operation's inline fast path pays. The inline form is a speed
+/// choice, so it belongs in code that can repeat: every loop, and every
+/// ordinary block of hot code. Run-once code outside a loop takes the compact
+/// form, a call of the runtime entry, and so does a block that only an
+/// exception reaches: it runs once for each raise, which costs far more than
+/// the call. A handler that goes back into its loop is in the loop.
+///
+/// The one placement rule: value-level expansions, inline site bodies such as
+/// the sequence iterator step, and the reference-count transitions of every
+/// backend read it.
+pub enum FastPathBlocks {
+    /// Hot code: every block but these.
+    Except(HashSet<BlockId>),
+    /// Run-once code: these blocks.
+    Only(HashSet<BlockId>),
 }
 
 impl FastPathBlocks {
-    /// The rule for `func`; `loops` is read only for run-once code.
-    pub(crate) fn of<'a>(
+    /// The rule for `func`; `loops` is read only when the answer needs it.
+    pub fn of<'a>(
         func: &TirFunction,
         loops: impl FnOnce() -> &'a crate::tir::analysis::LoopForestResult,
     ) -> Self {
-        if func.code_temperature.inline_fast_paths() {
-            return Self::All;
+        if !func.code_temperature.inline_fast_paths() {
+            return Self::Only(loops().bodies.values().flatten().copied().collect());
         }
-        Self::Repeated(
-            loops()
-                .bodies
-                .values()
-                .flat_map(|body| body.iter().copied())
-                .collect(),
-        )
+        let ordinary = crate::tir::dominators::reachable_blocks_with(
+            func,
+            crate::tir::dominators::CfgEdgePolicy::TerminatorOnly,
+        );
+        let mut exceptional: HashSet<BlockId> = func
+            .block_ids()
+            .filter(|block| !ordinary.contains(block))
+            .collect();
+        if !exceptional.is_empty() {
+            for block in loops().bodies.values().flatten() {
+                exceptional.remove(block);
+            }
+        }
+        Self::Except(exceptional)
     }
 
-    pub(crate) fn contains(&self, block: BlockId) -> bool {
+    pub fn contains(&self, block: BlockId) -> bool {
         match self {
-            Self::All => true,
-            Self::Repeated(blocks) => blocks.contains(&block),
+            Self::Except(blocks) => !blocks.contains(&block),
+            Self::Only(blocks) => blocks.contains(&block),
         }
     }
 }
@@ -418,7 +433,7 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
         let placed = if placement.contains(block) {
             "inline step placed"
         } else {
-            "runtime call kept: run-once code outside a loop"
+            "runtime call kept: run-once or exceptional code outside a loop"
         };
         text.push_str(&format!(
             "[iter_step] {} line {line}: unproven iterable ({reason}); {placed}\n",
@@ -516,10 +531,7 @@ pub fn run(
         .into_iter()
         .filter_map(|id| {
             let block = func.block(id);
-            let mut eligible = block.ops.iter().filter(|op| may_expand(op, targets));
-            if hot {
-                return eligible.next().map(|_| (id, false, true));
-            }
+            let eligible = block.ops.iter().filter(|op| may_expand(op, targets));
             let mut required = false;
             let mut optional = false;
             for op in eligible {
@@ -543,7 +555,7 @@ pub fn run(
     let placement = if hot || pending.iter().any(|&(_, _, optional)| optional) {
         FastPathBlocks::of(func, || facts.loops())
     } else {
-        FastPathBlocks::Repeated(HashSet::default())
+        FastPathBlocks::Only(HashSet::default())
     };
     pending.retain_mut(|(id, required, optional)| {
         *optional &= placement.contains(*id);

@@ -35,8 +35,8 @@ pub(in crate::llvm_backend) struct LlvmFunctionState<'ctx> {
     /// Refcount sites emitted in this function
     /// (`INLINE_REFCOUNT_SITES_PER_FUNCTION`).
     refcount_sites: Cell<usize>,
-    /// Whether the function inlines fast paths (`CodeTemperature`).
-    inline_fast_paths: bool,
+    /// Whether the block being lowered inlines fast paths (`FastPathBlocks`).
+    inline_fast_paths: Cell<bool>,
     /// Private byte constants named so far, which numbers the next one.
     byte_constants: Cell<usize>,
     /// The site records this function declared, indexed by `SiteRecord`.
@@ -49,12 +49,12 @@ pub(in crate::llvm_backend) struct LlvmFunctionState<'ctx> {
 }
 
 impl LlvmFunctionState<'_> {
-    pub(in crate::llvm_backend) fn new(inline_fast_paths: bool) -> Self {
+    pub(in crate::llvm_backend) fn new() -> Self {
         Self {
             thread_record: Cell::new(None),
             refcount_admission: Cell::new(None),
             refcount_sites: Cell::new(0),
-            inline_fast_paths,
+            inline_fast_paths: Cell::new(true),
             byte_constants: Cell::new(0),
             site_records: RefCell::new(Vec::new()),
             pending_work_ptr: Cell::new(None),
@@ -186,12 +186,12 @@ impl<'ctx> LlvmCodegen<'_, 'ctx> {
         };
         let sites = self.state.refcount_sites.get();
         self.state.refcount_sites.set(sites + 1);
-        let function = if self.state.inline_fast_paths && sites < INLINE_REFCOUNT_SITES_PER_FUNCTION
-        {
-            self.backend.ensure_refcount_helper(operation)
-        } else {
-            self.backend.ensure_outlined_refcount_helper(operation)
-        };
+        let function =
+            if self.state.inline_fast_paths.get() && sites < INLINE_REFCOUNT_SITES_PER_FUNCTION {
+                self.backend.ensure_refcount_helper(operation)
+            } else {
+                self.backend.ensure_outlined_refcount_helper(operation)
+            };
         LlvmRefcountSite {
             function,
             admission,
@@ -911,7 +911,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
         );
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(function, "entry"));
-        let state = LlvmFunctionState::new(true);
+        let state = LlvmFunctionState::new();
         let mut helper = LlvmCodegen {
             words: LlvmWords {
                 context,
@@ -945,6 +945,10 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             )
             .expect("load immutable program-slot binding")
             .into_int_value()
+    }
+
+    fn set_inline_fast_paths(&mut self, inline: bool) {
+        self.state.inline_fast_paths.set(inline);
     }
 
     fn refcount_site(&mut self, operation: RefcountOperation) -> LlvmRefcountSite<'ctx> {

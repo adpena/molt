@@ -805,6 +805,84 @@ fn closure_extraction_retains_only_bound_borrowed_results() {
     }
 }
 
+/// A release is inline only where it pays: `FastPathBlocks` is the rule, and
+/// this backend once stopped reading it (HF-1480).
+#[test]
+fn a_release_is_one_call_in_run_once_code_and_on_an_exception_path() {
+    let release = || OpIR {
+        args: Some(vec!["owned".into()]),
+        ..OpIR::new(OpKind::DecRef)
+    };
+    let return_none = || {
+        [
+            OpIR {
+                out: Some("none".into()),
+                ..OpIR::new(OpKind::ConstNone)
+            },
+            OpIR {
+                args: Some(vec!["none".into()]),
+                ..OpIR::new(OpKind::Ret)
+            },
+        ]
+    };
+    for (code_temperature, inline) in [
+        (molt_ir::ir::CodeTemperature::Hot, 1),
+        (molt_ir::ir::CodeTemperature::Cold, 0),
+    ] {
+        let mut ops = vec![
+            OpIR::new(OpKind::DropInserted),
+            OpIR {
+                value: Some(7),
+                ..OpIR::new(OpKind::CheckException)
+            },
+            release(),
+        ];
+        ops.extend(return_none());
+        ops.push(OpIR {
+            value: Some(7),
+            ..OpIR::new(OpKind::Label)
+        });
+        ops.push(release());
+        ops.extend(return_none());
+        let compiled = compile_function_to_clif_with_imports(
+            vec![FunctionIR {
+                return_abi: molt_ir::FunctionReturnAbi::Value,
+                name: "release_placement".into(),
+                params: vec!["owned".into()],
+                code_temperature,
+                ops,
+                ..FunctionIR::default()
+            }],
+            "release_placement",
+        );
+        // The inline form begins with one test of the pointer tag, whatever
+        // storage this build uses. The call has none.
+        let function = &compiled.function;
+        let pointer_tag = molt_codegen_abi::QNAN | molt_codegen_abi::boxed_word::BoxTag::Ptr.bits();
+        let tag_tests = function
+            .layout
+            .blocks()
+            .flat_map(|block| function.layout.block_insts(block))
+            .filter(|&inst| {
+                matches!(function.dfg.insts[inst], InstructionData::UnaryImm { imm, .. }
+                    if imm.bits() as u64 == pointer_tag)
+            })
+            .count();
+        assert_eq!(
+            tag_tests,
+            inline,
+            "{code_temperature:?}: {}",
+            function.display()
+        );
+        let entry = compiled.import_ids[RuntimeFn::DecRefObj.symbol()];
+        assert!(
+            call_sites_for_import(function, entry).len() >= 2 - inline,
+            "{code_temperature:?}: {}",
+            function.display()
+        );
+    }
+}
+
 #[test]
 fn ordinary_task_initialization_is_guarded_before_payload_or_cancellation() {
     for (op_kind, task_kind) in [
