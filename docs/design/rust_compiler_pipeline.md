@@ -3173,9 +3173,10 @@ The target store dominates its filters, inner loops and result. An earlier
 read, including a read in its own iterable, checks for a missing local.
 After a refusal, diagnosis resumes with both the outer homes and their
 original slot representations. The symbol pass marks frame homes that an
-inline target can take. A declared cell in such a home retains its own
-reference before any take, including on a path to exception cleanup.
-Other declared cells keep the frame view.
+inline target can take. In an ordinary frame, a declared cell in such a
+home retains its own reference before any take, including on a path to
+exception cleanup. Other declared cells keep the frame view. A suspended
+frame rereads the cell from its task slot on each use.
 
 The symbol pass keeps CPython's declaration order and free-name propagation.
 A child can add a global declaration, shadow a type parameter or discard
@@ -3191,11 +3192,6 @@ consume module-local IDs. Capture layout carries IDs after the symbol pass
 matches declaration spellings to the child's free names. Frame binding
 enumeration and lookup of synthesized accesses still use spellings.
 The typed IDs in this table belong to this source and cannot index a separately interned CFG table.
-
-On Linux ARM64, the symbol stage processed the same 661 pinned Lib sources
-in 101.982 ms in Rust and 1,289.134 ms in PythonModuleLexicalPlan (12.64×).
-Process peak RSS was 10,784 and 45,840 KiB respectively. The Python donor
-rejected 27 other files with SyntaxError, excluded from both timings.
 
 The rows below establish the order and effects the typed emitter must preserve.
 They name existing TIR primitives where the correspondence is known. Consult

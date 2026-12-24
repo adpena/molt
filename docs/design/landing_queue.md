@@ -726,7 +726,9 @@ The driver creates, provisions and retires each lane.
   `lane retire <slug>` requires landing or supersession evidence (§4a).
   It removes the clean worktree and its checkout state (HF-313), deletes
   the branches and closes the record. A dirty checkout or a caller inside
-  it blocks retirement. `lane list` shows each
+  it blocks retirement. A recorded path that Git now registers for another
+  lane, or as a clean detached slot, has left the lane: retirement closes the
+  record and leaves that checkout alone (HF-630). `lane list` shows each
   lane's state. The queue automatically retires each managed lane it lands,
   including requests already represented on main. Enrollment transfers a clean,
   exact tip/path under its existing coordination record; the owner stops editing.
