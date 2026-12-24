@@ -131,20 +131,26 @@ def replaced():
     return table
 
 
+def some(steps):
+    """The first keys. The old place of "a" can lead a step back to the new one
+    for ever, in CPython too."""
+    return [key for _, key in zip(range(9), steps)]
+
+
 o = replaced()
-print("replaced by dict", list(o), list(reversed(o)), list(o.items()), len(o))
-attempt("replaced copy", lambda: list(o.copy()))
+print("replaced by dict", some(o), some(reversed(o)), some(o.items()), len(o))
+attempt("replaced copy", lambda: some(o.copy()))
 attempt("replaced equal", lambda: o == OrderedDict(b=2, a=9))
 print("replaced first", o.popitem(last=False), len(o))
-attempt("replaced rest", lambda: list(o))
+attempt("replaced rest", lambda: some(o))
 attempt("replaced popitem", lambda: o.popitem(last=False))
 o = replaced()
 o.move_to_end("a", last=False)
-print("replaced move", list(o), list(reversed(o)))
+print("replaced move", some(o), some(reversed(o)))
 o = replaced()
 for number in range(20):
     o[number] = number
-print("replaced and grown", list(o), list(reversed(o)))
+print("replaced and grown", some(o), some(reversed(o)))
 o = OrderedDict(a=1, b=2)
 dict.__delitem__(o, "a")
 
@@ -156,7 +162,7 @@ def grow():
 
 attempt("grown without a key", grow)
 attempt("popitem without a key", lambda: o.popitem(last=False))
-attempt("iterate without a key", lambda: list(o))
+attempt("iterate without a key", lambda: some(o))
 o = OrderedDict(a=1, b=2)
 step = iter(o)
 dict.__delitem__(o, "a")
