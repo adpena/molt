@@ -44,7 +44,16 @@ def load_rows(path: Path) -> tuple[Mapping[str, Any], ...]:
 
 def _failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) -> str:
     tag = test.get("reason_tag")
-    if tag in ("xpass", "no_oracle"):
+    if tag == "no_oracle":
+        # molt_diff gives this tag to a CPython timeout and to a CPython run
+        # that finished with exit 1 where the test compares no error text. It
+        # hashes the oracle's output only after the oracle finished, so the
+        # hash tells the two apart: the second is the program's own failure.
+        finished = test.get("cpython_returncode") == 1 and isinstance(
+            test.get("cpython_stdout_sha256"), str
+        )
+        return "oracle_exit" if finished else "no_oracle"
+    if tag == "xpass":
         return tag
     if tag == "timeout" or any(row.get("timed_out") for row in backends):
         return "timeout"

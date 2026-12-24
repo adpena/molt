@@ -987,44 +987,6 @@ pub unsafe extern "C" fn _PyObject_VisitManagedDict(
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyObject_ClearWeakRefs(o: *mut PyObject) {
-    // CPython `Objects/object.c` walks the weakref list at `tp_weaklistoffset`,
-    // clears each referent to NULL and fires its callback. This ABI tier has no
-    // weakref *creation* path (`PyWeakref_Check` is always 0 and no
-    // `PyWeakReference` is ever installed), so the per-object list head is always
-    // NULL — the walk legitimately clears nothing, exactly as CPython does for an
-    // object with no live weakrefs. We read the object's ACTUAL list slot rather
-    // than ignoring the argument, and if a non-empty list is ever encountered
-    // (which the current infrastructure cannot produce) we record it on the
-    // permanent silent-failure surface instead of silently mishandling it.
-    if o.is_null() {
-        return;
-    }
-    let tp = unsafe { (*o).ob_type };
-    if tp.is_null() {
-        return;
-    }
-    let offset = unsafe { (*tp).tp_weaklistoffset };
-    if offset <= 0 {
-        // Type declares no weakref support: nothing to clear.
-        return;
-    }
-    let slot = unsafe { (o.cast::<u8>()).offset(offset) }.cast::<*mut PyObject>();
-    let head = unsafe { *slot };
-    if !head.is_null() {
-        // A live weakref list would require the (unmodeled) PyWeakReference
-        // layout to clear/fire callbacks; record the site so this is a TRACKED
-        // gap rather than a silent no-op, and best-effort empty the slot to match
-        // CPython's post-condition (unreachable today).
-        crate::capi_trace::record_silent_failure(
-            "PyObject_ClearWeakRefs",
-            Some(&unsafe { type_name_lossy(o) }),
-        );
-        unsafe { *slot = ptr::null_mut() };
-    }
-}
-
 fn code_result(object: crate::hooks::OwnedHandleResult) -> *mut PyCodeObject {
     match object.decode() {
         crate::hooks::DecodedHandleResult::Ok(bits) => {

@@ -1619,7 +1619,8 @@ fn object_to_json_with_options(
                     stack_set,
                 )
             } else {
-                let tn = type_name(_py, obj);
+                // json/encoder.py writes `o.__class__.__name__`, without a module.
+                let tn = class_name_for_error(type_of_bits(_py, obj.bits()));
                 Err(JsonEncodeError::Type(format!(
                     "Object of type {tn} is not JSON serializable"
                 )))

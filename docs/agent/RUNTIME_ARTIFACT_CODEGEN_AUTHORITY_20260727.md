@@ -50,8 +50,8 @@ WASM-only LTO/partitioning choices in the [WASM optimization plan](../spec/areas
 with symbols. Do not copy inherited fields into child profiles: test effective
 policy and preserve target-specific artifact selection instead.
 
-The established hot runtime family is `molt-runtime`, `molt-runtime-core`,
-`molt-lang-obj-model`, and `molt-runtime-collections`. All four use optimization
+The established hot runtime family is `molt-runtime`, `molt-runtime-core`
+and `molt-lang-obj-model`. All three use optimization
 level 2 and debug level 0 in `dev`, inherited by `dev-fast` and Cargo's built-in
 `test` profile. Compiler crates retain their separate level-1 iteration policy;
 debug assertions and overflow checks remain enabled. This completes the dev

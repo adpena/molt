@@ -178,7 +178,7 @@ impl ArgumentFormat {
                     cursor += 1;
                 }
                 Some(b'$') => {
-                    if !keywords || required.is_none() || positional.is_some() {
+                    if !keywords || positional.is_some() {
                         return format_error();
                     }
                     positional = Some(units.len());
@@ -193,6 +193,32 @@ impl ArgumentFormat {
             units,
             outputs,
         })
+    }
+}
+
+/// What a format says after its units: the function that a refusal names, or
+/// the whole message that replaces a refusal.
+struct FormatSuffix<'a> {
+    function: Option<&'a [u8]>,
+    message: Option<&'a [u8]>,
+}
+
+impl<'a> FormatSuffix<'a> {
+    /// A tuple parse stops at the first of `:` and `;`. A keyword parse takes
+    /// any `:` before it looks for `;`.
+    fn read(format: &'a [u8], keywords: bool) -> Self {
+        let after = |mark| {
+            let offset = format.iter().position(|byte| *byte == mark)?;
+            Some((offset, &format[offset + 1..]))
+        };
+        let (function, message) = match (after(b':'), after(b';')) {
+            (Some((colon, _)), Some((semicolon, text))) if !keywords && semicolon < colon => {
+                (None, Some(text))
+            }
+            (Some((_, name)), _) => (Some(name), None),
+            (None, message) => (None, message.map(|(_, text)| text)),
+        };
+        Self { function, message }
     }
 }
 
@@ -242,17 +268,10 @@ unsafe fn parse_arguments(
         return 0;
     }
     let nargs = nargs as usize;
-    // The text after `:` names the function. The text after `;` is the message
-    // of a tuple parse.
-    let suffix = format.iter().position(|byte| matches!(byte, b':' | b';'));
-    let (function, message) = match suffix {
-        Some(offset) if format[offset] == b':' => (Some(&format[offset + 1..]), None),
-        Some(offset) => (None, Some(&format[offset + 1..])),
-        None => (None, None),
-    };
-    let function = CalledFunction::named(function);
+    let suffix = FormatSuffix::read(format, !kwlist.is_null());
+    let function = CalledFunction::named(suffix.function);
     if kwlist.is_null() && !(plan.required..=plan.positional).contains(&nargs) {
-        match message {
+        match suffix.message {
             Some(message) => unsafe { set_parse_type_error(&String::from_utf8_lossy(message)) },
             None => {
                 function.refuse(|text| text.argument_count(plan.required, plan.positional, nargs))
@@ -309,7 +328,8 @@ unsafe fn parse_arguments(
     let mut cleanup = DropGuard::new(ParseResources::new(), release_parse_resources);
     for (index, unit) in plan.units.iter().enumerate() {
         if index == plan.positional && nargs > plan.positional {
-            let bound = if plan.required < plan.positional {
+            // Without `|` every unit is required, those after `$` too.
+            let bound = if plan.required <= plan.positional {
                 "at most"
             } else {
                 "exactly"
@@ -342,7 +362,7 @@ unsafe fn parse_arguments(
                 if name.is_empty() {
                     let positional_only = names.iter().take_while(|name| name.is_empty()).count();
                     let count = positional_only.min(plan.required);
-                    let bound = if count < plan.units.len() {
+                    let bound = if count < plan.positional {
                         "at least"
                     } else {
                         "exactly"
@@ -359,7 +379,9 @@ unsafe fn parse_arguments(
             parent: None,
             index: index + 1,
         };
-        if unsafe { convert_unit(unit, &value, format, outs, &mut cleanup, &location) } == 0 {
+        if unsafe { convert_unit(unit, &value, format, outs, &mut cleanup, &location, &suffix) }
+            == 0
+        {
             return 0;
         }
     }
@@ -392,20 +414,16 @@ impl ArgumentLocation<'_> {
         }
     }
 
-    unsafe fn type_error(&self, format: &[u8], detail: &str) {
+    unsafe fn type_error(&self, suffix: &FormatSuffix<'_>, detail: &str) {
         if raised_error_pending() {
             return;
         }
-        let suffix = format.iter().position(|byte| matches!(byte, b':' | b';'));
-        if let Some(offset) = suffix
-            && format[offset] == b';'
-        {
-            unsafe { set_parse_type_error(&String::from_utf8_lossy(&format[offset + 1..])) };
+        if let Some(text) = suffix.message {
+            unsafe { set_parse_type_error(&String::from_utf8_lossy(text)) };
             return;
         }
         let mut message = String::new();
-        if let Some(offset) = suffix {
-            let name = &format[offset + 1..];
+        if let Some(name) = suffix.function {
             message.push_str(&crate::api::typeobj::native_name_bytes_with_precision(
                 name, 200,
             ));
@@ -431,6 +449,7 @@ unsafe fn convert_unit(
     outs: &mut [*mut c_void],
     cleanup: &mut ParseResources,
     location: &ArgumentLocation<'_>,
+    suffix: &FormatSuffix<'_>,
 ) -> c_int {
     if format[unit.source.start] != b'(' {
         return unsafe {
@@ -440,12 +459,12 @@ unsafe fn convert_unit(
                 &mut outs[unit.outputs.clone()],
                 cleanup,
                 location,
-                format,
+                suffix,
             )
         };
     }
     if unsafe { crate::api::strings::PyUnicode_Check(item.as_ptr()) } != 0 {
-        unsafe { location.type_error(format, "argument must be a sequence, not str") };
+        unsafe { location.type_error(suffix, "argument must be a sequence, not str") };
         return 0;
     }
     let len = unsafe { crate::api::abstract_sequence::PySequence_Size(item.as_ptr()) };
@@ -453,7 +472,7 @@ unsafe fn convert_unit(
         return 0;
     }
     if len as usize != unit.children.len() {
-        unsafe { location.type_error(format, "argument sequence has incorrect length") };
+        unsafe { location.type_error(suffix, "argument sequence has incorrect length") };
         return 0;
     }
     for (index, unit) in unit.children.iter().enumerate() {
@@ -470,7 +489,9 @@ unsafe fn convert_unit(
             parent: Some(location),
             index,
         };
-        if unsafe { convert_unit(unit, &child, format, outs, cleanup, &child_location) } == 0 {
+        if unsafe { convert_unit(unit, &child, format, outs, cleanup, &child_location, suffix) }
+            == 0
+        {
             return 0;
         }
     }
@@ -509,7 +530,7 @@ unsafe fn convert_argument(
     outs_slice: &mut [*mut c_void],
     cleanup: &mut ParseResources,
     location: &ArgumentLocation<'_>,
-    source_format: &[u8],
+    suffix: &FormatSuffix<'_>,
 ) -> c_int {
     let ch = fmt[0] as char;
     // The format plan already sliced one unit and its output addresses.
@@ -601,12 +622,7 @@ unsafe fn convert_argument(
                 if admitted == 0 {
                     if !raised_error_pending() {
                         unsafe {
-                            set_parse_converter_type_error(
-                                b"int",
-                                argument,
-                                location,
-                                source_format,
-                            )
+                            set_parse_converter_type_error(b"int", argument, location, suffix)
                         };
                     }
                     return 0;
@@ -671,7 +687,7 @@ unsafe fn convert_argument(
                 if unsafe { crate::api::strings::PyByteArray_Check(py_ptr) } != 0 {
                     write_out!(0, *mut PyObject, py_ptr);
                 } else {
-                    unsafe { location.type_error(source_format, "argument must be bytearray") };
+                    unsafe { location.type_error(suffix, "argument must be bytearray") };
                     return 0;
                 }
             }
@@ -735,12 +751,7 @@ unsafe fn convert_argument(
                                     } else {
                                         CStr::from_ptr((*type_ptr).tp_name).to_bytes()
                                     };
-                                set_parse_converter_type_error(
-                                    expected,
-                                    py_ptr,
-                                    location,
-                                    source_format,
-                                )
+                                set_parse_converter_type_error(expected, py_ptr, location, suffix)
                             };
                             return 0;
                         }
@@ -765,7 +776,7 @@ unsafe fn convert_argument(
                             // a NULL-return never escapes without one.
                             if !raised_error_pending() {
                                 unsafe {
-                                    location.type_error(source_format, "argument conversion failed")
+                                    location.type_error(suffix, "argument conversion failed")
                                 };
                             }
                             return 0;
@@ -791,7 +802,7 @@ unsafe fn convert_argument(
                 if valid == 0 {
                     unsafe {
                         location.type_error(
-                            source_format,
+                            suffix,
                             if ch == 'S' {
                                 "argument must be bytes"
                             } else {
@@ -871,7 +882,7 @@ unsafe fn convert_argument(
                 }
                 owned_bytes
             } else {
-                unsafe { location.type_error(source_format, "argument must be str") };
+                unsafe { location.type_error(suffix, "argument must be str") };
                 return 0;
             };
             let mut source_ptr = ptr::null_mut();
@@ -894,7 +905,7 @@ unsafe fn convert_argument(
                 .contains(&0)
             {
                 unsafe { crate::api::refcount::Py_XDECREF(owned_bytes) };
-                unsafe { location.type_error(source_format, "encoded string without null bytes") };
+                unsafe { location.type_error(suffix, "encoded string without null bytes") };
                 return 0;
             }
             let required = source_len as usize + 1;
@@ -934,7 +945,7 @@ unsafe fn convert_argument(
             let has_buffer = fmt.get(1) == Some(&b'*');
             if obj.is_none() {
                 if ch != 'z' {
-                    unsafe { location.type_error(source_format, "argument must be str, not None") };
+                    unsafe { location.type_error(suffix, "argument must be str, not None") };
                     return 0;
                 }
                 if has_buffer {
@@ -987,7 +998,7 @@ unsafe fn convert_argument(
                     write_out!(1, Py_ssize_t, molt_str_len(bits) as Py_ssize_t);
                 }
             } else {
-                unsafe { location.type_error(source_format, "argument must be str") };
+                unsafe { location.type_error(suffix, "argument must be str") };
                 return 0;
             }
         }
@@ -1025,7 +1036,7 @@ unsafe fn convert_argument(
                     write_out!(1, Py_ssize_t, len as Py_ssize_t);
                 }
             } else {
-                unsafe { location.type_error(source_format, "a bytes-like object is required") };
+                unsafe { location.type_error(suffix, "a bytes-like object is required") };
                 return 0;
             }
         }
@@ -1037,7 +1048,7 @@ unsafe fn convert_argument(
                 write_out!(0, c_char, unsafe { *data } as c_char);
             } else {
                 unsafe {
-                    location.type_error(source_format, "argument must be a byte string of length 1")
+                    location.type_error(suffix, "argument must be a byte string of length 1")
                 };
                 return 0;
             }
@@ -1049,7 +1060,7 @@ unsafe fn convert_argument(
                 None => {
                     unsafe {
                         location.type_error(
-                            source_format,
+                            suffix,
                             "argument must be a unicode character, not a string",
                         )
                     };
@@ -1147,20 +1158,20 @@ unsafe fn set_parse_converter_type_error(
     expected: &[u8],
     argument: *mut PyObject,
     location: &ArgumentLocation<'_>,
-    format: &[u8],
+    suffix: &FormatSuffix<'_>,
 ) {
     if raised_error_pending() {
         return;
     }
     if expected.first() == Some(&b'(') {
         let detail = crate::api::typeobj::native_name_bytes_with_precision(expected, 100);
-        unsafe { location.type_error(format, &detail) };
+        unsafe { location.type_error(suffix, &detail) };
         return;
     }
     let expected = crate::api::typeobj::native_name_bytes_with_precision(expected, 50);
     let actual = unsafe { argument_type_name(argument) };
     let message = format!("argument must be {expected}, not {actual}");
-    unsafe { location.type_error(format, &message) };
+    unsafe { location.type_error(suffix, &message) };
 }
 
 /// Set a TypeError for a PyArg_ParseTuple converter type mismatch, matching

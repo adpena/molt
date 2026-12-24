@@ -1243,7 +1243,7 @@ def render_rust_dictionary_storage(data: dict) -> str:
         or set(key_kinds) != {"unicode", "general"}
         or set(view_kinds) != {"keys", "values", "items"}
         or len(view_kinds) != 3
-        or view_fields != ["dictionary"]
+        or view_fields != ["dictionary", "owner"]
     ):
         raise WasmAbiManifestError("invalid compact dictionary layout")
     load_word = cells[-1]
@@ -1296,7 +1296,8 @@ def render_rust_dictionary_storage(data: dict) -> str:
         ),
         "}",
         "",
-        "#[repr(transparent)]",
+        "/// `owner` is the mapping that gave the view; zero for an exact dict.",
+        "#[repr(C)]",
         "pub struct DictionaryViewPayload {",
         *(f"    pub {field}: u64," for field in view_fields),
         "}",

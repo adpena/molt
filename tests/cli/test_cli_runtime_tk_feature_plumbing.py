@@ -281,7 +281,6 @@ def test_runtime_source_paths_follow_runtime_feature_closure() -> None:
     assert common_paths.issubset(micro_paths)
     assert common_paths.issubset(full_paths)
     assert "runtime/molt-runtime-logging" in micro_paths
-    assert "runtime/molt-runtime-collections" in micro_paths
     assert "runtime/molt-runtime-asyncio" in micro_paths
     assert "runtime/molt-runtime-stringprep" not in micro_paths
     assert "runtime/molt-runtime-http" not in micro_paths

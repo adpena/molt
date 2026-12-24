@@ -86,3 +86,30 @@ fn admitted_tables_share_ascii_facts() {
         }
     }
 }
+
+#[test]
+fn identifiers_follow_target_xid_and_surrogate_domains() {
+    // Public CPython str.isidentifier observations, independent of Rust
+    // Alphabetic/Alphanumeric and of the generated table parser.
+    for (major, minor) in crate::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS {
+        let data = UnicodeData::for_version((major, minor)).unwrap();
+        for (name, expected) in [
+            ("a²", false),
+            ("℘", true),
+            ("a\u{301}", true),
+            ("\u{301}", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                data.is_identifier(name.as_bytes()),
+                expected,
+                "{major}.{minor} {name:?}"
+            );
+        }
+        assert!(!data.is_identifier(b"a\xed\xa0\x80"));
+        assert_eq!(
+            data.is_identifier("\u{1c89}".as_bytes()),
+            (major, minor) >= (3, 14)
+        );
+    }
+}

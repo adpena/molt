@@ -437,6 +437,7 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
     types_clear_runtime_state(_py, state);
     functools_clear_runtime_state(_py, state);
     operator_clear_runtime_state(_py, state);
+    crate::state::cache::clear_atomic_slots(_py, &state.collections.slots());
     exceptions_release_runtime_class_anchor(_py, state);
     trace_shutdown("retire_cpython_static_bindings");
     state.cpython.retire_static_bindings(_py);
@@ -593,6 +594,7 @@ fn clear_runtime_callback_roots(
     changed |= clear_asyncgen_hooks(py, state);
     changed |= functools_clear_runtime_callbacks(py, state);
     changed |= operator_clear_runtime_callbacks(py, state);
+    changed |= crate::state::cache::clear_cached_runtime_callbacks(py, &state.collections.slots());
     changed |= crate::builtins::atexit::atexit_clear_runtime_roots(py);
     changed
 }
@@ -607,6 +609,10 @@ fn runtime_class_roots(py: &PyToken<'_>, state: &RuntimeState) -> Vec<u64> {
     roots.extend(types_runtime_class_roots(py, state));
     roots.extend(functools_runtime_class_roots(py, state));
     roots.extend(operator_runtime_class_roots(py, state));
+    roots.extend(crate::state::cache::cached_runtime_class_roots(
+        py,
+        &state.collections.slots(),
+    ));
     roots.extend(state.cpython.static_class_roots());
     roots
 }

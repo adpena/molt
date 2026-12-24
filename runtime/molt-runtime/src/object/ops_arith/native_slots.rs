@@ -7,7 +7,8 @@ use crate::BuiltinExc;
 /// Concatenation rejection belongs to the sequence slot, not generic numeric
 /// dispatch. A Python class name is diagnostic data, never slot identity.
 #[derive(Clone, Copy)]
-pub(in crate::object) enum SequenceConcatKind {
+pub(crate) enum SequenceConcatKind {
+    Deque,
     String,
     List,
     Tuple,
@@ -15,7 +16,7 @@ pub(in crate::object) enum SequenceConcatKind {
 }
 
 impl SequenceConcatKind {
-    pub(in crate::object) fn raise<T: crate::builtins::exceptions::ExceptionSentinel>(
+    pub(crate) fn raise<T: crate::builtins::exceptions::ExceptionSentinel>(
         self,
         py: &PyToken<'_>,
         left: u64,
@@ -26,8 +27,9 @@ impl SequenceConcatKind {
         };
         let right_name = type_name(py, obj_from_bits(right));
         let message = match self {
-            Self::String | Self::List | Self::Tuple => {
+            Self::Deque | Self::String | Self::List | Self::Tuple => {
                 let sequence = match self {
+                    Self::Deque => "deque",
                     Self::String => "str",
                     Self::List => "list",
                     Self::Tuple => "tuple",
@@ -62,6 +64,10 @@ pub(crate) unsafe fn is_sequence_slot(raw: Option<u64>) -> bool {
         fn_key!(molt_list_imul_method),
         fn_key!(bytearray_iadd_slot),
         fn_key!(bytearray_imul_slot),
+        fn_key!(deque_add),
+        fn_key!(deque_iadd),
+        fn_key!(deque_mul),
+        fn_key!(deque_imul),
     ]
     .into_iter()
     .any(|symbol| unsafe { crate::call::type_policy::callable_matches_runtime_symbol(raw, symbol) })
@@ -296,7 +302,7 @@ pub(crate) extern "C" fn bytearray_imul_slot(__context: u64, value: u64, count: 
 /// Keep the original boxed operands for callbacks; admission neither acquires
 /// backing storage nor probes a mapping protocol. This is the same sealed
 /// storage criterion as the declaring dict comparison family.
-fn admits_dict_union_operand(value: u64) -> bool {
+pub(crate) fn admits_dict_union_operand(value: u64) -> bool {
     obj_from_bits(value).as_ptr().is_some_and(|ptr| unsafe {
         is_dict_storage_type(object_type_id(ptr))
             || crate::object::layout::dict_subclass_storage_slot(ptr).is_some()

@@ -12,7 +12,6 @@ members = [
     "runtime/molt-runtime-xml",
     "runtime/molt-runtime-ipaddress",
     "runtime/molt-runtime-zoneinfo",
-    "runtime/molt-runtime-collections",
     "runtime/molt-runtime-itertools",
     "runtime/molt-runtime-crypto",
     "runtime/molt-runtime-compression",
@@ -188,10 +187,6 @@ opt-level = 2
 debug = 0
 
 [profile.dev.package.molt-lang-obj-model]
-opt-level = 2
-debug = 0
-
-[profile.dev.package.molt-runtime-collections]
 opt-level = 2
 debug = 0
 
@@ -400,10 +395,7 @@ opt-level = 3
 [profile.release.package.molt-lang-obj-model]
 opt-level = 3
 
-[profile.release.package.molt-runtime-collections]
-opt-level = 3
-
-# Shared size policy (also inherited by WASM): re-assert opt-"s" on the four hot
+# Shared size policy (also inherited by WASM): re-assert opt-"s" on the three hot
 # runtime crates, overriding the opt-3 inherited from `release` above. "s"
 # (optimize for size, retaining cheap speed wins) gives the full 25.5% wasm size
 # reduction measured above while protecting the faster-than-CPython contract
@@ -416,7 +408,4 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release-size.package.molt-lang-obj-model]
-opt-level = "s"
-
-[profile.release-size.package.molt-runtime-collections]
 opt-level = "s"

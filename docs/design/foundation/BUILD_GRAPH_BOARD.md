@@ -10,7 +10,7 @@ Product board for the crate-cut enforcement fact (doc 56 FACT-A / Phase 1a). Gen
 | metric | value |
 | --- | --- |
 | crate_layer_backedges | 0 |
-| max_crate_blast_radius | 30 |
+| max_crate_blast_radius | 29 |
 | undeclared_crates | 0 |
 
 ## Layer back-edges (0)
@@ -21,10 +21,10 @@ None  -  every dependency edge respects the declared layer ordering.
 
 | radius | crate | layer | downstream cone (first 6) |
 | ---: | --- | ---: | --- |
-| 30 | `molt-codegen-abi` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit... |
-| 29 | `molt-text-storage` | L0 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
-| 27 | `molt-lang-obj-model` | L1 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
-| 23 | `molt-runtime-core` | L2 | molt-cext-discovery, molt-gpu-runtime, molt-jit, molt-runtime, molt-runtime-asyncio, molt-runtime-capi... |
+| 29 | `molt-codegen-abi` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit... |
+| 28 | `molt-text-storage` | L0 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
+| 26 | `molt-lang-obj-model` | L1 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
+| 22 | `molt-runtime-core` | L2 | molt-cext-discovery, molt-gpu-runtime, molt-jit, molt-runtime, molt-runtime-asyncio, molt-runtime-capi... |
 | 17 | `molt-scalar` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-ir, molt-ir-verify, molt-jit... |
 | 11 | `molt-runtime-platform` | L0 | molt-cext-discovery, molt-lang-cpython-abi, molt-runtime, molt-runtime-capi, molt-runtime-compression, molt-runtime-crypto... |
 | 9 | `molt-host-process` | L0 | molt-backend, molt-backend-native, molt-ir-verify, molt-jit, molt-launcher, molt-passes... |
@@ -48,7 +48,6 @@ None  -  every dependency edge respects the declared layer ordering.
 | 2 | `molt-gpu-runtime` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-asyncio` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-audit` | L3 | molt-cext-discovery, molt-runtime |
-| 2 | `molt-runtime-collections` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-compression` | L5 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-constants` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-crypto` | L5 | molt-cext-discovery, molt-runtime |
@@ -88,7 +87,7 @@ None  -  every dependency edge respects the declared layer ordering.
 - **Layer 0:** `cranelift-object`, `molt-artifact-publish`, `molt-build-record`, `molt-codegen-abi`, `molt-db`, `molt-gpu`, `molt-harness`, `molt-host-process`, `molt-ir`, `molt-llvm-link`, `molt-python-identity`, `molt-python-text`, `molt-runtime-platform`, `molt-runtime-protobuf`, `molt-scalar`, `molt-source-capture`, `molt-text-storage`, `zlib-rs`
 - **Layer 1:** `molt-ir-verify`, `molt-lang-obj-model`, `molt-launcher`, `molt-passes`, `molt-python-codec`, `molt-wasm-facts`, `molt-worker`
 - **Layer 2:** `molt-discovery`, `molt-runtime-core`, `molt-tir`
-- **Layer 3:** `molt-backend-native`, `molt-gpu-runtime`, `molt-lang-cpython-abi`, `molt-runtime-asyncio`, `molt-runtime-audit`, `molt-runtime-collections`, `molt-runtime-constants`, `molt-runtime-diagnostics`, `molt-runtime-ipaddress`, `molt-runtime-itertools`, `molt-runtime-logging`, `molt-runtime-math`, `molt-runtime-regex`, `molt-runtime-resource`, `molt-runtime-stringprep`, `molt-runtime-tk`, `molt-runtime-vfs`, `molt-runtime-xml`, `molt-runtime-zoneinfo`, `molt-stdlib-graphlib`, `molt-stdlib-text`
+- **Layer 3:** `molt-backend-native`, `molt-gpu-runtime`, `molt-lang-cpython-abi`, `molt-runtime-asyncio`, `molt-runtime-audit`, `molt-runtime-constants`, `molt-runtime-diagnostics`, `molt-runtime-ipaddress`, `molt-runtime-itertools`, `molt-runtime-logging`, `molt-runtime-math`, `molt-runtime-regex`, `molt-runtime-resource`, `molt-runtime-stringprep`, `molt-runtime-tk`, `molt-runtime-vfs`, `molt-runtime-xml`, `molt-runtime-zoneinfo`, `molt-stdlib-graphlib`, `molt-stdlib-text`
 - **Layer 4:** `molt-backend`, `molt-jit`, `molt-runtime-capi`
 - **Layer 5:** `molt-embed`, `molt-runtime-compression`, `molt-runtime-crypto`, `molt-runtime-http`, `molt-runtime-path`, `molt-runtime-serial`
 - **Layer 6:** `molt-runtime`

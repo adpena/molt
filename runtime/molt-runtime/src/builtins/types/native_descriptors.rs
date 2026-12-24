@@ -253,6 +253,93 @@ pub(crate) fn native_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptor
 
 /// Construct an immutable descriptor from already-materialized runtime
 /// callables. None is the only absent-callback sentinel; raw zero is rejected.
+/// The runtime functions behind one attribute.
+#[derive(Clone, Copy)]
+pub(crate) struct AttributeCallbacks {
+    pub(crate) getter: crate::builtins::functions::RuntimeCallableRef,
+    /// The setter and the deleter. Absent for a read-only attribute.
+    pub(crate) writers: Option<[crate::builtins::functions::RuntimeCallableRef; 2]>,
+}
+
+/// Publishes a read-only attribute that `getter` computes.
+pub(crate) fn publish_getter(
+    py: &PyToken<'_>,
+    owner: u64,
+    dict: *mut u8,
+    name: NameId,
+    getter: crate::builtins::functions::RuntimeCallableRef,
+) -> bool {
+    publish_attribute(
+        py,
+        owner,
+        dict,
+        name,
+        NativeDescriptorFlavor::GetSet,
+        NativeDescriptorSelector::NoSelector,
+        AttributeCallbacks {
+            getter,
+            writers: None,
+        },
+    )
+}
+
+pub(crate) fn publish_attribute(
+    py: &PyToken<'_>,
+    owner: u64,
+    dict: *mut u8,
+    name: NameId,
+    flavor: NativeDescriptorFlavor,
+    operation: NativeDescriptorSelector,
+    callbacks: AttributeCallbacks,
+) -> bool {
+    use crate::state::names::RuntimeName;
+    let own = |bits| unsafe {
+        molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), bits)
+    };
+    let absent = || own(MoltObject::none().bits());
+    let function = |callable, arity| {
+        let bits = crate::builtins::methods::alloc_builtin_function(py, callable, arity);
+        (bits != 0 && !exception_pending(py)).then(|| own(bits))
+    };
+    let Some(getter) = function(callbacks.getter, 2) else {
+        return false;
+    };
+    let (setter, deleter) = match callbacks.writers {
+        None => (absent(), absent()),
+        Some([setter, deleter]) => {
+            let Some(setter) = function(setter, 3) else {
+                return false;
+            };
+            let Some(deleter) = function(deleter, 2) else {
+                return false;
+            };
+            (setter, deleter)
+        }
+    };
+    let key = name.bits(py);
+    if key == 0 {
+        return false;
+    }
+    let descriptor = alloc_native_descriptor(
+        py,
+        NativeDescriptorSpec {
+            flavor,
+            operation,
+            owner,
+            name: key,
+            doc: MoltObject::none().bits(),
+            getter: getter.bits(),
+            setter: setter.bits(),
+            deleter: deleter.bits(),
+        },
+    );
+    if exception_pending(py) {
+        return false;
+    }
+    let descriptor = own(descriptor);
+    set_class_method(py, dict, name, descriptor.bits())
+}
+
 pub(crate) fn alloc_native_descriptor(py: &PyToken<'_>, spec: NativeDescriptorSpec) -> u64 {
     let Some(owner_ptr) = obj_from_bits(spec.owner).as_ptr() else {
         return raise_exception::<_>(
@@ -406,10 +493,12 @@ fn descriptor_ptr(
     Some((ptr, flavor))
 }
 
-unsafe fn descriptor_text(ptr: *mut u8) -> (String, String) {
+unsafe fn descriptor_text(py: &PyToken<'_>, ptr: *mut u8) -> (String, String) {
     let name = string_obj_to_owned(obj_from_bits(unsafe { native_descriptor_name_bits(ptr) }))
         .unwrap_or_else(|| "?".to_owned());
-    let owner = class_name_for_error(unsafe { native_descriptor_owner_bits(ptr) });
+    let owner = crate::builtins::classes::class_tp_name_text(py, unsafe {
+        native_descriptor_owner_bits(ptr)
+    });
     (name, owner)
 }
 
@@ -464,7 +553,7 @@ unsafe fn validate_receiver(py: &PyToken<'_>, ptr: *mut u8, instance: u64) -> bo
         }
         Ok(false) => {}
     }
-    let (name, owner_name) = unsafe { descriptor_text(ptr) };
+    let (name, owner_name) = unsafe { descriptor_text(py, ptr) };
     raise_exception::<bool>(
         py,
         BuiltinExc::TypeError,
@@ -510,7 +599,7 @@ unsafe fn managed_slot_location(
         let instance_ptr = obj_from_bits(instance).as_ptr();
         let actual = instance_ptr.map_or(0, |ptr| object_class_bits(ptr));
         if actual == 0 || !crate::object::class_layout::is_real_subtype(py, actual, owner) {
-            let (name, owner_name) = descriptor_text(descriptor);
+            let (name, owner_name) = descriptor_text(py, descriptor);
             raise_exception::<()>(
                 py,
                 BuiltinExc::TypeError,
@@ -536,7 +625,7 @@ unsafe fn managed_slot_location(
 }
 
 unsafe fn managed_slot_missing(py: &PyToken<'_>, descriptor: *mut u8, instance: u64) -> u64 {
-    let (name, _) = unsafe { descriptor_text(descriptor) };
+    let (name, _) = unsafe { descriptor_text(py, descriptor) };
     crate::builtins::attr::attr_error_with_obj(
         py,
         type_name(py, obj_from_bits(instance)),
@@ -591,7 +680,7 @@ unsafe fn missing_accessor(
     if flavor == NativeDescriptorFlavor::Member && !readable {
         return raise_exception::<_>(py, BuiltinExc::AttributeError, "readonly attribute");
     }
-    let (name, owner) = unsafe { descriptor_text(ptr) };
+    let (name, owner) = unsafe { descriptor_text(py, ptr) };
     let operation = if readable { "readable" } else { "writable" };
     raise_exception::<_>(
         py,
@@ -909,7 +998,7 @@ pub(crate) unsafe fn native_descriptor_repr(py: &PyToken<'_>, descriptor: u64) -
     let Some((ptr, flavor)) = descriptor_ptr(py, descriptor, NameId::DunderRepr.as_str()) else {
         return MoltObject::none().bits();
     };
-    let (name, owner) = unsafe { descriptor_text(ptr) };
+    let (name, owner) = unsafe { descriptor_text(py, ptr) };
     let names_owner = descriptor_repr_names_owner(py, unsafe { native_descriptor_owner_bits(ptr) });
     let label = match flavor {
         NativeDescriptorFlavor::Member

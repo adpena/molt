@@ -828,7 +828,6 @@ dependencies = [
  "molt-runtime-asyncio",
  "molt-runtime-audit",
  "molt-runtime-capi",
- "molt-runtime-collections",
  "molt-runtime-compression",
  "molt-runtime-constants",
  "molt-runtime-core",
@@ -895,14 +894,6 @@ name = "molt-runtime-capi"
 version = "0.1.0"
 dependencies = [
  "molt-lang-cpython-abi",
- "molt-runtime-core",
-]
-
-[[package]]
-name = "molt-runtime-collections"
-version = "0.1.0"
-dependencies = [
- "molt-lang-obj-model",
  "molt-runtime-core",
 ]
 

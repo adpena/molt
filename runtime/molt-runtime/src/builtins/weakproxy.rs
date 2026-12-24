@@ -28,12 +28,16 @@ use crate::{
 };
 
 fn with_target(py: &PyToken<'_>, proxy: u64, f: impl FnOnce(u64) -> u64) -> u64 {
-    let Some(target) = weakref_peek_owned(py, proxy) else {
-        return raise_exception::<_>(
-            py,
-            BuiltinExc::ReferenceError,
-            "weakly-referenced object no longer exists",
-        );
+    let target = match weakref_peek_owned(py, proxy) {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            return raise_exception::<_>(
+                py,
+                BuiltinExc::ReferenceError,
+                "weakly-referenced object no longer exists",
+            );
+        }
+        Err(error) => return error,
     };
     let result = f(target);
     dec_ref_bits(py, target);
@@ -82,7 +86,11 @@ pub(crate) extern "C" fn weakproxy_repr(context: u64, proxy: u64) -> u64 {
         // 3.12 displays the cleared target as None. 3.13 switched to a
         // death marker and the qualified diagnostic type of a live target.
         let qualified = runtime_target_minor(py) >= 13;
-        let Some(bits) = weakref_peek_owned(py, proxy) else {
+        let referent = match weakref_peek_owned(py, proxy) {
+            Ok(referent) => referent,
+            Err(error) => return error,
+        };
+        let Some(bits) = referent else {
             let text = if qualified {
                 format!("<weakproxy at {ptr:p}; dead>")
             } else {
