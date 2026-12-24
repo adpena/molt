@@ -5289,6 +5289,15 @@ pub unsafe extern "C" fn molt_generic_hash(op: *mut PyObject) -> isize {
     unsafe { hash_not_implemented(op) }
 }
 
+/// The hash that `bytes` gives the same data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Py_HashBuffer(
+    data: *const std::ffi::c_void,
+    len: crate::abi_types::Py_ssize_t,
+) -> Py_hash_t {
+    unsafe { (crate::hooks::hooks_or_stubs().bytes_hash_data)(data.cast(), len as usize) }
+}
+
 /// Shared bytes hash slot for managed objects and physical extension subtypes.
 pub unsafe extern "C" fn molt_declaring_bytes_hash(object: *mut PyObject) -> Py_hash_t {
     use std::sync::atomic::Ordering::Relaxed;
