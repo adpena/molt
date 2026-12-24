@@ -3780,7 +3780,11 @@ def test_integrate_refuses_unresolved_change_citations_before_gates(
     assert _git(work, "ls-remote", "origin", "refs/heads/main").stdout == origin_before
 
 
-def test_integrate_refuses_a_donor_line_before_gates(drv, origin_and_clone, capsys):
+def test_integrate_refuses_a_donor_line_before_gates(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     # The push refused it after the gates. The request stayed pending and the
     # queue built the same batch again (review of a56d228f30).
     _, work = origin_and_clone

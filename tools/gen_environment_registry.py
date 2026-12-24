@@ -24,6 +24,7 @@ projection is current before it scans the source.
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import re
@@ -794,7 +795,7 @@ def render_guard_stems(payload: dict[str, Any]) -> str:
 
 
 def build_option_rows(
-    build: Any, presentation: tuple[str, ...]
+    build: argparse.ArgumentParser, presentation: tuple[str, ...]
 ) -> dict[str, tuple[str, bool, str, tuple[str, ...]]]:
     """The build command's grammar, as the launcher's request key reads it.
 

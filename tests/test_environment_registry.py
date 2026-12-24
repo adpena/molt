@@ -310,8 +310,11 @@ def test_retired_hash_seed_settings_fail_before_cli_dispatch(
     ],
 )
 def test_the_launcher_table_refuses_a_grammar_its_reader_does_not_cover(
-    names, shape, presentation, refusal
-):
+    names: tuple[str, ...],
+    shape: dict[str, object],
+    presentation: tuple[str, ...],
+    refusal: str,
+) -> None:
     # The launcher drops a presentation option from the request key, so the
     # generator must refuse one whose bad value the launcher could not refuse.
     import argparse
