@@ -11248,17 +11248,22 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
     ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
 
     def attempt(
-        commit: str, first: str, second: str, reason: str | None = None
+        commit: str,
+        first: str,
+        second: str,
+        reason: str | None = None,
+        **oracle: object,
     ) -> admission.Unit | None:
         directory = tmp_path / commit
         directory.mkdir()
-        passed = "fail" not in (first, second)
+        passed = (first, second) == ("pass", "pass")
         rows = [
             {
                 "record_type": "test",
                 "file": "a.py",
                 "resolved_status": first,
                 "reason_tag": reason,
+                **oracle,
             },
             {"record_type": "test", "file": "b.py", "resolved_status": second},
         ]
@@ -11281,6 +11286,18 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
         return next(iter(admission.recorded_units(directory, commit)), None)
 
     assert attempt("base-xpass", "fail", "pass", "xpass") is None
+    # Land107: CPython exits 1 on a base program. The finished oracle run is a
+    # red program on the base and no observation on the candidate. A CPython
+    # timeout carries the same tag and no output hash, and decides nothing.
+    finished = {"cpython_returncode": 1, "cpython_stdout_sha256": "0" * 64}
+    assert attempt("base-timeout", "uncalibrated", "pass", "no_oracle") is None
+    assert attempt("same-exit", "uncalibrated", "pass", "no_oracle", **finished) is None
+    rejected = attempt("base-exit", "uncalibrated", "pass", "no_oracle", **finished)
+    assert rejected is not None
+    assert [f.observation for f in rejected.failures] == [
+        admission.ProgramFailure("a.py")
+    ]
+    assert rejected.passed_tests == {"b.py"}
     assert attempt("same", "fail", "pass") is None
     base = attempt("base", "fail", "pass")
     assert base is not None
