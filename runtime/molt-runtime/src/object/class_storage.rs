@@ -990,7 +990,7 @@ impl<'guard> RuntimeClassRetirement<'guard> {
                 owner: crate::PtrDropGuard::new(py, ptr),
             });
             unsafe { super::class_begin_runtime_retirement(ptr) };
-            added.push(crate::PtrSlot(ptr));
+            added.push(super::gc::GcNode::Runtime(crate::PtrSlot(ptr)));
         }
         // Admission is closed for the whole added cohort before any callback.
         // The canonical weakref primitive nulls all target links before invoking

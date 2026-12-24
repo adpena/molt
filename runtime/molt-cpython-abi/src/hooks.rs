@@ -1555,6 +1555,20 @@ unsafe extern "C" fn stub_native_gc_resume(_addr: usize) -> usize {
 }
 
 unsafe extern "C" fn stub_native_gc_deallocate(_addr: usize) {}
+unsafe extern "C" fn stub_native_weakrefs_clear(_addr: usize) {}
+unsafe extern "C" fn stub_weakref_new(
+    _object: u64,
+    _callback: u64,
+    _proxy: bool,
+) -> OwnedHandleResult {
+    OwnedHandleResult::error()
+}
+unsafe extern "C" fn stub_weakref_check(_bits: u64) -> std::os::raw::c_int {
+    0
+}
+unsafe extern "C" fn stub_weakref_referent(_bits: u64) -> OwnedHandleResult {
+    OwnedHandleResult::error()
+}
 unsafe extern "C" fn stub_native_gc_is_tracked(_addr: usize) -> std::os::raw::c_int {
     0
 }
@@ -1828,6 +1842,10 @@ pub const STUB_HOOKS: RuntimeHooks = RuntimeHooks {
     native_gc_is_tracked: stub_native_gc_is_tracked,
     native_gc_is_finalized: stub_native_gc_is_finalized,
     native_gc_claim_finalizer: stub_native_gc_claim_finalizer,
+    native_weakrefs_clear: stub_native_weakrefs_clear,
+    weakref_new: stub_weakref_new,
+    weakref_check: stub_weakref_check,
+    weakref_referent: stub_weakref_referent,
     gc_collect: stub_gc_collect,
     gc_enable: stub_gc_enable,
     gc_disable: stub_gc_disable,

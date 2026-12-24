@@ -1169,8 +1169,9 @@ pub(crate) unsafe fn gc_track_owned_references(py: &PyToken<'_>, ptr: *mut u8, b
     }
 }
 
+/// One heap object by its physical identity, managed or C-owned.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum GcNode {
+pub(crate) enum GcNode {
     Runtime(PtrSlot),
     Native(usize),
 }
@@ -2479,7 +2480,7 @@ struct GcScratch {
     natives: HashMap<usize, usize, ScratchAddressHash>,
     queue: Vec<usize>,
     first_unreachable: Vec<usize>,
-    first_unreachable_runtime_ptrs: Vec<PtrSlot>,
+    first_unreachable_nodes: Vec<GcNode>,
     final_unreachable: Vec<usize>,
     api_values: Vec<u64>,
     api_targets: Vec<u64>,
@@ -2543,7 +2544,7 @@ impl GcScratch {
         let len = self.candidates.len();
         self.queue.clear();
         self.first_unreachable.clear();
-        self.first_unreachable_runtime_ptrs.clear();
+        self.first_unreachable_nodes.clear();
         self.final_unreachable.clear();
         self.api_values.clear();
         self.api_targets.clear();
@@ -2551,7 +2552,7 @@ impl GcScratch {
         self.api_target_membership.clear();
         try_reserve_total(&mut self.queue, len)
             && try_reserve_total(&mut self.first_unreachable, len)
-            && try_reserve_total(&mut self.first_unreachable_runtime_ptrs, len)
+            && try_reserve_total(&mut self.first_unreachable_nodes, len)
             && try_reserve_total(&mut self.final_unreachable, len)
     }
 
@@ -2571,7 +2572,7 @@ impl GcScratch {
         self.natives.clear();
         self.queue.clear();
         self.first_unreachable.clear();
-        self.first_unreachable_runtime_ptrs.clear();
+        self.first_unreachable_nodes.clear();
         self.final_unreachable.clear();
         self.api_values.clear();
         self.api_targets.clear();
@@ -3430,7 +3431,7 @@ unsafe fn deduce_all<const STABLE_COHORT: bool>(py: &PyToken<'_>, scratch: &mut 
         natives,
         queue,
         first_unreachable,
-        first_unreachable_runtime_ptrs,
+        first_unreachable_nodes,
         ..
     } = scratch;
     let lookup = CandidateLookup {
@@ -3454,13 +3455,14 @@ unsafe fn deduce_all<const STABLE_COHORT: bool>(py: &PyToken<'_>, scratch: &mut 
     // allocation order.
     first_unreachable
         .sort_unstable_by_key(|&candidate_index| candidates[candidate_index].allocation_id);
-    first_unreachable_runtime_ptrs.clear();
+    first_unreachable_nodes.clear();
     for &candidate_index in first_unreachable.iter() {
-        if let Some(ptr) = candidates[candidate_index].node.runtime_ptr() {
-            if first_unreachable_runtime_ptrs.len() >= first_unreachable_runtime_ptrs.capacity() {
-                std::process::abort();
-            }
-            first_unreachable_runtime_ptrs.push(PtrSlot(ptr));
+        let node = candidates[candidate_index].node;
+        if first_unreachable_nodes.len() >= first_unreachable_nodes.capacity() {
+            std::process::abort();
+        }
+        first_unreachable_nodes.push(node);
+        if let Some(ptr) = node.runtime_ptr() {
             unsafe { header_set_collecting(ptr, true) };
         }
     }
@@ -3917,7 +3919,7 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
 
             crate::object::weakref::weakref_handle_cycle_unreachable(
                 py,
-                &scratch.first_unreachable_runtime_ptrs,
+                &scratch.first_unreachable_nodes,
                 |wr_ptr| header_is_collecting(wr_ptr),
             );
 

@@ -228,7 +228,8 @@ impl Drop for StatefulLocalsLease<'_, '_> {
 
 #[derive(Clone)]
 pub(crate) struct WeakRefEntry {
-    pub(crate) target: PtrSlot,
+    /// The live referent, or None once it has been cleared.
+    pub(crate) target: Option<crate::object::gc::GcNode>,
     pub(crate) callback_bits: u64,
     pub(crate) container_cookie: Option<WeakContainerCookie>,
 }
@@ -271,7 +272,9 @@ pub(crate) struct WeakBorrowEntry {
 
 pub(crate) struct WeakRefRegistry {
     pub(crate) by_ref: HashMap<PtrSlot, WeakRefEntry>,
-    pub(crate) by_target: HashMap<PtrSlot, Vec<PtrSlot>>,
+    /// A C object is keyed by its own address: its runtime wrapper can die and
+    /// be made again while the object lives.
+    pub(crate) by_target: HashMap<crate::object::gc::GcNode, Vec<PtrSlot>>,
     // Internal allocation-lifetime observation. These are not Python weakrefs:
     // public weakref admission, enumeration and callbacks use only by_ref/target.
     pub(crate) borrowed_targets: HashMap<PtrSlot, WeakBorrowEntry>,

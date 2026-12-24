@@ -33,9 +33,9 @@ Across the **345 audited entries (≈510 named symbols)** of the object/data-mod
 
 | claimed status | high | med | low | **total** | notes |
 |---|---:|---:|---:|---:|---|
-| **IMPLEMENTED_FAITHFUL** | 62 | 44 | 28 | **134** | claimed faithful; **only 11 CONFIRMED, 19 DOWNGRADED, 104 unverified** |
+| **IMPLEMENTED_FAITHFUL** | 62 | 45 | 28 | **135** | claimed faithful; **only 12 CONFIRMED, 19 DOWNGRADED, 104 unverified** |
 | **DIVERGENT** | 9 | 10 | 9 | **28** | present but wrong semantics for real input classes |
-| **STUB_THEATER** | 0 | 1 | 0 | **1** | present, looks real, does nothing (`PyObject_ClearWeakRefs`) |
+| **STUB_THEATER** | 0 | 0 | 0 | **0** | present, looks real, does nothing |
 | **ALIAS_NEEDED** | 4 | 2 | 1 | **7** | impl exists under another name / as inline — needs an `#[export_name]`/header decl |
 | **MISSING** | 17 | 80 | 78 | **175** | not exported, not in any header |
 | | | | | **345** | |
@@ -105,7 +105,7 @@ Within each domain, rows are ordered gaps-first by severity (high → med → lo
 | `PyBuffer_FromContiguous` | MISSING | med | cython typed memoryviews | Not present. Stable-ABI copy-in counterpart of ToContiguous. |
 | `PyBuffer_GetPointer` | MISSING | med | numpy/cython strided access | Not present. Stable-ABI helper computing a pointer into a strided/suboffset buffer. |
 | `PyBuffer_ToContiguous` | MISSING | med | cython typed memoryviews | Not present in src/headers. CPython stable ABI. Cython memoryview copy-out uses it. |
-| `PyObject_ClearWeakRefs` | STUB_THEATER | med | numpy/cython subtype dealloc | object.rs:704 effectively a no-op: reads tp_weaklistoffset but the ABI tier never CREATES weakrefs (PyWeakref_Check always 0) so the list head is always NULL and nothing is cleared/fired; a type with real weakref semantics gets none. TRACKED: POISON_ORPHAN_LEDGER #16 (fails honestly today; unreachable-defensive). |
+| `PyObject_ClearWeakRefs` | IMPLEMENTED_FAITHFUL | med | numpy/cython subtype dealloc | `api/weakref.rs`: the runtime registry keys a weak reference by the C object's address; the destructor clears it and runs the callbacks (`cpython_abi_hooks/native_weakref_tests.rs`). |
 | `PyObject_CopyData` | MISSING | med | cython/numpy buffer copies | Not present. Stable-ABI bulk buffer-to-buffer copy. |
 | `PyObject_GetTypeData` | MISSING | med | PEP 697 variable-size extension types | 3.12 stable ABI. Not present. Backs negative-basicsize / extra-type-data. |
 | `PyAIter_Check` | DIVERGENT | low | async extensions | Python.h:12163 header inline hardcodes `return 0` — never inspects tp_as_async->am_anext, so no async iterator is ever recognized. |
@@ -505,7 +505,7 @@ This matrix is an **index over** the existing ledgers, not a new tracker. The ma
 | The 14 field_solve Tier-A witness symbols (A-SIZE/A-EXC/A-FATAL/A-CYTHON) | **NATIVE_DISCOVERY_FRONTIERS.md** (§Tier A, the whole-witness sweep) | L1 | **fully tracked** — L1 *is* those 4 sub-lanes; this doc does not duplicate, it sources them. |
 | The 19 DOWNGRADED faithful claims + the 28 DIVERGENT rows (per-defect) | **CPYTHON_ABI_DIVERGENCE_LEDGER.md** (248 rows; the verdicts cite rows 102/160/247/275/276/289/293/300/311/344/345…) | L2,L3,L5,L6,L7 | **tracked per-defect** — lanes draw fix-lists from these rows; no new filing. |
 | Type-object *layout* shells (`PyLong_Type`/`PyFloat_Type` basicsize/flags, container type objects) | **CPYTHON_ABI_BINARY_CONTRACT_MATRIX.md** (type-object-layout family; 33 gaps / 79 items) | L4,L5 | **overlap** — binary-contract owns the *layout bytes*, this matrix owns *behavioral slot population*; do them together per type. |
-| `PyObject_ClearWeakRefs` (STUB_THEATER); `PyType_Ready` add_methods fail-open method-drop | **POISON_ORPHAN_LEDGER.md** (#16, #2 — landed f6fe7d3c01) | L8, L4 | **tracked** — L4/L8 reconcile with the poison ledger, do not re-file. |
+| `PyType_Ready` add_methods fail-open method-drop | **POISON_ORPHAN_LEDGER.md** (#2 — landed f6fe7d3c01) | L4 | **tracked** — L4 reconciles with the poison ledger, do not re-file. |
 | SystemError/NULL fail-closed paths (`PyNumber_*` bridge-miss, vectorcall bare-NULL) | **PANIC_REACHABILITY_LEDGER.md** (panic-adjacent) | L2,L3 | **adjacent** — the fix removes the fail-closed path; coordinate wording. |
 | `_PyDict_GetItemStringWithError`, `_Py_ascii_whitespace`, allocators, datetime CAPI | **CLAIMS.md** DISCOVERY-FRONTIER-FIXES (LANDED) + B.1 | — | **already landed** — marked faithful here; excluded from lanes. |
 | `include/molt/Python.h` overlay-hosted divergent inlines (`PyFloat_GetInfo` remains; the complete `PyLong_*` inline family is deleted) | orchestrator task **B1 / #73.2** (numpy-header-overlay custody) + **D1 / #10** (header-decl drift) | L4,L6,L7 | L7 integer APIs now have one external implementation authority in both headers; remaining non-integer overlay retirement stays coordinated with its owning lanes. |

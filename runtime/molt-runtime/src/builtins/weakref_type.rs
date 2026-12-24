@@ -161,6 +161,14 @@ pub(crate) fn molt_weakref_proxy_attached_body(
     })
 }
 
+/// `PyWeakref_NewRef`.
+pub(crate) fn new_reference(py: &crate::PyToken<'_>, target: u64, callback: u64) -> u64 {
+    let class = obj_from_bits(builtin_classes(py).reference_type)
+        .as_ptr()
+        .expect("initialized reference class");
+    new_registered(py, class, target, callback)
+}
+
 fn new_registered(
     _py: &crate::PyToken<'_>,
     class_ptr: *mut u8,

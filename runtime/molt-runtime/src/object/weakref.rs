@@ -1,3 +1,4 @@
+use super::gc::GcNode;
 use super::heap_lifecycle::DetachedEdgeSink;
 use super::layout::WeakrefHash;
 use super::weak_container::{
@@ -11,16 +12,30 @@ use crate::{
     int_bits_from_i64, obj_from_bits,
 };
 use std::num::NonZeroU64;
-use std::ptr;
 
 /// Registration projects the sealed class admission record for every public
 /// object. Generated heap facts are native-constructor inputs, never a second
 /// builtin-vs-user registration policy. Missing construction metadata denies.
+///
+/// A C object also follows its live C type, which may declare the capability
+/// without a managed class.
 pub(crate) fn object_supports_weakrefs(_py: &PyToken<'_>, target_bits: u64) -> bool {
-    if obj_from_bits(target_bits).as_ptr().is_none() {
-        return false;
-    }
-    let class_bits = crate::type_of_bits(_py, target_bits);
+    let class_bits = match weak_target(target_bits) {
+        None => return false,
+        Some(GcNode::Runtime(_)) => crate::type_of_bits(_py, target_bits),
+        Some(GcNode::Native(address)) => {
+            if unsafe { molt_cpython_abi::native_supports_weakrefs(address) } {
+                return true;
+            }
+            let Ok(class) = (unsafe { super::class_layout::real_type_bits(_py, target_bits) })
+            else {
+                return false;
+            };
+            // The live C object keeps its type, so the class stays borrowed.
+            dec_ref_bits(_py, class);
+            class
+        }
+    };
     let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {
         return false;
     };
@@ -29,6 +44,68 @@ pub(crate) fn object_supports_weakrefs(_py: &PyToken<'_>, target_bits: u64) -> b
             && crate::builtins::attr::class_slots_info(_py, class_ptr)
                 .is_some_and(|info| info.allows_weakref)
     }
+}
+
+/// The object a weak reference names. A wrapper names the C object it wraps.
+fn weak_target(bits: u64) -> Option<GcNode> {
+    let ptr = obj_from_bits(bits).as_ptr()?;
+    Some(
+        if unsafe { crate::object_type_id(ptr) } == crate::TYPE_ID_FOREIGN {
+            GcNode::Native(unsafe { super::foreign::foreign_ptr_from_obj(ptr) })
+        } else {
+            GcNode::Runtime(PtrSlot(ptr))
+        },
+    )
+}
+
+/// One owned reference taken while the registry was locked. Making the wrapper
+/// of a C object allocates and can collect, so that waits for the unlock.
+#[must_use]
+enum PinnedTarget {
+    Runtime(u64),
+    Native(usize),
+}
+
+impl PinnedTarget {
+    /// Exchange the pin for one owned handle, or None with an exception.
+    fn into_owned_bits(self) -> Option<u64> {
+        match self {
+            Self::Runtime(bits) => Some(bits),
+            Self::Native(address) => unsafe {
+                let bits = molt_cpython_abi::bridge::GLOBAL_BRIDGE
+                    .molt_value_for_pyobj(std::ptr::with_exposed_provenance_mut(address));
+                molt_cpython_abi::native_gc_node_decref(address);
+                bits
+            },
+        }
+    }
+}
+
+/// Upgrade a registered referent. Membership in `registry` proves its storage.
+fn try_pin_target(registry: &WeakRefRegistry, target: GcNode) -> Option<PinnedTarget> {
+    match target {
+        GcNode::Runtime(slot) => {
+            try_retain_registered_ptr(registry, slot.0).map(PinnedTarget::Runtime)
+        }
+        GcNode::Native(address) => unsafe {
+            // A C destructor runs at count zero and clears this registration.
+            if molt_cpython_abi::native_gc_node_refcount(address) <= 0 {
+                return None;
+            }
+            molt_cpython_abi::native_gc_node_incref(address);
+            Some(PinnedTarget::Native(address))
+        },
+    }
+}
+
+/// Take a target's registrations away. A C object that has a list slot reads
+/// it to learn whether any registration is left.
+fn detach_target(registry: &mut WeakRefRegistry, target: GcNode) -> Option<Vec<PtrSlot>> {
+    let list = registry.by_target.remove(&target)?;
+    if let GcNode::Native(address) = target {
+        unsafe { molt_cpython_abi::native_publish_weakrefs(address, false) };
+    }
+    Some(list)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,6 +253,13 @@ fn object_is_weakref_slot(weak_ptr: *mut u8) -> bool {
     (unsafe { crate::object_type_id(weak_ptr) }) == crate::TYPE_ID_WEAKREF
 }
 
+/// A `ReferenceType`, a proxy or a subclass instance: one heap kind.
+pub(crate) fn is_weak_handle(bits: u64) -> bool {
+    obj_from_bits(bits)
+        .as_ptr()
+        .is_some_and(object_is_weakref_slot)
+}
+
 fn registered_target_is_retiring(flags: u32) -> bool {
     flags & (super::HEADER_FLAG_REVIVAL_WINDOW | super::HEADER_FLAG_DEALLOCATING) != 0
 }
@@ -278,15 +362,15 @@ fn run_pending_weak_deaths(_py: &PyToken<'_>, deaths: Vec<PendingWeakDeath>) {
     }
 }
 
-fn weakref_clear_for_ptr_noqueue(_py: &PyToken<'_>, target_slot: PtrSlot) {
+fn weakref_clear_noqueue(_py: &PyToken<'_>, target: GcNode) {
     let list = {
         let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let Some(list) = registry.by_target.remove(&target_slot) else {
+        let Some(list) = detach_target(&mut registry, target) else {
             return;
         };
         for weak_slot in &list {
             if let Some(entry) = registry.by_ref.get_mut(weak_slot) {
-                entry.target = PtrSlot(ptr::null_mut());
+                entry.target = None;
             }
         }
         list
@@ -348,23 +432,44 @@ fn clear_weakrefs_for_ptr(_py: &PyToken<'_>, target_ptr: *mut u8, death_committe
         return;
     }
     let target_slot = PtrSlot(target_ptr);
-    let capacity = {
-        let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        // Only committed death retires internal observations. Generators and
-        // GC clear Python weakrefs before finalization, which can resurrect.
-        if death_committed {
-            registry.borrowed_targets.remove(&target_slot);
-        }
-        registry.by_target.get(&target_slot).map_or(0, Vec::len)
-    };
+    // Only committed death retires internal observations. Generators and
+    // GC clear Python weakrefs before finalization, which can resurrect.
+    if death_committed {
+        runtime_state(_py)
+            .weakrefs
+            .lock()
+            .unwrap()
+            .borrowed_targets
+            .remove(&target_slot);
+    }
+    clear_weakrefs(_py, GcNode::Runtime(target_slot));
+}
+
+/// `PyObject_ClearWeakRefs`: the destructor of a C object clears every
+/// registration before it frees the storage that the registry names.
+pub(crate) fn clear_native_weakrefs(py: &PyToken<'_>, address: usize) {
+    clear_weakrefs(py, GcNode::Native(address));
+}
+
+fn clear_weakrefs(_py: &PyToken<'_>, target: GcNode) {
+    let capacity = runtime_state(_py)
+        .weakrefs
+        .lock()
+        .unwrap()
+        .by_target
+        .get(&target)
+        .map_or(0, Vec::len);
+    if capacity == 0 {
+        return;
+    }
     let mut deaths: Vec<PendingWeakDeath> = Vec::new();
     if deaths.try_reserve_exact(capacity).is_err() {
-        weakref_clear_for_ptr_noqueue(_py, target_slot);
+        weakref_clear_noqueue(_py, target);
         return;
     }
     {
         let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let Some(list) = registry.by_target.remove(&target_slot) else {
+        let Some(list) = detach_target(&mut registry, target) else {
             return;
         };
         // CPython invokes callbacks newest registration first.
@@ -375,7 +480,7 @@ fn clear_weakrefs_for_ptr(_py: &PyToken<'_>, target_ptr: *mut u8, death_committe
             let Some(entry) = registry.by_ref.get_mut(&weak_slot) else {
                 continue;
             };
-            entry.target = PtrSlot(ptr::null_mut());
+            entry.target = None;
             let cookie = entry.container_cookie.take();
             let cookie = cookie.filter(|cookie| try_pin_cookie_state(*cookie));
             let cb_bits = entry.callback_bits;
@@ -407,14 +512,14 @@ fn clear_weakrefs_for_ptr(_py: &PyToken<'_>, target_ptr: *mut u8, death_committe
 /// unreachable set before running any surviving callback.
 pub(crate) fn weakref_handle_cycle_unreachable(
     _py: &PyToken<'_>,
-    unreachable: &[PtrSlot],
+    unreachable: &[GcNode],
     is_collecting: impl Fn(*mut u8) -> bool,
 ) {
     let capacity = {
         let registry = runtime_state(_py).weakrefs.lock().unwrap();
         unreachable
             .iter()
-            .map(|ptr| registry.by_target.get(ptr).map_or(0, Vec::len))
+            .map(|node| registry.by_target.get(node).map_or(0, Vec::len))
             .sum()
     };
     let mut deaths: Vec<PendingWeakDeath> = Vec::new();
@@ -427,12 +532,8 @@ pub(crate) fn weakref_handle_cycle_unreachable(
     }
     {
         let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        for &PtrSlot(target_ptr) in unreachable {
-            if target_ptr.is_null() {
-                continue;
-            }
-            let target_slot = PtrSlot(target_ptr);
-            let Some(list) = registry.by_target.remove(&target_slot) else {
+        for &target in unreachable {
+            let Some(list) = detach_target(&mut registry, target) else {
                 continue;
             };
             // CPython invokes callbacks newest registration first.
@@ -443,7 +544,7 @@ pub(crate) fn weakref_handle_cycle_unreachable(
                 let Some(entry) = registry.by_ref.get_mut(&weak_slot) else {
                     continue;
                 };
-                entry.target = PtrSlot(ptr::null_mut());
+                entry.target = None;
                 let cookie = entry
                     .container_cookie
                     .take()
@@ -490,36 +591,34 @@ pub(crate) fn weakref_handle_cycle_unreachable(
 
 fn weakref_handle_cycle_unreachable_noqueue(
     _py: &PyToken<'_>,
-    unreachable: &[PtrSlot],
+    unreachable: &[GcNode],
     is_collecting: &impl Fn(*mut u8) -> bool,
 ) {
     // Pass 1 clears every target before any callback, preserving CPython's
     // whole-unreachable-set ordering without allocating a side queue.
     {
         let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-        for &PtrSlot(target_ptr) in unreachable {
-            let target_slot = PtrSlot(target_ptr);
-            let Some(list) = registry.by_target.remove(&target_slot) else {
+        for &target in unreachable {
+            let Some(list) = detach_target(&mut registry, target) else {
                 continue;
             };
             for weak_slot in &list {
                 if let Some(entry) = registry.by_ref.get_mut(weak_slot) {
-                    entry.target = PtrSlot(ptr::null_mut());
+                    entry.target = None;
                 }
             }
-            registry.by_target.insert(target_slot, list);
+            registry.by_target.insert(target, list);
         }
     }
     // Pass 2 consumes the already-cleared registrations one at a time. The
     // removed target Vec is the worklist, so the OOM path stays allocation-free.
-    for &PtrSlot(target_ptr) in unreachable {
-        let target_slot = PtrSlot(target_ptr);
+    for target in unreachable {
         let list = runtime_state(_py)
             .weakrefs
             .lock()
             .unwrap()
             .by_target
-            .remove(&target_slot);
+            .remove(target);
         let Some(list) = list else { continue };
         for weak_slot in list.into_iter().rev() {
             let collecting = is_collecting(weak_slot.0);
@@ -583,13 +682,12 @@ fn unregister_weakref(_py: &PyToken<'_>, weak_ptr: *mut u8) -> Option<WeakRefEnt
     {
         entry.container_cookie = None;
     }
-    if let Some(entry) = entry.as_ref()
-        && !entry.target.0.is_null()
-        && let Some(list) = registry.by_target.get_mut(&entry.target)
+    if let Some(target) = entry.as_ref().and_then(|entry| entry.target)
+        && let Some(list) = registry.by_target.get_mut(&target)
     {
         list.retain(|slot| *slot != weak_slot);
         if list.is_empty() {
-            registry.by_target.remove(&entry.target);
+            detach_target(&mut registry, target);
         }
     }
     entry
@@ -642,17 +740,20 @@ pub(crate) fn weakref_object_terminal_extra_edge_count(
     )
 }
 
-fn weakref_resolve_target_ptr(registry: &WeakRefRegistry, weak_slot: PtrSlot) -> Option<*mut u8> {
-    let entry = registry.by_ref.get(&weak_slot)?;
-    (!entry.target.0.is_null()).then_some(entry.target.0)
+fn weakref_resolve_target(registry: &WeakRefRegistry, weak_slot: PtrSlot) -> Option<GcNode> {
+    registry.by_ref.get(&weak_slot)?.target
 }
 
 /// Only inspect a registered target while its weak handle is kept alive by the
 /// caller. This check never retains or releases a target during a dict commit.
 pub(crate) fn weakref_is_dead(py: &PyToken<'_>, ptr: *mut u8) -> bool {
     let registry = runtime_state(py).weakrefs.lock().unwrap();
-    let Some(target) = weakref_resolve_target_ptr(&registry, PtrSlot(ptr)) else {
-        return true;
+    let target = match weakref_resolve_target(&registry, PtrSlot(ptr)) {
+        None => return true,
+        Some(GcNode::Native(address)) => {
+            return unsafe { molt_cpython_abi::native_gc_node_refcount(address) } <= 0;
+        }
+        Some(GcNode::Runtime(slot)) => slot.0,
     };
     // Terminal release can precede registry detachment. The lock protects
     // header storage throughout this observation. No borrowed target escapes.
@@ -662,7 +763,10 @@ pub(crate) fn weakref_is_dead(py: &PyToken<'_>, ptr: *mut u8) -> bool {
         || (flags & super::HEADER_FLAG_IMMORTAL == 0 && header.ref_count_snapshot() == 0)
 }
 
-fn target_is_retiring_runtime_class(target_ptr: *mut u8) -> bool {
+fn target_is_retiring_runtime_class(target: GcNode) -> bool {
+    let GcNode::Runtime(PtrSlot(target_ptr)) = target else {
+        return false;
+    };
     unsafe {
         crate::object_type_id(target_ptr) == crate::TYPE_ID_TYPE
             && super::class_is_runtime_retiring(target_ptr)
@@ -681,9 +785,7 @@ pub(crate) fn weakref_attach_container_cookie(
     let Some(entry) = registry.by_ref.get_mut(&PtrSlot(weak_ptr)) else {
         return false;
     };
-    if entry.target.0.is_null()
-        || entry.container_cookie.is_some()
-        || target_is_retiring_runtime_class(entry.target.0)
+    if entry.container_cookie.is_some() || entry.target.is_none_or(target_is_retiring_runtime_class)
     {
         return false;
     }
@@ -724,8 +826,10 @@ pub(crate) fn weakref_container_cookie(
 pub(crate) fn weakref_peek_owned(_py: &PyToken<'_>, weak_bits: u64) -> Option<u64> {
     let weak_ptr = obj_from_bits(weak_bits).as_ptr()?;
     let registry = runtime_state(_py).weakrefs.lock().unwrap();
-    let target_ptr = weakref_resolve_target_ptr(&registry, PtrSlot(weak_ptr))?;
-    try_retain_registered_ptr(&registry, target_ptr)
+    let target = weakref_resolve_target(&registry, PtrSlot(weak_ptr))?;
+    let pinned = try_pin_target(&registry, target)?;
+    drop(registry);
+    pinned.into_owned_bits()
 }
 
 fn weakref_get_owned_or_none(_py: &PyToken<'_>, weak_bits: u64) -> u64 {
@@ -735,18 +839,14 @@ fn weakref_get_owned_or_none(_py: &PyToken<'_>, weak_bits: u64) -> u64 {
     weakref_peek_owned(_py, weak_bits).unwrap_or_else(|| MoltObject::none().bits())
 }
 
-fn weakref_snapshot_for_target(_py: &PyToken<'_>, target_ptr: *mut u8) -> Result<Vec<u64>, u64> {
-    if target_ptr.is_null() {
-        return Ok(Vec::new());
-    }
-    let target_slot = PtrSlot(target_ptr);
+fn weakref_snapshot_for_target(_py: &PyToken<'_>, target: GcNode) -> Result<Vec<u64>, u64> {
     loop {
         let capacity = runtime_state(_py)
             .weakrefs
             .lock()
             .unwrap()
             .by_target
-            .get(&target_slot)
+            .get(&target)
             .map_or(0, Vec::len);
         let mut out: Vec<u64> = Vec::new();
         out.try_reserve_exact(capacity).map_err(|_| {
@@ -757,7 +857,7 @@ fn weakref_snapshot_for_target(_py: &PyToken<'_>, target_ptr: *mut u8) -> Result
             )
         })?;
         let registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let Some(ref_slots) = registry.by_target.get(&target_slot) else {
+        let Some(ref_slots) = registry.by_target.get(&target) else {
             return Ok(out);
         };
         if ref_slots.len() > out.capacity() {
@@ -771,7 +871,7 @@ fn weakref_snapshot_for_target(_py: &PyToken<'_>, target_ptr: *mut u8) -> Result
             let Some(entry) = registry.by_ref.get(weak_slot) else {
                 continue;
             };
-            if entry.target != target_slot || entry.target.0.is_null() {
+            if entry.target != Some(target) {
                 continue;
             }
             if let Some(weak_bits) = try_retain_registered_ptr(&registry, weak_ptr) {
@@ -819,16 +919,16 @@ fn registration(
 
 pub(crate) fn weakref_find_basic(py: &PyToken<'_>, target_bits: u64, class: u64) -> u64 {
     let none = MoltObject::none().bits();
-    let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
+    let Some(target) = weak_target(target_bits) else {
         return none;
     };
-    if target_is_retiring_runtime_class(target_ptr) {
+    if target_is_retiring_runtime_class(target) {
         return none;
     }
     let classes = crate::builtin_classes(py);
     let wanted = registration(classes, class, none);
     let registry = runtime_state(py).weakrefs.lock().unwrap();
-    retain_basic(&registry, classes, PtrSlot(target_ptr), wanted).unwrap_or(none)
+    retain_basic(&registry, classes, target, wanted).unwrap_or(none)
 }
 
 // The speculative constructor lookup and the registry commit use the same
@@ -836,7 +936,7 @@ pub(crate) fn weakref_find_basic(py: &PyToken<'_>, target_bits: u64, class: u64)
 fn retain_basic(
     registry: &WeakRefRegistry,
     classes: &crate::builtins::classes::BuiltinClasses,
-    target: PtrSlot,
+    target: GcNode,
     wanted: Registration,
 ) -> Option<u64> {
     if wanted == Registration::Ordinary {
@@ -863,11 +963,11 @@ fn retain_basic(
 
 pub(crate) fn molt_weakref_refs_attached_body(_py: &crate::PyToken<'_>, target_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
+        let Some(target) = weak_target(target_bits) else {
             let ptr = alloc_list(_py, &[]);
             return MoltObject::from_ptr(ptr).bits();
         };
-        let refs = match weakref_snapshot_for_target(_py, target_ptr) {
+        let refs = match weakref_snapshot_for_target(_py, target) {
             Ok(refs) => refs,
             Err(bits) => return bits,
         };
@@ -879,18 +979,23 @@ pub(crate) fn molt_weakref_refs_attached_body(_py: &crate::PyToken<'_>, target_b
     })
 }
 
-/// Count live registrations without allocating a Python result or retaining
-/// the target. The terminal release observer also needs this before clearing.
+/// The TIR reference audit reads the count at the terminal release.
+#[cfg(test)]
 pub(crate) fn live_registration_count(_py: &PyToken<'_>, target_ptr: *mut u8) -> usize {
-    let target_slot = PtrSlot(target_ptr);
+    registration_count(_py, GcNode::Runtime(PtrSlot(target_ptr)))
+}
+
+/// Count live registrations without allocating a Python result or retaining
+/// the target.
+fn registration_count(_py: &PyToken<'_>, target: GcNode) -> usize {
     let registry = runtime_state(_py).weakrefs.lock().unwrap();
-    let count = registry.by_target.get(&target_slot).map_or(0, |refs| {
+    let count = registry.by_target.get(&target).map_or(0, |refs| {
         refs.iter()
             .filter(|slot| {
                 registry
                     .by_ref
                     .get(slot)
-                    .is_some_and(|entry| entry.target == target_slot)
+                    .is_some_and(|entry| entry.target == Some(target))
             })
             .count()
     });
@@ -900,10 +1005,10 @@ pub(crate) fn live_registration_count(_py: &PyToken<'_>, target_ptr: *mut u8) ->
 
 pub(crate) fn molt_weakref_count_attached_body(_py: &crate::PyToken<'_>, target_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
+        let Some(target) = weak_target(target_bits) else {
             return int_bits_from_i64(_py, 0);
         };
-        let count = live_registration_count(_py, target_ptr);
+        let count = registration_count(_py, target);
         int_bits_from_i64(_py, count as i64)
     })
 }
@@ -913,12 +1018,11 @@ pub(crate) fn molt_weakref_count_attached_body(_py: &crate::PyToken<'_>, target_
 /// `__weakref__` descriptor primitive; it deliberately avoids materializing
 /// the public `getweakrefs()` list.
 pub(crate) fn weakref_head_for_target(_py: &PyToken<'_>, target_bits: u64) -> u64 {
-    let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
+    let Some(target) = weak_target(target_bits) else {
         return MoltObject::none().bits();
     };
     let registry = runtime_state(_py).weakrefs.lock().unwrap();
-    let target_slot = PtrSlot(target_ptr);
-    let Some(ref_slots) = registry.by_target.get(&target_slot) else {
+    let Some(ref_slots) = registry.by_target.get(&target) else {
         return MoltObject::none().bits();
     };
     for weak_slot in ref_slots.iter().rev() {
@@ -928,8 +1032,7 @@ pub(crate) fn weakref_head_for_target(_py: &PyToken<'_>, target_bits: u64) -> u6
         let Some(entry) = registry.by_ref.get(weak_slot) else {
             continue;
         };
-        if entry.target == target_slot
-            && !entry.target.0.is_null()
+        if entry.target == Some(target)
             && let Some(bits) = try_retain_registered_ptr(&registry, weak_slot.0)
         {
             return bits;
@@ -989,7 +1092,7 @@ pub(crate) fn register_weakref(
     {
         return Some(WeakRegistration::AlreadyRegistered);
     }
-    let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
+    let Some(target) = weak_target(target_bits) else {
         let type_label = type_name(_py, obj_from_bits(target_bits)).into_owned();
         let msg = format!("cannot create weak reference to '{type_label}' object");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -1003,24 +1106,30 @@ pub(crate) fn register_weakref(
         let msg = format!("cannot create weak reference to '{type_label}' object");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     }
-    if unsafe { (*header_from_obj_ptr(target_ptr)).load_synchronized_flags() }
-        & super::HEADER_FLAG_DEALLOCATING
-        != 0
-    {
+    let dying = match target {
+        GcNode::Runtime(slot) => {
+            let flags = unsafe { (*header_from_obj_ptr(slot.0)).load_synchronized_flags() };
+            flags & super::HEADER_FLAG_DEALLOCATING != 0
+        }
+        GcNode::Native(address) => {
+            let owners = unsafe { molt_cpython_abi::native_gc_node_refcount(address) };
+            owners <= 0
+        }
+    };
+    if dying {
         return raise_exception::<_>(
             _py,
             BuiltinExc::ReferenceError,
             "cannot create weak reference to deallocating object",
         );
     }
-    if target_is_retiring_runtime_class(target_ptr) {
+    if target_is_retiring_runtime_class(target) {
         return raise_exception::<_>(
             _py,
             BuiltinExc::ReferenceError,
             "cannot create weak reference to retiring runtime type",
         );
     }
-    let target_slot = PtrSlot(target_ptr);
     let mut prepared_target_list = Vec::new();
     if prepared_target_list.try_reserve_exact(1).is_err() {
         return raise_exception::<_>(_py, BuiltinExc::MemoryError, "weakref registration failed");
@@ -1039,14 +1148,14 @@ pub(crate) fn register_weakref(
         let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
         if registry.by_ref.contains_key(&weak_slot) {
             Err(WeakRefRegisterFailure::AlreadyRegistered)
-        } else if let Some(bits) = retain_basic(&registry, classes, target_slot, kind) {
+        } else if let Some(bits) = retain_basic(&registry, classes, target, kind) {
             // Only callback-free handles can be shared.
             return Some(WeakRegistration::Existing(bits));
         } else if registry.by_ref.try_reserve(1).is_err()
             || registry.by_target.try_reserve(1).is_err()
             || registry
                 .by_target
-                .get_mut(&target_slot)
+                .get_mut(&target)
                 .is_some_and(|list| list.try_reserve(1).is_err())
         {
             Err(WeakRefRegisterFailure::OutOfMemory)
@@ -1054,7 +1163,7 @@ pub(crate) fn register_weakref(
             registry.by_ref.insert(
                 weak_slot,
                 WeakRefEntry {
-                    target: target_slot,
+                    target: Some(target),
                     callback_bits,
                     container_cookie: None,
                 },
@@ -1062,7 +1171,7 @@ pub(crate) fn register_weakref(
             let WeakRefRegistry {
                 by_ref, by_target, ..
             } = &mut *registry;
-            if let Some(list) = by_target.get_mut(&target_slot) {
+            if let Some(list) = by_target.get_mut(&target) {
                 let mut index = list.len();
                 while index > 0 {
                     let slot = list[index - 1];
@@ -1078,7 +1187,10 @@ pub(crate) fn register_weakref(
                 }
                 list.insert(index, weak_slot);
             } else {
-                registry.by_target.insert(target_slot, prepared_target_list);
+                registry.by_target.insert(target, prepared_target_list);
+                if let GcNode::Native(address) = target {
+                    unsafe { molt_cpython_abi::native_publish_weakrefs(address, true) };
+                }
             }
             Ok(())
         }
@@ -1105,7 +1217,9 @@ pub(crate) fn register_weakref(
     // committed. Failed initialization must not make an arbitrary object
     // enter weakref-specific deallocation.
     unsafe {
-        (*header_from_obj_ptr(target_ptr)).fetch_or_flags(super::HEADER_FLAG_HAS_WEAKREF);
+        if let GcNode::Runtime(slot) = target {
+            (*header_from_obj_ptr(slot.0)).fetch_or_flags(super::HEADER_FLAG_HAS_WEAKREF);
+        }
         (*header_from_obj_ptr(weak_ptr)).fetch_or_flags(super::HEADER_FLAG_IS_WEAKREF);
     }
     Some(WeakRegistration::Inserted)
@@ -1128,20 +1242,25 @@ pub(crate) fn weakref_cached_hash_or_compute(_py: &PyToken<'_>, weak_bits: u64) 
         return cached;
     }
     let weak_slot = PtrSlot(weak_ptr);
-    let target_bits = {
+    let pinned = {
         let registry = runtime_state(_py).weakrefs.lock().unwrap();
         if let Some(entry) = registry.by_ref.get(&weak_slot) {
             let cached = slot.load();
             if cached != WeakrefHash::UNSET {
                 return cached;
             }
-            try_retain_registered_ptr(&registry, entry.target.0)
+            entry
+                .target
+                .and_then(|target| try_pin_target(&registry, target))
         } else {
             None
         }
     };
-    let Some(target_bits) = target_bits else {
+    let Some(pinned) = pinned else {
         raise_exception::<()>(_py, BuiltinExc::TypeError, "weak object has gone away");
+        return -1;
+    };
+    let Some(target_bits) = pinned.into_owned_bits() else {
         return -1;
     };
 
@@ -1149,7 +1268,7 @@ pub(crate) fn weakref_cached_hash_or_compute(_py: &PyToken<'_>, weak_bits: u64) 
     {
         let registry = runtime_state(_py).weakrefs.lock().unwrap();
         if let Some(entry) = registry.by_ref.get(&weak_slot)
-            && entry.target.0 == crate::ptr_from_bits(target_bits)
+            && entry.target == weak_target(target_bits)
         {
             // An outer failure restores the unset sentinel. Retiring the pin
             // can run a weakref callback that must see this completed result.
@@ -1180,8 +1299,8 @@ pub(crate) fn weakref_seed_cached_hash(
     let Some(entry) = registry.by_ref.get(&PtrSlot(weak_ptr)) else {
         return false;
     };
-    if entry.target.0.is_null()
-        || MoltObject::from_ptr(entry.target.0).bits() != expected_target_bits
+    if entry.target.is_none()
+        || entry.target != weak_target(expected_target_bits)
         || hash == WeakrefHash::UNSET
     {
         return false;
@@ -1212,8 +1331,7 @@ pub(crate) fn weakref_has_live_target(
         .by_ref
         .get(&PtrSlot(weak_ptr))
         .is_some_and(|entry| {
-            !entry.target.0.is_null()
-                && MoltObject::from_ptr(entry.target.0).bits() == expected_target_bits
+            entry.target.is_some() && entry.target == weak_target(expected_target_bits)
         })
 }
 
@@ -1231,7 +1349,7 @@ pub(crate) fn weakref_callback_owned(_py: &PyToken<'_>, weak_bits: u64) -> u64 {
     };
     let weak_slot = PtrSlot(weak_ptr);
     let registry = runtime_state(_py).weakrefs.lock().unwrap();
-    if weakref_resolve_target_ptr(&registry, weak_slot).is_none() {
+    if weakref_resolve_target(&registry, weak_slot).is_none() {
         return MoltObject::none().bits();
     }
     let Some(entry) = registry.by_ref.get(&weak_slot) else {
@@ -1495,7 +1613,9 @@ mod tests {
             let retry_ptr = crate::obj_from_bits(retry).as_ptr().unwrap();
             let registry = crate::runtime_state(py).weakrefs.lock().unwrap();
             if !registry.by_ref.contains_key(&crate::PtrSlot(retry_ptr))
-                && !registry.by_target.contains_key(&crate::PtrSlot(ptr))
+                && !registry
+                    .by_target
+                    .contains_key(&super::GcNode::Runtime(crate::PtrSlot(ptr)))
             {
                 observations |= 64;
             }
@@ -1833,7 +1953,11 @@ mod tests {
                 crate::dec_ref_bits(_py, owned_target);
             }
 
-            let snapshot = weakref_snapshot_for_target(_py, target_ptr).expect("weakref snapshot");
+            let snapshot = weakref_snapshot_for_target(
+                _py,
+                super::GcNode::Runtime(crate::PtrSlot(target_ptr)),
+            )
+            .expect("weakref snapshot");
             assert_eq!(snapshot, [weak_bits]);
             assert_eq!(unsafe { (*weak_header).ref_count_snapshot() }, 2);
             crate::dec_ref_bits(_py, snapshot[0]);
@@ -1870,9 +1994,12 @@ mod tests {
                 (*weak_header).fetch_or_flags(crate::object::HEADER_FLAG_DEALLOCATING);
             }
             assert!(
-                weakref_snapshot_for_target(_py, target_ptr)
-                    .expect("terminal weakref snapshot")
-                    .is_empty()
+                weakref_snapshot_for_target(
+                    _py,
+                    super::GcNode::Runtime(crate::PtrSlot(target_ptr))
+                )
+                .expect("terminal weakref snapshot")
+                .is_empty()
             );
             assert_eq!(
                 crate::molt_weakref_find_nocallback_attached_body(_py, target_bits),
