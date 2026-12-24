@@ -3342,6 +3342,7 @@ pub enum RuntimeCallable {
     tuplegetter_repr = 0xFFFFFF9BFB4E1CEA,
     tuplegetter_set = 0xFFFFFFAA344F639D,
     type_delattr = 0xFFFFFF968CB27DA5,
+    type_repr_slot = 0xFFFFFF5EEB7BC30C,
     type_setattr = 0xFFFFFFADE609A750,
     unicode_decode_str = 0xFFFFFFA9AE2E3342,
     unicode_encode_str = 0xFFFFFF47D550E616,
@@ -6743,6 +6744,7 @@ const _: () = {
     assert!(RuntimeCallable::tuplegetter_repr.key() == runtime_callable_key("tuplegetter_repr"));
     assert!(RuntimeCallable::tuplegetter_set.key() == runtime_callable_key("tuplegetter_set"));
     assert!(RuntimeCallable::type_delattr.key() == runtime_callable_key("type_delattr"));
+    assert!(RuntimeCallable::type_repr_slot.key() == runtime_callable_key("type_repr_slot"));
     assert!(RuntimeCallable::type_setattr.key() == runtime_callable_key("type_setattr"));
     assert!(RuntimeCallable::unicode_decode_str.key() == runtime_callable_key("unicode_decode_str"));
     assert!(RuntimeCallable::unicode_encode_str.key() == runtime_callable_key("unicode_encode_str"));

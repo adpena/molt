@@ -14,6 +14,12 @@ crate::builtins::methods::native_method_table!(type_method_bits, publish_type_me
             fn_ref!(molt_type_dir_method),
             1,
         )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(type_repr_slot),
+            1,
+        )),
         crate::NameId::DunderSetattr => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderSetattr).with_text_signature("($self, name, value, /)"),

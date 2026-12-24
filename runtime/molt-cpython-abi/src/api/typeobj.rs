@@ -4617,7 +4617,10 @@ pub fn native_name_bytes_with_precision(bytes: &[u8], precision: usize) -> Strin
 
 /// CPython `type_repr` (Objects/typeobject.c). Unlike `%T`, it shows the module
 /// `__main__`. A static type, or one of `builtins`, shows its `tp_name`.
-pub(crate) unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
+///
+/// # Safety
+/// `op` must be a live type object.
+pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
     use crate::api::{errors, mapping, refcount::OwnedPyObject, strings};
     let tp = op.cast::<PyTypeObject>();
     unsafe {

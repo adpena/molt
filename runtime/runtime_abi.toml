@@ -13395,6 +13395,10 @@ name = "type_delattr"
 path = "crate::builtins::methods::type_delattr"
 
 [[runtime_callable]]
+name = "type_repr_slot"
+path = "crate::object::ops_format::type_repr_slot"
+
+[[runtime_callable]]
 name = "type_setattr"
 path = "crate::builtins::methods::type_setattr"
 

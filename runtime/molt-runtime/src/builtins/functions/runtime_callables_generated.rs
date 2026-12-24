@@ -1153,6 +1153,7 @@ pub(crate) mod targets {
     pub(crate) use crate::object::ops_format::object_repr_slot;
     pub(crate) use crate::object::ops_format::object_str_slot;
     pub(crate) use crate::object::ops_format::string_str_slot;
+    pub(crate) use crate::object::ops_format::type_repr_slot;
     pub(crate) use crate::object::ops_hash::molt_float_hash_method;
     pub(crate) use crate::object::ops_hash::molt_int_hash_method;
     pub(crate) use crate::object::ops_hash::molt_method_hash;

@@ -1174,6 +1174,55 @@ unsafe fn dict_repr_contents(
     }
 }
 
+fn type_repr_contents(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
+    let Some(name) = format_qualified_type_name(py, ptr) else {
+        return "<type>".into();
+    };
+    let mut out = FormatBuffer::from("<class '");
+    out.push_bytes(&name);
+    out.push_str("'>");
+    out.into()
+}
+
+/// The slot that `type` declares. A metaclass reaches it through `super()`,
+/// and a C type through the special lookup of its metatype.
+pub(crate) extern "C" fn type_repr_slot(__context: u64, bits: u64) -> u64 {
+    use molt_cpython_abi::{api::typeobj, bridge, hooks::DecodedHandleResult};
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        if let Some(ptr) = obj_from_bits(bits).as_ptr() {
+            let kind = unsafe { object_type_id(ptr) };
+            if kind == TYPE_ID_TYPE {
+                return type_repr_contents(py, ptr).into_bits(py);
+            }
+            if kind == TYPE_ID_FOREIGN {
+                let native = std::ptr::with_exposed_provenance_mut(unsafe {
+                    crate::object::foreign::foreign_ptr_from_obj(ptr)
+                });
+                if unsafe { typeobj::PyType_Check(native) } != 0 {
+                    let text = unsafe {
+                        bridge::owned_native_result_to_runtime(typeobj::type_repr(native))
+                    };
+                    let DecodedHandleResult::Ok(text) = text.decode() else {
+                        crate::cpython_abi_hooks::propagate_native_failure(py, "type repr");
+                        return MoltObject::none().bits();
+                    };
+                    return text;
+                }
+            }
+        }
+        raise_exception::<u64>(
+            py,
+            BuiltinExc::TypeError,
+            &format!(
+                "descriptor '__repr__' requires a 'type' object but received a '{}'",
+                type_name(py, obj_from_bits(bits)),
+            ),
+        )
+    })
+}
+
 pub(crate) extern "C" fn dict_repr_slot(__context: u64, bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
@@ -1522,13 +1571,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 return format_module_default(_py, ptr);
             }
             if type_id == TYPE_ID_TYPE {
-                let Some(name) = format_qualified_type_name(_py, ptr) else {
-                    return "<type>".into();
-                };
-                let mut out = FormatBuffer::from("<class '");
-                out.push_bytes(&name);
-                out.push_str("'>");
-                return out.into();
+                return type_repr_contents(_py, ptr);
             }
             if type_id == crate::TYPE_ID_NATIVE_DESCRIPTOR {
                 let result = crate::builtins::types::native_descriptor_repr(
