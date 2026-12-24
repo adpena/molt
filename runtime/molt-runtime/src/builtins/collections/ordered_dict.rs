@@ -18,8 +18,8 @@ use crate::object::ObjectShapeId;
 use crate::object::iterable::OwnedIterator;
 use crate::object::ops::{
     DictEnd, dict_backing_bits, dict_find_entry_with_hash, dict_first_row, dict_last_row,
-    dict_layout_epoch, dict_move_row, dict_remove_at,
-    dict_set_with_hash_in_place, dict_structural_epoch, dict_update_set_via_store,
+    dict_layout_epoch, dict_move_row, dict_remove_at, dict_set_with_hash_in_place,
+    dict_structural_epoch, dict_update_set_via_store,
 };
 use crate::object::ops_compare::builtin_families::BuiltinComparison;
 use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
