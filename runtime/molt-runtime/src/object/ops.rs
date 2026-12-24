@@ -63,11 +63,12 @@ pub(crate) use dict_set_tables::{
     dict_get_i64_in_place, dict_get_in_place, dict_get_method, dict_get_str_borrowed,
     dict_get_str_bytes_borrowed, dict_get_with_hash_in_place, dict_inc_with_hash_in_place,
     dict_increment_exact_statement, dict_items_method, dict_key_hash, dict_keys_method,
-    dict_literal_capacity, dict_physical_string_row, dict_popitem_method, dict_presize_capacity,
-    dict_publish_staged, dict_remove_dead_weakref, dict_remove_identity_with_hash_deferred,
-    dict_remove_last, dict_replace_if_same, dict_replace_row, dict_require_writable,
-    dict_reserve_merge, dict_set_deferred, dict_set_in_place, dict_set_in_place_with_allocation,
-    dict_set_inline_int_in_place, dict_set_with_hash_in_place, dict_setdefault_in_place,
+    dict_layout_epoch, dict_literal_capacity, dict_physical_string_row, dict_popitem_method,
+    dict_presize_capacity, dict_publish_staged, dict_remove_dead_weakref,
+    dict_remove_identity_with_hash_deferred, dict_remove_last, dict_replace_if_same,
+    dict_replace_row, dict_require_writable, dict_reserve_merge, dict_set_deferred,
+    dict_set_in_place, dict_set_in_place_with_allocation, dict_set_inline_int_in_place,
+    dict_set_with_hash_deferred, dict_set_with_hash_in_place, dict_setdefault_in_place,
     dict_setdefault_method, dict_setdefault_with_hash_in_place, dict_update_method,
     dict_update_set_via_store, dict_usable_capacity, dict_values_method, exact_string_bytes,
     populate_dict_fromkeys, set_add_in_place, set_add_with_hash_in_place, set_clear_in_place,
@@ -2253,7 +2254,10 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
     if let Some(ptr) = obj.as_ptr() {
         unsafe {
             if !crate::object::iterable::builtin_receiver(_py, ptr) {
-                return Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits())));
+                return Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    type_of_bits(_py, obj.bits()),
+                ));
             }
             return match object_type_id(ptr) {
                 TYPE_ID_FLOAT => Cow::Borrowed("float"),
@@ -2279,10 +2283,14 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_EXCEPTION => Cow::Borrowed("Exception"),
 
                 TYPE_ID_BUFFER2D => Cow::Borrowed("buffer2d"),
-                TYPE_ID_FILE_HANDLE => {
-                    Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits())))
-                }
-                TYPE_ID_FUNCTION => Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits()))),
+                TYPE_ID_FILE_HANDLE => Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    type_of_bits(_py, obj.bits()),
+                )),
+                TYPE_ID_FUNCTION => Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    type_of_bits(_py, obj.bits()),
+                )),
                 TYPE_ID_BOUND_METHOD => Cow::Borrowed("method"),
                 TYPE_ID_CODE => Cow::Borrowed("code"),
                 TYPE_ID_MODULE => Cow::Borrowed("module"),
@@ -2293,9 +2301,15 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_GENERATOR => Cow::Borrowed("generator"),
                 TYPE_ID_ASYNC_GENERATOR => Cow::Borrowed("async_generator"),
                 TYPE_ID_ENUMERATE => Cow::Borrowed("enumerate"),
-                TYPE_ID_ITER => Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits()))),
+                TYPE_ID_ITER => Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    type_of_bits(_py, obj.bits()),
+                )),
                 TYPE_ID_CALL_ITER => Cow::Borrowed("callable_iterator"),
-                TYPE_ID_REVERSED => Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits()))),
+                TYPE_ID_REVERSED => Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    type_of_bits(_py, obj.bits()),
+                )),
                 TYPE_ID_ZIP => Cow::Borrowed("zip"),
                 TYPE_ID_MAP => Cow::Borrowed("map"),
                 TYPE_ID_FILTER => Cow::Borrowed("filter"),
@@ -2318,13 +2332,16 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_STATICMETHOD => Cow::Borrowed("staticmethod"),
                 TYPE_ID_PROPERTY => Cow::Borrowed("property"),
                 TYPE_ID_SUPER => Cow::Borrowed("super"),
-                TYPE_ID_OBJECT => Cow::Owned(class_name_for_error(type_of_bits(_py, obj.bits()))),
+                TYPE_ID_OBJECT => Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    type_of_bits(_py, obj.bits()),
+                )),
                 _ => {
                     // For unknown type_ids (custom class instances that aren't
                     // TYPE_ID_OBJECT), try to resolve the class name via
                     // type_of_bits. Falls back to "object" if lookup fails.
                     let class_bits = type_of_bits(_py, obj.bits());
-                    let name = class_name_for_error(class_bits);
+                    let name = crate::builtins::classes::class_tp_name_text(_py, class_bits);
                     if name != "<class>" {
                         Cow::Owned(name)
                     } else {

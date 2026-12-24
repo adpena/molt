@@ -164,6 +164,7 @@ OBJECT_SHAPE_FAMILIES = {
     "functools",
     "types",
     "itertools",
+    "collections",
     "contextvars",
     "io",
 }
@@ -339,6 +340,15 @@ def load_object_shapes(path: Path = TABLE) -> list[dict[str, object]]:
             raise ValueError(f"resource-bearing object shape {name} must be a task")
         names.add(name)
         ids.add(shape_id)
+    families = {row["name"]: row["family"] for row in rows}
+    for row in rows:
+        base = row.setdefault("extends", None)
+        if base is not None and (
+            base == row["name"] or families.get(base) != row["family"]
+        ):
+            raise ValueError(
+                f"object shape {row['name']} must extend a shape of its own family: {base!r}"
+            )
     rows.sort(key=lambda row: int(row["id"]))
     if (rows[0]["name"], rows[0]["id"]) != ("PLAIN", 0):
         raise ValueError("PLAIN=0 must be the default object shape")
@@ -424,8 +434,18 @@ def render_object_shapes(shapes: list[dict[str, object]]) -> str:
         "    /// Whether `object.__new__` may allocate this payload: zeroed storage is\n"
         "    /// its state before `__init__`, and its class defines no `__new__`.\n"
         "    #[inline(always)]\n    pub const fn allows_object_new(self) -> bool {\n"
-        f"        matches!(self, {allocated})\n    }}\n}}\n\n"
+        f"        matches!(self, {allocated})\n    }}\n\n"
+        "    /// The base shape whose storage this payload keeps behind its own words.\n"
+        "    #[inline(always)]\n    pub const fn extends(self) -> Option<Self> {\n"
+        "        match self {\n"
     )
+    for row in shapes:
+        if row["extends"] is not None:
+            lines.append(
+                f"            Self::{_variant(str(row['name']).lower())} => "
+                f"Some(Self::{_variant(str(row['extends']).lower())}),\n"
+            )
+    lines.append("            _ => None,\n        }\n    }\n}\n\n")
     lines.append(
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n"
         "pub enum ObjectShapeLifecycleFamily {\n"

@@ -1231,8 +1231,10 @@ pub(crate) unsafe fn raise_attribute_miss(
                 crate::builtins::modules::raise_module_attribute_miss(py, obj_ptr, name_bits);
             }
             TYPE_ID_TYPE => {
-                let class_name = string_obj_to_owned(obj_from_bits(class_name_bits(obj_ptr)))
-                    .unwrap_or_default();
+                let class_name = crate::builtins::classes::class_tp_name_text(
+                    py,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                );
                 let message = format!("type object '{class_name}' has no attribute '{attr_name}'");
                 attr_error_with_obj_message(py, &message, attr_name, obj_bits);
             }

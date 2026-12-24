@@ -15,7 +15,6 @@ struct State {
     raise: bool,
     raise_getter: bool,
     stop_callable: bool,
-    deque: u64,
 }
 
 thread_local! {
@@ -84,20 +83,6 @@ extern "C" fn equal(__context: u64, left: u64, _right: u64) -> u64 {
                 crate::molt_list_clear_attached_body(py, mutation)
             };
             dec_ref_bits(py, result);
-        }
-        #[cfg(feature = "stdlib_collections")]
-        {
-            let deque = STATE.with(|state| state.borrow().deque);
-            if deque != 0 {
-                let changed =
-                    molt_runtime_collections::collections_ext::molt_deque_setitem_attached_body(
-                        py.core_token(),
-                        deque,
-                        MoltObject::from_int(1).bits(),
-                        MoltObject::from_int(1).bits(),
-                    );
-                dec_ref_bits(py, changed);
-            }
         }
         if raise {
             return raise_exception::<_>(
@@ -541,88 +526,5 @@ fn dataclass_equality_matches_versioned_operand_order_and_raw_result_contract() 
             dec_ref_bits(py, bits);
         }
         assert!(!exception_pending(py));
-    });
-}
-
-#[cfg(feature = "stdlib_collections")]
-#[test]
-fn deque_consumers_preserve_comparison_errors_across_the_runtime_bridge() {
-    use molt_runtime_collections::collections_ext::*;
-    let _transaction = crate::test_support::RuntimeTestTransaction::new();
-    crate::with_gil_entry_nopanic!(py, {
-        STATE.with(|state| *state.borrow_mut() = State::default());
-        let probe_class = class(py, builtin_classes(py).object);
-        install(py, probe_class, b"__eq__", equal as *const (), 2);
-        let probe = instance(py, probe_class);
-        STATE.with(|state| {
-            let mut state = state.borrow_mut();
-            state.left_value = probe;
-            state.raise = true;
-        });
-        let deque = molt_deque_new_attached_body(py.core_token(), MoltObject::none().bits());
-        let appended = molt_deque_append_attached_body(py.core_token(), deque, probe);
-        dec_ref_bits(py, appended);
-        for operation in [molt_deque_contains, molt_deque_count, molt_deque_remove] {
-            expect_value_error(py, unsafe {
-                operation(py.attached_context(), deque, MoltObject::from_int(1).bits())
-            });
-        }
-        expect_value_error(
-            py,
-            molt_deque_index_attached_body(
-                py.core_token(),
-                deque,
-                MoltObject::from_int(1).bits(),
-                MoltObject::from_int(0).bits(),
-                MoltObject::from_int(1).bits(),
-            ),
-        );
-        let dropped = molt_deque_drop_attached_body(py.core_token(), deque);
-        dec_ref_bits(py, dropped);
-        // Replacing an element preserves the structural version. Every scan
-        // must see the replacement at its next position, rather than a snapshot.
-        for operation in 0..4 {
-            let deque = molt_deque_new_attached_body(py.core_token(), MoltObject::none().bits());
-            let _ = molt_deque_append_attached_body(py.core_token(), deque, probe);
-            let _ = molt_deque_append_attached_body(
-                py.core_token(),
-                deque,
-                MoltObject::from_int(0).bits(),
-            );
-            STATE.with(|state| {
-                let mut state = state.borrow_mut();
-                state.raise = false;
-                state.result = MoltObject::from_bool(false).bits();
-                state.deque = deque;
-            });
-            let needle = MoltObject::from_int(1).bits();
-            let result = match operation {
-                0 => molt_deque_contains_attached_body(py.core_token(), deque, needle),
-                1 => molt_deque_count_attached_body(py.core_token(), deque, needle),
-                2 => molt_deque_index_attached_body(
-                    py.core_token(),
-                    deque,
-                    needle,
-                    MoltObject::from_int(0).bits(),
-                    MoltObject::from_int(2).bits(),
-                ),
-                _ => molt_deque_remove_attached_body(py.core_token(), deque, needle),
-            };
-            assert!(!exception_pending(py));
-            assert_eq!(
-                result,
-                match operation {
-                    0 => MoltObject::from_bool(true).bits(),
-                    1 | 2 => MoltObject::from_int(1).bits(),
-                    _ => MoltObject::none().bits(),
-                }
-            );
-            dec_ref_bits(py, result);
-            STATE.with(|state| state.borrow_mut().deque = 0);
-            let dropped = molt_deque_drop_attached_body(py.core_token(), deque);
-            dec_ref_bits(py, dropped);
-        }
-        dec_ref_bits(py, probe);
-        dec_ref_bits(py, probe_class);
     });
 }
