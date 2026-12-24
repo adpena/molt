@@ -4235,7 +4235,8 @@ this order, because the fields depend on it.
 6. Then the compiler: `__future__`, symbol table, code generation.
 
 **The experiment (critic's edit 11, 2026-12-24).** I built the generator
-and a table-driven parser as a scratch probe on the 3.12.11 grammar.
+and a table-driven parser as a scratch probe. The numbers below are for
+the 3.12.11 grammar; the table after them covers the four pinned grammars.
 
 - *Generator.* 408 lines of Python. It reads the grammar with pegen's own
   reader and emits flat tables: 244 rules become 593 after flattening,
@@ -4270,6 +4271,30 @@ and a table-driven parser as a scratch probe on the 3.12.11 grammar.
   against 0.476 s for CPython's parser. 2.9 times slower, untuned (a hash
   map memo, one vector per alternative).
 
+The same generator then read the four pinned grammars, and the same 83
+programs ran against each minor's own CPython:
+
+| Pinned grammar | Rules | `invalid_` rules | Raise sites | Typed from text | Refused | Tree helpers | Table bytes | Equal of 83 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v3.12.16 | 244 | 50 | 119 | 110 | 9 | 34 | 45,130 | 74 |
+| v3.13.18 | 250 | 54 | 126 | 116 | 10 | 34 | 46,117 | 74 |
+| v3.14.10 | 269 | 63 | 151 | 138 | 13 | 38 | 50,230 | 74 |
+| v3.15.2 | 278 | 69 | 170 | 156 | 14 | 38 | 52,317 | 60 |
+
+Raise sites grow by 43% from 3.12 to 3.15. The refused sites grow from 9
+to 14. They need one new condition (two adjacent tokens, 3.13) and one new
+raising helper (3.15); the position forms stay at 14. Every difference on
+every minor is in the two named classes. The
+3.15 count is lower because 3.15 moved the missing-comma error into a C
+helper, `_PyPegen_raise_error_for_missing_comma`, whose text is not
+pinned; 19 programs stop at that refused site.
+
+The first 3.15 run gave 10 wrong answers. The probe had read that helper
+as a tree helper, because its name is not a raise macro. That is the rule
+the generator must keep: every `_PyPegen_*` name is in one closed table
+that says tree, raise or condition, and a name outside the table refuses
+the build. A helper's kind never comes from the spelling of its name.
+
 *The alternative, by reading:* compile CPython's own parser. Hand-written
 C: 7,216 lines (`tokenizer.c` 2,961, `action_helpers.c` 1,618, `pegen.c`
 1,045, `pegen_errors.c` 452, the rest small). Generated C: `parser.c`
@@ -4282,7 +4307,7 @@ Every program that reaches `compile` would link the C ABI bridge.
 
 | Option | Measured or read | Dies if |
 | --- | --- | --- |
-| Generated Rust, table form (chosen) | 96 KB, 14 position forms, 34 tree helpers, 0 private names, 2.9× CPython's time | After the tokenizer port, the mutation differential keeps a red raise site with no general fix. Or the parser stays over 2× CPython's time on pinned `Lib` after the memo and allocation are fixed |
+| Generated Rust, table form (chosen) | 96 KB, 14 position forms, 4 conditions, 34 to 38 tree helpers, 0 private names, 2.9× CPython's time | After the tokenizer port, the mutation differential keeps a red raise site with no general fix. Or the parser stays over 2× CPython's time on pinned `Lib` after the memo and allocation are fixed |
 | CPython `Parser/*.c` (fallback, and the oracle either way) | 74 absent C-API names, arena, `Python-ast.c`, a tree conversion | A program with `compile` and no C extension links more bytes than the Rust option. Or `wasm32-unknown-unknown` cannot host the tokenizer's C library use |
 
 The table form has one more gain. Minors differ only in data. One
@@ -4397,15 +4422,30 @@ design the grammar actions already name each `_PyAST_*` constructor, so
 the node objects come from the same generated actions and the pinned
 `Parser/Python.asdl`.
 
-**Pins.** Nothing here is pinned yet. `third_party/cpython-3.12` is
-untracked and is v3.12.11; the pin is v3.12.16. The ARM guest holds the
-four pinned `Lib` trees (3.15.2 at `5e58eaad7c`), with no `Lib/test`, no
-`Grammar` and no `Parser`. The design needs, per minor, by hash, through
-`molt setup`: `Grammar/python.gram`, `Grammar/Tokens`, `Parser/Python.asdl`,
-`Tools/peg_generator/pegen` (the grammar reader), the hand-written parser C
-as reference text that is never compiled, and five `Lib/test` files
-(`test_syntax`, `test_exceptions`, `test_fstring`, `test_tokenize`,
-`test_codeop`). This fetch is owner-only and is not yet approved.
+**Pins.** The grammar is already pinned on main, with no fetch.
+`config/cpython_stdlib_snapshot.json` holds the full text of
+`Grammar/python.gram`, `Grammar/Tokens` and `Parser/Python.asdl` for the
+four pinned releases, each with its Git blob id and SHA-256 (roles
+`grammar`, `token_grammar`, `ast_schema`;
+`tools/gen_stdlib_module_union.py:100-108`). I recomputed the four grammar
+blob ids; they match. `gen_token_metadata.py` already reads the
+`token_grammar` role. The parser generator reads the `grammar` role the
+same way. It is the first reader of that role.
+
+Two things are not pinned, and both need the owner's yes to fetch. First,
+the hand-written parser C of each minor, as reference text that is never
+compiled: the tokenizer, `pegen.c`, `pegen_errors.c`, `action_helpers.c`
+and `string_parser.c`. The tokenizer port and each hand-typed helper are
+written from it, and the 3.15 missing-comma helper shows why. Second, five
+`Lib/test` files per minor: `test_syntax`, `test_exceptions`,
+`test_fstring`, `test_tokenize` and `test_codeop`. The ARM guest holds the
+four pinned `Lib` trees with no `Lib/test`. Both would enter as new roles
+in the same snapshot, not as a second pin store.
+
+The generator carries its own reader for the grammar's meta-syntax. The
+probe used pegen's reader from an untracked 3.12.11 tree. That reader read
+all four pinned grammars, so the meta-syntax did not change from 3.12 to
+3.15.
 
 **Alternatives.**
 
@@ -4427,20 +4467,21 @@ target minor. Red rows are counted per raise site, not per program.
 | Slice | Work removed or made true | Acceptance |
 | --- | --- | --- |
 | 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); gate tests on the farm |
-| 1 | Pins. Generator, token tables and the tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set |
+| 1 | Roles for the parser C text and the five `Lib/test` files. Generator, token tables and the tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set |
 | 2 | Interpreter, `Tree` actions, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the two caret readers call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once. Hello bytes do not grow. One grammar symbol in a linked program |
 | 3 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; token limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
 | 4 | Build-time caret anchors; the `compile` row only when reached | Traceback differentials unchanged; hello links no grammar table |
 
-Slices 1 and 2 cannot start for 3.13 to 3.15 before the pins exist. HF-1416
-stays open until slice 4 lands.
+The generator and the tables can start now for all four minors. The
+tokenizer port and the hand-typed helpers wait for the parser C text.
+HF-1416 stays open until slice 4 lands.
 
 **Not checked.** The probe used a toy tokenizer: no indentation, no
-f-strings, no continuation lines. It ran against CPython 3.12.16 with the
-3.12.11 grammar. It emitted no `Tree`. Its interpreter ran 8 of the 9 position forms; no
-case reached the ninth (from a node to the end). No 3.13 to 3.15 grammar was read,
-so `_metadata`, the 3.15 raise sites and the growth of the helper set per
-minor are unknown. No linked program was measured; the 96 KB is a
+f-strings, no continuation lines. So no indentation rule and no f-string
+rule fired on any minor. It emitted no `Tree`. Its interpreter ran 8 of
+the 9 position forms; no case reached the ninth (from a node to the end).
+The 83 programs are mine, not CPython's tests. `_metadata` was not read:
+the 3.15 parser C is not here. No linked program was measured; the 96 KB is a
 single-file probe. I did not check where a program sets its version at
 start, nor whether a program without extensions links `molt-cpython-abi`
 today. The critic's three verdict gaps (parentheses, indents, digits) were
