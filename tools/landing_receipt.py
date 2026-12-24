@@ -736,6 +736,11 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
             refusals.append(f"refused main update to {local}: unknown commit")
             continue
         tree_id = tree.stdout.strip()
+        # Every main update passes here, whichever tool wrote its receipt.
+        try:
+            refuse_donor_growth(remote, local, cwd=cwd)
+        except ValueError as exc:
+            refusals.append(f"refused main update to {local}: {exc}")
         if common_dir is None:
             common_dir = _common_dir(cwd)
         receipt = _read_receipt(

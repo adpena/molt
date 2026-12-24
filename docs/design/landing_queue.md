@@ -1789,6 +1789,10 @@ remote ref is `refs/heads/main`, it runs `tools/landing_receipt.py check-push
 - the local sha is not the zero id (deleting main is refused);
 - the remote sha is not the zero id (main must already exist);
 - `git rev-parse <local sha>^{tree}` succeeds (an unknown object refuses);
+- the update adds no line under the frozen Python front end
+  (`refuse_donor_growth` compares the remote sha with the local sha).
+  Every main update passes this check, whichever tool wrote its receipt;
+  `land --fast` asks the same function first, to refuse before a farm run;
 - `landing-receipts/<tree>.<remote sha>.json` exists, parses, has
   an admitting status and lists the local sha in `commits`. The hook checks
   the comparison for `passed-on-red` and the owner evidence for `forced`.

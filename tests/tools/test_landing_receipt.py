@@ -726,7 +726,12 @@ def test_the_frozen_python_front_end_takes_no_new_line(
     lr.refuse_donor_growth(frozen, shrunk, cwd=repo)
     (donor / "flow.py").write_text("a = 1\nc = 3\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "a line enters")
+    grown = _git(repo, "rev-parse", "HEAD").stdout.strip()
     with pytest.raises(ValueError, match="takes no new line"):
-        lr.refuse_donor_growth(
-            shrunk, _git(repo, "rev-parse", "HEAD").stdout.strip(), cwd=repo
-        )
+        lr.refuse_donor_growth(shrunk, grown, cwd=repo)
+    # The queue path wrote receipts without this check. The push decides.
+    _receipt(repo, base=frozen, commit=shrunk)
+    assert not lr.push_refusals([f"HEAD {shrunk} refs/heads/main {frozen}"], cwd=repo)
+    _receipt(repo, base=shrunk, commit=grown)
+    (refusal,) = lr.push_refusals([f"HEAD {grown} refs/heads/main {shrunk}"], cwd=repo)
+    assert "takes no new line" in refusal
