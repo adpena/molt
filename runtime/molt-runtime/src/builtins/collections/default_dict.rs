@@ -335,7 +335,7 @@ attached!(defaultdict_repr, py, (bits), {
     ) else {
         return none();
     };
-    let mut text = class_short_name(type_of_bits(py, bits)).into_bytes();
+    let mut text = class_short_name(type_of_bits(py, bits));
     text.push(b'(');
     text.extend(factory);
     text.extend(b", ");

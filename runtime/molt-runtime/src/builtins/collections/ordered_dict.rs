@@ -823,7 +823,7 @@ attached!(ordered_dict_repr, py, (bits), {
     let Some(ptr) = obj_from_bits(bits).as_ptr() else {
         return none();
     };
-    let name = class_short_name(type_of_bits(py, bits)).into_bytes();
+    let name = class_short_name(type_of_bits(py, bits));
     if unsafe { dict_len(dict.dict) } == 0 {
         return object_bits(alloc_string(py, &[&name[..], b"()"].concat()));
     }

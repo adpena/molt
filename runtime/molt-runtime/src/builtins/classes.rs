@@ -1610,9 +1610,9 @@ pub(crate) fn class_name_for_error(class_bits: u64) -> String {
 }
 
 /// `_PyType_Name`: the text after the last dot of the class's name.
-pub(crate) fn class_short_name(class_bits: u64) -> String {
-    let mut name = class_name_for_error(class_bits);
-    if let Some(dot) = name.rfind('.') {
+pub(crate) fn class_short_name(class_bits: u64) -> Vec<u8> {
+    let mut name = crate::object::ops_format::format_class_name_bytes(class_bits);
+    if let Some(dot) = name.iter().rposition(|&byte| byte == b'.') {
         name.drain(..=dot);
     }
     name

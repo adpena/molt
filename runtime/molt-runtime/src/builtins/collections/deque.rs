@@ -577,7 +577,7 @@ attached!(deque_repr, py, (bits), {
     else {
         return none();
     };
-    let mut repr = class_short_name(type_of_bits(py, bits)).into_bytes();
+    let mut repr = class_short_name(type_of_bits(py, bits));
     repr.push(b'(');
     repr.extend(text);
     if let Some(maxlen) = maxlen {
