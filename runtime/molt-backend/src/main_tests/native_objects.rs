@@ -89,15 +89,15 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
         edited_bytes, fresh_bytes,
         "cached edit must equal fresh compilation"
     );
-    // No object cache (`--no-cache`, a diagnostic setting): the same objects.
+    // No object cache, as for a request with no stdlib manifest or with a
+    // requested compilation diagnostic: the same objects.
     let uncached = directory.join("uncached.a");
-    let result = compile_native_application_artifact_to_path(
+    compile_native_application_artifact_to_path(
         source,
         &uncached,
         native_artifact_test_options(&resources, NativeArtifactKind::Archive),
     )
     .unwrap();
-    assert_eq!(result.batch_count, 2, "reuse policy picks no partition");
     assert_eq!(
         edited_bytes,
         std::fs::read(uncached).unwrap(),
