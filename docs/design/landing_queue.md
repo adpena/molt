@@ -558,7 +558,12 @@ it passes each red program and loses no pass. Before this a base mismatch
 recorded nothing: land92 passed 31 gates and was undecided. A candidate
 mismatch still records nothing and is undecided: a presubmit gate holds only
 changed programs, and changed source can be red for a new reason. A base
-program that passes against an expected failure is no observation. Open: an
+program that passes against an expected failure is no observation. A base
+program on which CPython itself exits 1, where the test compares no error
+text, is a red program too (2026-12-24): land107 passed 46 gates and was
+undecided, because its base held one and recorded nothing. A CPython timeout
+stays no observation. Open: a base gate that holds a timeout records no
+passes, so a pass lost beside it is not seen (HF-1467). Open: an
 expected-failure mark counts as a pass, so marking a red program repairs it.
 A closed differential with a recorded program timeout creates
 a base obligation for that gate on its actual execution cell. A repeat

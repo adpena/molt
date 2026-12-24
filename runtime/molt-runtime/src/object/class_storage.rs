@@ -990,14 +990,20 @@ impl<'guard> RuntimeClassRetirement<'guard> {
                 owner: crate::PtrDropGuard::new(py, ptr),
             });
             unsafe { super::class_begin_runtime_retirement(ptr) };
-            added.push(crate::PtrSlot(ptr));
+            added.push(super::gc::GcNode::Runtime(crate::PtrSlot(ptr)));
         }
         // Admission is closed for the whole added cohort before any callback.
         // The canonical weakref primitive nulls all target links before invoking
         // surviving callbacks, without holding registry locks across Python.
         let changed = !added.is_empty();
         if changed {
-            super::weakref::weakref_handle_cycle_unreachable(py, &added, |_| false);
+            super::weakref::weakref_end_links(
+                py,
+                added.iter().copied(),
+                super::weakref::WeakClear::All,
+                |_| false,
+            )
+            .run(py);
             // Factories and schema/cache enumeration need not share an order.
             // The sealed MRO orders descendants before bases without another
             // declaration table, matching CPython's static-type retirement.

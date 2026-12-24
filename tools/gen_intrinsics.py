@@ -143,10 +143,6 @@ IPADDRESS_LEAF_RESOLVERS_DIR = (
 IPADDRESS_LEAF_RESOLVER_INDEX = IPADDRESS_LEAF_RESOLVERS_DIR / "mod.rs"
 TK_LEAF_RESOLVERS_DIR = ROOT / "runtime/molt-runtime-tk/src/intrinsics_generated"
 TK_LEAF_RESOLVER_INDEX = TK_LEAF_RESOLVERS_DIR / "mod.rs"
-COLLECTIONS_LEAF_RESOLVERS_DIR = (
-    ROOT / "runtime/molt-runtime-collections/src/intrinsics_generated"
-)
-COLLECTIONS_LEAF_RESOLVER_INDEX = COLLECTIONS_LEAF_RESOLVERS_DIR / "mod.rs"
 SERIAL_LEAF_RESOLVERS_DIR = (
     ROOT / "runtime/molt-runtime-serial/src/intrinsics_generated"
 )
@@ -230,15 +226,6 @@ LEAF_RESOLVER_REGISTRIES = {
         "crate_path": "molt_runtime_tk",
         "crate_resolver_path": "molt_runtime_tk::intrinsics_generated::tk_resolver",
         "function_path_prefix": "crate::intrinsics",
-    },
-    "collections": {
-        "output": COLLECTIONS_LEAF_RESOLVERS_DIR / "collections_resolver.rs",
-        "module_index": COLLECTIONS_LEAF_RESOLVER_INDEX,
-        "crate_path": "molt_runtime_collections",
-        "crate_resolver_path": (
-            "molt_runtime_collections::intrinsics_generated::collections_resolver"
-        ),
-        "function_path_prefix": "crate::collections_ext",
     },
     "archive": {
         "output": SERIAL_LEAF_RESOLVERS_DIR / "archive_resolver.rs",

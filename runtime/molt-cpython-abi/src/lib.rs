@@ -103,6 +103,7 @@ pub use api::memory::{
     NativeGcVisitProc, native_gc_node_clear, native_gc_node_decref, native_gc_node_finalize,
     native_gc_node_incref, native_gc_node_refcount, native_gc_node_visit,
 };
+pub use api::weakref::{native_publish_weakrefs, native_supports_weakrefs};
 pub use bridge::{AbiHandle, ObjectBridge};
 pub use hooks::{
     BorrowedHandleResult, DictOp, EXCEPTION_SNAPSHOT_ARGS, EXCEPTION_SNAPSHOT_CAUSE,

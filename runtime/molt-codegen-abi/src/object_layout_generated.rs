@@ -873,9 +873,11 @@ pub enum DictionaryViewKind {
     Items = crate::TYPE_ID_DICT_ITEMS_VIEW,
 }
 
-#[repr(transparent)]
+/// `owner` is the mapping that gave the view; zero for an exact dict.
+#[repr(C)]
 pub struct DictionaryViewPayload {
     pub dictionary: u64,
+    pub owner: u64,
 }
 
 /// The shared logical tombstone for dictionary and set probe tables.
@@ -7435,12 +7437,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xa34ab1a47af40797;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x39e5319d0bbbc345;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_a34ab1a47af40797_", $mode)
+        concat!("molt_generated_object_abi_39e5319d0bbbc345_", $mode)
     };
 }

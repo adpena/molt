@@ -328,7 +328,6 @@ _WASM_PROFILE_POLICY_EXCLUDED_FEATURES = frozenset(
 
 _MICRO_BASE_RUNTIME_FEATURES: tuple[str, ...] = (
     "stdlib_asyncio",
-    "stdlib_collections",
     "stdlib_fs_extra",
     "stdlib_logging_ext",
 )

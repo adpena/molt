@@ -3039,12 +3039,13 @@ pub(crate) fn range_len_i64(start: i64, stop: i64, step: i64) -> i64 {
     1 + span / step_abs
 }
 
-/// The DictSubclass shape owns its backing dictionary immediately before the
+/// Every dict-backed shape owns its backing dictionary immediately before the
 /// ordinary instance dictionary. Allocation, seal, access and lifecycle share
 /// this one tail extent; there is no side-table representation for small objects.
 pub(crate) unsafe fn dict_subclass_storage_slot(ptr: *mut u8) -> Option<*mut u64> {
     unsafe {
-        if super::object_shape_id(ptr) != super::ObjectShapeId::DictSubclass {
+        let family = super::object_shape_lifecycle_family(super::object_shape_id(ptr));
+        if family != super::ObjectShapeLifecycleFamily::DictSubclass {
             return None;
         }
         let offset = super::object_payload_size(ptr)

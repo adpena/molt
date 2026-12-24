@@ -306,7 +306,6 @@ extern int          PyObject_AsFileDescriptor(PyObject *op);
 extern PyObject  **_PyObject_GetDictPtr(PyObject *op);
 extern void         _PyObject_ClearManagedDict(PyObject *op);
 extern int          _PyObject_VisitManagedDict(PyObject *op, visitproc visit, void *arg);
-extern void         PyObject_ClearWeakRefs(PyObject *op);
 extern int          _PyObject_LookupAttr(PyObject *op, PyObject *name, PyObject **result);
 
 #define Py_VISIT(op) do { if ((op) && visit((PyObject *)(op), arg)) return -1; } while (0)
@@ -735,8 +734,6 @@ extern int PyOS_vsnprintf(char *str, size_t size, const char *format, va_list va
 extern double PyOS_string_to_double(const char *str, char **endptr, PyObject *overflow_exception);
 extern long PyOS_strtol(const char *str, char **endptr, int base);
 extern unsigned long PyOS_strtoul(const char *str, char **endptr, int base);
-extern int PyWeakref_Check(PyObject *op);
-extern PyObject *PyWeakref_GetObject(PyObject *ref);
 
 /* ── Module API version used by PyModule_Create macro ────────────────────── */
 

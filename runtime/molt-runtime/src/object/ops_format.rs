@@ -1716,58 +1716,17 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 if !guard.active() {
                     return "...".into();
                 }
-                let dict_bits = dict_view_dict_bits(ptr);
-                let dict_obj = obj_from_bits(dict_bits);
-                if let Some(dict_ptr) = dict_obj.as_ptr()
-                    && crate::is_dict_storage_type(object_type_id(dict_ptr))
-                {
-                    let Some(pairs) = super::ops_dict::dict_snapshot(
-                        _py,
-                        dict_ptr,
-                        super::ops_dict::DictSnapshotKind::Entries,
-                    ) else {
-                        return Vec::new().into();
-                    };
-                    let mut out = if type_id == TYPE_ID_DICT_KEYS_VIEW {
-                        FormatBuffer::from("dict_keys([")
-                    } else if type_id == TYPE_ID_DICT_VALUES_VIEW {
-                        FormatBuffer::from("dict_values([")
-                    } else {
-                        FormatBuffer::from("dict_items([")
-                    };
-                    let mut first = true;
-                    for pair in pairs.as_chunks::<2>().0 {
-                        if !first {
-                            out.push_str(", ");
-                        }
-                        first = false;
-                        if type_id == TYPE_ID_DICT_ITEMS_VIEW {
-                            out.push('(');
-                            out.push_output(_py, format_obj_output(_py, obj_from_bits(pair[0])));
-                            if exception_pending(_py) {
-                                break;
-                            }
-                            out.push_str(", ");
-                            out.push_output(_py, format_obj_output(_py, obj_from_bits(pair[1])));
-                            if exception_pending(_py) {
-                                break;
-                            }
-                            out.push(')');
-                        } else {
-                            let val = if type_id == TYPE_ID_DICT_KEYS_VIEW {
-                                pair[0]
-                            } else {
-                                pair[1]
-                            };
-                            out.push_output(_py, format_obj_output(_py, obj_from_bits(val)));
-                            if exception_pending(_py) {
-                                break;
-                            }
-                        }
-                    }
-                    out.push_str("])");
-                    return out.into();
-                }
+                // The iterator of the view's own class gives the order.
+                let Some(list) = crate::object::ops::list_from_iter_bits(_py, obj.bits()) else {
+                    return Vec::new().into();
+                };
+                let mut out = FormatBuffer::from("");
+                out.push_str(&class_name_for_error(type_of_bits(_py, obj.bits())));
+                out.push('(');
+                out.push_output(_py, format_obj_output(_py, obj_from_bits(list)));
+                out.push(')');
+                dec_ref_bits(_py, list);
+                return out.into();
             }
             if type_id == TYPE_ID_ITER {
                 return "<iter>".into();

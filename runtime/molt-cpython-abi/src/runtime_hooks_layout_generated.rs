@@ -1561,6 +1561,20 @@ pub struct RuntimeHooks {
     /// caller that must run tp_finalize, 0 when already finalized/no longer
     /// eligible, and -1 for an unknown native identity.
     pub native_gc_claim_finalizer: unsafe extern "C" fn(addr: usize) -> std::os::raw::c_int,
+    /// Clear every weak reference to a C object whose destructor has begun, then
+    /// run the surviving callbacks. The object's storage stays valid for the call.
+    pub native_weakrefs_clear: unsafe extern "C" fn(addr: usize),
+    /// Construct `weakref.ref` or `weakref.proxy` through the runtime registry.
+    /// A `None` callback shares the basic handle, as in CPython.
+    pub weakref_new: unsafe extern "C" fn(
+        object_bits: u64,
+        callback_bits: u64,
+        proxy: bool,
+    ) -> OwnedHandleResult,
+    /// Return 1 for a runtime reference, proxy or subclass instance, else 0.
+    pub weakref_check: unsafe extern "C" fn(bits: u64) -> std::os::raw::c_int,
+    /// Upgrade a checked weak handle. `Missing` means a dead referent.
+    pub weakref_referent: unsafe extern "C" fn(bits: u64) -> OwnedHandleResult,
     /// Process both managed and native candidates in the runtime's one
     /// deterministic, epoch-pinned trial-deletion graph.
     pub gc_collect: unsafe extern "C" fn() -> isize,
@@ -1665,7 +1679,7 @@ pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([
-        0x4c7a0e3ad27d35ea,
+        0x7046b92643a56256,
         molt_codegen_abi::NameId::ABI_FINGERPRINT,
         molt_codegen_abi::GENERATED_OBJECT_ABI_FACTS.fingerprint(),
         molt_codegen_abi::MOLT_REFCOUNT_ATOMIC as u64,
@@ -2001,6 +2015,10 @@ macro_rules! with_runtime_hook_fields {
                 native_gc_is_tracked,
                 native_gc_is_finalized,
                 native_gc_claim_finalizer,
+                native_weakrefs_clear,
+                weakref_new,
+                weakref_check,
+                weakref_referent,
                 gc_collect,
                 gc_enable,
                 gc_disable,

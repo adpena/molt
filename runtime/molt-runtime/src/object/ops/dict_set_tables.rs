@@ -2235,7 +2235,7 @@ pub(crate) unsafe fn dict_set_with_hash_in_place(
     }
 }
 
-unsafe fn dict_set_with_hash_deferred<'a, 'py>(
+pub(crate) unsafe fn dict_set_with_hash_deferred<'a, 'py>(
     _py: &'a PyToken<'py>,
     ptr: *mut u8,
     key_bits: u64,

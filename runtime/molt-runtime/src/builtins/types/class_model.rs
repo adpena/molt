@@ -786,9 +786,8 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
                 && intrinsic_layout_owner(_py, cls_ptr).is_none()
         };
         if !object_new_allocates {
-            let class_name = class_name_for_error(cls_bits);
-            let msg =
-                format!("object.__new__({class_name}) is not safe, use {class_name}.__new__()");
+            let name = crate::builtins::classes::class_tp_name_text(_py, cls_bits);
+            let msg = format!("object.__new__({name}) is not safe, use {name}.__new__()");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         }
         unsafe {
@@ -1094,8 +1093,8 @@ pub(crate) unsafe fn object_set_class(
                 BuiltinExc::TypeError,
                 &format!(
                     "__class__ assignment: '{}' object layout differs from '{}'",
-                    class_name_for_error(class_bits),
-                    class_name_for_error(current_class_bits),
+                    crate::builtins::classes::class_tp_name_text(_py, class_bits),
+                    crate::builtins::classes::class_tp_name_text(_py, current_class_bits),
                 ),
             );
             return Err(());
