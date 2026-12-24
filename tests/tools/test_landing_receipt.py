@@ -743,7 +743,7 @@ def test_a_base_replay_carries_what_its_candidate_settled(tmp_path: Path) -> Non
 
 
 def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
-    pushed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pushed: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The settled list decides whether a base runs, never what its run proves.
 
@@ -922,7 +922,7 @@ def test_the_frozen_python_front_end_takes_no_new_line(
 
 
 def test_a_closed_base_answers_no_lost_pass_of_another_gate(
-    pushed, tmp_path: Path
+    pushed: tuple[Path, Path, str], tmp_path: Path
 ) -> None:
     """A base that closed without a run reports the nodes it collected.
 
