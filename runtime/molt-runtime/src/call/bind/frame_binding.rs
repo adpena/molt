@@ -909,7 +909,7 @@ unsafe fn bind_python_frame<'a, 'py>(
                     let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
                     crate::object::ops_format::with_string_bytes(obj_from_bits(name), |bytes| {
                         std::str::from_utf8(bytes).ok().and_then(|source| {
-                            crate::builtins::diagnostic_suggestions::calculate_suggestion(
+                            molt_obj_model::argument_diagnostics::calculate_suggestion(
                                 source,
                                 &candidates,
                             )

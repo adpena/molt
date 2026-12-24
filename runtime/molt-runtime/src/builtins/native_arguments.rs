@@ -7,6 +7,7 @@ use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
 use crate::object::ops_format::with_string_bytes;
 use crate::object::seq_access::{PinnedSequenceSnapshot, PinnedTuple};
 use crate::*;
+use molt_obj_model::argument_diagnostics::{ArgumentDiagnostics, calculate_suggestion};
 
 #[derive(Clone, Copy)]
 pub(crate) struct NativeKeywords<'a> {
@@ -306,16 +307,15 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             "invalid native parameter metadata",
         );
     }
+    let diagnostics = ArgumentDiagnostics {
+        function: Some(label),
+    };
     let given = values.len() + keywords.names().len();
     if given > count {
         return raise_exception(
             py,
             BuiltinExc::TypeError,
-            &format!(
-                "{label}() takes at most {count} {}argument{} ({given} given)",
-                if values.is_empty() { "keyword " } else { "" },
-                if count == 1 { "" } else { "s" },
-            ),
+            &diagnostics.too_many(count, values.len(), given),
         );
     }
     // A required positional-only parameter (empty name) that no positional
@@ -331,14 +331,13 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
         return raise_exception(
             py,
             BuiltinExc::TypeError,
-            &format!(
-                "{label}() takes {} {required_positional} positional argument{} ({} given)",
+            &diagnostics.positional_count(
                 if required_positional < count {
                     "at least"
                 } else {
                     "exactly"
                 },
-                if required_positional == 1 { "" } else { "s" },
+                required_positional,
                 values.len(),
             ),
         );
@@ -380,10 +379,7 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!(
-                    "{label}() missing required argument '{name}' (pos {})",
-                    index + 1,
-                ),
+                &diagnostics.missing(&name, index + 1),
             );
         }
     }
@@ -400,20 +396,17 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!(
-                    "argument for {label}() given by name ('{name}') and position ({})",
-                    index + 1,
-                ),
+                &diagnostics.given_twice(&name, index + 1),
             );
         }
     }
-    unexpected_keyword(py, label, keywords.names(), names)?;
+    unexpected_keyword(py, diagnostics, keywords.names(), names)?;
     None
 }
 
 fn unexpected_keyword(
     py: &PyToken<'_>,
-    label: &str,
+    diagnostics: ArgumentDiagnostics<'_>,
     keywords: impl Iterator<Item = u64>,
     parameters: &[u64],
 ) -> Option<()> {
@@ -464,32 +457,14 @@ fn unexpected_keyword(
                             .collect();
                         let candidates = candidates?;
                         let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
-                        crate::builtins::diagnostic_suggestions::calculate_suggestion(
-                            source,
-                            &candidates,
-                        )
-                        .map(str::to_owned)
+                        calculate_suggestion(source, &candidates).map(str::to_owned)
                     })
                     .flatten()
                 }
             })
             .flatten();
-        let (prefix, suffix) = if !suggestions_enabled {
-            (
-                "'".to_owned(),
-                format!("' is an invalid keyword argument for {label}()"),
-            )
-        } else if let Some(suggestion) = suggestion {
-            (
-                format!("{label}() got an unexpected keyword argument '"),
-                format!("'. Did you mean '{suggestion}'?"),
-            )
-        } else {
-            (
-                format!("{label}() got an unexpected keyword argument '"),
-                "'".to_owned(),
-            )
-        };
+        let (prefix, suffix) =
+            diagnostics.unexpected_keyword(suggestions_enabled.then_some(suggestion.as_deref()));
         use crate::object::ops_format::{FormatError, format_obj_str_output};
         let result: Result<Vec<u8>, FormatError> =
             format_obj_str_output(py, obj_from_bits(keyword)).with_bytes(py, |display| {
@@ -521,9 +496,5 @@ fn unexpected_keyword(
             ),
         };
     }
-    raise_exception(
-        py,
-        BuiltinExc::TypeError,
-        &format!("invalid keyword argument for {label}()"),
-    )
+    raise_exception(py, BuiltinExc::TypeError, &diagnostics.invalid_keyword())
 }

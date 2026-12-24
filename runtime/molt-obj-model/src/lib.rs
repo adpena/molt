@@ -4,6 +4,7 @@
 const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_LANG_OBJ_MODEL");
 
 pub mod address_hash;
+pub mod argument_diagnostics;
 mod attribute_lookup;
 pub use attribute_lookup::AttributeLookup;
 
