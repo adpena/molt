@@ -443,7 +443,7 @@ def test_timeout_preserves_original_failure_without_cold_rebuild(
 def test_source_scope_marks_exec_eval_cases(tmp_path: Path) -> None:
     basic = tmp_path / "tests" / "differential" / "basic"
     basic.mkdir(parents=True)
-    for name in ("exec_locals_scope.py", "eval_locals_scope.py"):
+    for name in ("exec_locals_mapping.py", "eval_locals_scope.py"):
         (basic / name).write_text(
             "# MOLT_META: verified_subset_scope=dynamic_execution_policy "
             "expect_fail=molt expect_fail_reason=too_dynamic_policy\n",
@@ -456,7 +456,7 @@ def test_source_scope_marks_exec_eval_cases(tmp_path: Path) -> None:
         repo_root=tmp_path,
     )
 
-    assert "tests/differential/basic/exec_locals_scope.py" in declared
+    assert "tests/differential/basic/exec_locals_mapping.py" in declared
     assert "tests/differential/basic/eval_locals_scope.py" in declared
     assert "tests/differential/basic/arith.py" not in declared
 
