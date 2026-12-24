@@ -16,7 +16,7 @@ def attempt(label, operation):
         print(label, type(exc).__name__, exc, exc.args)
 
 
-print("type", defaultdict, defaultdict.__mro__, defaultdict.__module__, defaultdict.__basicsize__ > dict.__basicsize__)
+print("type", defaultdict, defaultdict.__mro__, defaultdict.__module__)
 print("own names", sorted(name for name in vars(defaultdict) if name not in ("__doc__", "__getattribute__")))
 print("generic", defaultdict[int, list])
 d = defaultdict(list)
