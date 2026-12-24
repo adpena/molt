@@ -3279,6 +3279,8 @@ text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `
 - **The site:** the owning module's source digest, the code object that holds the call, and the start and end of the call. The runtime takes both from the caller's frame. A copy of
   the call for `finally`, or in a spliced body, has the same position and reads the same table. A frame without a position has no site and refuses, and so does a call from native code, such as `map(eval, xs)`. The first
   code step proves the position on each backend.
+- **The table.** One dict for each interpreter. The key is the caller's `co_filename`, the four numbers of the call's position, `eval` or `exec`, and the text. The dict compares the whole text.
+  The value is a code object, not a function, so each run makes a function over the globals of its call. The bootstrap installs the table before the application runs. A program with no text has no table.
 - **The body:** site, `eval` or `exec`, inherited `__future__` flags, optimization, Python release, target and text. It names no program, so `"x y"` compiles once and programs share it.
   The table from a site to its texts belongs to the program.
 
@@ -3293,8 +3295,10 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
   mapping's `__name__`, or `None` without one. A missing `__builtins__` is inserted. Each run makes new functions.
 - **Slice 1 admits** explicit globals in an exact dict, no locals and no closure. The dict must not be a module's namespace. The runtime marks these when it makes them
   (`alloc_namespace_dict`), so the test is one load. HF-1296 is an open edge: a loader can run a module on a dict without the mark.
+- **The body owns no source constant.** A tuple of constants in a text is built at each use. CPython builds it once, so the identity of such a tuple differs. It is an open difference.
+- **Three things in a text are still a miss:** a `__future__` flag that the calling module gives, an `eval` or `exec` inside the text, and `from m import *`.
 - **A miss** is one closed Rust enum: no site, no text for this site, a limit, an unknown argument, a module's namespace, separate locals, a text that does not parse. It holds the span of the call. The build
-  reports it as a diagnostic and never fails. At run time the same enum gives the message of `NotImplementedError`.
+  reports it in `closed_world_binding_fallbacks`, beside the other closed-world refusals, and never fails. No reporter of import sites exists yet (HF-717). At run time the same enum gives the message of `NotImplementedError`.
 - A text that does not parse gets no body. At run time it is a miss and raises `NotImplementedError`, as the owner ruled. CPython raises `SyntaxError`.
 
 ### What the solver must know
@@ -3327,10 +3331,10 @@ The code object that holds the site is a fact of the capture, so slice 1 has no 
 | Step | Stage of [the switch](#the-switch-adopted-2026-12-23) | After the switch |
 | --- | --- | --- |
 | 1. The evaluator over the canonical tree. **Built** (`closed_world/evaluated_text.rs`, `facts/text.rs`), without `%`. No solver calls it yet | 1, bodies | Stays |
-| 2. The open body and the two parse modes | 1, bodies | Stays |
-| 3. `eval`, `exec`, the table and the typed refusal in the runtime. **Built: the refusal** (`builtins/functions/text_calls.rs`). The table is not | Runtime | Stays |
-| 4a. `Source`, its identity, its reach and its entry state, defined once as the solver's input type | 3, bind | Stays |
-| 4b. A thin adapter from that type to today's discovery and its wire row | 3, bind | **Deleted at the switch** |
+| 2. The open body and the two parse modes. **Built** (`source_bodies/module_initializer/text.rs`) | 1, bodies | Stays |
+| 3. `eval`, `exec`, the table and the typed refusal in the runtime. **Built: the refusal** (`builtins/functions/text_calls.rs`). **Built: the table** | Runtime | Stays |
+| 4a. `Source`, its identity, its reach and its entry state, defined once as the solver's input type. **Built** (`SourceIdentity`, `UnitEntry::PassedGlobals`) | 3, bind | Stays |
+| 4b. A thin adapter from that type to today's discovery and its wire row. **Built** (`closed_world/program_texts.rs`, `admit_texts` in `owner_scans/program/filesystem.rs`) | 3, bind | **Deleted at the switch** |
 
 **Must run,** native and WASM, equal to CPython 3.15.2: `namedtuple("P", "x y")` inside a function, with `["x", "y"]`, with one field, with none; an `lru_cache` program that prints `cache_info()`;
 `import traceback`; the `len` program, whose text is a literal at the call.
