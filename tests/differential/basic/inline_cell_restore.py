@@ -68,3 +68,72 @@ def handler():
 
 
 handler()
+
+
+def own_handler():
+    try:
+        1 / 0
+    except ZeroDivisionError as x:
+        original = lambda: x
+        readers = [lambda: x for x in (1, 2)]
+    try:
+        print(x)
+    except UnboundLocalError:
+        print("unbound")
+    try:
+        print(type(original()).__name__)
+    except NameError:
+        print("original unbound")
+    print(readers[0]())
+
+
+own_handler()
+
+
+class Pause:
+    def __await__(self):
+        yield "paused"
+
+
+async def resume(xs):
+    x = 10
+    read = lambda: x
+
+    async def one(value):
+        await Pause()
+        return value
+
+    result = [await one(x) for x in xs]
+    return result, read()
+
+
+task = resume((1, 2))
+try:
+    print(task.send(None))
+    print(task.send(None))
+    task.send(None)
+except StopIteration as done:
+    print(done.value)
+
+try:
+    [y for x in (1,) for y in [y]]
+except NameError as error:
+    print(type(error).__name__)
+
+print([y for x in (0, 1) for y in ([y] if x else [23])])
+
+
+def nested_cells():
+    x = 5
+
+    def ordinary():
+        return [(lambda: x, [lambda: x for x in (10,)], x) for x in (x, 1)]
+
+    def suspended():
+        yield [(lambda: x, [lambda: x for x in (10,)], x) for x in (x, 1)]
+
+    for rows in (ordinary(), next(suspended())):
+        print([(a(), [g() for g in b], c) for a, b, c in rows])
+
+
+nested_cells()

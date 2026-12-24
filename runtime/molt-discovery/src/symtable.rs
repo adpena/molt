@@ -412,6 +412,7 @@ impl Tree {
 pub struct SymbolTable {
     pub(crate) writes: BindingWrites,
     resolved: Vec<HashMap<LocalSymbol, NameAccess>>,
+    borrowed_homes: HashSet<FrameHome>,
     pub(crate) definitions: HashMap<NodeId, usize>,
     imports: ModuleImports,
     entries: Vec<Entry>,
@@ -618,6 +619,11 @@ impl SymbolTable {
         (block == frame.0).then_some(FrameHome(BindingId(block, binding.1)))
     }
 
+    /// A comprehension can take this slot between publication and a later read.
+    pub fn lends_home(&self, home: FrameHome) -> bool {
+        self.borrowed_homes.contains(&home)
+    }
+
     /// Physical closure depth. Inlined comprehensions contribute no frame.
     pub fn cell_depth(&self, node: NodeId) -> Option<usize> {
         let access = self.resolve(node);
@@ -788,6 +794,7 @@ impl SymbolTable {
     fn index_bindings(
         entries: &[Entry],
         names: &mut LocalSymbols,
+        borrowed_homes: &mut HashSet<FrameHome>,
     ) -> Vec<HashMap<LocalSymbol, NameAccess>> {
         for implicit in [
             TYPE_FORMAT,
@@ -799,10 +806,18 @@ impl SymbolTable {
         }
         let mut rows: Vec<HashMap<LocalSymbol, NameAccess>> = Vec::with_capacity(entries.len());
         for (index, entry) in entries.iter().enumerate() {
-            let mut code = entry;
-            while code.comp_inlined {
-                let Some(parent) = code.parent else { break };
-                code = &entries[parent];
+            let mut frame = index;
+            while entries[frame].comp_inlined {
+                let Some(parent) = entries[frame].parent else {
+                    break;
+                };
+                frame = parent;
+            }
+            let code = &entries[frame];
+            if entry.comp_inlined {
+                for target in entry.iteration_targets() {
+                    borrowed_homes.insert(FrameHome(BindingId(frame, names.intern_str(target))));
+                }
             }
             let mut row = HashMap::with_capacity(entry.scopes.len());
             for (name, scope) in &entry.scopes {
@@ -1133,9 +1148,12 @@ fn analyze(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
             entries[index].execution = entries[index].parent.and_then(|p| entries[p].execution);
         }
     }
-    let resolved = SymbolTable::index_bindings(&entries, &mut builder.writes.names);
+    let mut borrowed_homes = HashSet::new();
+    let resolved =
+        SymbolTable::index_bindings(&entries, &mut builder.writes.names, &mut borrowed_homes);
     Ok(SymbolTable {
         resolved,
+        borrowed_homes,
         definitions,
         writes: builder.writes,
         imports: builder.imports,

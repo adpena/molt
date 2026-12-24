@@ -1,5 +1,5 @@
 //! Code object names follow source evaluation order, including names in code
-//! branches the compiler can later remove. Storage is owned by `ScopeTree`.
+//! branches the compiler can later remove. `SymbolTable` owns storage.
 
 use indexmap::{IndexMap, IndexSet};
 
