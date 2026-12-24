@@ -5718,22 +5718,27 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
         tmp_path.glob("*.heavy.json")
     ).seconds
 
-    # A closed failed build is a demand. A run the memory guard stopped is not.
-    def stopped(name: str, violation: object) -> dict[str, object]:
+    # A build that failed by itself is a demand. A killed run is not: the
+    # second record is the receipt of 2026-12-23 in every field history reads.
+    def failed(name: str, scope: str, code: int) -> dict[str, object]:
         return {
             "argv": ["python", f"tools/{name}.py"],
             "status": "failure",
+            "failure_scope": scope,
+            "returncode": code,
             "peak_rss_bytes": 75_538_456_576,
-            "build_growth_bytes": 1,
-            "guard_outcome": {
-                "descendants_closed": True,
-                "memory_violation": violation,
-            },
+            "build_growth_bytes": 7_396_851_712,
+            "guard_outcome": {"descendants_closed": True, "memory_violation": None},
         }
 
     (tmp_path / "stops.gates.heavy.json").write_text(
         json.dumps(
-            {"commands": [stopped("grew", None), stopped("ran_away", {"rss_kb": 1})]}
+            {
+                "commands": [
+                    failed("grew", "partition", 1),
+                    failed("ran_away", "global", 137),
+                ]
+            }
         ),
         encoding="utf-8",
     )
