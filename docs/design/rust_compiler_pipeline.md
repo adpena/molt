@@ -1249,7 +1249,7 @@ unrelated earlier name, resolving a previously absent provider, withdrawing
 that provider and refusing an invalid successor without invalidating readers
 of the last successful revision.
 
-Use the warm native stdlib partition as the first product cut.
+Under step 6 of [the order](#execution-and-acceptance), the warm native stdlib partition is the first reuse cut.
 `read_daemon_job_document` reads the addressed lease and shipped bodies, then
 pins resident bodies. `PreparedLinkSession` obtains link requirements from
 admitted declarations and symbolic dependencies while the resident wire stays
@@ -3578,6 +3578,7 @@ LLVM exceptions). Molt uses its own function keys, row rebinding and provider ev
 
 ## Each migration closes debt
 
+Under [the switch](#the-switch-adopted-2026-12-23) the phases land as one change. The accounting rule still holds.
 A phase's move is the moment its debt is cheapest to pay. Before a phase's Rust implementation lands,
 its design accounts for every open ledger row touching that phase: closed by the new design (how,
 with its test), or out of scope with a reason and an owner. Nothing is carried silently. Approved
@@ -4446,7 +4447,7 @@ patched stdlib, not exceptions.
   `tests/test_molt_discovery_parse_acceptance.py` compares admission with each minor's own `ast`
   over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
   3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
-  CPython's `ast` until the R4 switch deletes it.
+  CPython's `ast` until [the switch](#the-switch-adopted-2026-12-23) deletes it.
 - Rust text literals use Ruff's admitted token ranges and Molt's shared Unicode escape decoder.
   The syntax tree and scalar facts carry `PythonString`, preserving each Python code point across
   ordinary strings, implicit concatenation, f-strings and t-strings. Ordinary values use Ruff's
