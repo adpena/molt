@@ -3,7 +3,7 @@
 use super::{initializers, wire};
 use molt_discovery::TargetMinor;
 use molt_ir::addressed_program::AddressedProgram;
-use molt_ir::ir::{BackendIrDocument, FunctionReturnAbi, SimpleIR};
+use molt_ir::ir::{BackendIrDocument, CodeTemperature, FunctionReturnAbi, SimpleIR};
 use molt_ir::{FunctionIR, OpIR, OpKind};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -14,6 +14,15 @@ fn function(name: &str, abi: FunctionReturnAbi, ops: Vec<OpIR>) -> FunctionIR {
         return_abi: abi,
         ops,
         ..FunctionIR::default()
+    }
+}
+
+/// An entry that one interpreter runs once: the start of the program and the
+/// construction of its image.
+fn once(name: &str, abi: FunctionReturnAbi, ops: Vec<OpIR>) -> FunctionIR {
+    FunctionIR {
+        code_temperature: CodeTemperature::Cold,
+        ..function(name, abi, ops)
     }
 }
 
@@ -227,7 +236,7 @@ fn build(
     if let Some(target) = &input.trampoline_target {
         functions.push(FunctionIR {
             module: Some("__main__".to_owned()),
-            ..function(
+            ..once(
                 &input.entry_symbol,
                 FunctionReturnAbi::Void,
                 vec![call(target, &[], "v0"), OpIR::new(OpKind::RetVoid)],
@@ -250,7 +259,7 @@ fn build(
         call(&input.entry_symbol, &[], "v1"),
         OpIR::new(OpKind::RetVoid),
     ]);
-    functions.push(function(
+    functions.push(once(
         "molt_host_init",
         FunctionReturnAbi::Void,
         bind_registry(guard(host, true), &input.registry_imports),
@@ -281,7 +290,7 @@ fn build(
         attached.push(call(&input.entry_symbol, &[], "v1"));
     }
     attached.push(OpIR::new(OpKind::RetVoid));
-    functions.push(function(
+    functions.push(once(
         "molt_main",
         FunctionReturnAbi::Void,
         bind_registry(guard(attached, true), &input.registry_imports),
@@ -289,7 +298,7 @@ fn build(
     let mut isolate = bootstrap.clone();
     isolate.extend(constants);
     isolate.extend([none("v9"), operands(OpKind::Ret, &["v9"], None)]);
-    functions.push(function(
+    functions.push(once(
         ISOLATE_BOOTSTRAP,
         FunctionReturnAbi::Value,
         guard(isolate, false),
@@ -362,10 +371,20 @@ mod tests {
     }
 
     fn baselines() -> std::collections::BTreeMap<String, Baseline> {
-        serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/synthetic_application_entries.json"
-        ))
-        .expect("captured Python application entries")
+        let mut captured: std::collections::BTreeMap<String, Baseline> = serde_json::from_str(
+            include_str!("../../../../../tests/fixtures/synthetic_application_entries.json"),
+        )
+        .expect("captured Python application entries");
+        // The capture has no temperatures, so this states them from its own
+        // data: an entry without parameters starts the program or its image,
+        // once, and one with a parameter serves requests. `build` never reads
+        // the parameters; it marks an entry where it makes it.
+        for function in captured.values_mut().flat_map(|row| &mut row.functions) {
+            if function.params.is_empty() {
+                function.code_temperature = CodeTemperature::Cold;
+            }
+        }
+        captured
     }
 
     #[test]

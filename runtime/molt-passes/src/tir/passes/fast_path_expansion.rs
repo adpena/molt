@@ -129,37 +129,37 @@ use molt_ir::ir::{CompiledCallArguments, GuardedDispatch};
 use molt_ir::repr::Repr;
 use molt_ir::tir::call_targets::guarded_dispatch;
 
-/// Where an optional fast path pays, by code temperature: every block of a
-/// function whose temperature inlines fast paths, else the natural-loop bodies
-/// of run-once code. The one placement rule for value-level expansions and for
-/// inline site bodies such as the sequence iterator step.
-pub(crate) enum FastPathBlocks {
+/// Where an operation's inline fast path pays: every block of hot code, and the
+/// loops of run-once code. The rest of run-once code takes the compact form, a
+/// call of the runtime entry.
+///
+/// Hot code has no exception for the blocks that only a raise reaches. A
+/// register allocator works on the whole function, so compact code there
+/// changed loops and calls that hold none of it
+/// (`docs/design/foundation/inline_refcount.md`).
+///
+/// The one placement rule: value-level expansions, inline site bodies such as
+/// the sequence iterator step, and the reference-count transitions of every
+/// backend read it.
+pub enum FastPathBlocks {
     All,
-    Repeated(HashSet<BlockId>),
+    Only(HashSet<BlockId>),
 }
 
 impl FastPathBlocks {
-    /// The rule for `func`; `loops` is read only for run-once code.
-    pub(crate) fn of<'a>(
-        func: &TirFunction,
-        loops: impl FnOnce() -> &'a crate::tir::analysis::LoopForestResult,
-    ) -> Self {
+    /// The rule for `func`.
+    pub fn of(func: &TirFunction) -> Self {
         if func.code_temperature.inline_fast_paths() {
-            return Self::All;
+            Self::All
+        } else {
+            Self::Only(crate::tir::dominators::repeated_blocks(func))
         }
-        Self::Repeated(
-            loops()
-                .bodies
-                .values()
-                .flat_map(|body| body.iter().copied())
-                .collect(),
-        )
     }
 
-    pub(crate) fn contains(&self, block: BlockId) -> bool {
+    pub fn contains(&self, block: BlockId) -> bool {
         match self {
             Self::All => true,
-            Self::Repeated(blocks) => blocks.contains(&block),
+            Self::Only(blocks) => blocks.contains(&block),
         }
     }
 }
@@ -236,12 +236,7 @@ pub fn expand_iter_steps(environment: &BackendEnvironment, func: &mut TirFunctio
         return stats;
     }
     sites.sort_unstable();
-    let loops = std::cell::OnceCell::new();
-    let placement = FastPathBlocks::of(func, || {
-        loops.get_or_init(|| {
-            <crate::tir::analysis::LoopForest as crate::tir::analysis::Analysis>::compute(func)
-        })
-    });
+    let placement = FastPathBlocks::of(func);
     if environment.enabled(BackendEnv::TIR_OPT_STATS) {
         report_iter_steps(func, &sites, &placement);
     }
@@ -541,9 +536,9 @@ pub fn run(
 
     let facts = super::value_identity::ScalarFacts::new(func);
     let placement = if hot || pending.iter().any(|&(_, _, optional)| optional) {
-        FastPathBlocks::of(func, || facts.loops())
+        FastPathBlocks::of(func)
     } else {
-        FastPathBlocks::Repeated(HashSet::default())
+        FastPathBlocks::Only(HashSet::default())
     };
     pending.retain_mut(|(id, required, optional)| {
         *optional &= placement.contains(*id);

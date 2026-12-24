@@ -13,7 +13,7 @@ use super::blocks::{BlockId, Terminator, TirBlock};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
     ExceptionRegionNestingRole, kind_to_opcode_table, opcode_exception_region_nesting_role_table,
-    opcode_is_exception_transfer_edge_table,
+    opcode_is_exception_transfer_edge_table, opcode_publishes_resume_state_table,
 };
 use super::ops::{OpCode, TirOp};
 
@@ -345,6 +345,59 @@ fn reverse_postorder_from_roots_with(
 /// The executable full-CFG order used by backend lowering.
 pub fn executable_reverse_postorder(func: &TirFunction) -> Vec<BlockId> {
     reverse_postorder_with(func, CfgEdgePolicy::Full)
+}
+
+/// The executable blocks that one activation can run more than once: every
+/// block of a cycle, reducible or not.
+///
+/// A suspension ends the invocation and not the activation, so the block it
+/// resumes at follows it here. No CFG edge says so: a loop that suspends on
+/// each path is no cycle of the CFG, and one that suspends on some paths has a
+/// second entry, so it is no natural loop.
+pub fn repeated_blocks(func: &TirFunction) -> HashSet<BlockId> {
+    let order = executable_reverse_postorder(func);
+    let positions: HashMap<BlockId, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(position, &block)| (block, position))
+        .collect();
+    let mut resumes: HashMap<i64, BlockId> = HashMap::default();
+    for &block in &order {
+        if let Terminator::StateDispatch { cases, .. } = &func.blocks[&block].terminator {
+            resumes.extend(cases.iter().map(|&(state, target, _)| (state, target)));
+        }
+    }
+    let label_to_block = exception_label_to_block(func);
+    let mut targets = Vec::new();
+    let successors: Vec<Vec<usize>> = order
+        .iter()
+        .map(|block| {
+            let block = &func.blocks[block];
+            targets.clear();
+            append_block_successors(block, &label_to_block, CfgEdgePolicy::Full, &mut targets);
+            targets.extend(
+                block
+                    .ops
+                    .iter()
+                    .filter(|op| opcode_publishes_resume_state_table(op.opcode))
+                    .filter_map(TirOp::resume_state)
+                    .filter_map(|state| resumes.get(&state).copied()),
+            );
+            targets
+                .iter()
+                .filter_map(|target| positions.get(target).copied())
+                .collect()
+        })
+        .collect();
+    let mut repeated = HashSet::default();
+    IndexedDominance::compute_observing_cycles(
+        &successors,
+        0,
+        Some(&mut |position| {
+            repeated.insert(order[position]);
+        }),
+    );
+    repeated
 }
 
 // ---------------------------------------------------------------------------

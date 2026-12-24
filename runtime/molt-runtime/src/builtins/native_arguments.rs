@@ -263,29 +263,90 @@ pub(crate) fn bind_named<'guard, const N: usize>(
     names: [&str; N],
     required: usize,
 ) -> Option<NamedBinding<'guard, [Option<u64>; N]>> {
-    let mut parameter_bits = [0; N];
+    let mut parameters = [0; N];
+    let _owners = pin_parameters(py, &names, &mut parameters)?;
+    bind_named_slots(
+        py,
+        label,
+        values,
+        keywords,
+        &parameters,
+        required,
+        [None; N],
+    )
+}
+
+fn pin_parameters<'guard>(
+    py: &'guard PyToken<'guard>,
+    names: &[&str],
+    parameters: &mut [u64],
+) -> Option<Vec<PtrDropGuard<'guard>>> {
     let mut owners = Vec::new();
-    if owners.try_reserve_exact(N).is_err() {
+    if owners.try_reserve_exact(names.len()).is_err() {
         return raise_exception(
             py,
             BuiltinExc::MemoryError,
             "native parameter custody allocation failed",
         );
     }
-    for (slot, name) in parameter_bits.iter_mut().zip(names) {
+    for (slot, name) in parameters.iter_mut().zip(names) {
         let bits = dynamic_attr_name_bits(py, name.as_bytes())?;
         *slot = bits;
         if let Some(ptr) = obj_from_bits(bits).as_ptr() {
             owners.push(PtrDropGuard::preserving(py, ptr));
         }
     }
-    bind_named_slots(
+    Some(owners)
+}
+
+/// The positional arguments of a callable whose named parameters are all
+/// keyword-only.
+#[derive(Clone, Copy)]
+pub(crate) enum KeywordOnlyCall {
+    /// The callable takes none; the call gives this many.
+    NoPositional(usize),
+    /// `*args` collects them.
+    Variadic,
+}
+
+/// Bind the named parameters of a callable that takes them by keyword only.
+/// `N` is at least `names.len()`; the slots beyond the names stay empty.
+pub(crate) fn bind_keyword_only<'guard, const N: usize>(
+    py: &'guard PyToken<'guard>,
+    label: &str,
+    call: KeywordOnlyCall,
+    keywords: NativeKeywords<'_>,
+    names: &[&str],
+) -> Option<NamedBinding<'guard, [Option<u64>; N]>> {
+    let diagnostics = ArgumentDiagnostics {
+        function: Some(label),
+    };
+    if let KeywordOnlyCall::NoPositional(positional) = call {
+        let given = positional + keywords.names().len();
+        if given > names.len() {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &diagnostics.too_many(names.len(), positional, given),
+            );
+        }
+        if positional > 0 {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &diagnostics.positional_count("exactly", 0, positional),
+            );
+        }
+    }
+    let mut parameters = [0; N];
+    let _owners = pin_parameters(py, names, &mut parameters)?;
+    match_parameters(
         py,
-        label,
-        values,
+        diagnostics,
+        &[],
         keywords,
-        &parameter_bits,
-        required,
+        &parameters[..names.len()],
+        0,
         [None; N],
     )
 }
@@ -342,6 +403,20 @@ pub(crate) fn bind_named_slots<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u
             ),
         );
     }
+    match_parameters(py, diagnostics, values, keywords, names, required, slots)
+}
+
+/// Fill the slots in parameter order, then refuse what no parameter took.
+fn match_parameters<'guard, T: AsRef<[Option<u64>]> + AsMut<[Option<u64>]>>(
+    py: &'guard PyToken<'guard>,
+    diagnostics: ArgumentDiagnostics<'_>,
+    values: &[u64],
+    keywords: NativeKeywords<'_>,
+    names: &[u64],
+    required: usize,
+    slots: T,
+) -> Option<NamedBinding<'guard, T>> {
+    let count = names.len();
     let mut bound = NamedBinding {
         slots,
         owners: Vec::new(),

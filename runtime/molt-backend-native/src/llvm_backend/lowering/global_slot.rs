@@ -133,7 +133,7 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// The static cell store body for cell `index`: `(context, base, value,
     /// admission) -> void`.
     pub(super) fn static_cell_store_helper(&self, index: u32) -> FunctionValue<'ctx> {
-        let name = format!("__molt_static_cell_store_{index}");
+        let name = self.site_body_symbol(&format!("__molt_static_cell_store_{index}"));
         let context = self.context;
         let i64_type = context.i64_type();
         let logical_signature = context
@@ -143,8 +143,8 @@ impl<'ctx> LlvmBackend<'ctx> {
         if let Some(function) = self.module.get_compiled_function(&name) {
             return require_llvm_function_type(&name, function, signature);
         }
-        let retain = self.ensure_refcount_helper(RefcountOperation::Retain);
-        let release = self.ensure_refcount_helper(RefcountOperation::Release);
+        let retain = self.site_body_refcount(RefcountOperation::Retain, None);
+        let release = self.site_body_refcount(RefcountOperation::Release, None);
         let function = self.module.add_compiled_function(
             &name,
             logical_signature,
@@ -185,7 +185,7 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// The global slot read body for slot `index`: `(context, base, module,
     /// name, admission) -> owned value`; its miss is `molt_module_get_global`.
     pub(super) fn global_slot_read_helper(&self, index: u32) -> FunctionValue<'ctx> {
-        let name = format!("__molt_global_slot_read_{index}");
+        let name = self.site_body_symbol(&format!("__molt_global_slot_read_{index}"));
         let i64_type = self.context.i64_type();
         let logical_signature = i64_type.fn_type(
             &[
@@ -200,7 +200,7 @@ impl<'ctx> LlvmBackend<'ctx> {
         if let Some(function) = self.module.get_compiled_function(&name) {
             return require_llvm_function_type(&name, function, signature);
         }
-        let retain = self.ensure_refcount_helper(RefcountOperation::Retain);
+        let retain = self.site_body_refcount(RefcountOperation::Retain, None);
         let cold = self.runtime_import(RuntimeFn::ModuleGetGlobal);
         let function = self.module.add_compiled_function(
             &name,
@@ -276,14 +276,14 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// The closed-import body (`molt_codegen_abi::module_ready`): `(context,
     /// id, admission) -> owned module`.
     pub(super) fn module_import_closed_helper(&self) -> FunctionValue<'ctx> {
-        let name = "__molt_module_import_closed";
+        let name = &self.site_body_symbol("__molt_module_import_closed");
         let i64_type = self.context.i64_type();
         let logical_signature = i64_type.fn_type(&[i64_type.into(), i64_type.into()], false);
         let signature = prepend_execution_context(logical_signature);
         if let Some(function) = self.module.get_compiled_function(name) {
             return require_llvm_function_type(name, function, signature);
         }
-        let retain = self.ensure_refcount_helper(RefcountOperation::Retain);
+        let retain = self.site_body_refcount(RefcountOperation::Retain, None);
         let cold = self.runtime_import(RuntimeFn::ModuleEnsure);
         let block = self.module_ready_block();
         let function = self.module.add_compiled_function(
