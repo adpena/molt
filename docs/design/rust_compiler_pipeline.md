@@ -4515,7 +4515,12 @@ blob ids; they match. `gen_token_metadata.py` already reads the
 `token_grammar` role. The parser generator reads the `grammar` role the
 same way. It is the first reader of that role.
 
-Two things are not pinned, and both need the owner's yes to fetch. First,
+Two things are not pinned yet. The owner approved the fetch of both on
+2026-12-24, through an opt-in `molt setup` command, at the pinned revision
+of each minor, with a hash check. Nobody runs a fetch before the command
+and its hash rows are on main; that is the first step of slice 2 (lane
+`lane/pinned-parser-sources`). `parser.c` and `Python-ast.c` are not
+approved and not asked for. First,
 the hand-written parser C of each minor, as reference text that is never
 compiled: `action_helpers.c`, `pegen.c`, `pegen_errors.c`,
 `string_parser.c`, `pegen.h`, the tokenizer sources, and
@@ -4529,7 +4534,7 @@ depth rule are derived from this text, and the 3.15 missing-comma helper
 shows why. Second, five
 `Lib/test` files per minor: `test_syntax`, `test_exceptions`,
 `test_fstring`, `test_tokenize` and `test_codeop`. The ARM guest holds the
-four pinned `Lib` trees with no `Lib/test`. Both would enter as new roles
+four pinned `Lib` trees with no `Lib/test`. Both enter as new roles
 in the same snapshot, not as a second pin store.
 
 The generator carries its own reader for the grammar's meta-syntax. The
@@ -4605,12 +4610,14 @@ traceback time, in `traceback_caret_anchor` and
   hard switch.
 - **The Rust lowering holds no text when it writes the table.** It holds
   the canonical tree. The text is last seen in `ProgramSyntax::parse`.
-- **A defect on the way.** The lazy chain drops the end line: it reads
+- **A defect on the way (HF-1496).** The lazy chain drops the end line: it reads
   one line and sets the end line to the first (`ops_sys_traceback.rs`
   1550-1561; `traceback_payload_position` returns three of the four
-  numbers). On 3.13 and later CPython prints every line of the span. A
-  position that spans lines gets the last line's end column on the first
-  line. I found it by reading and ran nothing.
+  numbers). On 3.13 and later CPython prints every line of the span; on
+  3.12 it underlines the first line to its end. Molt puts the last
+  line's end column on the first line. I found it by reading Molt and by
+  running CPython 3.12, 3.13 and 3.15 on a five-line program; I ran no
+  Molt program.
 
 *The design.* The anchor is a function of three inputs: the text of the
 lines of the row, the row, and the minor. That is CPython's own
@@ -4626,21 +4633,73 @@ parses as a call or a binary operation.
   out. It is the present runtime function moved to the build, so the
   3.12 rule keeps its mix of byte and character columns.
 - *One writer*, placed where every code constructor of the image is
-  final, whichever lowering made it. It decodes the rows with the shared
-  `LocationRows` and reads the module text. Where that place is, and how
-  the text reaches it, is not traced yet. It is the first step of the
-  code.
-- *One carrier*: an owned field of the code object beside the table,
-  with one record for each row. The lazy chain reads the record at its
-  location index. `replace()` keeps it only when the table and the file
-  name are unchanged.
+  final. Its inputs are the text, the rows and the minor, and nothing
+  else. It takes the rows by decoding the table constant of each
+  constructor with the shared `LocationRows`, so it does not know which
+  lowering made the code. It takes the text from the admitted source
+  revision of the module. Today that revision keeps the canonical tree
+  and drops the text; the slice makes it keep the text. Whether a
+  function of the frozen Python lowering reaches an admitted revision in
+  Rust is not traced. The rule is fixed either way: if it needs any read
+  of a structure that only the frozen pipeline makes, the writer does not
+  cover that code, and such a frame keeps the run-time parse until the
+  hard switch deletes that lowering. No line changes in the frozen
+  Python. The first step of the code settles which of the two it is, and
+  this paragraph then says so.
 - *One printer*. It reads the record and parses nothing. The end line
-  travels with the frame, which also repairs the defect above.
-- *What stays until slice 3.* A code object whose table the program
-  made, by `replace(co_linetable=...)` or `types.CodeType`, has no
-  record. CPython parses the text at run time there, and so must Molt:
-  that frame keeps the old parser until slice 3 and then calls
-  `admit_text`. A counter separates the two cases.
+  travels with the frame, which also closes HF-1496.
+
+*The carrier.* Two forms can hold the records.
+
+| | A field of the code object | Image data keyed by the code slot |
+| --- | --- | --- |
+| What it is | An owned `bytes` beside `co_linetable`, set at construction | One read-only table of the program: for each code slot the offset of its records; for each row one record |
+| Bytes for each code object | 8 in the object, plus one `bytes` object (header and records) on the heap | 0 on the heap; 4 for the offset and the records in read-only data |
+| At code construction | One more constant made and one more argument for each of the three constructors | Nothing |
+| At startup | The cost above for every code object the program makes, used or not | Nothing if the linker places the table; one call in the application entry if it is registered |
+| Runtime ABI | A new payload field (`runtime_abi.toml`, generated layouts), three constructor signatures, `replace`, every backend | One read-only symbol or one registration; the code object does not change |
+| At print time | One load | One load through the slot index |
+
+I recommend the image data. The records are immutable whole-program
+facts and only the printer reads them, on a cold path. A code object
+that the build made already carries its typed identity: the program's
+dense code slot (`code_frame_slot_id`, set by `CodeSlotSet`; the
+application entry sizes the table with `CodeSlotsInit`). The module
+registry image is the precedent: one packed, read-only blob of the
+program with its codec in `molt-codegen-abi`, read in place.
+
+- *Shape.* Each module's object carries the records of its own code
+  constructors, keyed by code symbol, with no slot number in it, so a
+  cached object stays valid across programs. The final program assigns
+  the slots, as it does today, and writes the index from slot to
+  records. Record: one byte `0` for no anchor; otherwise the hide bit and
+  two character offsets as varints. The codec is one module of
+  `molt-codegen-abi`, used by the writer and the printer.
+- *A code object with no build records is a typed state, not a null.*
+  The printer asks one question of the frame's code object and gets
+  `Built(records)` or `ProgramText`. `Built` holds when the code object
+  holds a published slot and its file name and first line are the ones
+  the slot's own code object has. `replace()` can change only the file
+  name, the name, the qualified name and the first line of executable
+  code (`CodeReplacementMetadata`); it cannot change the table. So
+  `ProgramText` is exactly a clone that moved to another file or line.
+  CPython parses that text at run time, and so does Molt: with the old
+  parser until slice 3, then with `admit_text`. A code object that never
+  got a slot (`types.CodeType`, a C extension's inspection object) never
+  executes, so it never appears in a frame.
+- *WASM.* The table is a data segment in linear memory and the same
+  printer reads it. The two hosts call `molt_traceback_format_exc` and
+  see only text. No host code changes.
+- *Free threading.* The table is written by the build and never by the
+  program. A reader takes no lock and no reference. `Built` or
+  `ProgramText` is decided from fields of the code object that are
+  immutable after publication.
+- *Not traced.* How a backend emits a read-only blob that another
+  module's data points to, on Cranelift, LLVM and WASM. If a table of
+  addresses needs a relocation form that one backend lacks, the
+  application entry registers each module's blob with one call. That
+  costs one call for each module at startup and nothing for each code
+  object.
 
 *What slice 1 does not do.* It does not shrink hello. `compile` holds
 the old parser in every program until slice 3. Slice 1 removes the parse
@@ -4670,8 +4729,9 @@ rule fired on any minor. It emitted no `Tree`. Its interpreter ran 8 of
 the 9 position forms; no case reached the ninth (from a node to the end).
 The 83 programs are mine, not CPython's tests. `_metadata` was not read:
 the 3.15 parser C is not here. No linked program was measured; the 96 KB is a
-single-file probe. I did not check where a program sets its version at
-start. `molt-cpython-abi` is an unconditional dependency of `molt-runtime`
+single-file probe. A program sets its version at start in the
+application entry (`molt_sys_set_version_info`,
+`owner_scans/application_entries.rs`). `molt-cpython-abi` is an unconditional dependency of `molt-runtime`
 (`Cargo.toml`); what a program without extensions links from it is not
 measured. The critic's three verdict gaps (parentheses, indents, digits)
 were read in Ruff's source, not run. CPython's parse time alone is not
