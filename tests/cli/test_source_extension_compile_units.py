@@ -510,17 +510,18 @@ def test_object_metadata_uses_only_owned_dependencies_and_shared_bytes(
     first = _fact(
         source,
         tmp_path / "v3.o",
-        undefined=("PyVariant_Value", "PyUnitRuntime", "PyUnitFailFast"),
+        undefined=("PyVariant_Value", "_PyArg_BadArgument", "PyUnitFailFast"),
         dependencies=(first_header,),
     )
     second = _fact(
         source,
         tmp_path / "v4.o",
-        undefined=("PyVariant_Value", "PyUnitMissing", "PyUnitCompileOnly"),
+        undefined=("PyVariant_Value", "PyUnitHeaderWord", "PyUnitCompileOnly"),
         dependencies=(second_header,),
     )
+    # The bridge exports `_PyArg_BadArgument`, and no public header has the word.
     surface = _ExtensionScanSurface(
-        runtime_backed=frozenset({"PyUnitRuntime"}),
+        runtime_backed=frozenset({"PyUnitHeaderWord"}),
         source_compile_only=frozenset({"PyUnitCompileOnly"}),
         fail_fast=frozenset({"PyUnitFailFast"}),
         header_path=tmp_path / "Python.h",
@@ -545,8 +546,8 @@ def test_object_metadata_uses_only_owned_dependencies_and_shared_bytes(
     assert error is None and requirements is not None
     assert reads == {source: 1, first_header: 1, second_header: 1}
     assert requirements.required_by_object == {
-        first.object_path: ("PyUnitFailFast", "PyUnitRuntime"),
-        second.object_path: ("PyUnitCompileOnly", "PyUnitMissing", "PyVariant_Value"),
+        first.object_path: ("PyUnitFailFast", "_PyArg_BadArgument"),
+        second.object_path: ("PyUnitCompileOnly", "PyUnitHeaderWord", "PyVariant_Value"),
     }
     assert requirements.project_generated_c_api_by_object == {
         first.object_path: ("PyVariant_Value",),
@@ -559,7 +560,7 @@ def test_object_metadata_uses_only_owned_dependencies_and_shared_bytes(
     }
     assert requirements.missing_symbols == (
         "PyUnitCompileOnly",
-        "PyUnitMissing",
+        "PyUnitHeaderWord",
         "PyVariant_Value",
     )
     assert requirements.fail_fast_symbols == ("PyUnitFailFast",)

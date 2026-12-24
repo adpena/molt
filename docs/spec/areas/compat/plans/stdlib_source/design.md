@@ -495,6 +495,10 @@ literal. A call without one refuses the row and names the file and the line.
 The count is a text search over the sources and does not see macros; the
 generator must read preprocessed text.
 
+The bridge's generated export list says whether a C symbol links. Until
+December 24 the producer read the words of the public headers instead, and it
+refused `_sre` for 16 symbols that the bridge exports.
+
 Four conditions hold before the first row enters a product build.
 
 1. A layout check compiles once per target cell. It compares the size and the
