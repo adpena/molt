@@ -1,4 +1,4 @@
-# MOLT_META: stderr=exact
+# MOLT_META: stderr=exact backends=llvm,native platforms=posix
 """An absent stderr dumps the uncaught value to fd 2. None suppresses display."""
 import atexit
 import os
