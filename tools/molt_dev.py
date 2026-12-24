@@ -1626,6 +1626,14 @@ def _integrate_exclusive(
                 "markers — the integration is not what was intended."
             )
 
+    # --- step 4b: the frozen Python front end takes no new line -------------
+    # The push refuses this too. Refuse it here, before the gates, so that a
+    # batch bisects to the one request and the queue does not retry the push.
+    try:
+        landing_receipt.refuse_donor_growth(upstream_before, selected_commit, cwd=repo)
+    except ValueError as exc:
+        raise CandidateFailure(f"landing refused: {exc}") from exc
+
     # --- step 5: gates (hazard 10) ------------------------------------------
     from tools.landing_verdicts import (
         DifferentialChanges,

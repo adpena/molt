@@ -31,6 +31,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypeGuard
 from dataclasses import asdict, dataclass
@@ -803,11 +804,33 @@ def compiler_patch_id(base: str, head: str, *, cwd: Path) -> str | None:
     return fields[0]
 
 
-DONOR_PATHS = (
-    "src/molt/frontend",
-    "src/molt/compiler_analysis",
-    ":(exclude)*generated*",
-)
+DONOR_PATHS = ("src/molt/frontend", "src/molt/compiler_analysis")
+GENERATOR_MANIFEST = "tools/generator_manifest.toml"
+
+
+def _generated_donor_paths(base: str, *, cwd: Path) -> list[str]:
+    """The generated files under the donor paths, as the base's manifest lists them.
+
+    The base is main, so a change cannot widen its own exception. A base with
+    no manifest has no generated file. The generator check keeps a listed
+    file equal to its generator's output, so a hand edit cannot hide in one.
+    """
+    shown = _git(["show", f"{base}:{GENERATOR_MANIFEST}"], cwd=cwd)
+    if shown.returncode != 0:
+        return []
+    try:
+        manifest = tomllib.loads(shown.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"cannot read the generator manifest: {exc}") from exc
+    donor = tuple(f"{path}/" for path in DONOR_PATHS)
+    return sorted(
+        {
+            output
+            for generator in manifest.get("generator", ())
+            for output in generator.get("outputs", ())
+            if output.startswith(donor)
+        }
+    )
 
 
 def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
@@ -816,7 +839,12 @@ def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
     The Rust path is the only compile path being built. The Python front end
     is donor text until the switch deletes it: lines may leave it, none enter.
     """
-    stat = _git(["diff", "--numstat", base, head, "--", *DONOR_PATHS], cwd=cwd)
+    generated = [
+        f":(exclude,literal){path}" for path in _generated_donor_paths(base, cwd=cwd)
+    ]
+    stat = _git(
+        ["diff", "--numstat", base, head, "--", *DONOR_PATHS, *generated], cwd=cwd
+    )
     if stat.returncode != 0:
         raise ValueError(f"cannot read the donor change: {stat.stderr.strip()}")
     grown = [
