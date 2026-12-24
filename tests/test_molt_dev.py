@@ -11196,6 +11196,8 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
     run names each red program. The candidate must pass it or fail it again,
     and a program that passed on the base stays a pass.
     """
+    from dataclasses import replace
+
     from tools.landing_receipt import LandingBackendCargoProfile
     from tools import landing_verdicts as admission
     from tools.molt_dev_policy import LandingMode, SelectedGate
