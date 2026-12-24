@@ -2074,7 +2074,9 @@ classifier_transparent_alias = [
 # copy_kind_is_binding_view: the result borrows a binding its frame's home owns
 # (a store's view of its operand, a load's view of the home), valid until the
 # slot's next write. Never an owner: no release, no phi retain on any arc, a
-# retain where it is returned or adopted (frame-slot-custody COORDINATION P2).
+# retain where it is adopted (frame-slot-custody COORDINATION P2). A heap view
+# has no reference to give a caller, so DropInsertion refuses its return, from
+# a body that owns its frame and from one with an Inherited context alike.
 classifier_binding_view = [
     "frame_home_cell",
     "frame_home_load",

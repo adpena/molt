@@ -1,10 +1,11 @@
+use super::view_lifetime::ViewRefusalCause;
 use super::*;
-use crate::tir::blocks::Terminator;
+use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::alias_analysis::build_alias_union_find;
 use crate::tir::types::TirType;
-use crate::tir::values::ValueId;
+use crate::tir::values::{TirValue, ValueId};
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, results)
@@ -1757,4 +1758,84 @@ fn restoring_the_taken_value_revives_only_the_views_of_that_take() {
     let aliases = build_alias_union_find(&func);
     let read = expired_binding_view_read(&func, &aliases).expect("a different cell");
     assert_eq!(read.slots, [0]);
+}
+
+/// A body with an `Inherited` context has no frame exit, so its view of its
+/// caller's home is fresh at the return. The return lacks a reference, for the
+/// view and for a block argument that carries only views; a capture has one.
+#[test]
+fn inherited_frame_view_return_lacks_a_reference() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Returned {
+        View,
+        Joined,
+        Capture,
+    }
+    for returned in [Returned::View, Returned::Joined, Returned::Capture] {
+        let mut f = TirFunction::new(
+            "chunk".into(),
+            vec![],
+            TirType::DynBox,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        f.execution_context = molt_ir::ExecutionContextPolicy::Inherited;
+        let (view, result) = (f.fresh_value(), f.fresh_value());
+        let mut load = original_kind_copy(molt_ir::OpKind::FrameHomeLoad, vec![], vec![view]);
+        load.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
+        let entry = f.entry_block;
+        f.block_mut(entry).ops.push(load);
+        let returning = match returned {
+            Returned::View => {
+                f.block_mut(entry).terminator = Terminator::Return { values: vec![view] };
+                entry
+            }
+            Returned::Capture => {
+                let block = f.block_mut(entry);
+                block.ops.push(original_kind_copy(
+                    molt_ir::OpKind::BindingAlias,
+                    vec![view],
+                    vec![result],
+                ));
+                block.terminator = Terminator::Return {
+                    values: vec![result],
+                };
+                entry
+            }
+            Returned::Joined => {
+                let after = f.fresh_block();
+                f.block_mut(entry).terminator = Terminator::Branch {
+                    target: after,
+                    args: vec![view],
+                };
+                f.insert_block(TirBlock {
+                    id: after,
+                    args: vec![TirValue {
+                        id: result,
+                        ty: TirType::DynBox,
+                    }],
+                    ops: vec![],
+                    terminator: Terminator::Return {
+                        values: vec![result],
+                    },
+                });
+                after
+            }
+        };
+        let aliases = build_alias_union_find(&f);
+        let facts = OwnershipRootFacts::compute(&f, &aliases);
+        let raw = Default::default();
+        let eligibility = DropEligibility::new(&aliases, &facts, &raw);
+        assert_eq!(expired_binding_view_read(&f, &aliases), None);
+        let refusal = ViewRefusal::returned(&f, &aliases, &eligibility, returning);
+        let expected = (returned != Returned::Capture).then_some((
+            ViewRefusalCause::Returned,
+            returning,
+            None,
+            vec![0],
+        ));
+        assert_eq!(
+            refusal.map(|refusal| (refusal.cause, refusal.block, refusal.op, refusal.slots)),
+            expected
+        );
+    }
 }
