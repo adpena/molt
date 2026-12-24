@@ -471,21 +471,33 @@ A renamed or replaced passing case needs no row (owner, 2026-12-23). The
 rule is a count. A test file answers its lost passes when, on the same cell,
 the candidate gained at least as many passing tests of that file. A gain is a
 pass whose test the base run did not report at all, as passed, failed or
-skipped. Presubmit skips a slow case, so the base reports it. Git's rename
-detection gives a renamed test file its base path: a pass under the new path
-is a gain when it is one of the lost passes, or when the base did not report
-it under the base path. The base replays a deleted path in its own command,
-so the gains come from every candidate command of that cell. A renamed file
-that the candidate ran on another cell than the base replay gains nothing
-there, and its losses need rows. No code reads the commit message. The
-comparison prints the lost and the gained IDs of each file, and the reviewer
-checks that the gained tests replace the lost ones: the count cannot tell a
-replacement from a deletion beside an unrelated new test. A lost pass that a
-row with a reason retires is not counted, and a new test that such a row
-names answers that row only. A row that retires nothing (it changed, it is
-ambiguous, or it lacks its citing commit or its reason) leaves its loss open,
-so a gain can answer it. When the open losses of a file exceed its gains,
-each open loss needs a row.
+skipped. A command that runs with `--skip-slow` reports a slow case as
+skipped. A rule cohort that deselects with `-m "not slow"` does not report
+it, so on that cell a test that lost its slow mark counts as a gain; the
+cell of a command that skips still holds the loss open. No code reads the
+commit message. When it decides, the comparison prints the lost and the
+gained IDs of each answered file, and the reviewer checks that the gained
+tests replace the lost ones: the count cannot tell a replacement from a
+deletion beside an unrelated new test. A lost pass that a row with a reason
+retires is not counted, and a new test that such a row names answers that
+row only. A row that retires nothing (it changed, it is ambiguous, or it
+lacks its citing commit or its reason) leaves its loss open, so a gain can
+answer it. When the open losses of a file exceed its gains, rows must retire
+enough of them that the gains answer the rest.
+
+A renamed test file is half built. Git's rename detection gives the file its
+base path: a pass under the new path is a gain when it is one of the lost
+passes, or when the base did not report it under the base path. The base
+replays a deleted path in its own command, so the gains come from every
+candidate command of that cell. That command has no plan cell and no
+`--skip-slow`. A command that the dependency graph selects for the new path
+has both, so its cell differs and the rename is undecided. A `renamed to`
+row does not help: its replacement is looked up in the paired units, and
+the deleted path has none. Today a renamed file lands without rows only
+when a rule's `pytest` list runs the new path and the file has no slow
+case. The open slice replays a renamed file through the candidate's own
+command with the new path mapped to the base path, so command, options and
+cell match.
 A previously passing pytest case that no gain answers requires the same
 evidence as a red test and an explicit
 reason approved by the integrator (owner, 2026-12-21). Follow its quoted ID
