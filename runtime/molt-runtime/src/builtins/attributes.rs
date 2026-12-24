@@ -292,7 +292,7 @@ pub(crate) unsafe fn attr_lookup_ptr_with_mode(
                 mode,
                 |mode| {
                     if type_id == TYPE_ID_MODULE {
-                        module_attr_lookup(_py, obj_ptr, attr_bits)
+                        module_attr_lookup(_py, obj_ptr, attr_bits, mode)
                     } else {
                         attr_lookup_ptr_default_with_mode(_py, obj_ptr, attr_bits, false, mode)
                     }

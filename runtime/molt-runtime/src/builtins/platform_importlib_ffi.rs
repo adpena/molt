@@ -61,7 +61,7 @@ pub use bootstrap_loader::{
 };
 pub use find_spec::{molt_importlib_find_in_path_package_context, molt_importlib_find_spec};
 pub(crate) use import_transaction::{
-    ImportlibImportMode, force_child, force_import, importlib_import_resolved_attempt,
+    ImportlibImportMode, force_import, importlib_import_resolved_attempt,
 };
 pub(super) use import_transaction::{
     ImportlibTransactionReturn, importlib_import_resolved_transaction,

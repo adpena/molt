@@ -165,6 +165,18 @@ enum Destination {
     Namespace { dictionary: u64, key: u64 },
 }
 
+/// What a read of a module does with a child that a lazy import registered and
+/// the module does not hold (CPython 3.15 `_Py_module_getattro_impl`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildRead {
+    /// Import it through `builtins.__import__`. A failure is the answer, and it
+    /// names the lazy import as its cause.
+    Import,
+    /// Search for it once, without `builtins.__import__`. An absent child is a
+    /// miss, and any other failure is the answer.
+    Probe,
+}
+
 pub(super) fn read_binding(
     py: &PyToken<'_>,
     dictionary: u64,
@@ -508,13 +520,6 @@ pub(crate) fn display_name(value: u64, display: bool) -> String {
     name
 }
 
-struct PendingChild<'a, 'py> {
-    path: String,
-    absolute: ExceptionValue<'a, 'py>,
-    /// The declaration, when a lazy import names the child itself.
-    source: Option<ExceptionValue<'a, 'py>>,
-}
-
 fn add_declaration_cause(py: &PyToken<'_>, declaration: u64) {
     use crate::builtins::exceptions::{
         ExceptionFieldSlot, ExceptionStorage, ExceptionValue, exception_replace_field_bits,
@@ -827,32 +832,72 @@ impl ImportPolicy {
         py: &PyToken<'_>,
         dictionary: u64,
         key: u64,
+        read: ChildRead,
     ) -> Result<Option<u64>, ()> {
         if self.pending.lock().unwrap().is_none() {
             return Ok(None);
         }
         let dictionary = ExceptionValue::pin(py, dictionary);
-        let Some(PendingChild {
-            path,
-            absolute,
-            source,
-        }) = self.pending_child(py, dictionary.bits(), key)?
+        let Some(name) = super::modules::raw_namespace_item(
+            py,
+            dictionary.bits(),
+            crate::NameId::DunderName.bits(py),
+        )?
         else {
             return Ok(None);
         };
-        // An absent child is a miss here. A module `__getattr__` or the
-        // caller's default comes next, and only a read that finds neither
-        // raises (`raise_absent_child`).
-        let attempt = match &source {
-            Some(root) => {
-                super::platform::force_child(py, request(root.bits()).0.builtins, absolute.bits())
-            }
-            None => super::modules::from_import_child_attempt(absolute.bits()),
+        let name = ExceptionValue::adopt(py, name);
+        let (Some(parent), Some(child)) = (
+            crate::string_obj_to_owned(obj_from_bits(name.bits())),
+            crate::string_obj_to_owned(obj_from_bits(key)),
+        ) else {
+            return Ok(None);
         };
-        let loaded = match attempt {
-            Ok(super::modules::ModuleImportOutcome::Imported(module)) => module,
-            Ok(super::modules::ModuleImportOutcome::Missing { .. }) => return Ok(None),
-            Err(_) => return Err(()),
+        // A single attribute containing dots cannot stand for several
+        // components of the registered path.
+        if child.contains('.') {
+            return Ok(None);
+        }
+        let path = format!("{parent}.{child}");
+        let (absolute, source) = {
+            let pending = self.pending.lock().unwrap();
+            let Some(bits) = *pending else {
+                return Ok(None);
+            };
+            let ptr = crate::ptr_from_bits(bits);
+            let Some(index) =
+                (unsafe { crate::object::ops::dict_physical_string_row(py, ptr, path.as_bytes()) })
+            else {
+                return Ok(None);
+            };
+            let row = unsafe { super::containers::dict_entries(ptr)[index] };
+            (
+                ExceptionValue::pin(py, row.key),
+                (!obj_from_bits(row.value).is_none()).then(|| ExceptionValue::pin(py, row.value)),
+            )
+        };
+        let loaded = if let (Some(root), ChildRead::Import) = (&source, read) {
+            let fields = request(root.bits()).0;
+            let result = super::platform::force_import(
+                py,
+                fields.builtins,
+                absolute.bits(),
+                MoltObject::none().bits(),
+                ImportProjection::Child,
+            );
+            if crate::exception_pending(py) {
+                crate::dec_ref_bits(py, result);
+                add_declaration_cause(py, root.bits());
+                return Err(());
+            }
+            result
+        } else {
+            let super::modules::ModuleImportOutcome::Imported(module) =
+                super::modules::from_import_child_attempt(absolute.bits()).map_err(|_| ())?
+            else {
+                return Ok(None);
+            };
+            module
         };
         let loaded = ExceptionValue::adopt(py, loaded);
         if super::platform::public_module_is_initializing(
@@ -883,121 +928,6 @@ impl ImportPolicy {
             ),
         );
         Ok(Some(stored))
-    }
-
-    /// The registered row of a child that no import has bound yet.
-    fn pending_child<'a, 'py>(
-        &self,
-        py: &'a PyToken<'py>,
-        dictionary: u64,
-        key: u64,
-    ) -> Result<Option<PendingChild<'a, 'py>>, ()> {
-        let Some(name) =
-            super::modules::raw_namespace_item(py, dictionary, crate::NameId::DunderName.bits(py))?
-        else {
-            return Ok(None);
-        };
-        let name = ExceptionValue::adopt(py, name);
-        let (Some(parent), Some(child)) = (
-            crate::string_obj_to_owned(obj_from_bits(name.bits())),
-            crate::string_obj_to_owned(obj_from_bits(key)),
-        ) else {
-            return Ok(None);
-        };
-        // A single attribute containing dots cannot stand for several
-        // components of the registered path.
-        if child.contains('.') {
-            return Ok(None);
-        }
-        let path = format!("{parent}.{child}");
-        let pending = self.pending.lock().unwrap();
-        let Some(bits) = *pending else {
-            return Ok(None);
-        };
-        let ptr = crate::ptr_from_bits(bits);
-        let Some(index) =
-            (unsafe { crate::object::ops::dict_physical_string_row(py, ptr, path.as_bytes()) })
-        else {
-            return Ok(None);
-        };
-        let row = unsafe { super::containers::dict_entries(ptr)[index] };
-        Ok(Some(PendingChild {
-            path,
-            absolute: ExceptionValue::pin(py, row.key),
-            source: (!obj_from_bits(row.value).is_none())
-                .then(|| ExceptionValue::pin(py, row.value)),
-        }))
-    }
-
-    /// A read found no attribute. When a lazy import registered this child,
-    /// raise what the import raises. Return whether an exception is pending.
-    pub(crate) fn raise_absent_child(&self, py: &PyToken<'_>, dictionary: u64, key: u64) -> bool {
-        if self.pending.lock().unwrap().is_none() {
-            return false;
-        }
-        let row = match self.pending_child(py, dictionary, key) {
-            Ok(row) => row,
-            Err(()) => return true,
-        };
-        let Some(PendingChild {
-            absolute,
-            source: Some(root),
-            ..
-        }) = row
-        else {
-            return false;
-        };
-        let result = super::platform::force_import(
-            py,
-            request(root.bits()).0.builtins,
-            absolute.bits(),
-            MoltObject::none().bits(),
-            ImportProjection::Child,
-        );
-        crate::dec_ref_bits(py, result);
-        let raised = crate::exception_pending(py);
-        if raised {
-            add_declaration_cause(py, root.bits());
-        }
-        raised
-    }
-
-    /// A read of `module.key` failed. When the import of a registered child
-    /// raised, name the declaration as the cause. A module with a
-    /// `__getattr__` gets the error as raised, and so does an optional read.
-    pub(crate) fn explain_child_failure(&self, py: &PyToken<'_>, module: u64, key: u64) {
-        if self.pending.lock().unwrap().is_none() {
-            return;
-        }
-        let Some(module) = obj_from_bits(module)
-            .as_ptr()
-            .filter(|&ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_MODULE)
-        else {
-            return;
-        };
-        let dictionary = ExceptionValue::pin(py, unsafe { crate::module_dict_bits(module) });
-        let mut declaration = None;
-        let found = super::exceptions::with_saved_raised_exception(py, || {
-            let hook = crate::NameId::DunderGetattr.bits(py);
-            match super::modules::raw_namespace_item(py, dictionary.bits(), hook) {
-                Ok(None) => {}
-                Ok(Some(hook)) => {
-                    crate::dec_ref_bits(py, hook);
-                    return true;
-                }
-                Err(()) => return false,
-            }
-            match self.pending_child(py, dictionary.bits(), key) {
-                Ok(row) => {
-                    declaration = row.and_then(|row| row.source);
-                    true
-                }
-                Err(()) => false,
-            }
-        });
-        if found && let Some(root) = declaration {
-            add_declaration_cause(py, root.bits());
-        }
     }
 
     pub(super) fn assigned(&self, py: &PyToken<'_>, parent: u64, key: u64) {
