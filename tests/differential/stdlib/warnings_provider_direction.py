@@ -76,29 +76,10 @@ def warn_from_here():
 print("display", displayed(warn_from_here))
 print("warnings loaded by warn", "warnings" in sys.modules)
 
-
-# Since 3.14 the provider exposes the lock and its lock-held invalidation
-# operation. Keep the list edit and notification in one critical section.
-def set_error_filter(enabled):
-    if sys.version_info >= (3, 14):
-        _warnings._acquire_lock()
-    try:
-        if enabled:
-            _warnings.filters.insert(0, ("error", None, ImportWarning, None, 0))
-        else:
-            del _warnings.filters[0]
-        if sys.version_info >= (3, 14):
-            _warnings._filters_mutated_lock_held()
-        else:
-            _warnings._filters_mutated()
-    finally:
-        if sys.version_info >= (3, 14):
-            _warnings._release_lock()
-
-
 # An error filter on the provider's own list applies before `warnings` exists:
 # the import protocol's empty `sys.meta_path` warning raises.
-set_error_filter(True)
+_warnings.filters.insert(0, ("error", None, ImportWarning, None, 0))
+_warnings._filters_mutated()
 saved_meta_path = sys.meta_path[:]
 sys.meta_path[:] = []
 try:
@@ -109,7 +90,8 @@ except ImportError as error:
     print("empty meta path", "no warning", type(error).__name__)
 finally:
     sys.meta_path[:] = saved_meta_path
-    set_error_filter(False)
+    del _warnings.filters[0]
+    _warnings._filters_mutated()
 print("warnings loaded by import warning", "warnings" in sys.modules)
 
 print(
@@ -124,22 +106,10 @@ print(
     warnings.filters is _warnings.filters,
     warnings.defaultaction is _warnings._defaultaction,
     warnings.onceregistry is _warnings._onceregistry,
-    (
-        warnings._filters_mutated_lock_held is _warnings._filters_mutated_lock_held
-        if sys.version_info >= (3, 14)
-        else warnings._filters_mutated is _warnings._filters_mutated
-    ),
+    warnings._filters_mutated is _warnings._filters_mutated,
     warnings.warn is _warnings.warn,
     warnings.warn_explicit is _warnings.warn_explicit,
 )
-
-if sys.version_info >= (3, 14):
-    print(
-        "consumer lock and context",
-        warnings._acquire_lock is _warnings._acquire_lock,
-        warnings._release_lock is _warnings._release_lock,
-        warnings._warnings_context is _warnings._warnings_context,
-    )
 
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")

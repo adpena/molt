@@ -257,8 +257,8 @@ with warnings.catch_warnings():
         print("RuntimeError", exc)
 try:
     warnings.simplefilter("bogus")
-except (AssertionError, ValueError) as exc:
-    print(type(exc).__name__, exc)
+except AssertionError as exc:
+    print("AssertionError", exc)
 try:
     warnings.warn("bad category", 5)
 except TypeError as exc:
