@@ -521,7 +521,6 @@ _EXTRA_PREFIX_MODULES: list[tuple[str, str]] = [
     ("molt_opcode_", "opcode"),
     ("molt_site_", "site"),
     ("molt_gettext_", "gettext"),
-    ("molt_codeop_", "codeop"),
     ("molt_compileall_", "compileall"),
     ("molt_py_compile_", "py_compile"),
     ("molt_runpy_", "runpy"),

@@ -215,7 +215,6 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime/src/attached_exports_generated/async_rt/threads.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/abc.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/array_mod.rs" merge=binary
-"/runtime/molt-runtime/src/attached_exports_generated/builtins/ast.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/atexit.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/attributes.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/mutation.rs" merge=binary

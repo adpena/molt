@@ -17,11 +17,6 @@ from molt.compilation_target import ArtifactTarget, TargetKind
 from molt.native_target import NativeTargetSpec
 
 RUNTIME_SYMBOL_FEATURES: dict[str, str] = {
-    "molt_ast_get_docstring": "stdlib_ast",
-    "molt_ast_iter_child_nodes": "stdlib_ast",
-    "molt_ast_iter_fields": "stdlib_ast",
-    "molt_ast_parse": "stdlib_ast",
-    "molt_ast_walk": "stdlib_ast",
     "molt_asyncio_event_clear": "stdlib_asyncio",
     "molt_asyncio_event_drop": "stdlib_asyncio",
     "molt_asyncio_event_is_set": "stdlib_asyncio",
@@ -1149,7 +1144,6 @@ RUNTIME_FEATURES: frozenset[str] = frozenset(
         "molt_gpu_primitives",
         "sqlite",
         "stdlib_archive",
-        "stdlib_ast",
         "stdlib_asyncio",
         "stdlib_compression",
         "stdlib_crypto",

@@ -1012,8 +1012,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_socket_sethostname": ("molt_socket_sethostname", 1),
     "molt_socket_sendmsg_afalg": ("molt_socket_sendmsg_afalg", 6),
     "molt_compile_builtin": ("molt_compile_builtin", 6),
-    "molt_codeop_compile": ("molt_codeop_compile", 5),
-    "molt_codeop_compile_command": ("molt_codeop_compile_command", 4),
     "molt_input_builtin": ("molt_input_builtin", 1),
     "molt_globals_builtin": ("molt_globals_builtin", 0),
     "molt_locals_builtin": ("molt_locals_builtin", 0),
@@ -1198,9 +1196,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_asyncgen_hooks_set": ("molt_asyncgen_hooks_set", 3),
     "molt_asyncgen_locals": ("molt_asyncgen_locals", 1),
     "molt_gen_locals": ("molt_gen_locals", 1),
-    "molt_ast_parse": ("molt_ast_parse", 6),
-    "molt_ast_walk": ("molt_ast_walk", 1),
-    "molt_ast_get_docstring": ("molt_ast_get_docstring", 2),
     "molt_inspect_cleandoc": ("molt_inspect_cleandoc", 1),
     "molt_inspect_currentframe": ("molt_inspect_currentframe", 0),
     "molt_super_from_frame": ("molt_super_from_frame", 0),
@@ -2222,8 +2217,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_codecs_charmap_decode": ("molt_codecs_charmap_decode", 3),
     "molt_codecs_charmap_encode": ("molt_codecs_charmap_encode", 3),
     "molt_codecs_make_identity_dict": ("molt_codecs_make_identity_dict", 1),
-    "molt_ast_iter_fields": ("molt_ast_iter_fields", 1),
-    "molt_ast_iter_child_nodes": ("molt_ast_iter_child_nodes", 1),
     "molt_linecache_detect_encoding": ("molt_linecache_detect_encoding", 2),
     "molt_csv_normalize_row": ("molt_csv_normalize_row", 1),
     "molt_dataclasses_eq": ("molt_dataclasses_eq", 3),
@@ -2409,7 +2402,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xba4d67df47b3c333
-INTRINSIC_MANIFEST_FINGERPRINT = 0x16709732832cd282
+INTRINSIC_MANIFEST_FINGERPRINT = 0xa8606f8bf014dad4
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

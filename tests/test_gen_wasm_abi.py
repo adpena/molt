@@ -2251,7 +2251,7 @@ def test_python_builtins_must_be_defined_in_every_runtime() -> None:
     for entry in data["import"]:
         if entry.get("runtime_name") == "molt_compile_builtin":
             assert entry.get("runtime_cfg") is None
-            entry["runtime_cfg"] = 'feature = "stdlib_ast"'
+            entry["runtime_cfg"] = 'feature = "stdlib_dbm"'
             break
     else:  # pragma: no cover - fixture corruption
         raise AssertionError("compile_builtin import missing")

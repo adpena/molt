@@ -405,11 +405,6 @@ pub enum RuntimeCallable {
     molt_array_tolist = 0xFFFFFF08B0E46BCC,
     molt_array_typecode = 0xFFFFFFFFC00908AC,
     molt_ascii_from_obj = 0xFFFFFF35664FF9D2,
-    molt_ast_get_docstring = 0xFFFFFF6F70464E7F,
-    molt_ast_iter_child_nodes = 0xFFFFFF8A5696E2E2,
-    molt_ast_iter_fields = 0xFFFFFFCA22E6D488,
-    molt_ast_parse = 0xFFFFFFE86153E9F5,
-    molt_ast_walk = 0xFFFFFF03D8234C6F,
     molt_async_sleep = 0xFFFFFFA8AC742586,
     molt_async_sleep_poll = 0xFFFFFF4F9C9BB355,
     molt_async_work_poll_and_exception_last_pending = 0xFFFFFF273D06743D,
@@ -827,8 +822,6 @@ pub enum RuntimeCallable {
     molt_codecs_utf_32_le_encode = 0xFFFFFF5B9C4FE06A,
     molt_codecs_utf_7_encode = 0xFFFFFF82DFFF95EB,
     molt_codecs_utf_8_encode = 0xFFFFFFE9BCEB5D9E,
-    molt_codeop_compile = 0xFFFFFFB5DFACCB5F,
-    molt_codeop_compile_command = 0xFFFFFF6A2A9BE23F,
     molt_collections_abc_runtime_types = 0xFFFFFFAC4D925DBB,
     molt_collections_defaultdict_type = 0xFFFFFF2900F120A8,
     molt_collections_deque_iterator_type = 0xFFFFFF1E6B169A22,
@@ -3806,11 +3799,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_array_tolist.key() == runtime_callable_key("molt_array_tolist"));
     assert!(RuntimeCallable::molt_array_typecode.key() == runtime_callable_key("molt_array_typecode"));
     assert!(RuntimeCallable::molt_ascii_from_obj.key() == runtime_callable_key("molt_ascii_from_obj"));
-    assert!(RuntimeCallable::molt_ast_get_docstring.key() == runtime_callable_key("molt_ast_get_docstring"));
-    assert!(RuntimeCallable::molt_ast_iter_child_nodes.key() == runtime_callable_key("molt_ast_iter_child_nodes"));
-    assert!(RuntimeCallable::molt_ast_iter_fields.key() == runtime_callable_key("molt_ast_iter_fields"));
-    assert!(RuntimeCallable::molt_ast_parse.key() == runtime_callable_key("molt_ast_parse"));
-    assert!(RuntimeCallable::molt_ast_walk.key() == runtime_callable_key("molt_ast_walk"));
     assert!(RuntimeCallable::molt_async_sleep.key() == runtime_callable_key("molt_async_sleep"));
     assert!(RuntimeCallable::molt_async_sleep_poll.key() == runtime_callable_key("molt_async_sleep_poll"));
     assert!(RuntimeCallable::molt_async_work_poll_and_exception_last_pending.key() == runtime_callable_key("molt_async_work_poll_and_exception_last_pending"));
@@ -4228,8 +4216,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_codecs_utf_32_le_encode.key() == runtime_callable_key("molt_codecs_utf_32_le_encode"));
     assert!(RuntimeCallable::molt_codecs_utf_7_encode.key() == runtime_callable_key("molt_codecs_utf_7_encode"));
     assert!(RuntimeCallable::molt_codecs_utf_8_encode.key() == runtime_callable_key("molt_codecs_utf_8_encode"));
-    assert!(RuntimeCallable::molt_codeop_compile.key() == runtime_callable_key("molt_codeop_compile"));
-    assert!(RuntimeCallable::molt_codeop_compile_command.key() == runtime_callable_key("molt_codeop_compile_command"));
     assert!(RuntimeCallable::molt_collections_abc_runtime_types.key() == runtime_callable_key("molt_collections_abc_runtime_types"));
     assert!(RuntimeCallable::molt_collections_defaultdict_type.key() == runtime_callable_key("molt_collections_defaultdict_type"));
     assert!(RuntimeCallable::molt_collections_deque_iterator_type.key() == runtime_callable_key("molt_collections_deque_iterator_type"));

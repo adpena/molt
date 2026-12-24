@@ -493,7 +493,6 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/async_rt/threads.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/abc.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/array_mod.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/ast.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/atexit.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/mutation.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/wrapper_attrs.rs",

@@ -316,46 +316,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_array_typecode),
     },
     IntrinsicSpec {
-        name: "molt_ast_get_docstring",
-        symbol: "molt_ast_get_docstring",
-        arity: 2,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_get_docstring),
-    },
-    IntrinsicSpec {
-        name: "molt_ast_iter_child_nodes",
-        symbol: "molt_ast_iter_child_nodes",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_iter_child_nodes),
-    },
-    IntrinsicSpec {
-        name: "molt_ast_iter_fields",
-        symbol: "molt_ast_iter_fields",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_iter_fields),
-    },
-    IntrinsicSpec {
-        name: "molt_ast_parse",
-        symbol: "molt_ast_parse",
-        arity: 6,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_parse),
-    },
-    IntrinsicSpec {
-        name: "molt_ast_walk",
-        symbol: "molt_ast_walk",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_walk),
-    },
-    IntrinsicSpec {
         name: "molt_async_sleep",
         symbol: "molt_async_sleep",
         arity: 2,
@@ -2666,22 +2626,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[IntrinsicDefaultValue::None],
         public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf8Encode),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_8_encode),
-    },
-    IntrinsicSpec {
-        name: "molt_codeop_compile",
-        symbol: "molt_codeop_compile",
-        arity: 5,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codeop_compile),
-    },
-    IntrinsicSpec {
-        name: "molt_codeop_compile_command",
-        symbol: "molt_codeop_compile_command",
-        arity: 4,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codeop_compile_command),
     },
     IntrinsicSpec {
         name: "molt_collections_abc_runtime_types",
@@ -18829,4 +18773,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x16709732832cd282;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xa8606f8bf014dad4;

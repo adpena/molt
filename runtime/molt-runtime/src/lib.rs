@@ -614,8 +614,6 @@ pub(crate) use crate::async_rt::{
 };
 pub use crate::builtins::abc::*;
 pub use crate::builtins::array_mod::*;
-#[cfg(feature = "stdlib_ast")]
-pub use crate::builtins::ast::*;
 pub use crate::builtins::atexit::*;
 pub(crate) use crate::builtins::attr::{
     AttributeLookup, attr_error, attr_error_with_message, attr_error_with_obj,

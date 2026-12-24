@@ -87,7 +87,7 @@ stdlib_full = [
     "stdlib_server",
     "simdutf",
     "stdlib_crypto_legacy", "stdlib_serialization",
-    "stdlib_archive", "stdlib_ast", "stdlib_fs_extra", "stdlib_unicode_names",
+    "stdlib_archive", "stdlib_fs_extra", "stdlib_unicode_names",
     "stdlib_tk", "stdlib_decimal",
     "stdlib_dbm",
     "stdlib_logging_ext", "stdlib_stringprep", "stdlib_xml", "stdlib_ipaddress", "stdlib_zoneinfo",
@@ -154,10 +154,6 @@ stdlib_crypto_legacy = [
 stdlib_compression = ["dep:molt-runtime-compression"]
 stdlib_serialization = ["dep:rmpv", "dep:serde_cbor"]
 stdlib_archive = ["dep:zip", "stdlib_serial"]
-# Gates the Python ast module. The parser itself is linked into every profile:
-# it owns traceback expression ranges (diagnostics must not substitute
-# punctuation heuristics) and the core `compile()` builtin.
-stdlib_ast = []
 stdlib_fs_extra = ["dep:tempfile"]
 # Granular domain feature gates for resolve_symbol: when disabled, the
 # linker can strip the implementation code for unused domains.
