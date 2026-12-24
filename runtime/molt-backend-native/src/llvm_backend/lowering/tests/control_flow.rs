@@ -46,11 +46,15 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
             .expect("the cold edge captures its selected record");
         assert_eq!(origin.contains("i64 0)"), !enters, "{ir}");
         assert_eq!(ir.contains("%owned_frame_base"), enters, "{ir}");
-        assert_eq!(
-            ir.matches_execution("@__molt_frame_pop_0_up(").count(),
-            if enters { 2 } else { 0 },
-            "{ir}"
-        );
+        // The return pops inline. The handler, which only a raise reaches,
+        // takes the compact body.
+        for pop in ["@__molt_frame_pop_0_up(", "@__molt_frame_pop_0_up_compact("] {
+            assert_eq!(
+                ir.matches_execution(pop).count(),
+                usize::from(enters),
+                "{pop}: {ir}"
+            );
+        }
     }
 }
 
