@@ -1682,7 +1682,9 @@ def main() -> int:
 
         failures = []
         for host in _pinned_hosts(_inventory_path(repo)):
-            if FarmPurpose.EXEC not in host.gate_purposes:
+            # Reclaim is maintenance of every farm host, whatever work
+            # its inventory row admits.
+            if not host.gate_purposes:
                 continue
             try:
                 state = farm_state(host)
