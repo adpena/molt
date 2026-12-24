@@ -517,6 +517,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/attributes.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/exception_group.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/exception_state_abi.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/main_exit.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/raise_protocol.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions/unraisable.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/exceptions.rs",

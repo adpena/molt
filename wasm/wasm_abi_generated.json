@@ -7524,6 +7524,10 @@
       "context": "Attached",
       "physical_symbol": "molt_exception_last_pending__molt_context_b975588d9db84349"
     },
+    "molt_exception_lost_stderr": {
+      "context": "Attached",
+      "physical_symbol": "molt_exception_lost_stderr__molt_context_b975588d9db84349"
+    },
     "molt_exception_match_builtin": {
       "context": "Attached",
       "physical_symbol": "molt_exception_match_builtin__molt_context_b975588d9db84349"
@@ -19472,6 +19476,7 @@
     "exception_kind": "molt_exception_kind__molt_context_b975588d9db84349",
     "exception_last": "molt_exception_last__molt_context_b975588d9db84349",
     "exception_last_pending": "molt_exception_last_pending__molt_context_b975588d9db84349",
+    "exception_lost_stderr": "molt_exception_lost_stderr__molt_context_b975588d9db84349",
     "exception_match_builtin": "molt_exception_match_builtin__molt_context_b975588d9db84349",
     "exception_match_handler": "molt_exception_match_handler__molt_context_b975588d9db84349",
     "exception_message": "molt_exception_message__molt_context_b975588d9db84349",
@@ -22273,6 +22278,7 @@
     "molt_exception_last__molt_context_b975588d9db84349": "molt_exception_last__molt_context_b975588d9db84349",
     "molt_exception_last_pending": "molt_exception_last_pending__molt_context_b975588d9db84349",
     "molt_exception_last_pending__molt_context_b975588d9db84349": "molt_exception_last_pending__molt_context_b975588d9db84349",
+    "molt_exception_lost_stderr__molt_context_b975588d9db84349": "molt_exception_lost_stderr__molt_context_b975588d9db84349",
     "molt_exception_match_builtin__molt_context_b975588d9db84349": "molt_exception_match_builtin__molt_context_b975588d9db84349",
     "molt_exception_match_handler__molt_context_b975588d9db84349": "molt_exception_match_handler__molt_context_b975588d9db84349",
     "molt_exception_member_delete__molt_context_b975588d9db84349": "molt_exception_member_delete__molt_context_b975588d9db84349",

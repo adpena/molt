@@ -227,7 +227,7 @@
       "reference_facts": [],
       "references": [],
       "role": "shared",
-      "sha256": "294d082f3f2cc494346966ba2198ffc6cf920dfcae3ee200bb2903e8a5d33556",
+      "sha256": "22ebb81d61d5d6d6f9768359929d600601ac8e65561a7f9dfb7f09fe901bf3ba",
       "source_type": "script"
     },
     "host_capabilities_generated.js": {
@@ -518,7 +518,7 @@
       "reference_facts": [],
       "references": [],
       "role": "node",
-      "sha256": "f86dc7c2154593b3625062de59e33c7fc13a32dfb55d11274b1c1df553a5096c",
+      "sha256": "2c2a179158849f485f23f15c1f8c99faa5c9150ba5f52ae25b38bee7a6701cd8",
       "source_type": "data"
     }
   },
