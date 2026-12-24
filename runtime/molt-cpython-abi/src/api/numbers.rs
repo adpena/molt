@@ -2866,7 +2866,7 @@ pub unsafe extern "C" fn PyNumber_Check(op: *mut PyObject) -> c_int {
     }
     // Physical numeric storage proves numeric admission even for a semantic
     // subtype. It does not need payload observation or runtime adoption.
-    let physical_type = unsafe { (*op).ob_type };
+    let physical_type = unsafe { crate::bridge::native_type(op) };
     if std::ptr::eq(physical_type, &raw const crate::abi_types::PyLong_Type)
         || std::ptr::eq(physical_type, &raw const crate::abi_types::PyBool_Type)
         || std::ptr::eq(physical_type, &raw const crate::abi_types::PyFloat_Type)

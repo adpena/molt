@@ -160,7 +160,10 @@ pub(crate) unsafe fn native_lookup_attr(
 ) -> AttributeLookup<OwnedPyObject> {
     let _object = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(o) };
     let _name = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(attr_name) };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
+    if tp.is_null() && exception_already_pending() {
+        return AttributeLookup::Error;
+    }
     let _type = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(tp.cast()) };
     if !tp.is_null() {
         if let Some(getattro) = unsafe { (*tp).tp_getattro } {
@@ -229,7 +232,10 @@ pub unsafe extern "C" fn PyObject_GetAttrString(
         return ptr::null_mut();
     }
     let _object = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(o) };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
+    if tp.is_null() && exception_already_pending() {
+        return ptr::null_mut();
+    }
     let _type = unsafe { crate::api::refcount::OwnedPyObject::from_borrowed(tp.cast()) };
     // CPython's C-string API gives the legacy slot first refusal. Every other
     // case uses the object-name protocol and its single managed/native boundary.
@@ -742,7 +748,7 @@ pub(crate) unsafe fn generic_lookup_with_optional_dict(
         };
         return unsafe { attribute_result_from_handle(result) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return AttributeLookup::Error;
     }
@@ -818,7 +824,7 @@ pub unsafe extern "C" fn PyObject_GenericGetDict(
     if o.is_null() {
         return ptr::null_mut();
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -861,7 +867,7 @@ pub unsafe extern "C" fn PyObject_GenericSetDict(
     if o.is_null() {
         return -1;
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return -1;
     }
@@ -905,7 +911,7 @@ pub unsafe extern "C" fn _PyObject_GetDictPtr(o: *mut PyObject) -> *mut *mut PyO
     if o.is_null() {
         return ptr::null_mut();
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -944,7 +950,7 @@ pub unsafe extern "C" fn _PyObject_ClearManagedDict(o: *mut PyObject) {
     if o.is_null() {
         return;
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return;
     }
@@ -971,7 +977,7 @@ pub unsafe extern "C" fn _PyObject_VisitManagedDict(
     let Some(visit) = visit else {
         return 0;
     };
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return 0;
     }
@@ -1566,7 +1572,7 @@ unsafe fn foreign_generic_setattr(
     name: *mut PyObject,
     value: *mut PyObject,
 ) -> c_int {
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return -1;
     }
@@ -2422,7 +2428,7 @@ pub unsafe extern "C" fn PyObject_GetIter(o: *mut PyObject) -> *mut PyObject {
         let result = unsafe { (hooks_or_stubs().object_get_iter)(value.bits()) };
         return unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -2471,7 +2477,7 @@ pub unsafe extern "C" fn PyIter_Check(o: *mut PyObject) -> c_int {
         };
         return unsafe { (hooks_or_stubs().iter_check)(value.bits()) };
     }
-    let tp = unsafe { (*o).ob_type };
+    let tp = unsafe { crate::bridge::native_type(o) };
     if tp.is_null() {
         return 0;
     }
@@ -2493,7 +2499,7 @@ pub unsafe extern "C" fn PyIter_Next(iter: *mut PyObject) -> *mut PyObject {
         unsafe { crate::api::refcount::Py_XDECREF(result) };
         return ptr::null_mut();
     }
-    let tp = unsafe { (*iter).ob_type };
+    let tp = unsafe { crate::bridge::native_type(iter) };
     if !tp.is_null()
         && let Some(iternext) = unsafe { (*tp).tp_iternext }
     {
@@ -2629,9 +2635,11 @@ unsafe fn iter_send(
     {
         return unsafe { managed_iter_advance(iter, result) };
     }
-    let tp = unsafe { (*iter).ob_type };
+    let tp = unsafe { crate::bridge::native_type(iter) };
     if tp.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        if !exception_already_pending() {
+            unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        }
         return CIterSendStatus::Error;
     }
     let async_methods = unsafe { (*tp).tp_as_async };
@@ -2904,7 +2912,7 @@ pub unsafe extern "C" fn PyObject_Call(
     if let Some(func) = unsafe { vectorcall_function(callable) } {
         return unsafe { vectorcall_call_with_tuple(func, callable, args, kwargs) };
     }
-    let tp = unsafe { (*callable).ob_type };
+    let tp = unsafe { crate::bridge::native_type(callable) };
     if tp.is_null() {
         return ptr::null_mut();
     }
@@ -3434,7 +3442,7 @@ unsafe fn vectorcall_slot(
             Some(molt_runtime_vectorcall),
         ));
     }
-    let tp = unsafe { (*callable).ob_type };
+    let tp = unsafe { crate::bridge::native_type(callable) };
     if tp.is_null() {
         return None;
     }

@@ -218,7 +218,7 @@ unsafe fn pyobj_type_name(op: *mut PyObject) -> String {
     if op.is_null() {
         return "object".to_string();
     }
-    let tp = unsafe { (*op).ob_type };
+    let tp = unsafe { crate::bridge::native_type(op) };
     if tp.is_null() {
         return "object".to_string();
     }

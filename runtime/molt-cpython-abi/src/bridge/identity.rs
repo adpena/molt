@@ -91,6 +91,20 @@ fn admit_foreign_pyobject(ptr: *mut PyObject) -> Option<()> {
     None
 }
 
+/// The physical type of a C object argument, for an entry that has not resolved
+/// it. NULL means that the argument is private storage and its error is set, or
+/// that the object has no type yet. A managed address is never in that registry,
+/// so the one membership question serves every argument.
+///
+/// # Safety
+/// `ptr` names live storage: an object, or registered private storage.
+pub(crate) unsafe fn native_type(ptr: *mut PyObject) -> *mut PyTypeObject {
+    match admit_foreign_pyobject(ptr) {
+        Some(()) => unsafe { (*ptr).ob_type },
+        None => std::ptr::null_mut(),
+    }
+}
+
 #[inline]
 pub(crate) fn resolved_molt_handle(ptr: *mut PyObject) -> Option<MoltValueHandle> {
     GLOBAL_BRIDGE.observed_handle_for_pyobj(ptr)

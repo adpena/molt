@@ -45,7 +45,7 @@ use identity::RawBinding;
 pub use identity::{BridgeIdentity, MoltValueHandle, StaticBindingError};
 pub(crate) use identity::{
     NumericCarrierKind, NumericCarrierRecord, ResolvedPyObject, RuntimeValue, RuntimeValueAccess,
-    admit_reference, observe_pyobject, resolve_pyobject, resolved_molt_handle,
+    admit_reference, native_type, observe_pyobject, resolve_pyobject, resolved_molt_handle,
 };
 use lifecycle::BridgeLifecycle;
 pub use lifecycle::{

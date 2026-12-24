@@ -3470,7 +3470,7 @@ fn foreign_exception_layout(exc: *mut PyObject) -> Option<*mut PyBaseExceptionOb
     if exc.is_null() || GLOBAL_BRIDGE.molt_handle_for_pyobj(exc).is_some() {
         return None;
     }
-    let exception_type = unsafe { (*exc).ob_type };
+    let exception_type = unsafe { crate::bridge::native_type(exc) };
     if exception_type.is_null()
         || unsafe { (*exception_type).tp_flags } & crate::abi_types::Py_TPFLAGS_BASE_EXC_SUBCLASS
             == 0

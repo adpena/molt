@@ -780,7 +780,7 @@ pub unsafe extern "C" fn PyObject_CallFinalizerFromDealloc(op: *mut PyObject) ->
     if op.is_null() {
         return 0;
     }
-    let typeobj = unsafe { (*op).ob_type };
+    let typeobj = unsafe { crate::bridge::native_type(op) };
     if typeobj.is_null() {
         return 0;
     }
