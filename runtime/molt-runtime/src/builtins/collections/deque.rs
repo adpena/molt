@@ -149,26 +149,25 @@ fn push(py: &PyToken<'_>, deque: *mut Deque, item: u64, left: bool) -> bool {
         let deque = unsafe { &mut *deque };
         let limit = deque.maxlen();
         let items = deque.items.get_or_insert_default();
-        if items.try_reserve(1).is_err() {
-            dec_ref_bits(py, item);
-            let _ = raise(py, BuiltinExc::MemoryError, "");
-            return false;
-        }
-        if left {
-            items.push_front(item);
-        } else {
-            items.push_back(item);
-        }
+        // A full deque drops first, so that its ring does not grow.
         let removed = match limit {
-            Some(limit) if items.len() > limit => {
-                if left {
-                    items.pop_back()
-                } else {
-                    items.pop_front()
-                }
-            }
+            Some(0) => Some(item),
+            Some(limit) if items.len() >= limit && left => items.pop_back(),
+            Some(limit) if items.len() >= limit => items.pop_front(),
             _ => None,
         };
+        if limit != Some(0) {
+            if items.try_reserve(1).is_err() {
+                dec_ref_bits(py, item);
+                let _ = raise(py, BuiltinExc::MemoryError, "");
+                return false;
+            }
+            if left {
+                items.push_front(item);
+            } else {
+                items.push_back(item);
+            }
+        }
         deque.state += 1;
         removed
     };
@@ -819,17 +818,25 @@ attached!(deque_extendleft, py, (bits, iterable), {
     none()
 });
 
+/// A ring of this many items stays when the deque empties.
+const SMALL_RING: usize = 64;
+
 fn take(py: &PyToken<'_>, bits: u64, left: bool) -> u64 {
     let Some(deque) = receiver(py, bits) else {
         return none();
     };
     let deque = unsafe { &mut *deque };
     let item = deque.items.as_mut().and_then(|items| {
-        if left {
+        let item = if left {
             items.pop_front()
         } else {
             items.pop_back()
+        };
+        // Free half of a ring that is three quarters empty: O(1) for each pop.
+        if items.capacity() > SMALL_RING && items.len() < items.capacity() / 4 {
+            items.shrink_to(items.capacity() / 2);
         }
+        item
     });
     let Some(item) = item else {
         return raise(py, BuiltinExc::IndexError, "pop from an empty deque");
