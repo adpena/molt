@@ -4211,7 +4211,7 @@ recogniser was a second full parser. This section replaces that design.
 | --- | --- | --- |
 | `builtins/ast.rs` (1,478 lines, five intrinsics, feature `stdlib_ast`) and two `codeop` intrinsics | None. No `src/molt/stdlib/ast.py` or `codeop.py` exists; the pinned `Lib` files call `compile` | Slice 0: deleted |
 | `compile_codeop.rs`, `molt_compile_builtin`: parse, then hand-written scope checks. Raises the crate's own words with no position | `compile`; the callable table names it for every program | Slice 3 |
-| `ops_sys_traceback.rs:414` and `:2007`, caret anchors | Every uncaught exception | Slice 1 for compiled frames; slice 3 for summaries the program builds |
+| `ops_sys_traceback.rs:414` and `:2007`, caret anchors | Every uncaught exception | Slice 1 for code the build made; slice 3 for a table the program made |
 
 `vendor/rustpython-parser` (3.3 MB) has no build reader. Twelve crates reach
 the runtime only through the old parser. A second token authority also
@@ -4557,7 +4557,7 @@ target minor. Red rows are counted per raise site, not per program.
 | Slice | Work removed or made true | Acceptance |
 | --- | --- | --- |
 | 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); the landing gates run the gate tests |
-| 1 | Build-time caret anchors (below). The two parse sites in `ops_sys_traceback.rs` stop parsing a compiled frame's line. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15; no frame of compiled code reaches a parser at traceback time (a counter proves it); hello bytes before and after |
+| 1 | Build-time caret anchors (below). Seven dead traceback intrinsics and their entry shapes leave. The two parse sites in `ops_sys_traceback.rs` stop parsing the line of a frame whose code the build made. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15, plus a position that spans lines; no frame of build-made code reaches a parser at traceback time (a counter proves it); hello bytes and startup instructions before and after (no shrink expected: `compile` holds the parser) |
 | 2 | Roles for the parser C text and the five `Lib/test` files (owner's yes). The tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
 | 3 | Generator, interpreter, `Tree` actions, helper records, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the program-built traceback summaries call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once; untyped sites counted. The bar: time and peak memory at or under CPython's. Size measured again. Hello bytes do not grow. One grammar symbol in a linked program |
 | 4 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; three limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
@@ -4569,26 +4569,95 @@ a subscript, and from 3.13 the parentheses of a call. It also drops the
 carets for a call that is the whole right side of an assignment or a
 `return`. The runtime does the same today by parsing the source line at
 traceback time, in `traceback_caret_anchor` and
-`traceback_summary_caret_plan`, both called from
-`traceback_payload_frame_source_lines_for_target` (lines 2093 and 2137).
-For a frame of compiled code every input is a build fact: the compiler
-holds the tree and the position row. So the compiler computes the anchor
-by the minor's own rule (3.12 mixes byte and character columns) and writes
-two offsets and one bit beside the row. The frame payload carries them and
-the printer reads them.
+`traceback_summary_caret_plan`.
 
-One path remains. A program can build a traceback summary from entries
-that carry its own text and columns (`traceback_payload_from_entries`).
-CPython parses that text at run time,
-and so must Molt. That path keeps the old parser until slice 3 and then
-calls `admit_text`; it is one reader behind HF-1493. So slice 1 removes
-the parse from every traceback of compiled code. It removes the link edge
-only when the program-built path is a separate entry that an ordinary
-program does not reach. I read both callers in one function and did not
-trace which intrinsics reach it; that trace is the first step of the
-slice. One named difference from CPython follows: CPython reads the file
-again at traceback time, so an edit between build and run moves CPython's
-carets. Molt's anchors belong to the text that was compiled.
+*The trace (read on main 3157ef7c16, nothing run).*
+
+- **One reader.** Both parse sites are in
+  `traceback_payload_frame_source_lines_for_target` (lines 2093 and
+  2137), under `traceback_payload_format_frame`. Four entries reach it:
+  the printer of an uncaught exception (`exception_payload.rs:592`), the
+  default `sys.excepthook` (`sys.py:464`, intrinsic
+  `molt_traceback_format_exception`), the two WASM hosts
+  (`molt_traceback_format_exc`) and the C API (`print_c_traceback`).
+- **Seven dead intrinsics.** `molt_traceback_payload`,
+  `_exception_chain_payload`, `_format_exception_only`, `_format_tb`,
+  `_format_stack`, `_extract_tb` and `_exception_suppress_context` have no
+  caller. They served Molt's own `traceback.py`, which the pinned
+  `Lib/traceback.py` replaced (HF-902). With them goes the frame source
+  that takes text from the program: tuples, lists and mappings read by
+  `traceback_payload_from_entries`. A program can still reach it in one
+  way, by passing such a list as the traceback to `sys.excepthook`, where
+  CPython prints no frame at all.
+- **One frame source carries columns.** The lazy payload chain holds a
+  code object and a location index, and reads line and columns from the
+  code's own table (`frames/locations.rs`). A real traceback object and a
+  frame chain give columns of -1, so they print no carets and never reach
+  a parser (the second defect of HF-902).
+- **The table is CPython's `co_linetable` format** and a program can read
+  it. So the anchor cannot go into those bytes. It needs its own table
+  with the same row index.
+- **Three constructors, two writers.** A code object gets its table from
+  `FunctionInitCompiled`, `NamespaceCodeCompiled` or `CodeNew`. The Rust
+  lowering writes it in `FrameLocations::code_table`
+  (`source_bodies/publication.rs`, five call sites). The frozen Python
+  lowering writes it in `frame_locations.py`. Both are live until the
+  hard switch.
+- **The Rust lowering holds no text when it writes the table.** It holds
+  the canonical tree. The text is last seen in `ProgramSyntax::parse`.
+- **A defect on the way.** The lazy chain drops the end line: it reads
+  one line and sets the end line to the first (`ops_sys_traceback.rs`
+  1550-1561; `traceback_payload_position` returns three of the four
+  numbers). On 3.13 and later CPython prints every line of the span. A
+  position that spans lines gets the last line's end column on the first
+  line. I found it by reading and ran nothing.
+
+*The design.* The anchor is a function of three inputs: the text of the
+lines of the row, the row, and the minor. That is CPython's own
+definition, because `traceback.py` parses the text between the columns.
+On 3.13 and later the text is first stripped on the right, line by line,
+and dedented. So the build runs that function once for each row and
+writes the result. A rule keyed on the kind of the tree node is not
+equal: the position of a match pattern such as `Point(x=1)` or `1 | 2`
+parses as a call or a binary operation.
+
+- *One function*, in Rust, with Ruff's parser: text, row and minor in;
+  `none`, or two character offsets and the bit that hides the carets,
+  out. It is the present runtime function moved to the build, so the
+  3.12 rule keeps its mix of byte and character columns.
+- *One writer*, placed where every code constructor of the image is
+  final, whichever lowering made it. It decodes the rows with the shared
+  `LocationRows` and reads the module text. Where that place is, and how
+  the text reaches it, is not traced yet. It is the first step of the
+  code.
+- *One carrier*: an owned field of the code object beside the table,
+  with one record for each row. The lazy chain reads the record at its
+  location index. `replace()` keeps it only when the table and the file
+  name are unchanged.
+- *One printer*. It reads the record and parses nothing. The end line
+  travels with the frame, which also repairs the defect above.
+- *What stays until slice 3.* A code object whose table the program
+  made, by `replace(co_linetable=...)` or `types.CodeType`, has no
+  record. CPython parses the text at run time there, and so must Molt:
+  that frame keeps the old parser until slice 3 and then calls
+  `admit_text`. A counter separates the two cases.
+
+*What slice 1 does not do.* It does not shrink hello. `compile` holds
+the old parser in every program until slice 3. Slice 1 removes the parse
+at traceback time for code the build made, and it removes one of the two
+readers that keep the parser. The cost at build is one small parse for
+each distinct row. If a probe over the pinned `Lib` shows that it
+matters, an index from range to expression node answers the rows that
+are exactly one expression, and only the others are parsed.
+
+One named difference from CPython: CPython reads the file again at
+traceback time and parses what it finds. Molt's record belongs to the
+text that was compiled, as its positions already do.
+
+The slice lands in two steps: first the deletion of the seven dead
+intrinsics and the entry shapes, then the function, writer, carrier and
+printer together. The second step cannot be split, because a table
+without its printer or a printer without its table changes carets.
 
 Slice 1 can start now. The generator and the tables of slice 3 can start
 now for all four minors. The tokenizer port and the helper records wait
