@@ -102,6 +102,12 @@ step = plain(o, 1)
 o.move_to_end("b")
 o.move_to_end("c", last=False)
 print("plain order", list(step), [*dict.keys(o)], list(dict.__reversed__(o)))
+class Backward(dict):
+    def __reversed__(self):
+        return iter(["own", *super().__reversed__()])
+
+
+print("super reversed", [*reversed(Backward(a=1, b=2))])
 print("moved order", o.keys(), o.items(), o.values(), [*o.keys()], dict(o), {**o})
 print("popped by dict", dict.popitem(o))
 attempt("removed by dict copy", lambda: dict(o))

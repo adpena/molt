@@ -11269,6 +11269,10 @@ name = "builtin_next_slot"
 path = "crate::object::ops_iter::builtin_next_slot"
 
 [[runtime_callable]]
+name = "builtin_reversed_slot"
+path = "crate::object::ops_iter::builtin_reversed_slot"
+
+[[runtime_callable]]
 name = "bytearray_iadd_slot"
 path = "crate::object::ops_arith::native_slots::bytearray_iadd_slot"
 

@@ -60,6 +60,7 @@ pub enum RuntimeCallable {
     buffered_writer_new_method = 0xFFFFFF1718C57398,
     builtin_iter_slot = 0xFFFFFFACCF5BBDAC,
     builtin_next_slot = 0xFFFFFFDC9FD10124,
+    builtin_reversed_slot = 0xFFFFFF13ECFF137C,
     bytearray_iadd_slot = 0xFFFFFFABC405ED67,
     bytearray_imul_slot = 0xFFFFFF10667321D9,
     bytearray_init = 0xFFFFFF1A5E3FEC5F,
@@ -3459,6 +3460,7 @@ const _: () = {
     assert!(RuntimeCallable::buffered_writer_new_method.key() == runtime_callable_key("buffered_writer_new_method"));
     assert!(RuntimeCallable::builtin_iter_slot.key() == runtime_callable_key("builtin_iter_slot"));
     assert!(RuntimeCallable::builtin_next_slot.key() == runtime_callable_key("builtin_next_slot"));
+    assert!(RuntimeCallable::builtin_reversed_slot.key() == runtime_callable_key("builtin_reversed_slot"));
     assert!(RuntimeCallable::bytearray_iadd_slot.key() == runtime_callable_key("bytearray_iadd_slot"));
     assert!(RuntimeCallable::bytearray_imul_slot.key() == runtime_callable_key("bytearray_imul_slot"));
     assert!(RuntimeCallable::bytearray_init.key() == runtime_callable_key("bytearray_init"));

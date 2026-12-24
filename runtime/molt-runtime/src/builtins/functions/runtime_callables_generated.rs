@@ -1159,6 +1159,7 @@ pub(crate) mod targets {
     pub(crate) use crate::object::ops_hash::molt_str_hash_method;
     pub(crate) use crate::object::ops_iter::builtin_iter_slot;
     pub(crate) use crate::object::ops_iter::builtin_next_slot;
+    pub(crate) use crate::object::ops_iter::builtin_reversed_slot;
     pub(crate) use crate::object::ops_iter::hash_iterator_length_hint;
     pub(crate) use crate::object::ops_iter::list_iterator_length_hint;
     pub(crate) use crate::object::ops_list::list_contains_slot;
