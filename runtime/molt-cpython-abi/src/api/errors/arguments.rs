@@ -269,12 +269,15 @@ unsafe fn parse_arguments(
     }
     let nargs = nargs as usize;
     let suffix = FormatSuffix::read(format, !kwlist.is_null());
-    let function = CalledFunction::named(suffix.function);
+    let function = CalledFunction(suffix.function);
     if kwlist.is_null() && !(plan.required..=plan.positional).contains(&nargs) {
         match suffix.message {
             Some(message) => unsafe { set_parse_type_error(&String::from_utf8_lossy(message)) },
             None => {
-                function.refuse(|text| text.argument_count(plan.required, plan.positional, nargs))
+                // `%.150s` in vgetargs1_impl, where each other text has `%.200s`.
+                function.refuse_with_precision(150, |text| {
+                    text.argument_count(plan.required, plan.positional, nargs)
+                })
             }
         }
         return 0;
@@ -386,7 +389,7 @@ unsafe fn parse_arguments(
         }
     }
     if remaining_keywords != 0 {
-        unsafe { keywords.refuse_extra(&function, &names, nargs) };
+        unsafe { keywords.refuse_extra(function, &names, nargs) };
         return 0;
     }
     DropGuard::dismiss(cleanup);
