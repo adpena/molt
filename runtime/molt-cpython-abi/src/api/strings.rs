@@ -1983,6 +1983,59 @@ pub unsafe extern "C" fn _PyBytes_Resize(place: *mut *mut PyObject, count: Py_ss
     if new.is_null() { -1 } else { 0 }
 }
 
+/// CPython's opaque `PyBytesWriter`. Here it is the unfinished bytes object, so
+/// the writer owns one reference and the finished bytes need no copy.
+#[repr(transparent)]
+pub struct PyBytesWriter(PyObject);
+
+fn writer_size_error(message: &CStr) {
+    unsafe {
+        crate::api::errors::PyErr_SetString(
+            (&raw mut crate::abi_types::PyExc_ValueError).cast(),
+            message.as_ptr(),
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytesWriter_Create(size: Py_ssize_t) -> *mut PyBytesWriter {
+    if size < 0 {
+        writer_size_error(c"size must be >= 0");
+        return ptr::null_mut();
+    }
+    unsafe { PyBytes_FromStringAndSize(ptr::null(), size) }.cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytesWriter_Discard(writer: *mut PyBytesWriter) {
+    unsafe { crate::api::errors::release_preserving_error(&[writer.cast()]) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytesWriter_GetData(writer: *mut PyBytesWriter) -> *mut c_void {
+    unsafe { PyBytes_AS_STRING(writer.cast()) }.cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytesWriter_FinishWithSize(
+    writer: *mut PyBytesWriter,
+    size: Py_ssize_t,
+) -> *mut PyObject {
+    let mut bytes = writer.cast::<PyObject>();
+    let refusal = if size < 0 {
+        c"size must be positive"
+    } else if size > unsafe { PyBytes_GET_SIZE(bytes) } {
+        c"size larger than allocated size"
+    } else {
+        // A failed resize releases the object and stores null.
+        unsafe { _PyBytes_Resize(&raw mut bytes, size) };
+        return bytes;
+    };
+    writer_size_error(refusal);
+    unsafe { PyBytesWriter_Discard(writer) };
+    ptr::null_mut()
+}
+
 unsafe fn concat_physical_bytes(old: *mut PyObject, newpart: *mut PyObject) -> *mut PyObject {
     let Some((left, left_len)) = (unsafe { declaring_bytes_layout(old) }) else {
         unsafe { expected_bytes_error(old) };

@@ -3,6 +3,7 @@ use parking_lot::{Condvar, Mutex};
 use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::ptr;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 struct AbiLock {
     held: Mutex<bool>,
@@ -235,5 +236,48 @@ mod platform_tss {
                 .copied()
                 .unwrap_or(ptr::null_mut())
         })
+    }
+}
+
+/// CPython's `_PyOnceFlag` states. A C caller tests `ONCE_DONE` itself.
+const ONCE_NEW: u8 = 0;
+const ONCE_RUNNING: u8 = 1;
+const ONCE_DONE: u8 = 4;
+
+/// Threads that wait for a running once function. One wait point serves every
+/// flag: a flag is one byte in the module's data and has no room for its own.
+static ONCE_FINISHED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+/// Run `function` until it succeeds once. A thread that waits for another one
+/// detaches first, because that one can need the runtime lock to finish.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyOnceFlag_CallOnceSlow(
+    flag: *mut u8,
+    function: unsafe extern "C" fn(*mut c_void) -> c_int,
+    argument: *mut c_void,
+) -> c_int {
+    let state = unsafe { AtomicU8::from_ptr(flag) };
+    loop {
+        match state.compare_exchange(ONCE_NEW, ONCE_RUNNING, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => {
+                let result = unsafe { function(argument) };
+                let next = if result == 0 { ONCE_DONE } else { ONCE_NEW };
+                let waiters = ONCE_FINISHED.0.lock();
+                state.store(next, Ordering::Release);
+                drop(waiters);
+                ONCE_FINISHED.1.notify_all();
+                return result;
+            }
+            Err(ONCE_DONE) => return 0,
+            Err(_) => unsafe {
+                let thread = crate::api::object::PyEval_SaveThread();
+                let mut waiters = ONCE_FINISHED.0.lock();
+                while state.load(Ordering::Acquire) == ONCE_RUNNING {
+                    ONCE_FINISHED.1.wait(&mut waiters);
+                }
+                drop(waiters);
+                crate::api::object::PyEval_RestoreThread(thread);
+            },
+        }
     }
 }

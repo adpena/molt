@@ -1311,6 +1311,11 @@ pub unsafe extern "C" fn PyNumber_Index(o: *mut PyObject) -> *mut PyObject {
     unsafe { exact_integer_result(number_index(o)) }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyNumber_Index(o: *mut PyObject) -> *mut PyObject {
+    unsafe { number_index(o) }
+}
+
 /// CPython's private _PyNumber_Index contract: return an owned integer,
 /// preserving valid subtypes until the consumer finishes extracting its value.
 /// Existing physical integers ignore overrides and never require a copy.

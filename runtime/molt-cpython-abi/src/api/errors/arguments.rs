@@ -1,6 +1,7 @@
 //! One format grammar and physical-object ingress for every PyArg parser.
 //! The C translation unit only collects the output addresses from va_list.
 
+use super::keywords::{CallKeywords, CalledFunction, argument_type_name};
 use super::*;
 use crate::api::refcount::OwnedPyObject;
 use crate::bridge::RuntimeValue;
@@ -206,44 +207,6 @@ pub unsafe extern "C" fn molt_pyarg_format_out_count(format: *const c_char) -> c
     ArgumentFormat::read(format, true).map_or(-1, |plan| plan.outputs as c_int)
 }
 
-/// Snapshot exact borrowed dictionary pointers before any converter can reenter.
-unsafe fn keyword_items(kwargs: *mut PyObject) -> Option<Vec<(OwnedPyObject, OwnedPyObject)>> {
-    if unsafe { crate::api::mapping::PyDict_Check(kwargs) } == 0 {
-        unsafe { PyErr_BadInternalCall() };
-        return None;
-    }
-    let mut items = Vec::new();
-    let mut position = 0;
-    let mut key = ptr::null_mut();
-    let mut value = ptr::null_mut();
-    while unsafe {
-        crate::api::mapping::PyDict_Next(kwargs, &raw mut position, &raw mut key, &raw mut value)
-    } != 0
-    {
-        if unsafe { crate::api::strings::PyUnicode_Check(key) } == 0 {
-            unsafe { set_parse_type_error("keywords must be strings") };
-            return None;
-        }
-        if items.try_reserve(1).is_err() {
-            unsafe { PyErr_NoMemory() };
-            return None;
-        }
-        items.push((unsafe { OwnedPyObject::from_borrowed(key) }, unsafe {
-            OwnedPyObject::from_borrowed(value)
-        }));
-    }
-    if raised_error_pending() {
-        return None;
-    }
-    Some(items)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyArg_ValidateKeywordArguments(kwargs: *mut PyObject) -> c_int {
-    let kwargs = unsafe { OwnedPyObject::from_borrowed(kwargs) };
-    i32::from(unsafe { keyword_items(kwargs.as_ptr()) }.is_some())
-}
-
 /// Pin the input containers, then read and pin each argument at its conversion
 /// point. A converter may mutate later keyword values. Missing/duplicate/extra
 /// arguments are diagnosed in the same order as the conversion transaction.
@@ -279,26 +242,26 @@ unsafe fn parse_arguments(
         return 0;
     }
     let nargs = nargs as usize;
-    if kwlist.is_null() && nargs < plan.required {
-        unsafe { set_parse_type_error("required argument is missing") };
+    // The text after `:` names the function. The text after `;` is the message
+    // of a tuple parse.
+    let suffix = format.iter().position(|byte| matches!(byte, b':' | b';'));
+    let (function, message) = match suffix {
+        Some(offset) if format[offset] == b':' => (Some(&format[offset + 1..]), None),
+        Some(offset) => (None, Some(&format[offset + 1..])),
+        None => (None, None),
+    };
+    let function = CalledFunction::named(function);
+    if kwlist.is_null() && !(plan.required..=plan.positional).contains(&nargs) {
+        match message {
+            Some(message) => unsafe { set_parse_type_error(&String::from_utf8_lossy(message)) },
+            None => {
+                function.refuse(|text| text.argument_count(plan.required, plan.positional, nargs))
+            }
+        }
         return 0;
     }
-    if kwlist.is_null() && nargs > plan.positional {
-        let qualifier = if plan.required == plan.positional {
-            "exactly"
-        } else {
-            "at most"
-        };
-        let plural = if plan.positional == 1 { "" } else { "s" };
-        unsafe {
-            set_parse_type_error(&format!(
-                "function takes {qualifier} {} argument{plural} ({nargs} given)",
-                plan.positional
-            ))
-        };
-        return 0;
-    }
-    let mut names = Vec::new();
+    let keywords = CallKeywords::Dict(kwargs.as_ptr());
+    let mut names: Vec<&CStr> = Vec::new();
     let mut remaining_keywords = 0usize;
     if !kwlist.is_null() {
         let mut named = false;
@@ -308,7 +271,7 @@ unsafe fn parse_arguments(
                 unsafe { set_parse_format_error() };
                 return 0;
             }
-            let name = unsafe { CStr::from_ptr(name).to_bytes() };
+            let name = unsafe { CStr::from_ptr(name) };
             if name.is_empty() {
                 if named || index >= plan.positional {
                     unsafe { set_parse_format_error() };
@@ -327,26 +290,31 @@ unsafe fn parse_arguments(
             unsafe { set_parse_format_error() };
             return 0;
         }
-        if !kwargs.as_ptr().is_null() {
-            if unsafe { crate::api::mapping::PyDict_Check(kwargs.as_ptr()) } == 0 {
-                unsafe { PyErr_BadInternalCall() };
-                return 0;
-            }
-            let size = unsafe { crate::api::mapping::PyDict_Size(kwargs.as_ptr()) };
-            if size < 0 {
-                return 0;
-            }
-            remaining_keywords = size as usize;
+        if !kwargs.as_ptr().is_null()
+            && unsafe { crate::api::mapping::PyDict_Check(kwargs.as_ptr()) } == 0
+        {
+            unsafe { PyErr_BadInternalCall() };
+            return 0;
         }
+        let Some(count) = (unsafe { keywords.count() }) else {
+            return 0;
+        };
+        remaining_keywords = count;
         if nargs.saturating_add(remaining_keywords) > plan.units.len() {
-            unsafe { set_parse_type_error("too many arguments") };
+            let limit = plan.units.len();
+            function.refuse(|text| text.too_many(limit, nargs, nargs + remaining_keywords));
             return 0;
         }
     }
     let mut cleanup = DropGuard::new(ParseResources::new(), release_parse_resources);
     for (index, unit) in plan.units.iter().enumerate() {
         if index == plan.positional && nargs > plan.positional {
-            unsafe { set_parse_type_error("too many positional arguments") };
+            let bound = if plan.required < plan.positional {
+                "at most"
+            } else {
+                "exactly"
+            };
+            function.refuse(|text| text.positional_count(bound, plan.positional, nargs));
             return 0;
         }
         let value = if index < nargs {
@@ -358,27 +326,31 @@ unsafe fn parse_arguments(
             }
             unsafe { OwnedPyObject::from_borrowed(item) }
         } else if remaining_keywords != 0 && !names[index].is_empty() {
-            let mut item = ptr::null_mut();
-            let found = unsafe {
-                crate::api::mapping::PyDict_GetItemStringRef(
-                    kwargs.as_ptr(),
-                    *kwlist.add(index),
-                    &raw mut item,
-                )
-            };
-            if found < 0 {
+            let Ok(item) = (unsafe { keywords.get(names[index]) }) else {
                 return 0;
-            }
-            if found != 0 {
+            };
+            if !item.is_null() {
                 remaining_keywords -= 1;
             }
-            unsafe { OwnedPyObject::from_owned(item) }
+            unsafe { OwnedPyObject::from_borrowed(item) }
         } else {
             unsafe { OwnedPyObject::from_owned(ptr::null_mut()) }
         };
         if value.as_ptr().is_null() {
             if index < plan.required {
-                unsafe { set_parse_type_error("required argument is missing") };
+                let name = names[index].to_string_lossy();
+                if name.is_empty() {
+                    let positional_only = names.iter().take_while(|name| name.is_empty()).count();
+                    let count = positional_only.min(plan.required);
+                    let bound = if count < plan.units.len() {
+                        "at least"
+                    } else {
+                        "exactly"
+                    };
+                    function.refuse(|text| text.positional_count(bound, count, nargs));
+                } else {
+                    function.refuse(|text| text.missing(&name, index + 1));
+                }
                 return 0;
             }
             continue;
@@ -392,57 +364,7 @@ unsafe fn parse_arguments(
         }
     }
     if remaining_keywords != 0 {
-        for (index, name) in names.iter().take(nargs).enumerate() {
-            if name.is_empty() {
-                continue;
-            }
-            let mut item = ptr::null_mut();
-            let found = unsafe {
-                crate::api::mapping::PyDict_GetItemStringRef(
-                    kwargs.as_ptr(),
-                    *kwlist.add(index),
-                    &raw mut item,
-                )
-            };
-            let _item = unsafe { OwnedPyObject::from_owned(item) };
-            if found < 0 {
-                return 0;
-            }
-            if found != 0 {
-                unsafe {
-                    set_parse_type_error(&format!(
-                        "argument '{}' given by name and position",
-                        String::from_utf8_lossy(name)
-                    ))
-                };
-                return 0;
-            }
-        }
-        let Some(items) = (unsafe { keyword_items(kwargs.as_ptr()) }) else {
-            return 0;
-        };
-        for (key, _value) in items {
-            let mut size = 0;
-            let text = unsafe {
-                crate::api::strings::PyUnicode_AsUTF8AndSize(key.as_ptr(), &raw mut size)
-            };
-            if text.is_null() {
-                return 0;
-            }
-            let text = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), size as usize) };
-            if !names.iter().any(|name| !name.is_empty() && *name == text) {
-                unsafe {
-                    set_parse_type_error(&format!(
-                        "unexpected keyword argument '{}'",
-                        String::from_utf8_lossy(text)
-                    ))
-                };
-                return 0;
-            }
-        }
-        // Callbacks may have removed the original unmatched keys. The initial
-        // residual count still makes this an invalid call and requires cleanup.
-        unsafe { set_parse_type_error("invalid keyword arguments") };
+        unsafe { keywords.refuse_extra(&function, &names, nargs) };
         return 0;
     }
     DropGuard::dismiss(cleanup);
@@ -678,12 +600,10 @@ unsafe fn convert_argument(
                 };
                 if admitted == 0 {
                     if !raised_error_pending() {
-                        let actual_type = unsafe { crate::api::object::Py_TYPE(argument) };
                         unsafe {
                             set_parse_converter_type_error(
                                 b"int",
                                 argument,
-                                actual_type,
                                 location,
                                 source_format,
                             )
@@ -818,7 +738,6 @@ unsafe fn convert_argument(
                                 set_parse_converter_type_error(
                                     expected,
                                     py_ptr,
-                                    arg_type,
                                     location,
                                     source_format,
                                 )
@@ -1227,7 +1146,6 @@ unsafe fn set_parse_value_error(message: &str) {
 unsafe fn set_parse_converter_type_error(
     expected: &[u8],
     argument: *mut PyObject,
-    actual_type: *mut PyTypeObject,
     location: &ArgumentLocation<'_>,
     format: &[u8],
 ) {
@@ -1239,15 +1157,8 @@ unsafe fn set_parse_converter_type_error(
         unsafe { location.type_error(format, &detail) };
         return;
     }
-    let actual = if std::ptr::eq(argument, &raw mut crate::abi_types::Py_None) {
-        b"None".as_slice()
-    } else if actual_type.is_null() || unsafe { (*actual_type).tp_name.is_null() } {
-        b"<unknown>".as_slice()
-    } else {
-        unsafe { CStr::from_ptr((*actual_type).tp_name) }.to_bytes()
-    };
     let expected = crate::api::typeobj::native_name_bytes_with_precision(expected, 50);
-    let actual = crate::api::typeobj::native_name_bytes_with_precision(actual, 50);
+    let actual = unsafe { argument_type_name(argument) };
     let message = format!("argument must be {expected}, not {actual}");
     unsafe { location.type_error(format, &message) };
 }
