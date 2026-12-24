@@ -2580,6 +2580,9 @@ ref()",
         }
     }
 
+    /// The fixture name of a text, whose caller passes its globals.
+    const TEXT: &str = "<string>";
+
     fn closed_demands(texts: &[(&str, &str)]) -> DemandDiscovery {
         demands_with_activation(texts, None)
     }
@@ -2590,6 +2593,10 @@ ref()",
     ) -> DemandDiscovery {
         let callback = closed_callback();
         let policy = premise_policy(&callback);
+        let passed = UnitPolicy {
+            entry: UnitEntry::PassedGlobals,
+            ..premise_policy(&callback)
+        };
         let sources: Vec<_> = texts
             .iter()
             .map(|&(_, text)| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()))
@@ -2598,19 +2605,48 @@ ref()",
             .iter()
             .zip(&sources)
             .map(|(&(name, _), source)| ProgramModule {
-                identity: SourceIdentity::Module(name),
+                identity: match name {
+                    TEXT => SourceIdentity::Text(TextId {
+                        mode: TextMode::Exec,
+                        digest: [0; 32],
+                    }),
+                    name => SourceIdentity::Module(name),
+                },
                 source,
                 context: ModuleContext {
                     module_name: Some(name),
                     is_package: false,
                 },
-                policy: &policy,
+                policy: if name == TEXT { &passed } else { &policy },
                 opaque_activation_sources: opaque,
             })
             .collect();
         ProgramScanCache::default()
             .discover_demands(&modules, &[ENTRY])
             .unwrap()
+    }
+
+    /// The caller of a text can call what the text makes or imports, and no
+    /// scan shows the call. Without that demand these imports have no provider.
+    #[test]
+    fn the_caller_of_a_text_holds_every_function_it_binds() {
+        let body = "from library import held\ndef own(): import first\n";
+        let reached = |name| {
+            let texts = [
+                (name, body),
+                (
+                    "library",
+                    "def held(): import second\ndef idle(): import third\n",
+                ),
+                ("first", ""),
+                ("second", ""),
+                ("third", ""),
+            ];
+            let graph = demands_with_activation(&texts, Some(&[]));
+            [2, 3, 4].map(|id| graph.modules.contains_key(&ModuleId(id)))
+        };
+        assert_eq!(reached("entry"), [false, false, false]);
+        assert_eq!(reached(TEXT), [true, true, false]);
     }
 
     #[test]

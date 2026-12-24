@@ -51,17 +51,13 @@ pub(super) fn run_program_fixture(
     )
 }
 
-/// The fixture name of a text, whose caller passes its globals.
-const TEXT: &str = "<string>";
-
 pub(super) fn run_program_fixture_with_callback(
     sources: &[(&str, &str)],
     roots: &[ModuleId],
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
     callback: &super::premise::CallbackWritable,
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
-    use super::evaluated_text::TextMode;
-    use super::program::{ProgramModule, ProgramSource, SourceIdentity, TextId, discover_program};
+    use super::program::{ProgramModule, ProgramSource, SourceIdentity, discover_program};
     use super::scan::ModuleContext;
     use super::transfer::{CodeRebinding, UnitEntry, UnitPolicy};
     use std::sync::Arc;
@@ -81,42 +77,28 @@ pub(super) fn run_program_fixture_with_callback(
                 .with_initializer_writes(&source.table().names, &own.initializer_writes)
         })
         .collect();
-    let policies = callbacks
-        .iter()
-        .zip(sources)
-        .map(|(callback, &(name, _))| UnitPolicy {
-            callback,
-            canonical_imports: true,
-            noncanonical_imports: &[],
-            callback_member_writes: Default::default(),
-            entry_invalid_members: Default::default(),
-            normal_none_intrinsics: Default::default(),
-            foreign_writes_builtins: false,
-            target_minor: 12,
-            target_sys_platform: None,
-            entry: if name == TEXT {
-                UnitEntry::PassedGlobals
-            } else {
-                UnitEntry::MODULE
-            },
-            native_class_preparation: false,
-            activation_arguments,
-            code_rebinding: CodeRebinding::Closed,
-        });
+    let policies = callbacks.iter().map(|callback| UnitPolicy {
+        callback,
+        canonical_imports: true,
+        noncanonical_imports: &[],
+        callback_member_writes: Default::default(),
+        entry_invalid_members: Default::default(),
+        normal_none_intrinsics: Default::default(),
+        foreign_writes_builtins: false,
+        target_minor: 12,
+        target_sys_platform: None,
+        entry: UnitEntry::MODULE,
+        native_class_preparation: false,
+        activation_arguments,
+        code_rebinding: CodeRebinding::Closed,
+    });
     let policies: Vec<_> = policies.collect();
     let modules: Vec<_> = sources
         .iter()
         .zip(&revisions)
         .zip(&policies)
         .map(|((&(name, _), source), policy)| ProgramModule {
-            identity: if name == TEXT {
-                SourceIdentity::Text(TextId {
-                    mode: TextMode::Exec,
-                    digest: [0; 32],
-                })
-            } else {
-                SourceIdentity::Module(name)
-            },
+            identity: SourceIdentity::Module(name),
             source,
             context: ModuleContext {
                 module_name: Some(name),
@@ -431,22 +413,6 @@ fn program_source_closure_retains_imported_call_evidence_without_admitting_its_b
             .iter()
             .any(|call| call.callees.contains(&binding.alias))
     );
-}
-
-/// The caller of a text can call every function that the text makes, but no
-/// scan shows the call. Without that demand the import below has no provider.
-#[test]
-fn a_function_that_a_text_makes_reaches_its_imports() {
-    let body = "def late():\n    import hidden\n";
-    let (first, hidden) = (ModuleId(0), ModuleId(1));
-    let reached = |name| {
-        let sources = [(name, body), ("hidden", "")];
-        run_program_fixture(&sources, &[first], &[])
-            .unwrap()
-            .contains_key(&hidden)
-    };
-    assert!(!reached("app"));
-    assert!(reached(TEXT));
 }
 
 #[test]
