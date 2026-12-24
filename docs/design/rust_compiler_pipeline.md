@@ -4632,20 +4632,27 @@ parses as a call or a binary operation.
   `none`, or two character offsets and the bit that hides the carets,
   out. It is the present runtime function moved to the build, so the
   3.12 rule keeps its mix of byte and character columns.
-- *One writer*, placed where every code constructor of the image is
-  final. Its inputs are the text, the rows and the minor, and nothing
-  else. It takes the rows by decoding the table constant of each
-  constructor with the shared `LocationRows`, so it does not know which
-  lowering made the code. It takes the text from the admitted source
-  revision of the module. Today that revision keeps the canonical tree
-  and drops the text; the slice makes it keep the text. Whether a
-  function of the frozen Python lowering reaches an admitted revision in
-  Rust is not traced. The rule is fixed either way: if it needs any read
-  of a structure that only the frozen pipeline makes, the writer does not
-  cover that code, and such a frame keeps the run-time parse until the
-  hard switch deletes that lowering. No line changes in the frozen
-  Python. The first step of the code settles which of the two it is, and
-  this paragraph then says so.
+- *One writer*: `FrameLocations` in `source_bodies/publication.rs`, the
+  type that already writes the table from the same typed rows. Its
+  inputs are the text, the rows and the minor, and nothing else. The
+  text comes from the admitted source revision: `ProgramSource` is built
+  from the text (`source_text`, checked against the syntax key) and
+  drops it today; the slice makes it keep it.
+- *What the writer does not cover, and why.* I looked for one later
+  point that serves both lowerings and found none with a typed link to
+  the text. A compile job receives function bodies addressed by content
+  digest (`AddressedProgram`), with no source revision. The only path
+  from such a body to its text is the file name inside the declaration
+  bytes, which is a spelled identity and an undeclared read. The frozen
+  Python serializer also writes the table for bodies that Rust lowered,
+  when it publishes the module (`frame_locations.py`, `source_frames`).
+  So three cases exist today: Rust lowers and publishes the module (the
+  writer covers it); Rust lowers a body and Python publishes it; Python
+  does both. By the integrator's rule the last two are not built: their
+  frames have no record and keep the run-time parse until the hard
+  switch deletes that lowering. No line changes in the frozen Python. I
+  did not measure how many code objects of a real program fall in each
+  case.
 - *One printer*. It reads the record and parses nothing. The end line
   travels with the frame, which also closes HF-1496.
 
@@ -4678,8 +4685,8 @@ program with its codec in `molt-codegen-abi`, read in place.
 - *A code object with no build records is a typed state, not a null.*
   The printer asks one question of the frame's code object and gets
   `Built(records)` or `ProgramText`. `Built` holds when the code object
-  holds a published slot and its file name and first line are the ones
-  the slot's own code object has. `replace()` can change only the file
+  holds a published slot, the slot has records, and its file name and
+  first line are the ones the slot's own code object has. `replace()` can change only the file
   name, the name, the qualified name and the first line of executable
   code (`CodeReplacementMetadata`); it cannot change the table. So
   `ProgramText` is exactly a clone that moved to another file or line.
@@ -4694,12 +4701,23 @@ program with its codec in `molt-codegen-abi`, read in place.
   program. A reader takes no lock and no reference. `Built` or
   `ProgramText` is decided from fields of the code object that are
   immutable after publication.
-- *Not traced.* How a backend emits a read-only blob that another
-  module's data points to, on Cranelift, LLVM and WASM. If a table of
-  addresses needs a relocation form that one backend lacks, the
-  application entry registers each module's blob with one call. That
-  costs one call for each module at startup and nothing for each code
-  object.
+- *How the records reach the image.* Two forms, and the second is the
+  one I can ground in what I read. (1) The linker places one table of
+  addresses indexed by slot. That needs a data relocation from the
+  program's table to each module's blob on Cranelift, LLVM and WASM; I
+  did not trace whether all three have it. (2) The records ride on the
+  operation that already binds a code object to its slot, `CodeSlotSet`,
+  as its read-only byte payload. The backend passes the address and
+  length of that data, as it already does for a bytes constant, and the
+  runtime stores the two words in the slot beside the code object
+  (`CompiledCodeSlot`). Cost: 16 bytes for each slot in the slot table,
+  two stores inside a call that already runs, no allocation and no copy.
+  A `CodeSlotSet` with no payload, which is what the frozen lowering
+  emits, leaves the slot without records, and that is the `ProgramText`
+  state. Form 2 changes one runtime entry (`molt_code_slot_set`) and the
+  lowering of one operation in each backend. Not traced: how each
+  backend lowers `CodeSlotSet` today, and whether a payload on it keeps
+  one late-TIR body for the operation.
 
 *What slice 1 does not do.* It does not shrink hello. `compile` holds
 the old parser in every program until slice 3. Slice 1 removes the parse
