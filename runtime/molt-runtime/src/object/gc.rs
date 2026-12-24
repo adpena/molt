@@ -80,7 +80,9 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Instant;
 
-use crate::object::weakref::{WeakClear, weakref_clear_garbage, weakref_end_links};
+use crate::object::weakref::{
+    WeakClear, weakref_clear_garbage, weakref_end_links, weakref_end_references_in,
+};
 use crate::object::{
     HEADER_FLAG_FINALIZER_RAN, HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_COLLECTING,
     HEADER_FLAG_GC_PINNED, HEADER_FLAG_HAS_ABI_VIEW, PtrSlot, dec_ref_ptr, header_from_obj_ptr,
@@ -3918,19 +3920,23 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             // a stable destruction workspace and promotion cannot be rolled back.
             promote_collected_generations(py, generation, target_generation);
 
-            // CPython before 3.15 ends every weak reference here.
+            // CPython before 3.15 ends every weak reference to the garbage here,
+            // and every reference inside it.
             let weak_clear = if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
                 WeakClear::Watched
             } else {
                 WeakClear::All
             };
-            weakref_end_links(
+            let due = weakref_end_links(
                 py,
                 scratch.first_unreachable_nodes.iter().copied(),
                 weak_clear,
                 |wr_ptr| header_is_collecting(wr_ptr),
-            )
-            .run(py);
+            );
+            if weak_clear == WeakClear::All {
+                weakref_end_references_in(py, scratch.first_unreachable_nodes.iter().copied());
+            }
+            due.run(py);
 
             for &candidate_index in &scratch.first_unreachable {
                 run_node_finalizer_once(py, scratch.candidates[candidate_index].node);
@@ -4080,15 +4086,15 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             // Those links also end before the first clear, so that no Python code
             // reaches a half-cleared object. Nothing below returns before `run`.
             let due = (!second_pass).then(|| {
-                weakref_end_links(
-                    py,
-                    scratch
-                        .final_unreachable
-                        .iter()
-                        .map(|&index| scratch.candidates[index].node),
-                    WeakClear::All,
-                    |wr_ptr| header_is_collecting(wr_ptr),
-                )
+                let garbage = scratch
+                    .final_unreachable
+                    .iter()
+                    .map(|&index| scratch.candidates[index].node);
+                let due = weakref_end_links(py, garbage.clone(), WeakClear::All, |wr_ptr| {
+                    header_is_collecting(wr_ptr)
+                });
+                weakref_end_references_in(py, garbage);
+                due
             });
 
             for &candidate_index in &scratch.final_unreachable {
