@@ -1035,15 +1035,17 @@ unsafe fn bind_builtin_named<'guard>(
         let names = crate::object::seq_access::pin_tuple(py, tuple_ptrs[0])?;
         let defaults = crate::object::seq_access::pin_tuple(py, tuple_ptrs[1])?;
         let kwonly = crate::object::seq_access::pin_tuple(py, tuple_ptrs[2])?;
+        let positional_only = obj_from_bits(function_binding_meta(
+            py,
+            func_ptr,
+            FunctionBindingField::PositionalOnly,
+        ))
+        .as_int()
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|&count| count <= names.len());
         if !kwonly.is_empty()
             || defaults.len() > names.len()
-            || obj_from_bits(function_binding_meta(
-                py,
-                func_ptr,
-                FunctionBindingField::PositionalOnly,
-            ))
-            .as_int()
-                != Some(0)
+            || positional_only.is_none()
             || !obj_from_bits(function_binding_meta(
                 py,
                 func_ptr,
@@ -1084,6 +1086,13 @@ unsafe fn bind_builtin_named<'guard>(
             );
         }
         let required = names.len() - defaults.len();
+        // An empty name marks a positional-only parameter.
+        let empty = crate::dynamic_attr_name_bits(py, b"")?;
+        let _empty = obj_from_bits(empty)
+            .as_ptr()
+            .map(|ptr| PtrDropGuard::preserving(py, ptr));
+        let mut names = names.to_vec();
+        names[..positional_only.unwrap_or(0)].fill(empty);
         let mut slots = Vec::new();
         let mut out = Vec::new();
         if slots.try_reserve_exact(names.len() - receiver).is_err()

@@ -42,6 +42,8 @@ class BuiltinFuncSpec:
     kw_defaults: tuple[ast.expr | None, ...] = ()
     bind_kind: BuiltinBindingPolicy | None = None
     text_signature: str | None = None
+    # Set when every positional parameter is positional-only before 3.13.
+    text_signature_312: str | None = None
 
     @property
     def module(self) -> str:
@@ -259,6 +261,25 @@ _BUILTIN_FUNC_SIGNATURES: tuple[BuiltinFuncSpec, ...] = (
             "optimize",
         ),
         text_signature="($module, /, source, filename, mode, flags=0,\n        dont_inherit=False, optimize=-1, *, _feature_version=-1)",
+    ),
+    BuiltinFuncSpec(
+        "molt_eval_builtin",
+        ("source",),
+        (ast.Constant(None), ast.Constant(None)),
+        pos_or_kw_params=("globals", "locals"),
+        text_signature="($module, source, /, globals=None, locals=None)",
+        text_signature_312="($module, source, globals=None, locals=None, /)",
+        bind_kind=BuiltinBindingPolicy.CLINIC_NAMED,
+    ),
+    BuiltinFuncSpec(
+        "molt_exec_builtin",
+        ("source",),
+        (ast.Constant(None), ast.Constant(None)),
+        pos_or_kw_params=("globals", "locals"),
+        kwonly_params=("closure",),
+        kw_defaults=(ast.Constant(None),),
+        text_signature="($module, source, /, globals=None, locals=None, *, closure=None)",
+        text_signature_312="($module, source, globals=None, locals=None, /, *, closure=None)",
     ),
     BuiltinFuncSpec(
         "molt_print_builtin",

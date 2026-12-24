@@ -1,0 +1,230 @@
+//! `eval` and `exec`: a text runs only as code that the build compiled for
+//! this call site. Any other text is a [`TextMiss`]
+//! (docs/spec/areas/compat/contracts/dynamic_execution_policy_contract.md;
+//! docs/design/rust_compiler_pipeline.md, "Text that a call evaluates").
+
+use super::*;
+use crate::BuiltinExc;
+use molt_codegen_abi::code_location::CodeLocation;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextBuiltin {
+    Eval,
+    Exec,
+}
+
+impl TextBuiltin {
+    fn name(self) -> &'static str {
+        match self {
+            TextBuiltin::Eval => "eval",
+            TextBuiltin::Exec => "exec",
+        }
+    }
+}
+
+/// Why `eval` or `exec` runs nothing.
+enum TextMiss {
+    /// The source is not an exact `str`: bytes, a subclass or a code object.
+    NotText,
+    /// The text would run in a namespace that a module owns.
+    ModuleNamespace,
+    /// The call gives locals that are not its globals.
+    SeparateLocals,
+    /// No Python frame, or a frame without a position, made the call.
+    NoSite,
+    /// The build compiled no such text for the call at this position.
+    NoText(CodeLocation),
+}
+
+impl TextMiss {
+    fn raise(self, py: &PyToken<'_>, builtin: TextBuiltin) -> u64 {
+        let reason = match self {
+            TextMiss::NotText => "The source is not an exact str.".to_owned(),
+            TextMiss::ModuleNamespace => "The globals belong to a module.".to_owned(),
+            TextMiss::SeparateLocals => "The call has locals of its own.".to_owned(),
+            TextMiss::NoSite => "The call has no source position.".to_owned(),
+            TextMiss::NoText(site) => format!(
+                "The build compiled no such text for the call at line {}, columns {} to {}.",
+                site.line, site.column, site.end_column
+            ),
+        };
+        raise_exception::<u64>(
+            py,
+            BuiltinExc::NotImplementedError,
+            &format!(
+                "MOLT_COMPAT_ERROR: {}() is unsupported in compiled Molt binaries; \
+                 dynamic code execution is outside the verified subset. {reason} \
+                 Use static modules or pre-generated code paths instead.",
+                builtin.name()
+            ),
+        )
+    }
+}
+
+/// The namespace checks of `eval` and `exec`, in CPython's order: `eval`
+/// looks at locals first, `exec` at globals first.
+fn check_text_namespaces(
+    py: &PyToken<'_>,
+    builtin: TextBuiltin,
+    globals_bits: u64,
+    locals_bits: u64,
+) -> Result<(), ()> {
+    let is_none = |bits: u64| obj_from_bits(bits).is_none();
+    let refuse = |message: &str| {
+        raise_exception::<u64>(py, BuiltinExc::TypeError, message);
+        Err(())
+    };
+    let globals = || {
+        if is_none(globals_bits)
+            || crate::builtins::frames::globals_namespace_storage_bits(py, globals_bits)?.is_some()
+        {
+            return Ok(());
+        }
+        let frozen = crate::object::ops_sys::runtime_target_at_least(py, 3, 15);
+        if frozen
+            && obj_from_bits(globals_bits)
+                .as_ptr()
+                .is_some_and(|ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_FROZENDICT)
+        {
+            return refuse("cannot assign __builtins__ to frozendict globals");
+        }
+        let kinds = if frozen {
+            "dict or a frozendict"
+        } else {
+            "dict"
+        };
+        match builtin {
+            TextBuiltin::Exec => refuse(&format!(
+                "exec() globals must be a {kinds}, not {}",
+                type_name(py, obj_from_bits(globals_bits)),
+            )),
+            TextBuiltin::Eval
+                if crate::object::ops::value_supports_mp_subscript(py, globals_bits)? =>
+            {
+                refuse(&format!(
+                    "globals must be a real {kinds}; try eval(expr, {{}}, mapping)"
+                ))
+            }
+            TextBuiltin::Eval => refuse(&format!("globals must be a {kinds}")),
+        }
+    };
+    let locals = || {
+        if is_none(locals_bits) || crate::object::ops::value_supports_mp_subscript(py, locals_bits)?
+        {
+            return Ok(());
+        }
+        match builtin {
+            TextBuiltin::Eval => refuse("locals must be a mapping"),
+            TextBuiltin::Exec => refuse(&format!(
+                "locals must be a mapping or None, not {}",
+                type_name(py, obj_from_bits(locals_bits)),
+            )),
+        }
+    };
+    match builtin {
+        TextBuiltin::Eval => locals().and_then(|()| globals()),
+        TextBuiltin::Exec => globals().and_then(|()| locals()),
+    }
+}
+
+/// The checks of `eval` and `exec` in CPython's order, then the miss.
+fn run_text(
+    py: &PyToken<'_>,
+    builtin: TextBuiltin,
+    source_bits: u64,
+    globals_bits: u64,
+    locals_bits: u64,
+) -> u64 {
+    if check_text_namespaces(py, builtin, globals_bits, locals_bits).is_err() {
+        return MoltObject::none().bits();
+    }
+    let source = obj_from_bits(source_bits).as_ptr();
+    let admitted = source.is_some_and(|ptr| unsafe {
+        matches!(object_type_id(ptr), TYPE_ID_STRING | TYPE_ID_CODE)
+            || crate::object::memoryview::bytes_like_slice(ptr).is_some()
+    });
+    if !admitted {
+        return raise_exception::<u64>(
+            py,
+            BuiltinExc::TypeError,
+            &format!(
+                "{}() arg 1 must be a string, bytes or code object",
+                builtin.name()
+            ),
+        );
+    }
+    let globals = obj_from_bits(globals_bits);
+    if !globals.is_none()
+        && crate::builtins::frames::bind_missing_builtins(py, globals_bits).is_err()
+    {
+        return MoltObject::none().bits();
+    }
+    text_miss(py, source_bits, globals_bits, locals_bits).raise(py, builtin)
+}
+
+fn text_miss(py: &PyToken<'_>, source_bits: u64, globals_bits: u64, locals_bits: u64) -> TextMiss {
+    if unsafe { crate::object::ops::exact_string_bytes(py, source_bits) }.is_none() {
+        return TextMiss::NotText;
+    }
+    // Without globals the text runs in the namespace of its caller's module.
+    let own_globals = obj_from_bits(globals_bits)
+        .as_ptr()
+        .is_some_and(|ptr| !unsafe { crate::builtins::binding_guards::is_module_namespace(ptr) });
+    if !own_globals {
+        return TextMiss::ModuleNamespace;
+    }
+    if !obj_from_bits(locals_bits).is_none() && locals_bits != globals_bits {
+        return TextMiss::SeparateLocals;
+    }
+    crate::builtins::frames::frame_stack_source_entry()
+        .and_then(|caller| caller.source_position())
+        .map_or(TextMiss::NoSite, TextMiss::NoText)
+}
+
+pub(crate) fn molt_eval_builtin_attached_body(
+    _py: &crate::PyToken<'_>,
+    source_bits: u64,
+    globals_bits: u64,
+    locals_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        run_text(
+            _py,
+            TextBuiltin::Eval,
+            source_bits,
+            globals_bits,
+            locals_bits,
+        )
+    })
+}
+
+pub(crate) fn molt_exec_builtin_attached_body(
+    _py: &crate::PyToken<'_>,
+    source_bits: u64,
+    globals_bits: u64,
+    locals_bits: u64,
+    closure_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        if !obj_from_bits(closure_bits).is_none()
+            && obj_from_bits(source_bits)
+                .as_ptr()
+                .is_none_or(|ptr| unsafe { object_type_id(ptr) } != TYPE_ID_CODE)
+        {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::TypeError,
+                "closure can only be used when source is a code object",
+            );
+        }
+        run_text(
+            _py,
+            TextBuiltin::Exec,
+            source_bits,
+            globals_bits,
+            locals_bits,
+        )
+    })
+}
+
+include!("../../attached_exports_generated/builtins/functions/text_calls.rs");

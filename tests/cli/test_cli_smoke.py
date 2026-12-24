@@ -925,7 +925,7 @@ def test_cli_parity_run_timing_json(tmp_path: Path) -> None:
     ("symbol", "invocation"),
     [("exec", "exec('value = 1')"), ("eval", "eval('1 + 1')")],
 )
-def test_cli_run_exec_eval_raise_runtime_error(
+def test_cli_run_exec_eval_raise_not_implemented_error(
     tmp_path: Path, symbol: str, invocation: str
 ) -> None:
     script = tmp_path / f"{symbol}_direct.py"
@@ -940,7 +940,7 @@ def test_cli_run_exec_eval_raise_runtime_error(
     )
     res = _run_cli(["run", str(script)])
     assert res.returncode != 0
-    assert "RuntimeError: MOLT_COMPAT_ERROR:" in res.stderr
+    assert "NotImplementedError: MOLT_COMPAT_ERROR:" in res.stderr
     assert f"{symbol}() is unsupported in compiled Molt binaries" in res.stderr
     assert "NameError" not in res.stderr
     assert "NameError" not in res.stdout

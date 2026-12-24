@@ -152,6 +152,12 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_compile_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "compile", "compile", "builtins"
     ),
+    "molt_eval_builtin": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "eval", "eval", "builtins"
+    ),
+    "molt_exec_builtin": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "exec", "exec", "builtins"
+    ),
     "molt_del_attr_name": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "delattr", "delattr", "builtins"
     ),
@@ -1221,6 +1227,8 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.callable": "molt_callable_builtin",
     "builtins.chr": "molt_chr",
     "builtins.compile": "molt_compile_builtin",
+    "builtins.eval": "molt_eval_builtin",
+    "builtins.exec": "molt_exec_builtin",
     "builtins.delattr": "molt_del_attr_name",
     "builtins.dir": "molt_dir_builtin",
     "builtins.divmod": "molt_divmod_builtin",

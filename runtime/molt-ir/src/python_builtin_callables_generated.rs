@@ -116,6 +116,18 @@ pub const PYTHON_BUILTIN_CALLABLES: &[PythonBuiltinCallableSpec] = &[
         runtime: crate::runtime_fn_generated::RuntimeFn::EnumerateBuiltin,
     },
     PythonBuiltinCallableSpec {
+        python_name: "eval",
+        since_minor: 12,
+        python_module: "builtins",
+        runtime: crate::runtime_fn_generated::RuntimeFn::EvalBuiltin,
+    },
+    PythonBuiltinCallableSpec {
+        python_name: "exec",
+        since_minor: 12,
+        python_module: "builtins",
+        runtime: crate::runtime_fn_generated::RuntimeFn::ExecBuiltin,
+    },
+    PythonBuiltinCallableSpec {
         python_name: "filter",
         since_minor: 12,
         python_module: "builtins",
@@ -447,6 +459,22 @@ pub(crate) const fn builtin_callable_entry(
                 fixed: 2,
                 packed: false,
                 defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_EVAL => (
+            RuntimeFn::EvalBuiltin,
+            Some(PositionalLayout {
+                fixed: 3,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_EXEC => (
+            RuntimeFn::ExecBuiltin,
+            Some(PositionalLayout {
+                fixed: 3,
+                packed: false,
+                defaults: &[GeneratedBuiltinDefaultValue::None],
             }),
         ),
         PythonIdentity::BUILTIN_FILTER => (

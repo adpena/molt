@@ -2996,14 +2996,6 @@ fn lookup_global_namespace(
         Err(()) => return MoltObject::none().bits(),
     }
     let name = global_name_text(name_bits);
-    if name == "exec" || name == "eval" {
-        let message = format!(
-            "MOLT_COMPAT_ERROR: {name}() is unsupported in compiled Molt binaries; \
-dynamic code execution is outside the verified subset. \
-Use static modules or pre-generated code paths instead."
-        );
-        return raise_exception::<_>(py, BuiltinExc::RuntimeError, &message);
-    }
     if trace_name_error() {
         eprintln!(
             "molt name error module={} name={} pending={}",

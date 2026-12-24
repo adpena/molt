@@ -46,10 +46,9 @@ DOC_REQUIRED_SNIPPETS: dict[str, tuple[str, ...]] = {
 }
 
 RUNTIME_POLICY_EVIDENCE: dict[str, tuple[str, ...]] = {
-    "runtime/molt-runtime/src/builtins/modules.rs": (
-        'if name == "exec" || name == "eval"',
+    "runtime/molt-runtime/src/builtins/functions/text_calls.rs": (
         "dynamic code execution is outside the verified subset",
-        "return raise_exception::<_>(py, BuiltinExc::RuntimeError, &message);",
+        "text_miss(py, source_bits, globals_bits, locals_bits).raise(py, builtin)",
     ),
     "runtime/molt-runtime/src/builtins/platform.rs": (
         "fn importlib_extension_exec_unavailable(",

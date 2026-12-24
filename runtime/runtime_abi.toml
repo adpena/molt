@@ -4986,6 +4986,18 @@ runtime_name = "molt_compile_builtin"
 callable_arity = 6
 
 [[import]]
+name = "eval_builtin"
+type = 4
+runtime_name = "molt_eval_builtin"
+callable_arity = 3
+
+[[import]]
+name = "exec_builtin"
+type = 6
+runtime_name = "molt_exec_builtin"
+callable_arity = 4
+
+[[import]]
 name = "dir_builtin"
 type = 2
 runtime_name = "molt_dir_builtin"
