@@ -96,13 +96,13 @@ Import argument validation and `importlib.util.resolve_name` need no filesystem
 grant. Cached modules, compiled providers and in-memory finders can likewise
 complete without host search. A valid request such as
 `importlib.import_module('.', 'pkg')` resolves to `pkg`; if its selected finder
-must search host paths, that search requires `fs.read`. Denial remains a
-`PermissionError` and an audit decision, rather than becoming a missing module.
-Only an authorized search that finds no provider establishes absence. CPython
+must search host paths, that search requires `fs.read`. A denied search is an
+audit decision, and the import reports a missing module, as CPython does for a
+directory that it may not read. CPython
 equivalence tests grant the required authority; separate policy tests exercise
 no grant and explicit deny. The owning
 [import contract](spec/areas/compat/contracts/import_system_contract.md) records
-the finder and loader boundary.
+the finder and loader boundary, and how a user sees the denial.
 
 File opening normalizes arguments and the path before selecting permissions.
 The selected route combines mode requirements with its virtual mount's read and
