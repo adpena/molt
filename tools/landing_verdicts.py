@@ -13,7 +13,14 @@ import platform
 import tempfile
 import time
 from contextlib import contextmanager
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -83,7 +90,14 @@ class CargoFailure:
     rust_test: str
 
 
-Observation = str | ResourceObservation | CargoFailure | None
+@dataclass(frozen=True, slots=True)
+class ProgramFailure:
+    """One program that a closed differential run reports as not matching CPython."""
+
+    program: str
+
+
+Observation = str | ResourceObservation | CargoFailure | ProgramFailure | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +127,9 @@ class FailureId:
                 subject,
                 cell,
                 asdict(evidence)
-                if isinstance(evidence, ResourceObservation | CargoFailure)
+                if isinstance(
+                    evidence, ResourceObservation | CargoFailure | ProgramFailure
+                )
                 else evidence,
             ],
             separators=(",", ":"),
@@ -177,6 +193,11 @@ class Unit:
             return (
                 failure.subject == gate_key(self.gate)
                 and observation.rust_test in self.passed_tests
+            )
+        if isinstance(observation, ProgramFailure):
+            return (
+                failure.subject == gate_key(self.gate)
+                and observation.program in self.passed_tests
             )
         if failure.kind is FailureKind.TEST:
             return failure.subject in self.passed_tests
@@ -321,12 +342,102 @@ def needs_comparison(git: Git, base: str) -> bool:
     )
 
 
+def settled_nodes(
+    units: Iterable[Unit], gate: SelectedGate, *, red: Collection[str] = ()
+) -> frozenset[str]:
+    """The nodes of ``gate`` whose base result the candidate already settled.
+
+    The verdict reads the base for two sets: the failures that excuse a
+    candidate failure, and the passes the candidate lost. A gate with a
+    candidate failure needs the first set, so it settles nothing. In a green
+    gate a node the candidate passed is not a lost pass. A node main's
+    verdict names ``red`` stays out, so the base still observes the failure
+    and the receipt records its repair.
+
+    A lost pass is then a node that can pass on the base and is not settled.
+    The verdict also refuses a base failure that the candidate neither passed
+    nor retired; such a node is not settled either. The base's own collection
+    lists the nodes it could still pass. Its replay records a closed
+    observation and does not run (``_settled_base`` in ``molt_dev_gates``)
+    only when that list is empty and the collection is exactly the nodes the
+    candidate reported (``reported_nodes``). Otherwise it runs whole, as
+    before.
+    """
+    own = [unit for unit in units if unit.gate == gate]
+    if any(unit.failures for unit in own):
+        return frozenset()
+    return frozenset(
+        node for unit in own for node in unit.passed_tests if node not in red
+    )
+
+
+def reported_nodes(
+    units: Iterable[Unit], gate: SelectedGate, *, added: Collection[str] = ()
+) -> frozenset[str]:
+    """The nodes the candidate's run of ``gate`` reported, in files the base holds.
+
+    A base closes without a run only when it collects exactly these nodes.
+    A module that skips itself on a probe of the host, or a parametrization
+    that a probe decides, can give the base's collection another set than
+    its run would have. A collection that differs from the candidate's
+    report proves nothing, so that base runs. A file in ``added`` does not
+    exist on the base; its nodes are not expected there.
+    """
+    return frozenset(
+        node
+        for unit in units
+        if unit.gate == gate
+        for node in (*unit.passed_tests, *unit.skipped_tests)
+        if node.partition("::")[0] not in added
+    )
+
+
+def record_settled(
+    gate: SelectedGate, directory: Path, ordinal: int, commit: str
+) -> None:
+    """Close a base replay that did not run: it has no failure, and no pass
+    its candidate lacks (``settled_nodes``).
+
+    It reports every node it collected as not run. A candidate pass of one
+    of them is then no gain (``_answered_passes``): a closed gate cannot
+    answer a pass that another gate lost in the same file.
+    """
+    _write_unit(
+        gate,
+        directory,
+        f"gate-{ordinal:03d}",
+        commit,
+        FailureKind.TEST,
+        [],
+        [],
+        skipped=gate.known,
+        pytest_grant=gate.pytest_grant,
+    )
+
+
+def _pair_replay(
+    paired: dict[SelectedGate, SelectedGate], part: SelectedGate, gate: SelectedGate
+) -> None:
+    """Pair a base replay with the candidate gate it answers.
+
+    Two candidate gates can share one replay: a command that names an added
+    file projects onto the command without it. What one of them settled says
+    nothing for the other, so that replay carries no list and runs whole.
+    """
+    if part in paired:
+        del paired[part]
+        part = replace(part, settled=(), known=())
+    paired[part] = gate
+
+
 def _base_parts(
     gate: SelectedGate,
     repo: Path,
     cases: int | None,
     *,
     grant: PytestGrant | None = None,
+    settled: frozenset[str] = frozenset(),
+    known: frozenset[str] = frozenset(),
 ) -> Iterable[SelectedGate]:
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
     from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
@@ -354,6 +465,8 @@ def _base_parts(
             ),
             collection_command=collect,
             pytest_grant=grant,
+            settled=tuple(sorted(settled)),
+            known=tuple(sorted(known)),
         )
 
 
@@ -517,6 +630,7 @@ def compare_selection(
         uncovered_red_failures,
     )
     from tools.molt_dev_precheck import Replay
+    from tools.molt_dev_queue import main_red_tests, queue_paths
 
     deadline = time.monotonic() + remaining_seconds
     if incomplete or remaining_seconds <= 0:
@@ -572,6 +686,7 @@ def compare_selection(
         return changed_test_files(git, base, head, status)
 
     added = set() if approval else changed("A")
+    red = main_red_tests(queue_paths(git.repo), repo=git.repo)
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
         parent = _parent_gate(gate, programs, added)
@@ -596,8 +711,20 @@ def compare_selection(
                 return Decision(
                     Outcome.UNDECIDED, "candidate lacks pytest worker grant"
                 )
-        for part in _base_parts(parent, git.repo, cases, grant=grant):
-            paired_gates[part] = gate
+        # An owner-approved comparison names tests that must close on each
+        # side. A red verdict that is incomplete, or that names a pytest
+        # gate without its tests, names no test green. Neither settles
+        # anything.
+        settled = (
+            frozenset()
+            if approval or red is None
+            else settled_nodes(after, gate, red=red)
+        )
+        known = reported_nodes(after, gate, added=added) if settled else frozenset()
+        for part in _base_parts(
+            parent, git.repo, cases, grant=grant, settled=settled, known=known
+        ):
+            _pair_replay(paired_gates, part, gate)
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too. A modified file replays through the candidate's own
     # command, which the selection sized: `select_landing_gates` gives every
@@ -1246,7 +1373,7 @@ def record_unit(
             return
         if not outcomes or any(
             result.status == "errors"
-            or result.reason in {"resources", "infrastructure", "no_oracle"}
+            or result.reason in {"resources", "infrastructure", "no_oracle", "xpass"}
             for result in outcomes.values()
         ):
             return
@@ -1261,12 +1388,29 @@ def record_unit(
             )
         else:
             expired = {case for case in failed if outcomes[case].reason == "timeout"}
-            if not expired:
+            if expired:
+                timeout = GateTimeout(
+                    tuple(sorted(expired)), tuple(sorted(failed - expired))
+                )
+                failures.append((gate_key(gate), asdict(timeout)))
+            elif not base_replay:
+                # A presubmit differential gate holds only programs the
+                # candidate changed. Its red program is new source, which
+                # can be red for a new reason: it matches no base failure.
                 return
-            timeout = GateTimeout(
-                tuple(sorted(expired)), tuple(sorted(failed - expired))
-            )
-            failures.append((gate_key(gate), asdict(timeout)))
+            else:
+                # A complete base result names each red program, as libtest
+                # names each red Rust test. Land92 passed 31 gates and was
+                # undecided: its base failed one program and recorded nothing.
+                called = sorted(
+                    case
+                    for case, result in outcomes.items()
+                    if result.status == "passed"
+                )
+                failures.extend(
+                    (gate_key(gate), asdict(ProgramFailure(case)))
+                    for case in sorted(failed)
+                )
     elif _cargo_test(gate):
         from tools.libtest_results import cargo_cases
 
@@ -1431,6 +1575,8 @@ def _read_observation(
     match value:
         case {"rust_test": str(test)} if kind is FailureKind.GATE and test:
             return CargoFailure(test)
+        case {"program": str(program)} if kind is FailureKind.GATE and program:
+            return ProgramFailure(program)
         case {
             "first_peak_bytes": int(first),
             "replay_peak_bytes": int(replay),
