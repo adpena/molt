@@ -254,6 +254,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/functions/function_abi.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/functions/native_callable.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/functions/opcode_payload.rs" merge=binary
+"/runtime/molt-runtime/src/attached_exports_generated/builtins/functions/text_calls.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/functions/tokenize.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/functions_fnmatch.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/functions_pickle/binary/entry.rs" merge=binary
