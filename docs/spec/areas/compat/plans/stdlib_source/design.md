@@ -471,7 +471,7 @@ the program reaches it, and a program that does not reach it pays nothing.
 
 | Fact | Source | Read when |
 | --- | --- | --- |
-| Source files and their hashes | The pin, as for the fetched C tree | Generation |
+| Source files and their hashes | The pin, as for the fetched C tree. The producer checks each file with `verify_member` before it compiles it | Generation; checked at each compile |
 | Public names | `config/cpython_stdlib_members.json` | Generation |
 | Python modules that the C code imports | The import calls in the C source | Generation |
 | Declared slots: isolates, no GIL | `PyModuleDef_Slot` in the C source | Generation |
@@ -521,7 +521,7 @@ that does not reach the module starts a C compiler.
 
 | Thing | Owner | Bound | Ends when |
 | --- | --- | --- | --- |
-| Fetched source file | `molt setup` source store | The admitted rows for one revision | The pin changes; setup removes the old revision |
+| Fetched source file | `molt setup` source store | The admitted rows for one revision | The pin changes: the setup run that writes the new tree deletes the old one. Not built; setup deletes no old tree today (HF-1474) |
 | Private-name header, `pyconfig.h`, initializer table | The producer's build action | One per target and runtime generation | The generation is evicted |
 | Object in the producer's archive | The producer's build action | One per admitted module and target | The generation is evicted |
 | Box of an inline int or float | The bridge's word table | One per live word; the free list is bounded | Its count reaches zero: the entry and the box leave together |
