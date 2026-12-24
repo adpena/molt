@@ -469,15 +469,23 @@ a self-granted ruling or an uncited deletion leaves the obligation open.
 The receipt records the ruling, test path and deleting commit for a red test.
 A renamed or replaced passing case needs no row (owner, 2026-12-23). The
 rule is a count. A test file answers its lost passes when, on the same cell,
-it gained at least as many passing tests that the base run did not report at
-all, as passed, failed or skipped. Git's rename detection carries a renamed
-test file. No code reads the commit message. The comparison prints the lost
-and the gained IDs of each file, and the reviewer checks that the gained tests
-replace the lost ones. A lost pass that a row with a reason retires is not
-counted, and a new test that such a row names answers that row only. A row
-that lacks its citing commit or its reason retires nothing, so a gain can
-answer that loss. When the open losses of a file exceed its gains, each open
-loss needs a row.
+the candidate gained at least as many passing tests of that file. A gain is a
+pass whose test the base run did not report at all, as passed, failed or
+skipped. Presubmit skips a slow case, so the base reports it. Git's rename
+detection gives a renamed test file its base path: a pass under the new path
+is a gain when it is one of the lost passes, or when the base did not report
+it under the base path. The base replays a deleted path in its own command,
+so the gains come from every candidate command of that cell. A renamed file
+that the candidate ran on another cell than the base replay gains nothing
+there, and its losses need rows. No code reads the commit message. The
+comparison prints the lost and the gained IDs of each file, and the reviewer
+checks that the gained tests replace the lost ones: the count cannot tell a
+replacement from a deletion beside an unrelated new test. A lost pass that a
+row with a reason retires is not counted, and a new test that such a row
+names answers that row only. A row that retires nothing (it changed, it is
+ambiguous, or it lacks its citing commit or its reason) leaves its loss open,
+so a gain can answer it. When the open losses of a file exceed its gains,
+each open loss needs a row.
 A previously passing pytest case that no gain answers requires the same
 evidence as a red test and an explicit
 reason approved by the integrator (owner, 2026-12-21). Follow its quoted ID

@@ -847,13 +847,33 @@ def test_a_removed_red_test_needs_its_exact_prior_ruling_and_cited_deletion(
 
     assert compare(removed[0], new).outcome is admission.Outcome.UNDECIDED
     assert compare(removed[1], new).outcome is admission.Outcome.UNDECIDED
-    # A new pass of the same file answers one lost pass without a row, and
-    # Git's rename carries a moved file. A file that only lost a pass
-    # deleted a test, and a test the base skipped is no gain.
+    # A new pass of the same file answers one lost pass without a row. A
+    # file that only lost a pass deleted a test, and a test the base skipped
+    # is no gain.
     assert compare(removed[2], new).outcome is admission.Outcome.LANDED
     assert compare(removed[2], None).outcome is admission.Outcome.UNDECIDED
-    one = "::test_one"
-    assert compare(moved + one, home + one).outcome is admission.Outcome.LANDED
+    # The base replays a deleted path in its own command, so a renamed
+    # file's passes come from another candidate command of the same cell.
+    replay = SelectedGate(("python", "-m", "pytest", moved), ("python",), pytest=True)
+    one, two = "::test_one", "::test_two"
+
+    def rename(
+        passed: str, cell: str = "arm", skipped: frozenset[str] = frozenset()
+    ) -> admission.Outcome:
+        prior = admission.Unit(
+            replay, "arm", frozenset(), frozenset({moved + one}), skipped_tests=skipped
+        )
+        candidate = admission.Unit(gate, cell, frozenset(), frozenset({passed}))
+        return admission._compare_observations(
+            git, base, head, {}, [prior], [candidate], []
+        ).outcome
+
+    assert rename(home + one) is admission.Outcome.LANDED
+    assert rename(home + one, cell="x86") is admission.Outcome.UNDECIDED
+    assert (
+        rename(home + two, skipped=frozenset({moved + two}))
+        is admission.Outcome.UNDECIDED
+    )
     unskipped = admission._compare_observations(
         git,
         base,

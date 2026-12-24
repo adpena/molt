@@ -852,18 +852,23 @@ def _answered_passes(
     base: str,
     head: str,
     pairs: Iterable[tuple[Unit, Sequence[Unit], Iterable[str]]],
+    after: Iterable[Unit],
     outcomes: Mapping[str, Retirement | RetirementRefusal],
 ) -> list[Answer]:
     """The lost passes that new passes of their file answer.
 
     A renamed or replaced test needs no ledger row (owner, 2026-12-23). The
     rule is a count: a file answers its lost passes when, on the same cell,
-    it gained at least as many passing tests that the base run did not
-    report at all, as passed, failed or skipped. Git's rename detection
-    carries a renamed file. A file that lost more than it gained deleted a
-    test, and none of its losses is answered here. A new test that a row
-    names as a replacement answers that row only. A loss is open when the
-    head no longer collects it and no row with a reason retires it.
+    the candidate gained at least as many passing tests of that file. A gain
+    is a pass whose test the base run did not report at all, as passed,
+    failed or skipped, or one that is itself a lost pass under the file's
+    new name. Git's rename detection gives a renamed file its base path. The
+    base replays a deleted path in its own command, so the gains come from
+    every candidate command of the cell. A file that lost more than it
+    gained deleted a test, and none of its losses is answered here. A new
+    test that a row names as a replacement answers that row only. A loss is
+    open when the head no longer collects it and no row with a reason
+    retires it.
     """
     claimed = {
         proof.replacement
@@ -871,16 +876,12 @@ def _answered_passes(
         if isinstance(proof, Retirement) and proof.replacement
     }
     reported: dict[str, set[str]] = {}
-    passed: dict[str, set[str]] = {}
     lost: dict[tuple[str, str], set[str]] = {}
-    for prior, paired, missing in pairs:
+    for prior, _, missing in pairs:
         reported.setdefault(prior.cell, set()).update(
             prior.passed_tests,
             prior.skipped_tests,
             (f.subject for f in prior.failures),
-        )
-        passed.setdefault(prior.cell, set()).update(
-            *(unit.passed_tests for unit in paired)
         )
         for name in missing:
             proof = outcomes.get(name)
@@ -898,13 +899,20 @@ def _answered_passes(
         ["diff", "--name-status", "-M", "-z", "--diff-filter=R", base, head, "--"]
     ).stdout.split("\0")
     renamed = dict(zip(fields[2::3], fields[1::3]))
+    passed: dict[str, set[str]] = {}
+    for unit in after:
+        passed.setdefault(unit.cell, set()).update(unit.passed_tests)
     answers: list[Answer] = []
     for (cell, path), names in sorted(lost.items()):
-        gained = sorted(
-            name
-            for name in passed[cell] - reported[cell] - claimed
-            if renamed.get(file := name.partition("::")[0], file) == path
-        )
+        gained = []
+        for name in sorted(passed.get(cell, set()) - claimed):
+            file, _, node = name.partition("::")
+            if renamed.get(file, file) != path:
+                continue
+            # The base knew a test of a renamed file under its base path.
+            known = f"{path}::{node}"
+            if known in names or known not in reported[cell]:
+                gained.append(name)
         if len(gained) >= len(names):
             answers.append(Answer(cell, path, tuple(sorted(names)), tuple(gained)))
     return answers
@@ -979,7 +987,7 @@ def _compare_observations(
         missing.update(lost)
         pairs.append((prior, paired, lost))
     outcomes = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
-    answers = _answered_passes(git, base, head, pairs, outcomes)
+    answers = _answered_passes(git, base, head, pairs, after, outcomes)
     answered = {(answer.cell, name) for answer in answers for name in answer.lost}
     accepted = [
         f"{len(answer.lost)} lost pass(es) of {answer.path} on {answer.cell} "
