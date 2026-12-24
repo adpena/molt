@@ -672,7 +672,7 @@ def compare_selection(
         return changed_test_files(git, base, head, status)
 
     added = set() if approval else changed("A")
-    red = main_red_tests(queue_paths(git.repo))
+    red = main_red_tests(queue_paths(git.repo), repo=git.repo)
     paired_gates: dict[SelectedGate, SelectedGate] = {}
     for gate in trials:
         parent = _parent_gate(gate, programs, added)

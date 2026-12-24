@@ -962,6 +962,7 @@ def test_a_closed_base_answers_no_lost_pass_of_another_gate(
             base,
             head,
             [(ran, [], [lost]), (closed, [candidate], [])],
+            [candidate],
             {lost: verdicts.RetirementRefusal.NO_ROW},
         )
 

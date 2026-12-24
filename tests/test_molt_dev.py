@@ -19273,10 +19273,14 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
         )
 
     assert queue.main_red_failures(paths) == ()
+
     # No red verdict names no test red: every candidate pass can settle.
-    assert queue.main_red_tests(paths) == frozenset()
+    def red_tests() -> frozenset[str] | None:
+        return queue.main_red_tests(paths, repo=tmp_path)
+
+    assert red_tests() == frozenset()
     record("a", "red", "2026-11-30T01:00:00+00:00", ["tests/test_x.py::test_y"])
-    assert queue.main_red_tests(paths) == {"tests/test_x.py::test_y"}
+    assert red_tests() == {"tests/test_x.py::test_y"}
     record("cancelled", "cancelled", "2026-11-30T01:10:00+00:00", ["other::observed"])
     record("inconclusive", "inconclusive", "2026-11-30T01:20:00+00:00", [])
     assert queue.main_red_failures(paths) == (
@@ -19294,8 +19298,9 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
     record("c", "red", "2026-11-30T01:30:00+00:00", ["tests/test_x.py::test_z"])
     assert queue.main_health_report(paths) is not None
     # A verdict that may hide a red test names none green: one that stopped
-    # before it found every failure, and one that names a pytest gate
-    # without its tests. Neither lets a base close without a run.
+    # before it found every failure, one that deferred a gate, and one that
+    # names a gate that runs pytest without its tests, however the gate
+    # spells the command. None lets a base close without a run.
     record(
         "partial",
         "red",
@@ -19303,18 +19308,30 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
         ["tests/test_x.py::test_z"],
         failures_complete=False,
     )
-    assert queue.main_red_tests(paths) is None
-    session = SelectedGate(
-        ("python", "-m", "pytest", "tests/test_x.py"), ("python",), pytest=True
-    )
+    assert red_tests() is None
     record(
-        "session",
+        "deferred",
         "red",
-        "2026-11-30T01:50:00+00:00",
+        "2026-11-30T01:45:00+00:00",
         ["tests/test_x.py::test_z"],
-        (MainFailure(FailureKind.GATE, "pytest tests/test_x.py", session),),
+        deferred=[{"gate": "one deferred gate"}],
     )
-    assert queue.main_red_tests(paths) is None
+    assert red_tests() is None
+    command = ("python", "-m", "pytest", "tests/test_x.py")
+    for minute, gate in enumerate(
+        (
+            SelectedGate(command, ("python",), pytest=True),
+            SelectedGate(command, ("python",)),
+        )
+    ):
+        record(
+            f"session{minute}",
+            "red",
+            f"2026-11-30T01:5{minute}:00+00:00",
+            ["tests/test_x.py::test_z"],
+            (MainFailure(FailureKind.GATE, "pytest tests/test_x.py", gate),),
+        )
+        assert red_tests() is None
     static = SelectedGate(("python", "tools/check.py"), ("python",))
     record(
         "static",
@@ -19323,7 +19340,7 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
         ["tests/test_x.py::test_z"],
         (MainFailure(FailureKind.GATE, "tools/check.py", static),),
     )
-    assert queue.main_red_tests(paths) == {"tests/test_x.py::test_z"}
+    assert red_tests() == {"tests/test_x.py::test_z"}
     record("b", "green", "2026-11-30T02:00:00+00:00", [])
     record("pending", "cancelled", "2026-11-30T02:10:00+00:00", [])
     assert queue.main_red_failures(paths) == ()

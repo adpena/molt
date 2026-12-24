@@ -416,22 +416,30 @@ def main_red_failures(paths: QueuePaths) -> tuple[MainFailure, ...]:
     return record_failures(record)
 
 
-def main_red_tests(paths: QueuePaths) -> frozenset[str] | None:
+def main_red_tests(paths: QueuePaths, *, repo: Path) -> frozenset[str] | None:
     """The tests the latest decisive main verdict names red.
 
     None when a test it does not name may still be red on main: the verdict
-    stopped before it found every failure, or it names a pytest gate that
-    failed without naming its tests.
+    stopped before it found every failure, it deferred a gate, or it names a
+    gate that runs pytest and failed without naming its tests. With no red
+    verdict the set is empty: nothing is known red, which is not a proof
+    that main is green.
     """
+    from tools.molt_dev_gates import gate_runs_pytest
+
     record = _last_decisive_red(paths)
     if record is None:
         return frozenset()
     failures = record_failures(record)
-    if record.get("failures_complete") is False or any(
-        failure.kind is FailureKind.GATE
-        and failure.gate is not None
-        and failure.gate.pytest
-        for failure in failures
+    if (
+        record.get("failures_complete") is False
+        or record.get("deferred")
+        or any(
+            failure.kind is FailureKind.GATE
+            and failure.gate is not None
+            and gate_runs_pytest(failure.gate, repo=repo)
+            for failure in failures
+        )
     ):
         return None
     return frozenset(

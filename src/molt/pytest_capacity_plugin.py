@@ -227,20 +227,30 @@ def _select_nodes(config: pytest.Config, items: list[pytest.Item]) -> None:
 def _skipped_by_mark(item: pytest.Item) -> bool:
     """Whether a mark that every process reads the same way stops ``item``.
 
-    A ``skip`` mark, or a ``skipif`` with no condition, stops the item at
-    setup, before its body runs (``evaluate_skip_marks`` in
-    ``_pytest.skipping``). A ``skipif`` condition is different. Each process
-    that imports the test computes it again, and a probe of the host (the
-    network, a tool on the path) can answer one way in the collection and
-    another way in the run. It decides nothing here, whatever its value.
+    pytest reads the marks at setup, before the body runs
+    (``evaluate_skip_marks`` in ``_pytest.skipping``): each ``skipif``, then
+    ``skip``. A ``skipif`` with no condition, or a ``skip`` with a reason,
+    stops the item. A ``skipif`` condition is different. Each process that
+    imports the test computes it again. A probe of the host (the network, a
+    tool on the path) can answer one way in the collection and another way
+    in the run, and a condition that raises fails the setup. An item that
+    carries one decides nothing here, whatever its other marks. A ``skip``
+    mark whose arguments pytest refuses fails the setup too.
     """
     if not item.config.pluginmanager.hasplugin("skipping"):
         return False
-    if next(item.iter_markers(name="skip"), None) is not None:
+    unconditional = False
+    for mark in item.iter_markers(name="skipif"):
+        if mark.args or "condition" in mark.kwargs:
+            return False
+        unconditional = True
+    if unconditional:
         return True
-    return any(
-        not mark.args and "condition" not in mark.kwargs
-        for mark in item.iter_markers(name="skipif")
+    mark = next(item.iter_markers(name="skip"), None)
+    return (
+        mark is not None
+        and len(mark.args) + len(mark.kwargs) <= 1
+        and mark.kwargs.keys() <= {"reason"}
     )
 
 

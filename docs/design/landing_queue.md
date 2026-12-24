@@ -444,9 +444,17 @@ either. Four cases settle nothing: a gate with a candidate failure, which
 needs the base's failures; an owner-approved comparison; an incomplete red
 verdict; and a red verdict that names a pytest gate without its tests. A
 node the main verdict names red is never settled, so the receipt still
-records its repair. Over 491 gates of 2026-12-23 the rule closes 17 % of
-test time: its one source is a `skip` mark set at collection by a
-deterministic authority, today the slow policy. With every `skipif` skip
+records its repair. A verdict that deferred a gate is incomplete. A test
+that is red on main and that no verdict names can settle: its repair is
+then missing from the receipt, and admission is the same. An item with a
+`skipif` condition is open whatever its other marks, because pytest reads
+each `skipif` before `skip` and a condition that raises fails the setup.
+The base's own plugin reads the two options, so a controller with this rule
+cannot judge a base that lacks them: that collection fails and the landing
+is undecided. Over 491 gates of 2026-12-23 the rule closes 17 % of
+test time: its source is a `skip` mark set at collection by a
+deterministic authority (the slow policy, the flaky policy and the
+property suite's compile policy). With every `skipif` skip
 also closed the share is 64 %. Those conditions name the platform and the
 Python version. They close when a declared cell requirement, resolved
 once by the plugin into a `skip` mark, replaces the condition. The closed

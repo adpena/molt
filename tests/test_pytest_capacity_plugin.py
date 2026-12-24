@@ -541,6 +541,13 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
         "@pytest.mark.skipif(False, reason='runs')\n"
         "def test_false():\n    pass\n"
         "def test_body():\n    pytest.skip('decided as it runs')\n"
+        # pytest reads each skipif before skip: a condition that raises
+        # fails the setup of a test that also carries a skip mark.
+        "@pytest.mark.skip(reason='never')\n"
+        "@pytest.mark.skipif('1/0', reason='raises at setup')\n"
+        "def test_both():\n    pass\n"
+        "@pytest.mark.skip('one', 'two')\n"
+        "def test_refused():\n    pass\n"
         "@pytest.mark.xfail\n"
         "def test_expected():\n    assert False\n"
     )
@@ -566,6 +573,8 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
             "test_string",
             "test_false",
             "test_body",
+            "test_both",
+            "test_refused",
             "test_expected",
         )
     )
