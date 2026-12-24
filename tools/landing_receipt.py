@@ -808,29 +808,36 @@ DONOR_PATHS = ("src/molt/frontend", "src/molt/compiler_analysis")
 GENERATOR_MANIFEST = "tools/generator_manifest.toml"
 
 
-def _generated_donor_paths(base: str, *, cwd: Path) -> list[str]:
-    """The generated files under the donor paths, as the base's manifest lists them.
+class DonorGrowth(ValueError):
+    """The change adds a line to the frozen Python front end."""
 
-    The base is main, so a change cannot widen its own exception. A base with
-    no manifest has no generated file. The generator check keeps a listed
-    file equal to its generator's output, so a hand edit cannot hide in one.
-    """
-    shown = _git(["show", f"{base}:{GENERATOR_MANIFEST}"], cwd=cwd)
+
+def _manifest_outputs(commit: str, *, cwd: Path) -> set[str]:
+    """Generator outputs under the donor paths in one commit's manifest."""
+    shown = _git(["show", f"{commit}:{GENERATOR_MANIFEST}"], cwd=cwd)
     if shown.returncode != 0:
-        return []
-    try:
-        manifest = tomllib.loads(shown.stdout)
-    except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"cannot read the generator manifest: {exc}") from exc
+        return set()
     donor = tuple(f"{path}/" for path in DONOR_PATHS)
-    return sorted(
-        {
+    try:
+        return {
             output
-            for generator in manifest.get("generator", ())
+            for generator in tomllib.loads(shown.stdout).get("generator", ())
             for output in generator.get("outputs", ())
             if output.startswith(donor)
         }
-    )
+    except (tomllib.TOMLDecodeError, AttributeError, TypeError) as exc:
+        raise ValueError(f"cannot read the generator manifest: {exc}") from exc
+
+
+def _generated_donor_paths(base: str, head: str, *, cwd: Path) -> list[str]:
+    """The generated files under the donor paths that both manifests list.
+
+    The base is main, so a change cannot widen its own exception. The head
+    must still list the file, so the generator check still compares it with
+    its generator's output: a hand edit cannot hide in one. A commit with no
+    manifest has no generated file.
+    """
+    return sorted(_manifest_outputs(base, cwd=cwd) & _manifest_outputs(head, cwd=cwd))
 
 
 def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
@@ -840,7 +847,8 @@ def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
     is donor text until the switch deletes it: lines may leave it, none enter.
     """
     generated = [
-        f":(exclude,literal){path}" for path in _generated_donor_paths(base, cwd=cwd)
+        f":(exclude,literal){path}"
+        for path in _generated_donor_paths(base, head, cwd=cwd)
     ]
     stat = _git(
         ["diff", "--numstat", base, head, "--", *DONOR_PATHS, *generated], cwd=cwd
@@ -855,7 +863,7 @@ def refuse_donor_growth(base: str, head: str, *, cwd: Path) -> None:
         if added != "0"
     ]
     if grown:
-        raise ValueError(
+        raise DonorGrowth(
             "the Python front end is frozen donor text and takes no new line: "
             + ", ".join(grown)
             + "; change the Rust producer instead"

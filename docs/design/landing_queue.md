@@ -1791,12 +1791,13 @@ remote ref is `refs/heads/main`, it runs `tools/landing_receipt.py check-push
 - `git rev-parse <local sha>^{tree}` succeeds (an unknown object refuses);
 - the update adds no line under the frozen Python front end
   (`refuse_donor_growth` compares the remote sha with the local sha). The
-  generated files excepted are the outputs that main's
-  `tools/generator_manifest.toml` lists. Every main update the hook sees
+  generated files excepted are the outputs that `tools/generator_manifest.toml`
+  lists on main and in the pushed commit. Every main update the hook sees
   passes this check, whichever tool wrote its receipt. `land --fast` and
   `integrate` ask the same function before their gates, so a refusal costs
   no farm run and a queue batch bisects to the one request. The post-submit
-  auto-revert pushes without the hook. It restores a tree main already held;
+  auto-revert pushes without the hook, so it can restore donor lines that
+  its culprit deleted;
 - `landing-receipts/<tree>.<remote sha>.json` exists, parses, has
   an admitting status and lists the local sha in `commits`. The hook checks
   the comparison for `passed-on-red` and the owner evidence for `forced`.

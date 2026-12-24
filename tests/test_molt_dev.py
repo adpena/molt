@@ -3780,6 +3780,25 @@ def test_integrate_refuses_unresolved_change_citations_before_gates(
     assert _git(work, "ls-remote", "origin", "refs/heads/main").stdout == origin_before
 
 
+def test_integrate_refuses_a_donor_line_before_gates(drv, origin_and_clone, capsys):
+    # The push refused it after the gates. The request stayed pending and the
+    # queue built the same batch again (review of a56d228f30).
+    _, work = origin_and_clone
+    donor = work / "src" / "molt" / "frontend"
+    donor.mkdir(parents=True)
+    (donor / "visitor.py").write_text("a = 1\n", encoding="utf-8")
+    _git(work, "add", "--", "src/molt/frontend/visitor.py")
+    _git(work, "commit", "-q", "--no-verify", "-m", "a donor line")
+    origin_before = _git(work, "ls-remote", "origin", "refs/heads/main").stdout
+
+    with pytest.raises(CandidateFailure, match="takes no new line"):
+        drv.cmd_integrate(_integrate_ns(drv, repo=str(work)))
+
+    captured = capsys.readouterr()
+    assert "integration-policy" not in captured.out + captured.err, "no gate may run"
+    assert _git(work, "ls-remote", "origin", "refs/heads/main").stdout == origin_before
+
+
 def test_failed_landing_restores_unresolved_change_citations(drv, origin_and_clone):
     # The resolved form names commit ids the next rebase changes; a landing
     # that does not publish must leave the change: form for the next attempt.

@@ -735,7 +735,7 @@ def test_the_frozen_python_front_end_takes_no_new_line(
     _receipt(repo, base=shrunk, commit=grown)
     (refusal,) = lr.push_refusals([f"HEAD {grown} refs/heads/main {shrunk}"], cwd=repo)
     assert "takes no new line" in refusal
-    # 81123bcbb3 regenerated _protocol.py with +1 -2. Main's generator manifest
+    # b6a3aa9c66 regenerated _protocol.py with +1 -2. Main's generator manifest
     # names a generated file. Its spelling does not.
     plain = repo.parent / "plain"
     front = plain / "src" / "molt" / "frontend"
