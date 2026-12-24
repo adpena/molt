@@ -90,7 +90,14 @@ class CargoFailure:
     rust_test: str
 
 
-Observation = str | ResourceObservation | CargoFailure | None
+@dataclass(frozen=True, slots=True)
+class ProgramFailure:
+    """One program that a closed differential run reports as not matching CPython."""
+
+    program: str
+
+
+Observation = str | ResourceObservation | CargoFailure | ProgramFailure | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +127,9 @@ class FailureId:
                 subject,
                 cell,
                 asdict(evidence)
-                if isinstance(evidence, ResourceObservation | CargoFailure)
+                if isinstance(
+                    evidence, ResourceObservation | CargoFailure | ProgramFailure
+                )
                 else evidence,
             ],
             separators=(",", ":"),
@@ -184,6 +193,11 @@ class Unit:
             return (
                 failure.subject == gate_key(self.gate)
                 and observation.rust_test in self.passed_tests
+            )
+        if isinstance(observation, ProgramFailure):
+            return (
+                failure.subject == gate_key(self.gate)
+                and observation.program in self.passed_tests
             )
         if failure.kind is FailureKind.TEST:
             return failure.subject in self.passed_tests
@@ -1374,12 +1388,24 @@ def record_unit(
             )
         else:
             expired = {case for case in failed if outcomes[case].reason == "timeout"}
-            if not expired:
-                return
-            timeout = GateTimeout(
-                tuple(sorted(expired)), tuple(sorted(failed - expired))
-            )
-            failures.append((gate_key(gate), asdict(timeout)))
+            if expired:
+                timeout = GateTimeout(
+                    tuple(sorted(expired)), tuple(sorted(failed - expired))
+                )
+                failures.append((gate_key(gate), asdict(timeout)))
+            else:
+                # A complete result set names each red program, as libtest
+                # names each red Rust test. Land92 passed 31 gates and was
+                # undecided: its base failed one program and recorded nothing.
+                called = sorted(
+                    case
+                    for case, result in outcomes.items()
+                    if result.status == "passed"
+                )
+                failures.extend(
+                    (gate_key(gate), asdict(ProgramFailure(case)))
+                    for case in sorted(failed)
+                )
     elif _cargo_test(gate):
         from tools.libtest_results import cargo_cases
 
@@ -1544,6 +1570,8 @@ def _read_observation(
     match value:
         case {"rust_test": str(test)} if kind is FailureKind.GATE and test:
             return CargoFailure(test)
+        case {"program": str(program)} if kind is FailureKind.GATE and program:
+            return ProgramFailure(program)
         case {
             "first_peak_bytes": int(first),
             "replay_peak_bytes": int(replay),

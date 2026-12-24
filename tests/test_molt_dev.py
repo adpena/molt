@@ -11186,6 +11186,98 @@ def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> 
         )
 
 
+def test_a_base_differential_mismatch_is_a_complete_observation(
+    tmp_path: Path,
+) -> None:
+    """Land92 passed 31 gates and was undecided.
+
+    Its base failed one differential program by mismatch and recorded
+    nothing, so the comparison could not tell a repair from a hole. A closed
+    run names each red program. The candidate must pass it or fail it again,
+    and a program that passed on the base stays a pass.
+    """
+    from tools.landing_receipt import LandingBackendCargoProfile
+    from tools import landing_verdicts as admission
+    from tools.molt_dev_policy import LandingMode, SelectedGate
+    from tools.molt_dev_queue import RedVerdict
+
+    gate = SelectedGate(
+        "python tests/molt_diff.py a.py b.py",
+        ("python", "rustc", "cargo"),
+        backend=True,
+    ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
+
+    def attempt(commit: str, first: str, second: str) -> admission.Unit:
+        directory = tmp_path / commit
+        directory.mkdir()
+        passed = "fail" not in (first, second)
+        rows = [
+            {"record_type": "test", "file": "a.py", "resolved_status": first},
+            {"record_type": "test", "file": "b.py", "resolved_status": second},
+        ]
+        (directory / "gate-001.stdout.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        admission.record_unit(
+            gate,
+            1,
+            directory,
+            repo=tmp_path,
+            output=directory,
+            commit=commit,
+            passed=passed,
+            returncode=0 if passed else 1,
+            pytest=False,
+            mode=LandingMode.PRESUBMIT,
+            base_replay=commit == "base",
+        )
+        (unit,) = admission.recorded_units(directory, commit)
+        return unit
+
+    base = attempt("base", "fail", "pass")
+    (failure,) = base.failures
+    assert failure.observation == admission.ProgramFailure("a.py")
+    assert base.passed_tests == {"b.py"}
+    verdict = RedVerdict(
+        "base",
+        (MainFailure(failure.kind, failure.subject, gate),),
+        (failure,),
+    )
+    wanted = {
+        "repaired": admission.Outcome.LANDED,
+        "same": admission.Outcome.LANDED,
+        "other": admission.Outcome.REFUSED,
+        "both": admission.Outcome.REFUSED,
+    }
+    runs = {
+        "repaired": ("pass", "pass"),
+        "same": ("fail", "pass"),
+        "other": ("pass", "fail"),
+        "both": ("fail", "fail"),
+    }
+    for name, outcome in wanted.items():
+        unit = attempt(name, *runs[name])
+        result = admission.decide(
+            base="base",
+            verdict=verdict,
+            failed=(gate,) if unit.failures else (),
+            uncovered=(),
+            absent={},
+            observations=(unit,),
+        )
+        assert result.outcome is outcome, (name, result.detail)
+    # A candidate that did not run the red program proves no repair.
+    absent = admission.decide(
+        base="base",
+        verdict=verdict,
+        failed=(),
+        uncovered=(),
+        absent={},
+        observations=(replace(attempt("ok", "pass", "pass"), cell="another cell"),),
+    )
+    assert absent.outcome is admission.Outcome.UNDECIDED
+
+
 def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sources(
     origin_and_clone: tuple[Path, Path],
 ) -> None:
