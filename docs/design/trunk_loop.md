@@ -501,8 +501,10 @@ collector reads at its next round. A collector that never reaches its next
 round therefore made `cancel` do nothing (HF-1456, 2026-12-24: directory
 system calls of six collectors never returned, for 34 minutes). No thread can
 interrupt a system call, so the bound is the process: each round of a waiting
-collector has `STALLED_ROUND_S` (1,800 s; the timeouts of one observation and
-one cancellation add up to about 1,130 s at worst). A watcher thread ends the
+collector has `STALLED_ROUND_S` (1,800 s; one observation and one stop take
+about 1,130 s at worst, and a cancelled cell run that also pulls its log and
+retires could reach about 3,180 s if nearly every retry failed just before its
+timeout). A watcher thread ends the
 process with status 1 when a round outlasts it; it writes every thread's stack
 to descriptor 2 and does not wait more than 5 s for that write. The OS then
 frees the leases and the run stays launched on its host. The retirement

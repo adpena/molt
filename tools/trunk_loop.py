@@ -14,7 +14,6 @@ import contextlib
 from contextlib import chdir
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, timedelta
-import faulthandler
 import hashlib
 import json
 import os
@@ -2533,9 +2532,11 @@ REMOTE_WAIT_S = 50
 UNREACHABLE_LIMIT_S = 600
 UNREACHABLE_POLL_S = 10
 # A round of a waiting collector is one observation and, when a cancellation
-# was requested, the stop, log pull and retirement of the run. Their own
-# timeouts add up to about 1,130 s at worst (a WSL host with every retry). A
-# round that outlasts this is stuck below Python (2026-12-24: directory system
+# was requested, the stop, log pull and retirement of the run. An observation
+# and a stop take about 1,130 s at worst (a WSL host, every retry failing just
+# before its timeout); a cell run that also pulls its log and retires could
+# reach about 3,180 s on that same improbable path. A round that outlasts the
+# limit is taken as stuck below Python (2026-12-24: directory system
 # calls of six collectors never returned), and no thread can interrupt it. The
 # process ends instead: the OS frees its leases, so `cancel` and a later
 # `collect` act on the run again (HF-1456).
@@ -2549,10 +2550,16 @@ _ROUND_WATCH: list[threading.Thread] = []
 
 
 def _end_stalled_process() -> NoReturn:
-    threading.Timer(STALLED_EXIT_GRACE_S, os._exit, args=(1,)).start()
     try:
-        os.write(2, b"trunk-loop: a collector round outlasted its limit\n")
-        faulthandler.dump_traceback(file=2, all_threads=True)
+        threading.Timer(STALLED_EXIT_GRACE_S, os._exit, args=(1,)).start()
+        # `os.write` releases the interpreter while it blocks, so the timer
+        # above still ends the process when nobody reads descriptor 2.
+        names = {thread.ident: thread.name for thread in threading.enumerate()}
+        text = ["trunk-loop: a collector round outlasted its limit\n"]
+        for ident, frame in sys._current_frames().items():
+            text.append(f"Thread {names.get(ident, ident)}:\n")
+            text.extend(traceback.format_stack(frame))
+        os.write(2, "".join(text).encode("utf-8", "replace"))
     finally:
         os._exit(1)
 

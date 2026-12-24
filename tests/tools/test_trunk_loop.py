@@ -1697,7 +1697,7 @@ def test_a_stalled_collector_round_ends_the_process_and_frees_its_lease(
         _, stderr = holder.communicate(timeout=60)
         assert holder.returncode == 1
         assert "a collector round outlasted its limit" in stderr
-        assert stderr.count("Thread 0x") + stderr.count("Current thread") >= 3
+        assert stderr.count("Thread ") >= 3
         assert trunk_loop.lease_state(record) is trunk_loop.LeaseState.RELEASED
     finally:
         close_owned_test_process(holder)
