@@ -467,13 +467,17 @@ commit must cite its finding with a Git trailer such as `Retires: HF-1166`.
 Collection establishes absence. A changed file alone, a related test,
 a self-granted ruling or an uncited deletion leaves the obligation open.
 The receipt records the ruling, test path and deleting commit for a red test.
-A renamed or replaced passing case needs no row (owner, 2026-12-23). A test
-file replaced its lost passes when, on the same cell, it gained at least as
-many passing tests that the base did not have. The commit says what it
-replaced, and the reviewer reads it. A file that lost more passes than it
-gained deleted a test. Every loss of that file then needs a row, and so does
-a test that moved to another file.
-A previously passing pytest case that a change deletes requires the same
+A renamed or replaced passing case needs no row (owner, 2026-12-23). The
+rule is a count. A test file answers its lost passes when, on the same cell,
+it gained at least as many passing tests that the base run did not report as
+passed or failed. No code reads the commit message. The reviewer checks that
+the gained tests replace the lost ones. A lost pass that a valid row retires
+is not counted, and a new test that such a row names answers that row only.
+When the open losses of a file exceed its gains, each open loss needs a row.
+So does a test that moved to another file. Two cases are open: a test that
+the base skipped counts as a gain, and a rename whose row lacks its citing
+commit is refused although the same rename without a row lands.
+A previously passing pytest case that no gain answers requires the same
 evidence as a red test and an explicit
 reason approved by the integrator (owner, 2026-12-21). Follow its quoted ID
 with `deleted with` and the backtick-quoted retired mechanism, or `renamed to`
