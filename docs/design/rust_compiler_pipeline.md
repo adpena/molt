@@ -4312,26 +4312,47 @@ change its body between minors under the same name. So the generator
 keeps one record per (helper, minor, hash of the C body):
 
 - a *set* of effects: builds, raises, warns, tests;
-- "raises" and "warns" are derived, not written: the generator walks the
-  call graph of the pinned C text from the helper to the raise macros and
-  the warning entry;
-- the Rust body is a hand port. The record binds it to the hash of the C
-  body it was ported from.
+- "raises" and "warns" are derived, not written. The generator walks the
+  calls of the pinned C text from the helper to the sinks. The raise
+  sinks are the raise macros of `pegen.h`, `_PyPegen_raise_error` and its
+  siblings, and the direct `PyErr_*` setters (`pegen.c:575`,
+  `string_parser.c:283`). The warn sinks are the warning entries;
+- the Rust body is a hand port. The record binds it to one hash over the
+  C body *and the bodies of everything it calls inside the pinned parser
+  C*, because helpers call static functions
+  (`_PyPegen_decode_fstring_part`, `action_helpers.c:1162`) and a changed
+  callee must move the hash.
 
-A helper with no record, a body whose hash moved, or a derived effect
-that the port does not declare refuses the build of that minor's table.
-This is a set of typed bodies with a proof obligation each. It is not a
-list of cases keyed on names.
+*The C reader* is one function of the generator. It splits each pinned
+file into function and macro definitions and lists the names each body
+calls. It does not preprocess and does not type-check. It refuses a file
+it cannot split and a call through a pointer inside the parser C, so a
+missed edge cannot pass in silence.
+
+*What refuses the build of a minor's table:* a recorded body whose hash
+moved; a derived effect that the port does not declare; and a helper
+with no record that builds a value, tests a condition or warns. A helper
+with no record is allowed in one place only: as the whole action of an
+`invalid_` alternative, where its only use is to raise. That site is
+then an untyped raise site, counted as below. The 3.15 missing-comma
+helper is such a site until its C text is pinned. This is a set of typed
+bodies with a proof obligation each. It is not a list of cases keyed on
+names.
 
 **An untyped site at run time.** A table may ship while some raise sites
 have no typed form yet. Such a site is never silent. When the second pass
-reaches it, the parse stops and the program raises `SyntaxError` with
-CPython's generic words, `invalid syntax`, at the last token of pass one.
-That is what CPython itself reports when no rule names the error, so the
-verdict and the class are right and only the words and position can
-differ. The refusal carries `SyntaxRule::Untyped(site)`. The generator
-prints the count of untyped sites per minor, the differential counts each
-one red by site, and HF-1416 stays open while the count is above zero.
+reaches it, the parse stops, and the parser then takes CPython's whole
+path for "no rule named the error" (`pegen_errors.c:417-447`): the
+unclosed-bracket and end-of-text errors, `IndentationError` for an
+unexpected indent or unindent, the generic `invalid syntax` at the last
+token of pass one, and the tokenizer re-scan that can replace the error.
+The design claims one thing there: the verdict. The text is refused, as
+CPython refuses it, because pass one already failed. The class, the
+words and the position can all differ. A conditional site may not raise
+at all in CPython, and then a later rule names the error. The refusal
+carries `SyntaxRule::Untyped(site)`. The generator prints the count of
+untyped sites per minor, the differential counts each one red by site,
+and HF-1416 stays open while the count is above zero.
 
 *The alternative, by reading:* compile CPython's own parser. Hand-written
 C: 7,216 lines (`tokenizer.c` 2,961, `action_helpers.c` 1,618, `pegen.c`
@@ -4413,9 +4434,11 @@ levels. The number action refuses a decimal integer over the digit limit.
 The parser has a depth limit and raises CPython's `MemoryError` at it. In
 3.12 pegen counts one level per rule function (6,000; 4,000 on WASI). The
 probe's flattening gives 593 rules, which is not pegen's count, and the
-critic recalls that 3.14 also checks the C stack. So the depth rule of
-each minor is read from its pinned `pegen.c` and generated C structure,
-and it is unverified until then. The acceptance holds one program at the
+critic recalls that 3.14 also checks the C stack. The limit and the
+place of the count live in pegen's C generator
+(`Tools/peg_generator/pegen/c_generator.py:41-43,376` in 3.12), so the
+depth rule of each minor is read from that pinned file, and it is
+unverified until then. The acceptance holds one program at the
 limit and one past it, per minor. The interpreter holds its own stack, so
 the limit does not depend on the machine stack (WASM).
 
@@ -4495,12 +4518,15 @@ same way. It is the first reader of that role.
 Two things are not pinned, and both need the owner's yes to fetch. First,
 the hand-written parser C of each minor, as reference text that is never
 compiled: `action_helpers.c`, `pegen.c`, `pegen_errors.c`,
-`string_parser.c`, `pegen.h` and the tokenizer sources. `pegen.h` defines
-the raise macros, and so the position forms (3.12: lines 177-228). The
-tokenizer is pinned by directory, because 3.13 split it into
-`Parser/lexer/` and `Parser/tokenizer/`. The tokenizer port, the helper
-records and the depth rule are derived from this text, and the 3.15
-missing-comma helper shows why. Second, five
+`string_parser.c`, `pegen.h`, the tokenizer sources, and
+`Tools/peg_generator/pegen/c_generator.py` for the depth rule. `pegen.h`
+defines the raise macros, and so the position forms (3.12: lines
+177-228). The tokenizer is pinned by directory. The critic recalls that
+3.13 split it into `Parser/lexer/` and `Parser/tokenizer/`; that is
+unverified until the fetch, and the role list is written from what the
+pinned revisions hold. The tokenizer port, the helper records and the
+depth rule are derived from this text, and the 3.15 missing-comma helper
+shows why. Second, five
 `Lib/test` files per minor: `test_syntax`, `test_exceptions`,
 `test_fstring`, `test_tokenize` and `test_codeop`. The ARM guest holds the
 four pinned `Lib` trees with no `Lib/test`. Both would enter as new roles
