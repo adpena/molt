@@ -84,12 +84,28 @@ def test_admission_policy_snapshot_and_subprocess_role_binding(tmp_path, monkeyp
         admission.validate_link_selection_policy(
             path, {"selection_policy": "changed"}, roles={"linked", "app"}
         )
-    exports = dict(admission.WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES)
-    del exports["PyLong_FromLong"]
-    monkeypatch.setattr(
-        admission, "WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES", exports
-    )
+    exports = admission.cpython_abi_link_exports() - {"PyLong_FromLong"}
+    monkeypatch.setattr(admission, "cpython_abi_link_exports", lambda: exports)
     assert admission.link_selection_policy(surface) != policy
+
+
+@pytest.mark.parametrize(
+    "symbol,wasm,owned",
+    [
+        # A WASM module imports `fd_read` from its host. It is free on native.
+        ("fd_read", False, False),
+        ("fd_read", True, True),
+        # The bridge exports these names on every target.
+        ("_PyArg_BadArgument", False, True),
+        ("MoltManaged_Type", False, True),
+    ],
+)
+def test_a_dependency_may_define_what_its_target_leaves_free(
+    symbol: str, wasm: bool, owned: bool
+) -> None:
+    from molt.cli.extension_scan_surface import runtime_owned_link_symbol
+
+    assert runtime_owned_link_symbol(symbol, wasm=wasm) is owned
 
 
 @pytest.mark.parametrize(

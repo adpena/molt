@@ -16,7 +16,10 @@ from molt._wasm_abi_generated import (
     WASM_EXTERNAL_NATIVE_ARTIFACT_IMPORT_SHAPES,
     WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES,
 )
-from molt._wasm_runtime_exports import wasm_static_link_runtime_symbols_for_imports
+from molt._wasm_runtime_exports import (
+    cpython_abi_link_exports,
+    wasm_static_link_runtime_symbols_for_imports,
+)
 
 
 @typed_cache(maxsize=1)
@@ -39,13 +42,19 @@ def runtime_owned_link_symbol(
     return (
         _molt_runtime_namespace_symbol(symbol)
         or is_cpython_abi_link_symbol(symbol)
-        or symbol in WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES
+        or symbol in cpython_abi_link_exports()
         or (
             surface is not None
             and is_c_api_symbol(symbol)
             and surface.status_for(symbol) != "missing"
         )
-        or (wasm and symbol in _wasm_runtime_backed_abi_symbols())
+        or (
+            wasm
+            and (
+                symbol in WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES
+                or symbol in _wasm_runtime_backed_abi_symbols()
+            )
+        )
     )
 
 
@@ -1032,7 +1041,7 @@ class _ExtensionScanSurface:
         """Whether the symbol links. The bridge's export list decides."""
         if symbol in self.fail_fast:
             return "fail_fast"
-        if symbol in WASM_EXTERNAL_NATIVE_LINK_IMPORT_PRIMITIVE_CLASSES:
+        if symbol in cpython_abi_link_exports():
             return "runtime_backed"
         return "missing"
 

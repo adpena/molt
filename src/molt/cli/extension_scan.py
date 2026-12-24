@@ -223,6 +223,9 @@ def extension_scan(
 
     def symbol_status(symbol: str) -> str:
         surface_status = scan_surface.status_for(symbol)
+        if surface_status == "missing":
+            # The bridge may export a name that no public header declares.
+            surface_status = scan_surface.link_status_for(symbol)
         if surface_status == "missing" and symbol in project_defined_symbols:
             return "project_defined"
         if surface_status == "missing" and _matches_project_generated_c_api_prefix(

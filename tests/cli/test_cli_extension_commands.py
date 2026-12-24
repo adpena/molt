@@ -1038,6 +1038,7 @@ def _write_extension_scan_project(project_root: Path) -> None:
                 "static PyObject *scan_probe(PyObject *self, PyObject *args) {",
                 "    PyObject *value = PyLong_FromLong(7);",
                 "    (void)PyType_FromSpec;",
+                "    (void)_PyArg_BadArgument;",
                 "    (void)PyType_FromModuleAndSpec;",
                 "    (void)PyType_GetModule;",
                 "    (void)PyType_GetModuleState;",
@@ -1309,6 +1310,8 @@ def test_extension_scan_reports_missing_symbols_without_gate(
     assert payload["status"] == "ok"
     data = payload["data"]
     assert "PyType_FromSpec" in data["supported_symbols"]
+    # No public header has this word; the bridge exports the symbol.
+    assert "_PyArg_BadArgument" in data["supported_symbols"]
     assert "PyType_FromModuleAndSpec" in data["supported_symbols"]
     assert "PyType_GetModule" in data["supported_symbols"]
     assert "PyType_GetModuleState" in data["supported_symbols"]
