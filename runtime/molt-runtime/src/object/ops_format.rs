@@ -1306,6 +1306,44 @@ unsafe fn try_subclass_str_or_repr_override(
     }
 }
 
+/// `_bootstrap._module_repr_from_spec` for a spec that has an origin but no
+/// location: a built-in module. The origin stands in parentheses.
+unsafe fn module_origin_repr(py: &PyToken<'_>, dictionary: *mut u8) -> Option<FormatOutput> {
+    use crate::builtins::exceptions::ExceptionValue;
+    let failed = || Some("".into());
+    let key = crate::NameId::DunderSpec.bits(py);
+    let spec = match unsafe { dict_get_in_place(py, dictionary, key) } {
+        Ok(Some(spec)) if !obj_from_bits(spec).is_none() => ExceptionValue::pin(py, spec),
+        Ok(_) => return None,
+        Err(()) => return failed(),
+    };
+    let read = |name: crate::NameId| {
+        crate::builtins::attributes::get_attr_name(py, spec.bits(), name.bits(py))
+            .map(|bits| ExceptionValue::adopt(py, bits))
+    };
+    let Ok(origin) = read(crate::NameId::Origin) else {
+        return failed();
+    };
+    if obj_from_bits(origin.bits()).is_none() {
+        return None;
+    }
+    let Ok(located) = read(crate::NameId::HasLocation) else {
+        return failed();
+    };
+    if is_truthy(py, obj_from_bits(located.bits())) {
+        return None;
+    }
+    let Ok(name) = read(crate::NameId::Name) else {
+        return failed();
+    };
+    let mut out = FormatBuffer::from("<module ");
+    out.push_str(&format_obj(py, obj_from_bits(name.bits())));
+    out.push_str(" (");
+    out.push_str(&format_obj_str(py, obj_from_bits(origin.bits())));
+    out.push_str(")>");
+    Some(out.into())
+}
+
 pub(crate) unsafe fn format_module_default(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     unsafe {
         let Some(dictionary) = obj_from_bits(module_dict_bits(ptr)).as_ptr() else {
@@ -1315,6 +1353,11 @@ pub(crate) unsafe fn format_module_default(py: &PyToken<'_>, ptr: *mut u8) -> Fo
             Ok(name) => name.unwrap_or_else(|| b"?".to_vec()),
             Err(()) => return "".into(),
         };
+        if !exception_pending(py)
+            && let Some(text) = module_origin_repr(py, dictionary)
+        {
+            return text;
+        }
         let mut out = FormatBuffer::from("<module '");
         out.push_bytes(&name);
         out.push('\'');

@@ -84,7 +84,8 @@ from molt.cli.module_registry import (
     ModuleRegistry,
     ModuleRegistryEntry,
     build_module_registry,
-    runtime_builtin_kind,
+    RUNTIME_BUILTIN_MODULES,
+    compiled_module_kind,
 )
 from molt.cli.output import CliFailure as _CliFailure
 from molt.cli.module_resolution import STDLIB_SUBMODULE_ALIASES
@@ -198,11 +199,12 @@ def _build_module_registry(
     global_layouts: Mapping[str, tuple[str, ...]],
     module_namespace_facts: Mapping[str, ModuleNamespaceFacts],
     import_redirects: ImportRedirects,
+    target_python: TargetPythonVersion,
 ) -> ModuleRegistry:
     """Derive the per-build ModuleRegistry from the binary-image closure plan.
 
-    Runtime builtin kinds own their initialization independently of explicit
-    imports. Other rows acquire an init lane from the admitted import closure
+    ``RUNTIME_BUILTIN_MODULES`` own their initialization independently of
+    explicit imports. Other rows acquire an init lane from the admitted import closure
     or generated entry roots. Rows without an init lane fail closed inside
     ``molt_module_ensure`` with a diagnostic naming the admission channel
     (invariant I11). A row is Fixed when ``import_redirects`` names no writer
@@ -234,16 +236,20 @@ def _build_module_registry(
     entries: list[ModuleRegistryEntry] = []
     module_order_set = set(module_order)
     for name in module_order:
-        kind = runtime_builtin_kind(name)
         has_init = (
-            kind == "runtime_builtin"
+            name in RUNTIME_BUILTIN_MODULES
             or name in runtime_import_dispatch_roots
             or name in forced_init
         )
         entries.append(
             ModuleRegistryEntry(
                 name=name,
-                kind=kind,
+                kind=compiled_module_kind(
+                    name,
+                    source_role=module_source_role_by_module[name],
+                    has_init=has_init,
+                    target_python=target_python,
+                ),
                 has_location=True,
                 is_stdlib_provider=module_source_role_by_module[name] == "stdlib",
                 init_symbol=(
@@ -2105,6 +2111,7 @@ def _prepare_backend_ir(
             global_layouts=integration_state.global_layouts,
             module_namespace_facts=integration_state.module_namespace_facts,
             import_redirects=integration_state.import_redirects,
+            target_python=target_python,
         )
     except ValueError as exc:
         registry_failure = exc

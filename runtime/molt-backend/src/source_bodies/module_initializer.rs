@@ -8,6 +8,7 @@ use super::{
     StatementExit,
 };
 use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
 use molt_ir::call_binding::{KeywordNames, PythonSignature};
@@ -149,6 +150,8 @@ pub struct ModuleInitializerInput<'a> {
     /// Module-scope statements of the own-namespace effect table the program
     /// proves (`molt_discovery::namespace_summary::own_namespace_delete`).
     pub own_namespace_deletes: &'a [SourceKey],
+    /// Class statements that bind a class the runtime already owns.
+    pub pinned_classes: &'a [(NodeId, PinnedClass)],
 }
 
 #[derive(Clone)]
@@ -805,7 +808,7 @@ impl<'t> Emitter<'t> {
         self.store_module_attribute(
             module,
             molt_codegen_abi::NameId::DunderFile.as_str(),
-            file.clone(),
+            file,
             None,
         );
         match input.invocation {
@@ -856,11 +859,7 @@ impl<'t> Emitter<'t> {
                 let name = self.string(spec_name);
                 let loader = self.runtime_call(RuntimeFn::ImportlibCompiledLoader, [], None);
                 let class = self.runtime_call(RuntimeFn::ImportlibModuleSpecType, [], None);
-                let mut flag = OpIR::new(OpKind::ConstBool);
-                flag.value = Some(i64::from(is_package));
-                let flag = self.value(flag, None).name;
-                let spec =
-                    self.emit_value(OpKind::CallFunc, [class, name, loader, file, flag], None);
+                let spec = self.emit_value(OpKind::CallFunc, [class, name, loader], None);
                 let yes = self.literal(&Constant::True, None);
                 self.set_attribute(&spec, "has_location", yes.name);
                 if let Some(path) = path {
@@ -966,6 +965,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
     }
@@ -1011,6 +1011,7 @@ mod tests {
             frame_locals_may_be_written: true,
             target_sys_platform: None,
             own_namespace_deletes: &[],
+            pinned_classes: &[],
         };
         let initializer = lower_module_initializer(&source, input).unwrap();
         assert!(
@@ -1143,6 +1144,7 @@ mod tests {
             frame_locals_may_be_written: true,
             target_sys_platform: None,
             own_namespace_deletes: &[],
+            pinned_classes: &[],
         };
         let declarations = [body[0], owner.statements[0], owner.statements[1]];
         let direct = lower_module_initializer(&source, ModuleInitializerInput { ..input })
@@ -1377,6 +1379,7 @@ mod tests {
                     frame_locals_may_be_written: false,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .err()
@@ -1437,6 +1440,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -1481,6 +1485,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -1886,6 +1891,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -1971,6 +1977,7 @@ mod tests {
                     frame_locals_may_be_written,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .unwrap()
@@ -2158,6 +2165,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2269,6 +2277,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2351,6 +2360,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2492,6 +2502,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2590,6 +2601,7 @@ mod tests {
                 frame_locals_may_be_written: true,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
         .unwrap();
@@ -2654,6 +2666,7 @@ mod tests {
                     frame_locals_may_be_written: true,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .unwrap()
@@ -2716,6 +2729,7 @@ mod tests {
                     frame_locals_may_be_written: true,
                     target_sys_platform: None,
                     own_namespace_deletes: &[],
+                    pinned_classes: &[],
                 },
             )
             .unwrap()

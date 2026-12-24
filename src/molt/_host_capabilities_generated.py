@@ -186,8 +186,6 @@ class OperationId(StrEnum):
     ENV_UNSETENV = "env.unsetenv"
     FFI_BRIDGE = "ffi.bridge"
     IMPORTLIB_EXTENSION_LOADER_PAYLOAD = "importlib.extension_loader_payload"
-    IMPORTLIB_FILEFINDER_FIND_SPEC = "importlib.filefinder.find_spec"
-    IMPORTLIB_FIND_IN_PATH_PAYLOAD = "importlib.find.in_path_payload"
     IMPORTLIB_METADATA_DIST_PATHS = "importlib.metadata.dist_paths"
     IMPORTLIB_METADATA_DISTRIBUTIONS_PAYLOAD = (
         "importlib.metadata.distributions_payload"
@@ -201,7 +199,6 @@ class OperationId(StrEnum):
     )
     IMPORTLIB_METADATA_PAYLOAD = "importlib.metadata.payload"
     IMPORTLIB_METADATA_RECORD_PAYLOAD = "importlib.metadata.record_payload"
-    IMPORTLIB_NAMESPACE_PATHS = "importlib.namespace_paths"
     IMPORTLIB_READ_FILE = "importlib.read_file"
     IMPORTLIB_RESOURCES_CONTENTS_FROM_PACKAGE = (
         "importlib.resources.contents_from_package"
@@ -468,8 +465,6 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.ENV_UNSETENV: (CapabilityId.ENV_WRITE,),
             OperationId.FFI_BRIDGE: (CapabilityId.PYTHON_BRIDGE,),
             OperationId.IMPORTLIB_EXTENSION_LOADER_PAYLOAD: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_FILEFINDER_FIND_SPEC: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_FIND_IN_PATH_PAYLOAD: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_METADATA_DIST_PATHS: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_METADATA_DISTRIBUTIONS_PAYLOAD: (
                 CapabilityId.FS_READ,
@@ -485,7 +480,6 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             ),
             OperationId.IMPORTLIB_METADATA_PAYLOAD: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_METADATA_RECORD_PAYLOAD: (CapabilityId.FS_READ,),
-            OperationId.IMPORTLIB_NAMESPACE_PATHS: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_READ_FILE: (CapabilityId.FS_READ,),
             OperationId.IMPORTLIB_RESOURCES_CONTENTS_FROM_PACKAGE: (
                 CapabilityId.FS_READ,

@@ -6493,6 +6493,7 @@ def test_entry_source_identity_survives_json_and_explicit_main_registry_alias() 
         for op in function["ops"]
     )
     registry = BACKEND_IR._build_module_registry(
+        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         entry_module="application",
         module_graph={"application": Path("/virtual/application.py")},
         logical_source_path_by_module={"application": "/virtual/application.py"},

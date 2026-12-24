@@ -8,6 +8,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 
+use molt_codegen_abi::RuntimeRoot;
+
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{
     Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, SourceAllExports,
@@ -964,6 +966,9 @@ pub struct ModuleDiscovery {
     /// An indirect importer can require runtime machinery even if no
     /// module name was statically bound at the call.
     indirect: Option<BTreeMap<String, SourceAdmission>>,
+    /// The modules the runtime imports when this body completes
+    /// (`RuntimeRoot::completion`).
+    completion: Vec<(&'static str, SourceAdmission)>,
 }
 
 impl ModuleDiscovery {
@@ -995,6 +1000,7 @@ impl ModuleDiscovery {
                     .flatten()
                     .map(|(name, admission)| (name.as_str(), *admission)),
             )
+            .chain(self.completion.iter().copied())
     }
 
     /// The admitted providers the reached units import, including those a
@@ -1665,6 +1671,20 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             .indirect = Some(admitted);
     }
 
+    /// The runtime runs `root`'s completion steps after the body of `module`.
+    fn admit_completion(&mut self, module: ModuleId, root: RuntimeRoot) {
+        let admitted = root
+            .completion()
+            .iter()
+            .flat_map(|step| step.modules())
+            .map(|target| (target.name(), self.admit_import(module, target.name())))
+            .collect();
+        self.discovered
+            .get_mut(&module)
+            .expect("reached module")
+            .completion = admitted;
+    }
+
     fn admit<S: std::ops::Deref<Target = UnitBody>>(
         &mut self,
         importer: ModuleId,
@@ -1761,6 +1781,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                     contextual_calls,
                     demanded: BTreeMap::new(),
                     indirect: None,
+                    completion: Vec::new(),
                 },
             );
         }
@@ -2510,6 +2531,39 @@ ref()",
                 "def f(name): return getattr(object(), name)()\nf(input())",
                 true,
             ),
+            // A namespace read demands nothing until its value is called,
+            // escapes, or is copied out of the flow.
+            ("ref = vars(object)[input()]", false),
+            ("for name in vars(object): print(name)", false),
+            ("vars(object)['__init__'](object())", false),
+            ("vars(object).get('__init__')(object())", false),
+            ("vars(object)[input()](object())", true),
+            ("object.__dict__.get('__reduce__')(object())", true),
+            (
+                "for name, member in object.__dict__.items(): member(object())",
+                true,
+            ),
+            (
+                "def f(space): return space[input()]
+f(vars(object))(object())",
+                true,
+            ),
+            ("dict(vars(object))[input()](object())", true),
+            ("{**vars(object)}[input()](object())", true),
+            ("getattr(object.__dict__, input())(input())(object())", true),
+            ("ref = object.__getattribute__(object(), input())", false),
+            ("object.__getattribute__(object(), '__init__')()", false),
+            ("object.__getattribute__(object(), input())()", true),
+            ("object().__getattribute__('__reduce__')()", true),
+            (
+                "object.__getattribute__(object, '__dict__')[input()](object())",
+                true,
+            ),
+            (
+                "def f(get): return get(object(), input())
+f(getattr)()",
+                true,
+            ),
         ].map(|(text, expected)| (&closed, text, expected)))
         {
             let policy = premise_policy(callback);
@@ -2536,6 +2590,76 @@ ref()",
                 expected,
                 "{text}"
             );
+        }
+    }
+
+    /// A native import object runs a pinned module only in a program that such
+    /// an object reaches.
+    #[test]
+    fn importer_dependencies_follow_the_native_import_objects() {
+        use molt_codegen_abi::RuntimeRoot::{
+            PrivateFrozenImportlib as Core, PrivateFrozenImportlibExternal as External, Zipimport,
+        };
+        let finders =
+            |call: &str| format!("import sys\nfor finder in sys.meta_path: finder.{call}");
+        for (text, expected) in [
+            (
+                "def f(x): x.get_source('m')\nf(object())".to_owned(),
+                vec![],
+            ),
+            (
+                "def f(x, name): getattr(x, name)()\nf(object(), input())".to_owned(),
+                vec![],
+            ),
+            (
+                "import other\nother.f\ndef f(x): x.find_spec('m')\nf(object())".to_owned(),
+                vec![],
+            ),
+            ("import sys\nsys.meta_path".to_owned(), vec![]),
+            (finders("get_source('m')"), vec![Core]),
+            (finders("find_distributions()"), vec![External]),
+            (finders("find_spec('m')"), vec![External]),
+            (
+                "import sys\nsys.path_hooks[1]('.')".to_owned(),
+                vec![External, Zipimport],
+            ),
+            ("__spec__.loader.get_source('m')".to_owned(), vec![Core]),
+            (
+                "globals()['__loader__'].get_source('m')".to_owned(),
+                vec![Core],
+            ),
+            ("globals()[input()].get_source('m')".to_owned(), vec![Core]),
+            (
+                "for value in globals().values(): value.get_source('m')".to_owned(),
+                vec![Core],
+            ),
+            (
+                "import other\nmatch other:\n  case object(__spec__=s): s.loader.get_source('m')"
+                    .to_owned(),
+                vec![Core],
+            ),
+            ("globals().get('x').get_source('m')".to_owned(), vec![]),
+            (
+                "import other\ngetattr(other, input()).get_source('m')".to_owned(),
+                vec![Core],
+            ),
+            (
+                "import other\nm = [other, 1][len(input())]\ngetattr(m, input()).get_source('m')"
+                    .to_owned(),
+                vec![Core],
+            ),
+        ] {
+            let answer = closed_demands(&[("app", &text), ("other", "def f(): pass\n")]);
+            let mut roots: Vec<_> = answer
+                .runtime_calls
+                .iter()
+                .flat_map(|entry| entry.runtime_roots())
+                .copied()
+                .filter(|root| [Core, External, Zipimport].contains(root))
+                .collect();
+            roots.sort_by_key(|root| root.name());
+            roots.dedup();
+            assert_eq!(roots, expected, "{text}");
         }
     }
 

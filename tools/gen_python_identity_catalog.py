@@ -1663,7 +1663,7 @@ def render_discovery_rust(schema: Schema) -> str:
     # spellings by constant; a builtin is reached through `BUILTINS` by id.
     registry = load_runtime_names()
     named = list(schema.implicit_module_names)
-    for role in ("Call", "Getattr", "Init", "Class", "Dict"):
+    for role in ("Call", "Getattr", "Init", "Class", "Dict", "Module", "Qualname"):
         spelling = registry["Dunder" + role]
         if spelling not in named:
             named.append(spelling)

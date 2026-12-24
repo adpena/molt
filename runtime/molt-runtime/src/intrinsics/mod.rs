@@ -1,6 +1,7 @@
 pub(crate) mod capabilities;
 #[allow(dead_code)]
-mod generated;
+pub(crate) mod generated;
+pub(crate) mod pinned_class_members_generated;
 pub(crate) mod public_objects;
 #[allow(dead_code)]
 pub(crate) mod public_objects_generated;

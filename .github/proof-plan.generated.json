@@ -6174,7 +6174,6 @@
         "tests/test_harness_orchestrator.py",
         "tests/test_harness_self.py",
         "tests/test_host_exit.py",
-        "tests/test_import_runtime_private_module_surfaces.py",
         "tests/test_intrinsics_bootstrap_contract.py",
         "tests/test_itertools_islice_accumulate.py",
         "tests/test_itertools_public_module_surface.py",
@@ -6421,7 +6420,6 @@
         "tests/test_harness_orchestrator.py",
         "tests/test_harness_self.py",
         "tests/test_host_exit.py",
-        "tests/test_import_runtime_private_module_surfaces.py",
         "tests/test_intrinsics_bootstrap_contract.py",
         "tests/test_itertools_islice_accumulate.py",
         "tests/test_itertools_public_module_surface.py",
@@ -7177,6 +7175,7 @@
         "tests/cli/test_backend_daemon_sequential.py",
         "tests/test_frontend_diagnostics.py::test_native_and_wasm_cli_share_the_frontend_diagnostic"
       ],
+      "pytest_worker_memory_gb": 18.0,
       "resource_class": "compiler-build-resource",
       "tiers": [
         "pr",

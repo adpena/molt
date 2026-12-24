@@ -1014,6 +1014,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                     if builtin_classes(_py).is_builtin_callable_class(object_class_bits(obj_ptr)) {
                         return Ok(None);
                     }
+                    crate::builtins::types::complete_pinned_function(_py, obj_ptr)?;
                     let code_bits = ensure_function_code_bits(_py, obj_ptr);
                     if !obj_from_bits(code_bits).is_none() {
                         inc_ref_bits(_py, code_bits);
@@ -1025,6 +1026,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                     if builtin_classes(_py).is_builtin_callable_class(object_class_bits(obj_ptr)) {
                         return Ok(None);
                     }
+                    crate::builtins::types::complete_pinned_function(_py, obj_ptr)?;
                     if function_call_abi(obj_ptr) == FunctionCallAbi::OpaqueContextFirst {
                         return Ok(Some(MoltObject::none().bits()));
                     }

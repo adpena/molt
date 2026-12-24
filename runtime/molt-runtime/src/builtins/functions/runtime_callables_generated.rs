@@ -460,6 +460,10 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::module_spec::molt_importlib_module_spec_cached_set;
     pub(crate) use crate::builtins::types::module_spec::molt_importlib_module_spec_has_location_get;
     pub(crate) use crate::builtins::types::module_spec::molt_importlib_module_spec_has_location_set;
+    pub(crate) use crate::builtins::types::molt_importlib_bootstrap_external_function;
+    pub(crate) use crate::builtins::types::molt_importlib_bootstrap_function;
+    pub(crate) use crate::builtins::types::molt_importlib_loader_basics_exec_module;
+    pub(crate) use crate::builtins::types::molt_importlib_module_spec_eq;
     pub(crate) use crate::builtins::types::molt_types_coroutine;
     pub(crate) use crate::builtins::types::native_constructors::bytearray_init;
     pub(crate) use crate::builtins::types::native_constructors::bytearray_new;
@@ -827,13 +831,11 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_importlib_compiled_loader_exec_module;
     pub(crate) use crate::molt_importlib_compiled_loader_find_spec;
     pub(crate) use crate::molt_importlib_compiled_loader_load_module;
-    pub(crate) use crate::molt_importlib_file_finder_find_spec;
-    pub(crate) use crate::molt_importlib_file_finder_init;
-    pub(crate) use crate::molt_importlib_file_finder_invalidate_caches;
-    pub(crate) use crate::molt_importlib_file_finder_path_hook;
-    pub(crate) use crate::molt_importlib_file_finder_path_hook_call;
-    pub(crate) use crate::molt_importlib_file_finder_repr;
+    pub(crate) use crate::molt_importlib_file_path_hook;
+    pub(crate) use crate::molt_importlib_frozen_importer_create_module;
     pub(crate) use crate::molt_importlib_frozen_importer_find_spec;
+    pub(crate) use crate::molt_importlib_importer_create_module;
+    pub(crate) use crate::molt_importlib_importer_exec_module;
     pub(crate) use crate::molt_importlib_module_spec_init;
     pub(crate) use crate::molt_importlib_module_spec_parent;
     pub(crate) use crate::molt_importlib_module_spec_repr;
@@ -1602,6 +1604,7 @@ macro_rules! attached_word_targets {
         ClassFrameSetLocation(a0) -> u64 = "molt_class_frame_set_location__molt_context_b975588d9db84349",
         ClassNew(a0) -> u64 = "molt_class_new__molt_context_b975588d9db84349",
         ClassPrepareStatement(a0, a1, a2) -> u64 = "molt_class_prepare_statement__molt_context_b975588d9db84349",
+        ClassPublishStatement(a0, a1) -> u64 = "molt_class_publish_statement__molt_context_b975588d9db84349",
         ClassSetBase(a0, a1) -> u64 = "molt_class_set_base__molt_context_b975588d9db84349",
         ClassVerifyCell(a0, a1, a2) -> u64 = "molt_class_verify_cell__molt_context_b975588d9db84349",
         ClassmethodGet(a0, a1) -> u64 = "molt_classmethod_get__molt_context_b975588d9db84349",
@@ -2744,27 +2747,25 @@ macro_rules! attached_word_targets {
         #[cfg(feature = "stdlib_archive")]
         ImghdrWhat(a0) -> u64 = "molt_imghdr_what__molt_context_b975588d9db84349",
         ImpAcquireLock() -> u64 = "molt_imp_acquire_lock__molt_context_b975588d9db84349",
+        ImpFindFrozen(a0, a1) -> u64 = "molt_imp_find_frozen__molt_context_b975588d9db84349",
         ImpLockHeld() -> u64 = "molt_imp_lock_held__molt_context_b975588d9db84349",
+        ImpOverrideMultiInterpExtensionsCheck(a0) -> u64 = "molt_imp_override_multi_interp_extensions_check__molt_context_b975588d9db84349",
+        ImpPycMagicNumberToken() -> u64 = "molt_imp_pyc_magic_number_token__molt_context_b975588d9db84349",
         ImpReleaseLock() -> u64 = "molt_imp_release_lock__molt_context_b975588d9db84349",
+        ImpSetLazyAttributes(a0, a1) -> u64 = "molt_imp_set_lazy_attributes__molt_context_b975588d9db84349",
         ImportlibBootstrapPayload(a0, a1) -> u64 = "molt_importlib_bootstrap_payload__molt_context_b975588d9db84349",
-        ImportlibCacheFromSource(a0) -> u64 = "molt_importlib_cache_from_source__molt_context_b975588d9db84349",
+        ImportlibBuiltinImporterType() -> u64 = "molt_importlib_builtin_importer_type__molt_context_b975588d9db84349",
         ImportlibCoerceModuleName(a0, a1, a2) -> u64 = "molt_importlib_coerce_module_name__molt_context_b975588d9db84349",
         ImportlibCompiledLoader() -> u64 = "molt_importlib_compiled_loader__molt_context_b975588d9db84349",
         ImportlibCompiledLoaderCreateModule(a0, a1) -> u64 = "molt_importlib_compiled_loader_create_module__molt_context_b975588d9db84349",
         ImportlibCompiledLoaderExecModule(a0, a1) -> u64 = "molt_importlib_compiled_loader_exec_module__molt_context_b975588d9db84349",
         ImportlibCompiledLoaderFindSpec(a0, a1, a2, a3) -> u64 = "molt_importlib_compiled_loader_find_spec__molt_context_b975588d9db84349",
         ImportlibCompiledLoaderLoadModule(a0, a1) -> u64 = "molt_importlib_compiled_loader_load_module__molt_context_b975588d9db84349",
-        ImportlibCompiledLoaderTypes() -> u64 = "molt_importlib_compiled_loader_types__molt_context_b975588d9db84349",
-        ImportlibDecodeSource(a0) -> u64 = "molt_importlib_decode_source__molt_context_b975588d9db84349",
         ImportlibExtensionLoaderCreateModule(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_create_module__molt_context_b975588d9db84349",
         ImportlibExtensionLoaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_exec_module__molt_context_b975588d9db84349",
         ImportlibExtensionLoaderPayload(a0, a1, a2) -> u64 = "molt_importlib_extension_loader_payload__molt_context_b975588d9db84349",
-        ImportlibFileLoaderTypesDeclare(a0, a1, a2, a3, a4) -> u64 = "molt_importlib_file_loader_types_declare__molt_context_b975588d9db84349",
-        ImportlibFindInPathPackageContext(a0, a1) -> u64 = "molt_importlib_find_in_path_package_context__molt_context_b975588d9db84349",
         ImportlibFindSpec(a0, a1, a2) -> u64 = "molt_importlib_find_spec__molt_context_b975588d9db84349",
-        ImportlibFrozenExternalCommit(a0) -> u64 = "molt_importlib_frozen_external_commit__molt_context_b975588d9db84349",
-        ImportlibFrozenExternalPayload(a0, a1) -> u64 = "molt_importlib_frozen_external_payload__molt_context_b975588d9db84349",
-        ImportlibFrozenPayload() -> u64 = "molt_importlib_frozen_payload__molt_context_b975588d9db84349",
+        ImportlibFrozenImporterType() -> u64 = "molt_importlib_frozen_importer_type__molt_context_b975588d9db84349",
         ImportlibImportModule(a0, a1) -> u64 = "molt_importlib_import_module__molt_context_b975588d9db84349",
         ImportlibImportOptional(a0) -> u64 = "molt_importlib_import_optional__molt_context_b975588d9db84349",
         ImportlibImportOrFallback(a0, a1) -> u64 = "molt_importlib_import_or_fallback__molt_context_b975588d9db84349",
@@ -2775,6 +2776,7 @@ macro_rules! attached_word_targets {
         ImportlibLazyStatement(a0, a1, a2, a3, a4) -> u64 = "molt_importlib_lazy_statement__molt_context_b975588d9db84349",
         ImportlibLoadModuleFromSpec(a0, a1, a2) -> u64 = "molt_importlib_load_module_from_spec__molt_context_b975588d9db84349",
         ImportlibLoadModuleShim(a0, a1, a2) -> u64 = "molt_importlib_load_module_shim__molt_context_b975588d9db84349",
+        ImportlibLoaderBasicsType() -> u64 = "molt_importlib_loader_basics_type__molt_context_b975588d9db84349",
         ImportlibMetadataDistPaths(a0, a1) -> u64 = "molt_importlib_metadata_dist_paths__molt_context_b975588d9db84349",
         ImportlibMetadataDistributionsPayload(a0, a1) -> u64 = "molt_importlib_metadata_distributions_payload__molt_context_b975588d9db84349",
         ImportlibMetadataEntryPointsFilterPayload(a0, a1, a2, a3, a4) -> u64 = "molt_importlib_metadata_entry_points_filter_payload__molt_context_b975588d9db84349",
@@ -2783,18 +2785,16 @@ macro_rules! attached_word_targets {
         ImportlibMetadataPayload(a0) -> u64 = "molt_importlib_metadata_payload__molt_context_b975588d9db84349",
         ImportlibMetadataRecordPayload(a0) -> u64 = "molt_importlib_metadata_record_payload__molt_context_b975588d9db84349",
         ImportlibMetadataTypesPayload(a0, a1, a2, a3) -> u64 = "molt_importlib_metadata_types_payload__molt_context_b975588d9db84349",
-        ImportlibModuleFromSpec(a0) -> u64 = "molt_importlib_module_from_spec__molt_context_b975588d9db84349",
         ImportlibModuleSpecCachedGet(a0) -> u64 = "molt_importlib_module_spec_cached_get__molt_context_b975588d9db84349",
         ImportlibModuleSpecCachedSet(a0, a1) -> u64 = "molt_importlib_module_spec_cached_set__molt_context_b975588d9db84349",
         ImportlibModuleSpecHasLocationGet(a0) -> u64 = "molt_importlib_module_spec_has_location_get__molt_context_b975588d9db84349",
         ImportlibModuleSpecHasLocationSet(a0, a1) -> u64 = "molt_importlib_module_spec_has_location_set__molt_context_b975588d9db84349",
-        ImportlibModuleSpecInit(a0, a1, a2, a3, a4) -> u64 = "molt_importlib_module_spec_init__molt_context_b975588d9db84349",
+        ImportlibModuleSpecInit(a0, a1, a2, a3, a4, a5) -> u64 = "molt_importlib_module_spec_init__molt_context_b975588d9db84349",
         ImportlibModuleSpecParent(a0) -> u64 = "molt_importlib_module_spec_parent__molt_context_b975588d9db84349",
         ImportlibModuleSpecRepr(a0) -> u64 = "molt_importlib_module_spec_repr__molt_context_b975588d9db84349",
         ImportlibModuleSpecType() -> u64 = "molt_importlib_module_spec_type__molt_context_b975588d9db84349",
-        ImportlibNamespacePathEpoch() -> u64 = "molt_importlib_namespace_path_epoch__molt_context_b975588d9db84349",
         ImportlibPackageRootFromOrigin(a0) -> u64 = "molt_importlib_package_root_from_origin__molt_context_b975588d9db84349",
-        ImportlibPathFinderTypes() -> u64 = "molt_importlib_path_finder_types__molt_context_b975588d9db84349",
+        ImportlibPathFinderType() -> u64 = "molt_importlib_path_finder_type__molt_context_b975588d9db84349",
         ImportlibPrepareFromlist(a0, a1, a2) -> u64 = "molt_importlib_prepare_fromlist__molt_context_b975588d9db84349",
         ImportlibReadFile(a0) -> u64 = "molt_importlib_read_file__molt_context_b975588d9db84349",
         ImportlibReload(a0, a1, a2) -> u64 = "molt_importlib_reload__molt_context_b975588d9db84349",
@@ -2834,13 +2834,9 @@ macro_rules! attached_word_targets {
         ImportlibResourcesReaderRoots(a0) -> u64 = "molt_importlib_resources_reader_roots__molt_context_b975588d9db84349",
         ImportlibResourcesResourcePathFromPackage(a0, a1, a2, a3) -> u64 = "molt_importlib_resources_resource_path_from_package__molt_context_b975588d9db84349",
         ImportlibResourcesResourcePathFromPackageParts(a0, a1, a2, a3) -> u64 = "molt_importlib_resources_resource_path_from_package_parts__molt_context_b975588d9db84349",
-        ImportlibSourceFromCache(a0) -> u64 = "molt_importlib_source_from_cache__molt_context_b975588d9db84349",
         ImportlibSourceHash(a0) -> u64 = "molt_importlib_source_hash__molt_context_b975588d9db84349",
         ImportlibSourcefileloaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_sourcefileloader_exec_module__molt_context_b975588d9db84349",
         ImportlibSourcelessLoaderExecModule(a0, a1, a2) -> u64 = "molt_importlib_sourceless_loader_exec_module__molt_context_b975588d9db84349",
-        ImportlibSpecFromFileLocation(a0, a1, a2, a3, a4) -> u64 = "molt_importlib_spec_from_file_location__molt_context_b975588d9db84349",
-        ImportlibSpecFromLoader(a0, a1, a2, a3, a4) -> u64 = "molt_importlib_spec_from_loader__molt_context_b975588d9db84349",
-        ImportlibSuffixes() -> u64 = "molt_importlib_suffixes__molt_context_b975588d9db84349",
         ImportlibValidateResourceName(a0) -> u64 = "molt_importlib_validate_resource_name__molt_context_b975588d9db84349",
         ImportlibZipArchivePath(a0) -> u64 = "molt_importlib_zip_archive_path__molt_context_b975588d9db84349",
         ImportlibZipReadEntry(a0, a1) -> u64 = "molt_importlib_zip_read_entry__molt_context_b975588d9db84349",

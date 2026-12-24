@@ -394,6 +394,14 @@ pub(crate) fn sys_cache_tag(name: &str, info: &PythonVersionInfo) -> String {
     format!("{name}-{}{}", info.major, info.minor)
 }
 
+/// The tag that the `sys` body publishes as `sys.implementation.cache_tag`.
+pub(crate) fn runtime_cache_tag(state: &RuntimeState) -> String {
+    sys_cache_tag(
+        sys_implementation_name(),
+        &runtime_target_python_info(state),
+    )
+}
+
 pub(crate) const DEFAULT_SYS_FLAGS_INT_MAX_STR_DIGITS: i64 = 0;
 
 pub(crate) fn env_flag_level(var: &str) -> Option<i64> {
@@ -2050,7 +2058,7 @@ pub(crate) fn molt_sys_implementation_attached_body(
         let state = runtime_state(_py);
         let (info, _) = current_sys_version_info(state);
         let name = sys_implementation_name();
-        let cache_tag = sys_cache_tag(name, &info);
+        let cache_tag = runtime_cache_tag(state);
         let hexversion_bits = MoltObject::from_int(i64::from(info.hex())).bits();
 
         let name_ptr = alloc_string(_py, name.as_bytes());

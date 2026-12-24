@@ -3,6 +3,46 @@ use super::public_objects_generated::{PublicObjectId, PublicSignatureSpec};
 use crate::builtins::functions::native_callable::NativeCallableSpec;
 use crate::*;
 
+/// What a native class takes from its pinned class statement. A row that is
+/// equal in several releases is here once, with one bit for each of them; bit 0
+/// is the release of the first statement.
+pub(crate) struct PinnedClassMembers {
+    pub(crate) class: PublicObjectId,
+    /// Runs the pinned module that has the function bodies.
+    pub(crate) entry: fn() -> crate::builtins::functions::RuntimeCallableRef,
+    /// The class (owned).
+    pub(crate) published: fn(&PyToken<'_>) -> u64,
+    pub(crate) qualname: &'static str,
+    pub(crate) statements: &'static [PinnedStatement],
+    pub(crate) constants: &'static [(u8, crate::NameId, &'static str)],
+    pub(crate) functions: &'static [PinnedFunction],
+}
+
+/// The facts of the class statement itself in one release.
+pub(crate) struct PinnedStatement {
+    pub(crate) minor: u8,
+    pub(crate) first_line: u32,
+    pub(crate) static_attributes: &'static [&'static str],
+}
+
+/// A Python function of that class, without its body. The runtime has the body
+/// when `native` is set; otherwise the pinned module has it.
+pub(crate) struct PinnedFunction {
+    pub(crate) releases: u8,
+    pub(crate) name: crate::NameId,
+    pub(crate) kind: PinnedFunctionKind,
+    pub(crate) doc: Option<&'static str>,
+    pub(crate) native: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum PinnedFunctionKind {
+    Function,
+    ClassMethod,
+    StaticMethod,
+    Property,
+}
+
 pub(crate) fn declare_constructor(py: &PyToken<'_>, identity: PublicObjectId, class: u64) -> bool {
     let Some(spec) =
         identity.constructor(crate::object::ops_sys::runtime_target_at_least(py, 3, 13))
@@ -36,7 +76,7 @@ pub(crate) fn declare_constructor(py: &PyToken<'_>, identity: PublicObjectId, cl
     configure_keyword_only(py, constructor, signature)
 }
 
-pub(super) fn configure_keyword_only(
+pub(crate) fn configure_keyword_only(
     py: &PyToken<'_>,
     constructor: u64,
     spec: PublicSignatureSpec,

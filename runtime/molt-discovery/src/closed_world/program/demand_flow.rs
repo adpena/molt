@@ -21,6 +21,23 @@ pub(super) enum Origin {
     BoundMethod(Callable),
     /// Reflected dictionaries follow arguments without becoming callees.
     Mapping(MappingOwner, ModuleId, SourceKey),
+    /// The namespace of an object that can hold runtime entries, or a value
+    /// a program derives from it.
+    Namespace(NamespaceView),
+}
+/// How far a program has read into an object's namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum NamespaceView {
+    /// The mapping. A key selects an entry; iteration yields names only.
+    Mapping,
+    /// A bound method of the mapping or of its contents.
+    Method,
+    /// A bound method that selects one entry by key (`DictLookup`).
+    Lookup,
+    /// `x.__getattribute__`, which selects one member by its last argument.
+    Getter,
+    /// A view, an iterator, a pair or a copy with entries inside.
+    Contents,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Value {
@@ -78,6 +95,10 @@ pub(super) enum Use {
     /// A `getattr` with an unproved name may select each origin's builtins
     /// environment into the element source.
     BuiltinsEnvironment(ModuleId, SourceKey),
+    /// Read an element (`SourceDemands::elements`) of a namespace.
+    Element(usize),
+    /// Copy the contents into a container the flow does not follow.
+    Copied,
 }
 // All IDs are local to one solve. No slot is reused while a pending
 // rectangle can refer to it.
@@ -174,6 +195,7 @@ impl CallableFlow {
             | Origin::BoundMethod(_)
             | Origin::Mapping(..)
             | Origin::Runtime(_)
+            | Origin::Namespace(_)
             | Origin::Import(_) => None,
         })
     }
@@ -188,6 +210,7 @@ impl CallableFlow {
             | Origin::Instance(_)
             | Origin::BoundMethod(_)
             | Origin::Runtime(_)
+            | Origin::Namespace(_)
             | Origin::Import(_) => None,
         })
     }
@@ -200,6 +223,7 @@ impl CallableFlow {
             | Origin::BoundMethod(_)
             | Origin::Mapping(..)
             | Origin::Runtime(_)
+            | Origin::Namespace(_)
             | Origin::Import(_) => None,
         })
     }
@@ -219,7 +243,12 @@ impl CallableFlow {
                     .candidate(offset as usize);
                 let origin = self.origins[id.0 as usize];
                 let usage = self.uses[delivery.usage.0 as usize];
-                if !matches!(usage, Use::InstanceLoss(_)) || matches!(origin, Origin::Instance(_)) {
+                let reads = match usage {
+                    Use::InstanceLoss(_) => matches!(origin, Origin::Instance(_)),
+                    Use::Element(_) | Use::Copied => matches!(origin, Origin::Namespace(_)),
+                    _ => true,
+                };
+                if reads {
                     return Some((origin, usage));
                 }
             }

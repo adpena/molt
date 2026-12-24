@@ -3822,6 +3822,7 @@ mod tests {
                 frame_locals_may_be_written: false,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
     }

@@ -407,6 +407,25 @@ fn exact_builtin_shape(identities: IdentityMask) -> bool {
         .is_some()
 }
 
+/// Whether a call copies its one operand into a new builtin container.
+fn copies_operand(identities: IdentityMask) -> bool {
+    use crate::catalog_generated::BuiltinShape;
+    PythonIdentity::ALL
+        .into_iter()
+        .find(|identity| identity.mask() == identities)
+        .and_then(builtin_shape)
+        .is_some_and(|shape| {
+            matches!(
+                shape,
+                BuiltinShape::Tuple
+                    | BuiltinShape::List
+                    | BuiltinShape::Set
+                    | BuiltinShape::Frozenset
+                    | BuiltinShape::Dict
+            )
+        })
+}
+
 /// The node an event names.
 fn event_node(event: &Event) -> NodeId {
     match event {
@@ -643,7 +662,7 @@ struct SolvedScope {
     /// (`_publish_source_attribute`): per site, each member name with the
     /// receivers' source origins.
     attributes: HashMap<SourceKey, std::collections::BTreeMap<Box<str>, Vec<SourceKey>>>,
-    runtime_values: HashSet<(SourceKey, molt_codegen_abi::RuntimeCallable)>,
+    runtime_values: HashSet<(SourceKey, RuntimeValue)>,
     /// The member facts of each class statement this scope (or a class body
     /// it created) executed.
     classes: HashMap<SourceKey, SourceClass>,
@@ -1590,6 +1609,26 @@ fn guarded_member_identity(
     } else {
         identity.mask() | OTHER_IDENTITY
     }
+}
+
+/// What a site takes from the runtime's own objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuntimeValue {
+    /// A function whose body stays in a pinned module.
+    Entry(molt_codegen_abi::RuntimeCallable),
+    /// A read of this name can give a native import object.
+    Importers(molt_codegen_abi::NameId),
+    /// The namespace of an object that can hold such functions
+    /// (`x.__dict__`, `vars(x)`).
+    Namespace,
+    /// `x.__getattribute__`: a call selects the member its last argument
+    /// names.
+    Getter,
+    /// The builtin `getattr` as a value: a call selects some member.
+    Reflector,
+    /// A builtin operation copies the contents of this operand into a new
+    /// container. The flow does not follow an element of the copy.
+    Copied(SourceKey),
 }
 
 /// An element of an unknown source value read at `source`
@@ -2781,13 +2820,23 @@ impl<'a> ModuleEvaluation<'a> {
         &self,
         region: Option<SourceKey>,
         scopes: &HashSet<ScopeId>,
-    ) -> Vec<(SourceKey, molt_codegen_abi::RuntimeCallable)> {
+    ) -> Vec<(SourceKey, RuntimeValue)> {
         let mut rows: Vec<_> = self
             .unit_evaluators(scopes)
             .flat_map(|scope| scope.runtime_values.iter().copied())
             .filter(|(site, _)| region.is_none_or(|region| contains(region, *site)))
             .collect();
-        rows.sort_unstable_by_key(|(site, entry)| (*site, entry.key()));
+        rows.sort_unstable_by_key(|(site, value)| {
+            let (kind, entry, copied) = match *value {
+                RuntimeValue::Entry(entry) => (0, Some(entry.key()), None),
+                RuntimeValue::Namespace => (1, None, None),
+                RuntimeValue::Getter => (2, None, None),
+                RuntimeValue::Reflector => (3, None, None),
+                RuntimeValue::Copied(operand) => (4, None, Some(operand)),
+                RuntimeValue::Importers(name) => (5 + name as u64, None, None),
+            };
+            (*site, kind, entry, copied)
+        });
         rows.dedup();
         rows
     }

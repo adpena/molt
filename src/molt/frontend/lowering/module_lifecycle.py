@@ -206,7 +206,7 @@ class ModuleLifecycleMixin(GeneratorMixinBase):
         self.emit(
             MoltOp(
                 kind="CALL_FUNC",
-                args=[spec_cls, spec_name_val, loader_val, origin_val, is_package_val],
+                args=[spec_cls, spec_name_val, loader_val],
                 result=spec_val,
             )
         )

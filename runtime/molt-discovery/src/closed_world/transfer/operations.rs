@@ -338,17 +338,95 @@ impl<'a> Evaluator<'a> {
         effects
     }
 
-    pub(super) fn runtime_method(&mut self, site: SourceKey, member: &str) -> bool {
+    /// The runtime function that `member` can select on `receiver`. Every
+    /// object has the object methods. Only a native import object has the
+    /// importer entries, so a proven builtin type excludes them here, and the
+    /// program excludes them when no such object reaches it. The read demands
+    /// no module; a call or an escape does.
+    pub(super) fn runtime_method(
+        &mut self,
+        results: &Results,
+        site: SourceKey,
+        member: &str,
+        receiver: ResultId,
+    ) -> bool {
         use molt_codegen_abi::{NameId, RuntimeCallable};
-        let Some(entry) = NameId::from_bytes(member.as_bytes()).and_then(|name| {
-            RuntimeCallable::ROOTED_OBJECT_METHODS
-                .iter()
-                .find_map(|&(candidate, entry)| (candidate == name).then_some(entry))
-        }) else {
+        let name = NameId::from_bytes(member.as_bytes());
+        self.importer_source(site, member);
+        if name == Some(NameId::DunderDict) {
+            return self.runtime_namespace(results, site, receiver);
+        }
+        if name == Some(NameId::DunderGetattribute) {
+            self.runtime_values.insert((site, RuntimeValue::Getter));
+            return true;
+        }
+        let Some(name) = name else {
             return false;
         };
-        self.runtime_values.insert((site, entry));
-        true
+        let mut found = false;
+        for (_, entry) in RuntimeCallable::ROOTED_OBJECT_METHODS
+            .iter()
+            .copied()
+            .chain(importer_members(results, receiver))
+            .filter(|&(candidate, _)| candidate == name)
+        {
+            self.runtime_values
+                .insert((site, RuntimeValue::Entry(entry)));
+            found = true;
+        }
+        found
+    }
+
+    /// Record a name that can give a native import object: a member, a
+    /// variable, or a part of a constant key (`d.get('__spec__')`,
+    /// `attrgetter('__spec__.loader')`).
+    pub(super) fn importer_source(&mut self, site: SourceKey, name: &str) {
+        self.runtime_values.extend(
+            name.split('.')
+                .filter_map(crate::closed_world::importer_source)
+                .map(|name| (site, RuntimeValue::Importers(name))),
+        );
+    }
+
+    /// A read of `mapping` whose key the build does not know. In the module's
+    /// own globals it can select what every module has.
+    pub(super) fn computed_global(&mut self, results: &Results, node: NodeId, mapping: ResultId) {
+        if results.get(mapping).exposes_module_globals {
+            let site = self.tree.source_key(node);
+            self.runtime_values.extend(
+                molt_codegen_abi::RuntimeCallable::IMPORTERS
+                    .iter()
+                    .flat_map(|row| row.reached_by)
+                    .filter(|source| source.owner == "*")
+                    .map(|source| (site, RuntimeValue::Importers(source.name))),
+            );
+        }
+    }
+
+    /// The namespace of `receiver`, read at `site`. A value with a proven
+    /// builtin shape has none.
+    pub(super) fn runtime_namespace(
+        &mut self,
+        results: &Results,
+        site: SourceKey,
+        receiver: ResultId,
+    ) -> bool {
+        let unknown = unknown_shape(results, receiver);
+        if unknown {
+            self.runtime_values.insert((site, RuntimeValue::Namespace));
+        }
+        unknown
+    }
+
+    /// A builtin operation at `node` copies the contents of `operand`.
+    pub(super) fn copies_contents(&mut self, results: &Results, node: NodeId, operand: ResultId) {
+        let site = self.tree.source_key(node);
+        let operands = results.keys(results.get(operand).exposed_source_origins);
+        self.runtime_values.extend(
+            operands
+                .iter()
+                .map(|&operand| (site, RuntimeValue::Copied(operand))),
+        );
     }
 
     /// The value a member store target receives (`assign_target`'s
@@ -1049,6 +1127,7 @@ impl<'a> Evaluator<'a> {
         let owners = results
             .keys(results.get(arguments[owner].result).source_origins)
             .to_vec();
+        self.runtime_namespace(results, mapping, arguments[owner].result);
         publish_attribute(&mut self.attributes, mapping, "__dict__", &owners);
         let selected = SourceKey {
             kind: SourceKind::CallMappingValue,
@@ -1300,8 +1379,12 @@ impl<'a> Evaluator<'a> {
                 self.runtime_values.extend(
                     molt_codegen_abi::RuntimeCallable::ROOTED_OBJECT_METHODS
                         .iter()
-                        .map(|&(_, entry)| (selected, entry)),
+                        .copied()
+                        .chain(importer_members(results, arguments[0].result))
+                        .map(|(_, entry)| (selected, RuntimeValue::Entry(entry))),
                 );
+                self.runtime_namespace(results, selected, arguments[0].result);
+                self.runtime_values.insert((selected, RuntimeValue::Getter));
                 let mut result = with_only_origin(results, results.unknown, selected);
                 if let Some(default) = arguments.get(2) {
                     result = results.join(&[result, default.result]);
@@ -1331,7 +1414,7 @@ impl<'a> Evaluator<'a> {
         };
         for member in &members {
             if may_getattr {
-                self.runtime_method(selected, member);
+                self.runtime_method(results, selected, member, arguments[0].result);
             }
             publish_attribute(&mut self.attributes, selected, member, &owners);
         }
@@ -1401,4 +1484,22 @@ impl<'a> Evaluator<'a> {
         };
         Some(semantics)
     }
+}
+
+/// The importer entries that `receiver` can have as members: none for a value
+/// with a proven builtin type.
+fn importer_members(
+    results: &Results,
+    receiver: ResultId,
+) -> impl Iterator<Item = (molt_codegen_abi::NameId, molt_codegen_abi::RuntimeCallable)> {
+    unknown_shape(results, receiver)
+        .then(crate::closed_world::importer_members)
+        .into_iter()
+        .flatten()
+}
+
+/// Whether no fact proves a builtin type for `value`.
+fn unknown_shape(results: &Results, value: ResultId) -> bool {
+    let fact = results.get(value);
+    fact.kind == crate::facts::result::Kind::Unknown && fact.scalar_kinds.is_empty()
 }

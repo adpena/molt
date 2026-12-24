@@ -66,14 +66,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_resources_reader_contents_from_roots" => {
             Some(crate::molt_importlib_resources_reader_contents_from_roots as *const ())
         }
-        "molt_importlib_cache_from_source" => {
-            Some(crate::molt_importlib_cache_from_source as *const ())
-        }
-        "molt_importlib_decode_source" => Some(crate::molt_importlib_decode_source as *const ()),
         "molt_importlib_source_hash" => Some(crate::molt_importlib_source_hash as *const ()),
-        "molt_importlib_source_from_cache" => {
-            Some(crate::molt_importlib_source_from_cache as *const ())
-        }
         "molt_importlib_resolve_name" => Some(crate::molt_importlib_resolve_name as *const ()),
         "molt_importlib_import_module" => Some(crate::molt_importlib_import_module as *const ()),
         "molt_importlib_import_optional" => {
@@ -91,13 +84,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_load_module_from_spec" => {
             Some(crate::molt_importlib_load_module_from_spec as *const ())
         }
-        "molt_importlib_frozen_payload" => Some(crate::molt_importlib_frozen_payload as *const ()),
-        "molt_importlib_frozen_external_payload" => {
-            Some(crate::molt_importlib_frozen_external_payload as *const ())
-        }
-        "molt_importlib_frozen_external_commit" => {
-            Some(crate::molt_importlib_frozen_external_commit as *const ())
-        }
         "molt_importlib_import_transaction" => {
             Some(crate::molt_importlib_import_transaction as *const ())
         }
@@ -109,27 +95,23 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_import_statement" => {
             Some(crate::molt_importlib_import_statement as *const ())
         }
-        "molt_importlib_find_in_path_package_context" => {
-            Some(crate::molt_importlib_find_in_path_package_context as *const ())
-        }
         "molt_importlib_module_spec_type" => {
             Some(crate::molt_importlib_module_spec_type as *const ())
         }
-        "molt_importlib_suffixes" => Some(crate::molt_importlib_suffixes as *const ()),
+        "molt_importlib_builtin_importer_type" => {
+            Some(crate::molt_importlib_builtin_importer_type as *const ())
+        }
+        "molt_importlib_frozen_importer_type" => {
+            Some(crate::molt_importlib_frozen_importer_type as *const ())
+        }
+        "molt_importlib_path_finder_type" => {
+            Some(crate::molt_importlib_path_finder_type as *const ())
+        }
+        "molt_importlib_loader_basics_type" => {
+            Some(crate::molt_importlib_loader_basics_type as *const ())
+        }
         "molt_importlib_compiled_loader" => {
             Some(crate::molt_importlib_compiled_loader as *const ())
-        }
-        "molt_importlib_compiled_loader_types" => {
-            Some(crate::molt_importlib_compiled_loader_types as *const ())
-        }
-        "molt_importlib_path_finder_types" => {
-            Some(crate::molt_importlib_path_finder_types as *const ())
-        }
-        "molt_importlib_file_loader_types_declare" => {
-            Some(crate::molt_importlib_file_loader_types_declare as *const ())
-        }
-        "molt_importlib_namespace_path_epoch" => {
-            Some(crate::molt_importlib_namespace_path_epoch as *const ())
         }
         "molt_importlib_find_spec" => Some(crate::molt_importlib_find_spec as *const ()),
         "molt_importlib_reload" => Some(crate::molt_importlib_reload as *const ()),
@@ -231,15 +213,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         }
         "molt_importlib_metadata_packages_distributions_payload" => {
             Some(crate::molt_importlib_metadata_packages_distributions_payload as *const ())
-        }
-        "molt_importlib_module_from_spec" => {
-            Some(crate::molt_importlib_module_from_spec as *const ())
-        }
-        "molt_importlib_spec_from_loader" => {
-            Some(crate::molt_importlib_spec_from_loader as *const ())
-        }
-        "molt_importlib_spec_from_file_location" => {
-            Some(crate::molt_importlib_spec_from_file_location as *const ())
         }
         "molt_importlib_metadata_types_payload" => {
             Some(crate::molt_importlib_metadata_types_payload as *const ())

@@ -27,7 +27,30 @@ pub use attached_context_generated::*;
 mod runtime_callables_generated;
 pub use runtime_callables_generated::*;
 mod runtime_roots_generated;
-pub use runtime_roots_generated::{RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
+/// One part of a native import object that runs a pinned module
+/// (`importer` in `runtime_abi.toml`).
+#[derive(Clone, Copy, Debug)]
+pub struct ImporterEntry {
+    pub entry: RuntimeCallable,
+    /// The members of the object that call `entry`; none when the program
+    /// holds `entry` itself.
+    pub members: &'static [NameId],
+    /// A program gets the object only through one of these reads.
+    pub reached_by: &'static [ImporterSource],
+}
+/// A name that gives a native import object, and what has it: a module, `*` for
+/// every module, or a class.
+#[derive(Clone, Copy, Debug)]
+pub struct ImporterSource {
+    pub owner: &'static str,
+    pub name: NameId,
+}
+impl ImporterEntry {
+    pub fn is_reached_by(&self, name: NameId) -> bool {
+        self.reached_by.iter().any(|source| source.name == name)
+    }
+}
+pub use runtime_roots_generated::{CompletionStep, RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
 
 pub mod boxed_word;
 pub mod builtin_field;

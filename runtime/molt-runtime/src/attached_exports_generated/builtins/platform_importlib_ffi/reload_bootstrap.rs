@@ -26,40 +26,6 @@ pub unsafe extern "C" fn molt_importlib_bootstrap_payload(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_importlib_bootstrap_payload_attached_body(_py, search_paths_bits, module_file_bits)
 }
-#[unsafe(export_name = "molt_importlib_search_paths__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_search_paths(
-    __context: u64,
-    search_paths_bits: u64,
-    module_file_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_search_paths,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_search_paths_attached_body(_py, search_paths_bits, module_file_bits)
-}
-#[unsafe(export_name = "molt_importlib_namespace_paths__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_namespace_paths(
-    __context: u64,
-    package_bits: u64,
-    search_paths_bits: u64,
-    module_file_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_namespace_paths,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_namespace_paths_attached_body(
-        _py,
-        package_bits,
-        search_paths_bits,
-        module_file_bits,
-    )
-}
 #[unsafe(export_name = "molt_imp_acquire_lock__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_imp_acquire_lock(__context: u64) -> u64 {
@@ -83,4 +49,53 @@ pub unsafe extern "C" fn molt_imp_lock_held(__context: u64) -> u64 {
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_imp_lock_held_attached_body(_py)
+}
+#[unsafe(export_name = "molt_imp_pyc_magic_number_token__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_imp_pyc_magic_number_token(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_imp_pyc_magic_number_token,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_imp_pyc_magic_number_token_attached_body(_py)
+}
+#[unsafe(export_name = "molt_imp_find_frozen__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_imp_find_frozen(
+    __context: u64,
+    name_bits: u64,
+    withdata_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_imp_find_frozen);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_imp_find_frozen_attached_body(_py, name_bits, withdata_bits)
+}
+#[unsafe(export_name = "molt_imp_override_multi_interp_extensions_check__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_imp_override_multi_interp_extensions_check(
+    __context: u64,
+    override_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_imp_override_multi_interp_extensions_check,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_imp_override_multi_interp_extensions_check_attached_body(_py, override_bits)
+}
+#[unsafe(export_name = "molt_imp_set_lazy_attributes__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_imp_set_lazy_attributes(
+    __context: u64,
+    _modobj_bits: u64,
+    name_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_imp_set_lazy_attributes,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_imp_set_lazy_attributes_attached_body(_py, _modobj_bits, name_bits)
 }

@@ -21,6 +21,8 @@ from tools.gen_stdlib_module_union import (  # noqa: E402
     SourceSnapshot,
     _GIT_OBJECT_ID,
     absent_stdlib_roots,
+    c_modules,
+    frozen_bootstrap_sources,
     pinned_snapshots,
     version_data,
 )
@@ -71,6 +73,7 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "    missing: frozenset[str]",
         "    standalone: StandaloneBuild | None",
         "    revision: str",
+        "    frozen: Mapping[str, str]",
         "    c_sources: Mapping[str, SourcePin] = MappingProxyType({})",
         "",
         "STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType({",
@@ -94,6 +97,7 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "pub(super) fn inventory(minor: u8) -> Option<(&'static str, &'static [Member])> {",
         "    match minor {",
     ]
+    frozen: dict[int, dict[str, str]] = {}
     for version, snapshot in snapshots.items():
         release = snapshot.tag.removeprefix("v")
         pin = pins.pop(release)
@@ -152,6 +156,12 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
                 f'            Member {{ name: "{module}", relative: "{path}", '
                 f'sha256: "{hashes["sha256"]}", runtime_imports: &[{targets}] }},'
             )
+        frozen[minor] = frozen_bootstrap_sources(snapshot)
+        for name, source in frozen[minor].items():
+            if name in supplied or name in admitted or source not in admitted:
+                raise ValueError(
+                    f"frozen module {name} of {release} needs one source, Lib {source}"
+                )
         rust.append("        ])),")
         python.append(f"    }}), frozenset({missing!r}),")
         if standalone := pin.get("python_build_standalone"):
@@ -177,7 +187,10 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
             python.append(f"), MappingProxyType({environment!r})),")
         else:
             python.append("None,")
-        python.append(f"{snapshot.revision!r}, MappingProxyType({{")
+        python.append(
+            f"{snapshot.revision!r}, MappingProxyType({dict(frozen[minor])!r}),"
+        )
+        python.append("MappingProxyType({")
         for path, hashes in sorted(pin.get("c_sources", {}).items()):
             if (
                 not re.fullmatch(
@@ -199,6 +212,18 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
         "UNPROVIDED = frozenset().union(*(row.missing for row in STDLIB_INDEX.values()))"
     )
     rust.extend(["        _ => None,", "    }", "}"])
+    rust.extend(
+        [
+            "/// The modules CPython runs before any import, and the Lib module",
+            "/// whose source each one freezes (Python/frozen.c).",
+            "pub(super) fn frozen_sources(minor: u8) -> &'static [(&'static str, &'static str)] {",
+            "    match minor {",
+        ]
+    )
+    for minor, sources in frozen.items():
+        rows = ", ".join(f'("{name}", "{source}")' for name, source in sources.items())
+        rust.append(f"        {minor} => &[{rows}],")
+    rust.extend(["        _ => &[],", "    }", "}"])
     rust.extend(_absent_root_table(snapshots))
     return "\n".join(python) + "\n", "\n".join(rust) + "\n"
 
@@ -222,6 +247,7 @@ def _absent_root_table(snapshots: Mapping[str, SourceSnapshot]) -> list[str]:
     return rows
 
 
+STDLIB_PROVIDERS = _REPO_ROOT / "src/molt/stdlib"
 RUNTIME_ROOTS = (
     _REPO_ROOT / "runtime/molt-runtime/src/builtins/stdlib_roots_generated.rs"
 )
@@ -240,6 +266,20 @@ def _runtime_roots(snapshots: Mapping[str, SourceSnapshot]) -> str:
             pattern = " | ".join(json.dumps(name) for name in names)
             cases.append(f"({minor}, {pattern})")
     rows.extend([" | ".join(cases) or "_ if false", "    )", "}"])
+    rows.extend(
+        [
+            "",
+            "/// The C modules of each CPython version that Molt provides.",
+            "pub(crate) fn builtin_module_names(minor: i64) -> &'static [&'static str] {",
+            "    match minor {",
+        ]
+    )
+    provided = {path.stem for path in STDLIB_PROVIDERS.iterdir()}
+    for version, snapshot in snapshots.items():
+        minor = int(version.split(".")[1])
+        names = sorted(c_modules(snapshot) & provided)
+        rows.append(f"        {minor} => &[{', '.join(json.dumps(n) for n in names)}],")
+    rows.extend(["        _ => &[],", "    }", "}"])
     return "\n".join(rows) + "\n"
 
 

@@ -87,7 +87,8 @@ def test_native_importlib_public_api_validation_matches_cpython(
 
 def test_native_importlib_discovery_preserves_capability_policy(tmp_path: Path) -> None:
     # CPython 3.12's _resolve_name('', package, 1) returns package; importing
-    # that name then calls finders. Denial is Molt policy, not CPython absence.
+    # that name then calls finders. A denied path entry holds no module, as an
+    # unreadable one does in CPython; the audit log names the denial.
     source = """import importlib
 import importlib.machinery
 import sys
@@ -101,8 +102,6 @@ try:
     importlib.import_module('.', missing)
 except ImportError as exc:
     print('import-error', type(exc).__name__, str(exc))
-except PermissionError as exc:
-    print('permission-error', type(exc).__name__, str(exc))
 print('missing-unpublished', missing not in sys.modules)
 
 # The same name must import from the public cache without host discovery.
@@ -161,13 +160,8 @@ print('cache-hit', importlib.import_module('.', missing) is cached)
         )
         assert run.returncode == 0, policy + run.stdout + run.stderr
         missing = "_molt_public_import_policy_absent_39c5b8"
-        discovery = (
-            f"import-error ModuleNotFoundError No module named '{missing}'"
-            if allowed
-            else "permission-error PermissionError missing [fs.read] capabilities for 'os.stat'"
-        )
         assert run.stdout.splitlines() == [
-            discovery,
+            f"import-error ModuleNotFoundError No module named '{missing}'",
             "missing-unpublished True",
             "cache-hit True",
         ], policy + run.stdout + run.stderr
@@ -505,9 +499,9 @@ def test_native_importlib_raw_filesystem_finders_obey_capability_policy(
 ) -> None:
     import zipfile
 
-    # CPython independently finds these actual local files through both raw
-    # finders. PermissionError is Molt policy; a named stdlib spelling must
-    # require the same authority as an otherwise unknown source filename.
+    # CPython finds these local files through both raw finders. Without fs.read
+    # each finder answers as CPython does for a directory it may not read; a
+    # named stdlib spelling needs the same authority as an unknown filename.
     source = """import importlib.machinery
 import os.path
 import sys
@@ -524,17 +518,13 @@ sys.path[:] = [entry]
 for kind in ('file', 'path'):
     for fullname in ('math', '_molt_hf297_disk_module'):
         sys.path_importer_cache.clear()
-        try:
-            if kind == 'file':
-                finder = importlib.machinery.FileFinder(entry, details)
-                spec = finder.find_spec(fullname)
-            else:
-                spec = importlib.machinery.PathFinder.find_spec(fullname, [entry])
-        except PermissionError as exc:
-            print(kind, fullname, type(exc).__name__, str(exc))
+        if kind == 'file':
+            finder = importlib.machinery.FileFinder(entry, details)
+            spec = finder.find_spec(fullname)
         else:
-            print(kind, fullname, 'source', spec is not None,
-                  spec is not None and spec.origin == os.path.join(entry, fullname + '.py'))
+            spec = importlib.machinery.PathFinder.find_spec(fullname, [entry])
+        print(kind, fullname, 'source', spec is not None,
+              spec is not None and spec.origin == os.path.join(entry, fullname + '.py'))
 
 # Exercise actual default archive admission before later directory/custom hooks.
 archive = os.path.join(entry, 'cache.zip', 'app.zip')
@@ -553,8 +543,6 @@ for label, path, expected_prefix in (
 ):
     try:
         importer = zipimport.zipimporter(path)
-    except PermissionError as exc:
-        print(label, type(exc).__name__, str(exc))
     except zipimport.ZipImportError as exc:
         print(label, type(exc).__name__)
     else:
@@ -597,13 +585,9 @@ for label, path, name, origin in (
     ('zip-invalid-path', invalid_entry, fallback_name, 'hook://invalid-archive'),
 ):
     sys.path_importer_cache.clear()
-    try:
-        spec = importlib.machinery.PathFinder.find_spec(name, [path])
-    except PermissionError as exc:
-        print(label, type(exc).__name__, str(exc))
-    else:
-        print(label, 'spec', spec is not None,
-              spec is not None and spec.origin == origin)
+    spec = importlib.machinery.PathFinder.find_spec(name, [path])
+    print(label, 'spec', spec is not None,
+          spec is not None and spec.origin == origin)
 print('zip-fallback-hooks', len(fallback_calls))
 print('zip-modules-unpublished', archive_name not in sys.modules,
       directory_name not in sys.modules, fallback_name not in sys.modules)
@@ -633,18 +617,18 @@ print('zip-modules-unpublished', archive_name not in sys.modules,
         (
             "allow = []\n",
             [
-                "file math PermissionError missing [fs.read] capabilities for 'importlib.filefinder.find_spec'",
-                "file _molt_hf297_disk_module PermissionError missing [fs.read] capabilities for 'importlib.filefinder.find_spec'",
-                "path math PermissionError missing [fs.read] capabilities for 'os.stat'",
-                "path _molt_hf297_disk_module PermissionError missing [fs.read] capabilities for 'os.stat'",
-                "zip-archive PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-prefix PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-directory PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-invalid PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-path PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-directory-path PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-invalid-path PermissionError missing [fs.read] capabilities for 'importlib.zip.archive_path'",
-                "zip-fallback-hooks 0",
+                "file math source False False",
+                "file _molt_hf297_disk_module source False False",
+                "path math source False False",
+                "path _molt_hf297_disk_module source False False",
+                "zip-archive ZipImportError",
+                "zip-prefix ZipImportError",
+                "zip-directory ZipImportError",
+                "zip-invalid ZipImportError",
+                "zip-path spec False False",
+                "zip-directory-path spec False False",
+                "zip-invalid-path spec True True",
+                "zip-fallback-hooks 1",
                 "zip-modules-unpublished True True True",
             ],
         ),

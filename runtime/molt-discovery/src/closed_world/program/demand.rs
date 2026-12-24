@@ -6,8 +6,10 @@ use crate::SourceKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+use molt_codegen_abi::{CompletionStep, RuntimeRoot};
+
 use super::ProgramSource;
-use super::demand_flow::{Callable, CallableFlow, Origin, Use, Value};
+use super::demand_flow::{Callable, CallableFlow, NamespaceView, Origin, Use, Value};
 use super::publication::InitializerPublication;
 use super::{
     CatalogModules, CatalogReads, LocalScans, ModuleDiscovery, ModuleId, OwnerEvaluationCache,
@@ -15,14 +17,16 @@ use super::{
     ReachedProgram, ReachedState,
 };
 use crate::SourceKey;
-use crate::catalog_generated::{DemandPhase, ElementProtocol, IMPORT_CALLABLE_IDENTITIES};
+use crate::catalog_generated::{
+    DemandPhase, DictLookup, ElementProtocol, IMPORT_CALLABLE_IDENTITIES,
+};
 use crate::closed_world::partitions::{ParameterClass, UNMATCHED_ARGUMENT};
 use crate::closed_world::premise::{CallbackWritable, PolicyReads};
 use crate::closed_world::scan::{
     Declaration, FunctionKind, ImportedMember, SourceDemand, UnitBody, UnitScan,
 };
 use crate::closed_world::transfer::{
-    MemberCall, Selector, SourceCall, SourceClass, UnitPolicyInputs,
+    MemberCall, RuntimeValue, Selector, SourceCall, SourceClass, UnitPolicyInputs,
 };
 use crate::facts::intern::{Id, Interner};
 use crate::symbol::{Symbol, Symbols, sym};
@@ -283,6 +287,8 @@ struct Site {
     edges: Vec<(Callable, Binding)>,
     /// The imported identities the site's callee value delivered.
     imported: Vec<PythonIdentity>,
+    /// The namespace methods the site's callee value delivered.
+    namespaces: Vec<NamespaceView>,
 }
 
 impl Site {
@@ -350,6 +356,7 @@ impl Sites {
             variants: indexmap::IndexSet::new(),
             edges: Vec::new(),
             imported: Vec::new(),
+            namespaces: Vec::new(),
         });
         debug_assert!(row.selectors == selectors, "a site's argument syntax");
         let (variant, new_variant) = row.variants.insert_full(Variant { call, imports });
@@ -660,6 +667,8 @@ struct SourceDemands {
         Option<crate::string_set::StringSet>,
     )>,
     has_mapping_source: bool,
+    /// Element reads of unknown source values, each a row of its scan.
+    elements: Vec<(ModuleId, Arc<UnitBody>, usize)>,
     names: Symbols,
     /// Join module slots to program identities once as each immutable
     /// initializer enters this solve. Demand grows only by adding modules.
@@ -717,6 +726,10 @@ struct SourceDemands {
     /// Classes available for dispatch at reached member calls.
     live: HashSet<Callable>,
     escaped_modules: HashSet<ModuleId>,
+    /// Called importer entries whose object does not reach the program yet.
+    withheld: HashSet<molt_codegen_abi::RuntimeCallable>,
+    /// How a native import object can reach the program.
+    importer_reach: ImporterReach,
     opened_modules: HashSet<ModuleId>,
     module_implementers: HashMap<Symbol, HashSet<Callable>>,
     stores: Vec<(Symbol, Callable)>,
@@ -727,6 +740,10 @@ struct SourceDemands {
     /// Member selections made on each reached module object. A submodule
     /// reached later binds to them (`collect`).
     module_selects: HashMap<(ModuleId, Symbol), Vec<Value>>,
+    /// Reached modules whose completion steps the runtime runs, and the
+    /// ones the program has not admitted the imports of yet.
+    completed: HashSet<RuntimeRoot>,
+    completions: Vec<(ModuleId, RuntimeRoot)>,
     /// Origins code the pass cannot follow may receive.
     escaped: HashSet<Callable>,
     /// Live classes some live class inherits from.
@@ -738,6 +755,60 @@ struct SourceDemands {
     instance_losses: HashMap<Callable, SourceKey>,
 }
 
+/// What a member read by name can take from the runtime. The namespace is a
+/// descriptor when a class namespace holds it, so it counts as contents.
+fn runtime_members() -> impl Iterator<Item = (molt_codegen_abi::NameId, Origin)> {
+    use molt_codegen_abi::NameId;
+    runtime_entries()
+        .map(|(name, entry)| (name, Origin::Runtime(entry)))
+        .chain([
+            (
+                NameId::DunderDict,
+                Origin::Namespace(NamespaceView::Contents),
+            ),
+            (
+                NameId::DunderGetattribute,
+                Origin::Namespace(NamespaceView::Getter),
+            ),
+        ])
+}
+
+/// The runtime entries an object's namespace can hold, by member name.
+fn runtime_entries()
+-> impl Iterator<Item = (molt_codegen_abi::NameId, molt_codegen_abi::RuntimeCallable)> {
+    molt_codegen_abi::RuntimeCallable::ROOTED_OBJECT_METHODS
+        .iter()
+        .copied()
+        .chain(crate::closed_world::importer_members())
+}
+
+/// The reads that can give the program a native import object. A computed name
+/// on a module reads each source that the module has.
+#[derive(Default)]
+struct ImporterReach {
+    names: HashSet<molt_codegen_abi::NameId>,
+    /// Some reached read computes its member name on an unknown object.
+    computed: bool,
+    /// The modules that such a read can have as its object.
+    unknown_modules: Vec<Box<str>>,
+}
+
+impl ImporterReach {
+    fn has(&self, row: &molt_codegen_abi::ImporterEntry) -> bool {
+        self.names.iter().any(|&name| row.is_reached_by(name))
+    }
+
+    fn read_every_name(&mut self, module: &str) {
+        self.names.extend(
+            molt_codegen_abi::RuntimeCallable::IMPORTERS
+                .iter()
+                .flat_map(|row| row.reached_by)
+                .filter(|source| source.owner == "*" || source.owner == module)
+                .map(|source| source.name),
+        );
+    }
+}
+
 impl SourceDemands {
     fn observe(
         &mut self,
@@ -747,6 +818,19 @@ impl SourceDemands {
         providers: &HashMap<Symbol, ModuleId>,
     ) {
         self.unit_visits += 1;
+        self.importer_reach.names.extend(&scan.importer_names);
+        for &(_, value) in &scan.runtime_values {
+            match value {
+                RuntimeValue::Importers(name) => {
+                    self.importer_reach.names.insert(name);
+                }
+                RuntimeValue::Namespace | RuntimeValue::Getter | RuntimeValue::Reflector => {
+                    self.importer_reach.computed = true;
+                }
+                RuntimeValue::Entry(_) | RuntimeValue::Copied(_) => {}
+            }
+        }
+        self.reach_importers();
         for &(call, effect) in &scan.unary_invocations {
             self.unary_invocations
                 .entry((module, call))
@@ -765,9 +849,24 @@ impl SourceDemands {
                     .register(Value::Source(module, source), Use::Forward(result));
             }
         }
-        for &(site, entry) in &scan.runtime_values {
-            self.flow
-                .produce(Value::Source(module, site), Origin::Runtime(entry));
+        for &(site, value) in &scan.runtime_values {
+            let target = Value::Source(module, site);
+            match value {
+                RuntimeValue::Entry(entry) => self.flow.produce(target, Origin::Runtime(entry)),
+                RuntimeValue::Importers(_) => {}
+                RuntimeValue::Namespace => self
+                    .flow
+                    .produce(target, Origin::Namespace(NamespaceView::Mapping)),
+                RuntimeValue::Getter => self
+                    .flow
+                    .produce(target, Origin::Namespace(NamespaceView::Getter)),
+                RuntimeValue::Reflector => self
+                    .flow
+                    .produce(target, Origin::Namespace(NamespaceView::Method)),
+                RuntimeValue::Copied(operand) => self
+                    .flow
+                    .register(Value::Source(module, operand), Use::Copied),
+            }
         }
         for &(source, identities) in &scan.callables {
             for &identity in IMPORT_CALLABLE_IDENTITIES {
@@ -900,7 +999,7 @@ impl SourceDemands {
         }
         // A `classmethod` or `staticmethod` descriptor's element row names
         // the functions it holds; its source is the member's origin.
-        for element in &scan.elements {
+        for (row, element) in scan.elements.iter().enumerate() {
             let binding = match element.protocol {
                 // Preserve mapping capabilities through the same operand
                 // and formal edges as positive callable origins. An unknown
@@ -936,6 +1035,17 @@ impl SourceDemands {
                 ElementProtocol::Property => {
                     self.accessors
                         .extend(element.origins.iter().map(|&origin| (module, origin)));
+                    continue;
+                }
+                ElementProtocol::Subscript
+                | ElementProtocol::Iterate
+                | ElementProtocol::AsyncIterate => {
+                    let read = self.elements.len();
+                    self.elements.push((module, Arc::clone(&scan.body), row));
+                    for &owner in &element.origins {
+                        self.flow
+                            .register(Value::Source(module, owner), Use::Element(read));
+                    }
                     continue;
                 }
                 ElementProtocol::ClassMethod => Binding::Class,
@@ -1368,6 +1478,7 @@ impl SourceDemands {
         let row = self.sites.get(site);
         let edges = row.edges.clone();
         let imported = row.imported.clone();
+        let namespaces = row.namespaces.clone();
         for (function, binding) in edges {
             self.bind_operands(site, variant, function, binding);
             let key = self.sites.binding(site, function, binding);
@@ -1377,6 +1488,9 @@ impl SourceDemands {
         }
         for identity in imported {
             self.deliver_imports(site, variant, identity);
+        }
+        for view in namespaces {
+            self.deliver_namespace(site, variant, view);
         }
     }
 
@@ -1670,6 +1784,16 @@ impl SourceDemands {
             }
         }
         self.bind_aliases(&members, &fresh);
+        for root in RuntimeRoot::COMPLETED {
+            let name = self.names.intern(root.name());
+            if let Some(&id) = by_name.get(&name)
+                && fresh.contains_key(&id)
+                && self.completed.insert(root)
+            {
+                self.completions.push((id, root));
+                self.complete(&members, id, root);
+            }
+        }
         loop {
             self.propagate(&members);
             if self
@@ -1677,6 +1801,7 @@ impl SourceDemands {
                 .iter()
                 .any(|(id, owner)| !graph[id].demanded.contains_key(owner))
                 || !self.imports.is_empty()
+                || !self.completions.is_empty()
             {
                 break;
             }
@@ -1743,11 +1868,24 @@ impl SourceDemands {
                 continue;
             }
             if let Use::BuiltinsEnvironment(module, source) = usage {
+                // The unproved name can also select a member of a runtime
+                // entry or of a namespace.
+                let target = Value::Source(module, source);
+                match origin {
+                    Origin::Runtime(entry) => self.select_runtime(entry, None, target),
+                    Origin::Namespace(_) => self
+                        .flow
+                        .produce(target, Origin::Namespace(NamespaceView::Method)),
+                    _ => {}
+                }
                 // Modules, functions, bound methods and frames carry a
                 // builtins environment. A class or instance has none: an
                 // explicit `__builtins__` member is an ordinary selection.
                 let environment = match origin {
-                    Origin::Instance(_) | Origin::Mapping(..) | Origin::Runtime(_) => false,
+                    Origin::Instance(_)
+                    | Origin::Mapping(..)
+                    | Origin::Runtime(_)
+                    | Origin::Namespace(_) => false,
                     Origin::Callable((owner, key)) => {
                         self.origin_kind(owner, key) != MemberKind::Class
                     }
@@ -1763,14 +1901,18 @@ impl SourceDemands {
             }
             match origin {
                 Origin::Runtime(entry) => {
-                    if matches!(
+                    if let Use::Select(select) = usage {
+                        let Selection { name, target, .. } = self.selects[select];
+                        self.select_runtime(entry, Some(name), target);
+                    } else if matches!(
                         usage,
                         Use::Invoke(_) | Use::InvokeBound(_) | Use::Dispatch(_)
                     ) || matches!(usage, Use::Demand(d) if matches!(d.phase, DemandPhase::Call | DemandPhase::Escape | DemandPhase::Expose | DemandPhase::OpaqueArgument))
                     {
-                        self.runtime_calls.insert(entry);
+                        self.call_runtime(entry);
                     }
                 }
+                Origin::Namespace(view) => self.read_namespace(view, usage),
                 Origin::Import(identity) => {
                     let (Use::Invoke(index) | Use::Dispatch(index)) = usage else {
                         continue;
@@ -2156,6 +2298,165 @@ impl SourceDemands {
         }
     }
 
+    /// The program can call `entry`. An importer entry needs an object that
+    /// has it, so its call waits until one can reach the program.
+    fn call_runtime(&mut self, entry: molt_codegen_abi::RuntimeCallable) {
+        let importer = molt_codegen_abi::RuntimeCallable::IMPORTERS
+            .iter()
+            .find(|row| row.entry == entry);
+        if importer.is_some_and(|row| !self.importer_reach.has(row)) {
+            self.withheld.insert(entry);
+        } else {
+            self.runtime_calls.insert(entry);
+        }
+    }
+
+    /// Admit the importer entries that a new fact lets the program reach.
+    fn reach_importers(&mut self) {
+        if self.importer_reach.computed {
+            for module in std::mem::take(&mut self.importer_reach.unknown_modules) {
+                self.importer_reach.read_every_name(&module);
+            }
+        }
+        for row in molt_codegen_abi::RuntimeCallable::IMPORTERS {
+            if self.importer_reach.has(row)
+                && (row.members.is_empty() || self.withheld.remove(&row.entry))
+            {
+                self.runtime_calls.insert(row.entry);
+            }
+        }
+    }
+
+    /// Select a member of a runtime entry; `None` is an unproved name. A
+    /// pinned function has its name, module and docstring. Any other member
+    /// of it needs its body. A member of an object method carries the method.
+    fn select_runtime(
+        &mut self,
+        entry: molt_codegen_abi::RuntimeCallable,
+        name: Option<Symbol>,
+        target: Value,
+    ) {
+        if matches!(
+            name,
+            Some(
+                sym::DUNDER_NAME
+                    | sym::DUNDER_QUALNAME
+                    | sym::DUNDER_MODULE
+                    | sym::DUNDER_DOC
+                    | sym::DUNDER_CLASS
+            )
+        ) {
+            return;
+        }
+        if molt_codegen_abi::RuntimeCallable::IMPORTERS
+            .iter()
+            .any(|row| row.entry == entry)
+        {
+            self.call_runtime(entry);
+        } else {
+            self.flow.produce(target, Origin::Runtime(entry));
+        }
+    }
+
+    /// One use reaches a namespace that can hold runtime entries. A read
+    /// carries the entries it can yield and demands none of them. A use the
+    /// flow does not follow demands all of them.
+    fn read_namespace(&mut self, view: NamespaceView, usage: Use) {
+        match usage {
+            Use::Element(read) => {
+                let (module, body, row) = &self.elements[read];
+                let element = &body.elements[*row];
+                let target = Value::Source(*module, element.source);
+                let entries = match view {
+                    NamespaceView::Mapping => element.protocol == ElementProtocol::Subscript,
+                    NamespaceView::Contents => true,
+                    NamespaceView::Method | NamespaceView::Lookup | NamespaceView::Getter => false,
+                };
+                if !entries {
+                    return;
+                }
+                // A set that rests on a graph fact can lose it, so only an
+                // unconditional set excludes a name.
+                let keys = element
+                    .key
+                    .as_ref()
+                    .filter(|keys| keys.premises.is_unconditional());
+                if let Some(keys) = keys {
+                    for (name, member) in runtime_members() {
+                        if keys.names.contains(name.as_str()) {
+                            self.flow.produce(target, member);
+                        }
+                    }
+                    return;
+                }
+                for (_, member) in runtime_members() {
+                    self.flow.produce(target, member);
+                }
+            }
+            Use::Select(select) => {
+                let Selection { name, target, .. } = self.selects[select];
+                let lookup = matches!(view, NamespaceView::Mapping | NamespaceView::Contents)
+                    && DictLookup::from_source(self.names.get(name)).is_some();
+                let view = if lookup {
+                    NamespaceView::Lookup
+                } else {
+                    NamespaceView::Method
+                };
+                self.flow.produce(target, Origin::Namespace(view));
+            }
+            Use::Invoke(site) | Use::InvokeBound(site) | Use::Dispatch(site) => {
+                let row = self.sites.get_mut(site);
+                if row.namespaces.contains(&view) {
+                    return;
+                }
+                row.namespaces.push(view);
+                for variant in 0..row.variants.len() {
+                    self.deliver_namespace(site, variant, view);
+                }
+            }
+            Use::Demand(demand)
+                if !matches!(
+                    demand.phase,
+                    DemandPhase::Escape | DemandPhase::Expose | DemandPhase::OpaqueArgument
+                ) => {}
+            Use::Demand(_) | Use::Copied => {
+                for (_, entry) in runtime_entries() {
+                    self.call_runtime(entry);
+                }
+            }
+            Use::Forward(_)
+            | Use::InstanceLoss(_)
+            | Use::Store(_)
+            | Use::OpenMembers
+            | Use::SelectInstance(_)
+            | Use::CreateThrough(_)
+            | Use::SelectMetaclass(_)
+            | Use::SelectSuper(_)
+            | Use::Base
+            | Use::BuiltinsEnvironment(..) => {}
+        }
+    }
+
+    /// The site's callee value is `view`: a call in `variant` yields the
+    /// members its key can name.
+    fn deliver_namespace(&mut self, site: usize, variant: usize, view: NamespaceView) {
+        let row = self.sites.get(site);
+        let strings = &row.variant(variant).call.argument_strings;
+        let key = match view {
+            NamespaceView::Method => None,
+            NamespaceView::Lookup => strings.first(),
+            NamespaceView::Getter => strings.last(),
+            NamespaceView::Mapping | NamespaceView::Contents => return,
+        };
+        let key = key.and_then(|key| key.as_deref());
+        let target = Value::Source(row.module, row.owner);
+        for (name, member) in runtime_members() {
+            if key.is_none_or(|key| key == name.as_str()) {
+                self.flow.produce(target, member);
+            }
+        }
+    }
+
     /// One use reaches one origin.
     fn apply(&mut self, members: &Members<'_, '_>, origin: Callable, usage: Use) {
         let (module, source) = origin;
@@ -2240,7 +2541,9 @@ impl SourceDemands {
                         | Use::SelectMetaclass(_)
                         | Use::SelectSuper(_)
                         | Use::Base
-                        | Use::BuiltinsEnvironment(..) => {}
+                        | Use::BuiltinsEnvironment(..)
+                        | Use::Element(_)
+                        | Use::Copied => {}
                     }
                 }
                 return;
@@ -2354,7 +2657,9 @@ impl SourceDemands {
             | Use::SelectMetaclass(_)
             | Use::SelectSuper(_)
             | Use::Base
-            | Use::BuiltinsEnvironment(..) => {
+            | Use::BuiltinsEnvironment(..)
+            | Use::Element(_)
+            | Use::Copied => {
                 unreachable!("handled above")
             }
         }
@@ -3118,12 +3423,62 @@ impl SourceDemands {
         }
     }
 
+    /// The steps the runtime takes when `module`'s body completes. It calls
+    /// each function from code the pass cannot follow, with known modules.
+    fn complete(&mut self, members: &Members<'_, '_>, module: ModuleId, root: RuntimeRoot) {
+        for step in root.completion() {
+            match *step {
+                CompletionStep::Load(_) => {}
+                CompletionStep::Call {
+                    function,
+                    arguments,
+                } => {
+                    let name = self.names.intern(function.as_str());
+                    let Some((names, _)) = members.exit_binding(module) else {
+                        return;
+                    };
+                    let Some(binding) = self.binding(module, names, name) else {
+                        continue;
+                    };
+                    for &source in &binding.declarations {
+                        self.activate(OpenDemand {
+                            module,
+                            source,
+                            phase: DemandPhase::Escape,
+                            argument_count: None,
+                            enclosing_owner: None,
+                            argument_call: None,
+                        });
+                        let Some(declaration) = members.declarations.get(&(module, source)) else {
+                            continue;
+                        };
+                        for (formal, argument) in declaration.positional.iter().zip(arguments) {
+                            self.bind_alias(argument.name(), Value::Source(module, *formal), None);
+                        }
+                    }
+                }
+                CompletionStep::Store { name, into } => {
+                    let id = self.stores.len();
+                    self.stores
+                        .push((self.names.intern(name.as_str()), members.root(module)));
+                    let into = self.names.intern(into.name());
+                    self.flow.register(Value::Registry(into), Use::Store(id));
+                    self.flow.register(Value::RegistryWrite, Use::Store(id));
+                }
+            }
+        }
+    }
+
     /// An opaque receiver joins the same named calls as a live class.
     /// Selection by a known receiver still goes straight to select_member.
     fn escape_module(&mut self, members: &Members<'_, '_>, module: ModuleId) {
         if !self.escaped_modules.insert(module) {
             return;
         }
+        self.importer_reach
+            .unknown_modules
+            .push(members.modules[&module].name.into());
+        self.reach_importers();
         let names = self
             .published
             .get(&module)
@@ -3155,6 +3510,9 @@ impl SourceDemands {
         if !self.opened_modules.insert(module) {
             return;
         }
+        self.importer_reach
+            .read_every_name(members.modules[&module].name);
+        self.reach_importers();
         for value in self
             .module_stores
             .get(&module)
@@ -3747,6 +4105,10 @@ impl ProgramScanCache {
                 let transfer = &site.variant(variant).imports[row];
                 program.admit_indirect(importer, &transfer.modules);
             }
+            let completions = std::mem::take(&mut demands.completions);
+            for &(id, root) in &completions {
+                program.admit_completion(id, root);
+            }
             for (id, owner) in std::mem::take(&mut demands.scheduled) {
                 if program.discovered[&id].demanded.contains_key(&owner) {
                     continue;
@@ -3773,7 +4135,7 @@ impl ProgramScanCache {
                     .demanded
                     .insert(owner, unit.settle());
             }
-            if frontier.units.is_empty() && demands.imports.is_empty() {
+            if frontier.units.is_empty() && demands.imports.is_empty() && completions.is_empty() {
                 break;
             }
         }

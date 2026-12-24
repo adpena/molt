@@ -10,7 +10,7 @@ pub mod sym {
     use crate::symbol::Symbol;
     use molt_python_identity::{PythonIdentity, PythonMember};
     /// The number of catalog symbols (K): part of the compiler fingerprint.
-    pub const COUNT: usize = 157;
+    pub const COUNT: usize = 159;
     pub const DUNDER_NAME: Symbol = Symbol::catalog(0);
     pub const DUNDER_PACKAGE: Symbol = Symbol::catalog(1);
     pub const DUNDER_SPEC: Symbol = Symbol::catalog(2);
@@ -31,6 +31,8 @@ pub mod sym {
     pub const DUNDER_DEBUG: Symbol = Symbol::catalog(17);
     pub const DUNDER_CALL: Symbol = Symbol::catalog(18);
     pub const DUNDER_INIT: Symbol = Symbol::catalog(19);
+    pub const DUNDER_MODULE: Symbol = Symbol::catalog(20);
+    pub const DUNDER_QUALNAME: Symbol = Symbol::catalog(21);
     /// The spelling of each catalog symbol, by id.
     pub(crate) const SPELLINGS: [&str; COUNT] = [
         "__name__",
@@ -53,6 +55,8 @@ pub mod sym {
         "__debug__",
         "__call__",
         "__init__",
+        "__module__",
+        "__qualname__",
         "__build_class__",
         "__import__",
         "globals",
@@ -194,6 +198,8 @@ pub mod sym {
     /// The builtin each catalog symbol names, with the `builtins` member
     /// that guards it (`BUILTIN_IDENTITIES`), by id.
     pub(crate) const BUILTINS: [Option<(PythonIdentity, PythonMember)>; COUNT] = [
+        None,
+        None,
         None,
         None,
         None,

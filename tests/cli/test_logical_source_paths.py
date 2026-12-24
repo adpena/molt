@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 from molt.cli import backend_ir, module_graph
 from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
@@ -185,6 +186,7 @@ def test_module_registry_origins_are_the_reported_paths(
         namespace_portions_by_module={},
     )
     registry = backend_ir._build_module_registry(
+        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         entry_module="app",
         module_graph={name: graph[name] for name in order},
         logical_source_path_by_module=logical,

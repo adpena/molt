@@ -495,6 +495,7 @@ impl Compiler<'_> {
                 imports,
                 self.target_sys_platform.as_deref(),
                 &deletes,
+                &selected.pinned_classes,
             );
             let frame_writer = input.frame_locals_may_be_written;
             let initializer = lower_module_initializer(source, input).map_err(|refusal| {

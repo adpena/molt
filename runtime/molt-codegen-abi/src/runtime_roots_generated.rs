@@ -2,33 +2,68 @@
 // DO NOT EDIT BY HAND.
 
 /// A module the runtime imports by typed identity: the sorted union of
-/// the ABI's `runtime_roots` declarations. The module registry
+/// the ABI's `runtime_roots` and `runtime_module_completion` rows. The module registry
 /// marks each root's row with this index; the runtime never imports a
 /// root by its spelled name.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(u8)]
 pub enum RuntimeRoot {
-    PrivateWarnings = 0,
-    AsyncioFutures = 1,
-    Copyreg = 2,
-    Datetime = 3,
-    ImportlibMachinery = 4,
-    ImportlibUtil = 5,
-    MoltGpuTensor = 6,
-    Select = 7,
-    Socketserver = 8,
-    Sys = 9,
-    Zipimport = 10,
+    PrivateFrozenImportlib = 0,
+    PrivateFrozenImportlibExternal = 1,
+    PrivateImp = 2,
+    PrivateThread = 3,
+    PrivateWarnings = 4,
+    PrivateWeakref = 5,
+    AsyncioFutures = 6,
+    Copyreg = 7,
+    Datetime = 8,
+    ImportlibUtil = 9,
+    MoltGpuTensor = 10,
+    Select = 11,
+    Socketserver = 12,
+    Sys = 13,
+    Zipimport = 14,
+}
+
+/// One step the runtime takes when the body of a pinned module completes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompletionStep {
+    /// Import a module.
+    Load(RuntimeRoot),
+    /// Call a function of the completed module with modules as arguments.
+    Call {
+        function: crate::NameId,
+        arguments: &'static [RuntimeRoot],
+    },
+    /// Bind the completed module to a name in another module.
+    Store {
+        name: crate::NameId,
+        into: RuntimeRoot,
+    },
+}
+
+impl CompletionStep {
+    /// The other modules this step imports.
+    pub const fn modules(&self) -> &[RuntimeRoot] {
+        match self {
+            Self::Load(root) | Self::Store { into: root, .. } => core::slice::from_ref(root),
+            Self::Call { arguments, .. } => arguments,
+        }
+    }
 }
 
 impl RuntimeRoot {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 15;
     pub const ALL: [RuntimeRoot; Self::COUNT] = [
+        RuntimeRoot::PrivateFrozenImportlib,
+        RuntimeRoot::PrivateFrozenImportlibExternal,
+        RuntimeRoot::PrivateImp,
+        RuntimeRoot::PrivateThread,
         RuntimeRoot::PrivateWarnings,
+        RuntimeRoot::PrivateWeakref,
         RuntimeRoot::AsyncioFutures,
         RuntimeRoot::Copyreg,
         RuntimeRoot::Datetime,
-        RuntimeRoot::ImportlibMachinery,
         RuntimeRoot::ImportlibUtil,
         RuntimeRoot::MoltGpuTensor,
         RuntimeRoot::Select,
@@ -40,11 +75,15 @@ impl RuntimeRoot {
     /// The module name the registry row carries.
     pub const fn name(self) -> &'static str {
         match self {
+            RuntimeRoot::PrivateFrozenImportlib => "_frozen_importlib",
+            RuntimeRoot::PrivateFrozenImportlibExternal => "_frozen_importlib_external",
+            RuntimeRoot::PrivateImp => "_imp",
+            RuntimeRoot::PrivateThread => "_thread",
             RuntimeRoot::PrivateWarnings => "_warnings",
+            RuntimeRoot::PrivateWeakref => "_weakref",
             RuntimeRoot::AsyncioFutures => "asyncio.futures",
             RuntimeRoot::Copyreg => "copyreg",
             RuntimeRoot::Datetime => "datetime",
-            RuntimeRoot::ImportlibMachinery => "importlib.machinery",
             RuntimeRoot::ImportlibUtil => "importlib.util",
             RuntimeRoot::MoltGpuTensor => "molt.gpu.tensor",
             RuntimeRoot::Select => "select",
@@ -57,7 +96,28 @@ impl RuntimeRoot {
     /// The runtime entries whose Rust bodies import this root.
     pub const fn declared_by(self) -> &'static [&'static str] {
         match self {
-            RuntimeRoot::PrivateWarnings => &["molt_importlib_import_transaction"],
+            RuntimeRoot::PrivateFrozenImportlib => &[
+                "molt_importlib_bootstrap_function",
+                "the completion of _frozen_importlib",
+                "the completion of _frozen_importlib_external",
+            ],
+            RuntimeRoot::PrivateFrozenImportlibExternal => &[
+                "molt_importlib_bootstrap_external_function",
+                "molt_importlib_file_path_hook",
+                "molt_importlib_import_transaction",
+                "molt_importlib_path_finder_find_spec",
+                "molt_importlib_path_finder_get_spec",
+                "molt_importlib_path_finder_invalidate_caches",
+                "the completion of _frozen_importlib",
+                "the completion of _frozen_importlib_external",
+            ],
+            RuntimeRoot::PrivateImp => &["the completion of _frozen_importlib"],
+            RuntimeRoot::PrivateThread => &["the completion of _frozen_importlib"],
+            RuntimeRoot::PrivateWarnings => &[
+                "molt_importlib_import_transaction",
+                "the completion of _frozen_importlib",
+            ],
+            RuntimeRoot::PrivateWeakref => &["the completion of _frozen_importlib"],
             RuntimeRoot::AsyncioFutures => &["molt_await_iterator_poll"],
             RuntimeRoot::Copyreg => &[
                 "molt_copyreg_reduce_ex",
@@ -65,7 +125,6 @@ impl RuntimeRoot {
                 "molt_object_reduce_ex",
             ],
             RuntimeRoot::Datetime => &["molt_email_utils_parsedate_to_datetime"],
-            RuntimeRoot::ImportlibMachinery => &["molt_importlib_import_transaction"],
             RuntimeRoot::ImportlibUtil => &["molt_runpy_run_module"],
             RuntimeRoot::MoltGpuTensor => &[
                 "molt_gpu_tensor__tensor_scatter_rows",
@@ -81,8 +140,47 @@ impl RuntimeRoot {
                 "molt_http_client_connection_getresponse",
                 "molt_urllib_request_open",
             ],
-            RuntimeRoot::Sys => &["molt_importlib_import_transaction"],
-            RuntimeRoot::Zipimport => &["molt_importlib_import_transaction"],
+            RuntimeRoot::Sys => &[
+                "molt_importlib_import_transaction",
+                "the completion of _frozen_importlib",
+            ],
+            RuntimeRoot::Zipimport => &[
+                "molt_importlib_import_transaction",
+                "molt_importlib_zip_path_hook",
+            ],
+        }
+    }
+
+    /// The modules with completion steps.
+    pub const COMPLETED: [RuntimeRoot; 2] = [
+        RuntimeRoot::PrivateFrozenImportlib,
+        RuntimeRoot::PrivateFrozenImportlibExternal,
+    ];
+
+    /// What the runtime does, in order, when this module's body completes.
+    pub const fn completion(self) -> &'static [CompletionStep] {
+        match self {
+            RuntimeRoot::PrivateFrozenImportlib => &[
+                CompletionStep::Load(RuntimeRoot::PrivateThread),
+                CompletionStep::Load(RuntimeRoot::PrivateWarnings),
+                CompletionStep::Load(RuntimeRoot::PrivateWeakref),
+                CompletionStep::Call {
+                    function: crate::NameId::PrivateSetup,
+                    arguments: &[RuntimeRoot::Sys, RuntimeRoot::PrivateImp],
+                },
+                CompletionStep::Load(RuntimeRoot::PrivateFrozenImportlibExternal),
+            ],
+            RuntimeRoot::PrivateFrozenImportlibExternal => &[
+                CompletionStep::Call {
+                    function: crate::NameId::PrivateSetBootstrapModule,
+                    arguments: &[RuntimeRoot::PrivateFrozenImportlib],
+                },
+                CompletionStep::Store {
+                    name: crate::NameId::PrivateBootstrapExternal,
+                    into: RuntimeRoot::PrivateFrozenImportlib,
+                },
+            ],
+            _ => &[],
         }
     }
 
@@ -101,7 +199,7 @@ impl RuntimeRoot {
 
 /// Stamped into the module registry header; install refuses a runtime
 /// whose loader dependencies differ.
-pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xba4d67df47b3c333;
+pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x1bd6e320e3892eae;
 impl crate::RuntimeCallable {
     pub const MOLT_OBJECT_REDUCE_MEMBER: crate::NameId = crate::NameId::DunderReduce;
     pub const MOLT_OBJECT_REDUCE_EX_MEMBER: crate::NameId = crate::NameId::DunderReduceEx;
@@ -112,6 +210,215 @@ impl crate::RuntimeCallable {
             Self::molt_object_reduce_ex,
         ),
     ];
+    /// The parts of the native import objects that run a pinned module.
+    pub const IMPORTERS: &'static [crate::ImporterEntry] = &[
+        crate::ImporterEntry {
+            entry: Self::molt_importlib_file_path_hook,
+            members: &[],
+            reached_by: &[
+                crate::ImporterSource {
+                    owner: "sys",
+                    name: crate::NameId::PathHooks,
+                },
+                crate::ImporterSource {
+                    owner: "object",
+                    name: crate::NameId::DunderSubclasses,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetObjects,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferents,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferrers,
+                },
+            ],
+        },
+        crate::ImporterEntry {
+            entry: Self::molt_importlib_bootstrap_external_function,
+            members: &[
+                crate::NameId::PrivatePathHooks,
+                crate::NameId::PrivatePathImporterCache,
+                crate::NameId::Discover,
+                crate::NameId::FindDistributions,
+            ],
+            reached_by: &[
+                crate::ImporterSource {
+                    owner: "sys",
+                    name: crate::NameId::MetaPath,
+                },
+                crate::ImporterSource {
+                    owner: "object",
+                    name: crate::NameId::DunderSubclasses,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetObjects,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferents,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferrers,
+                },
+            ],
+        },
+        crate::ImporterEntry {
+            entry: Self::molt_importlib_bootstrap_function,
+            members: &[
+                crate::NameId::PrivateFixUpModule,
+                crate::NameId::PrivateResolveFilename,
+                crate::NameId::GetCode,
+                crate::NameId::GetSource,
+                crate::NameId::IsPackage,
+            ],
+            reached_by: &[
+                crate::ImporterSource {
+                    owner: "*",
+                    name: crate::NameId::DunderLoader,
+                },
+                crate::ImporterSource {
+                    owner: "*",
+                    name: crate::NameId::DunderSpec,
+                },
+                crate::ImporterSource {
+                    owner: "sys",
+                    name: crate::NameId::MetaPath,
+                },
+                crate::ImporterSource {
+                    owner: "object",
+                    name: crate::NameId::DunderSubclasses,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetObjects,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferents,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferrers,
+                },
+            ],
+        },
+        crate::ImporterEntry {
+            entry: Self::molt_importlib_path_finder_find_spec,
+            members: &[crate::NameId::FindSpec],
+            reached_by: &[
+                crate::ImporterSource {
+                    owner: "sys",
+                    name: crate::NameId::MetaPath,
+                },
+                crate::ImporterSource {
+                    owner: "object",
+                    name: crate::NameId::DunderSubclasses,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetObjects,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferents,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferrers,
+                },
+            ],
+        },
+        crate::ImporterEntry {
+            entry: Self::molt_importlib_path_finder_get_spec,
+            members: &[crate::NameId::PrivateGetSpec],
+            reached_by: &[
+                crate::ImporterSource {
+                    owner: "sys",
+                    name: crate::NameId::MetaPath,
+                },
+                crate::ImporterSource {
+                    owner: "object",
+                    name: crate::NameId::DunderSubclasses,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetObjects,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferents,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferrers,
+                },
+            ],
+        },
+        crate::ImporterEntry {
+            entry: Self::molt_importlib_path_finder_invalidate_caches,
+            members: &[crate::NameId::InvalidateCaches],
+            reached_by: &[
+                crate::ImporterSource {
+                    owner: "sys",
+                    name: crate::NameId::MetaPath,
+                },
+                crate::ImporterSource {
+                    owner: "object",
+                    name: crate::NameId::DunderSubclasses,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetObjects,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferents,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferrers,
+                },
+            ],
+        },
+        crate::ImporterEntry {
+            entry: Self::molt_importlib_zip_path_hook,
+            members: &[],
+            reached_by: &[
+                crate::ImporterSource {
+                    owner: "sys",
+                    name: crate::NameId::PathHooks,
+                },
+                crate::ImporterSource {
+                    owner: "object",
+                    name: crate::NameId::DunderSubclasses,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetObjects,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferents,
+                },
+                crate::ImporterSource {
+                    owner: "gc",
+                    name: crate::NameId::GetReferrers,
+                },
+            ],
+        },
+    ];
+    /// The entries that run a pinned module for a function without a body.
+    pub const PINNED_ENTRIES: &'static [Self] = &[
+        Self::molt_importlib_bootstrap_external_function,
+        Self::molt_importlib_bootstrap_function,
+    ];
     pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {
         match self {
             Self::molt_await_iterator_poll => &[RuntimeRoot::AsyncioFutures],
@@ -121,12 +428,27 @@ impl crate::RuntimeCallable {
             Self::molt_gpu_tensor__tensor_take_rows => &[RuntimeRoot::MoltGpuTensor],
             Self::molt_gpu_tensor__zeros => &[RuntimeRoot::MoltGpuTensor],
             Self::molt_http_client_connection_getresponse => &[RuntimeRoot::Socketserver],
+            Self::molt_importlib_bootstrap_external_function => {
+                &[RuntimeRoot::PrivateFrozenImportlibExternal]
+            }
+            Self::molt_importlib_bootstrap_function => &[RuntimeRoot::PrivateFrozenImportlib],
+            Self::molt_importlib_file_path_hook => &[RuntimeRoot::PrivateFrozenImportlibExternal],
             Self::molt_importlib_import_transaction => &[
+                RuntimeRoot::PrivateFrozenImportlibExternal,
                 RuntimeRoot::PrivateWarnings,
-                RuntimeRoot::ImportlibMachinery,
                 RuntimeRoot::Sys,
                 RuntimeRoot::Zipimport,
             ],
+            Self::molt_importlib_path_finder_find_spec => {
+                &[RuntimeRoot::PrivateFrozenImportlibExternal]
+            }
+            Self::molt_importlib_path_finder_get_spec => {
+                &[RuntimeRoot::PrivateFrozenImportlibExternal]
+            }
+            Self::molt_importlib_path_finder_invalidate_caches => {
+                &[RuntimeRoot::PrivateFrozenImportlibExternal]
+            }
+            Self::molt_importlib_zip_path_hook => &[RuntimeRoot::Zipimport],
             Self::molt_object_reduce => &[RuntimeRoot::Copyreg],
             Self::molt_object_reduce_ex => &[RuntimeRoot::Copyreg],
             Self::molt_runpy_run_module => &[RuntimeRoot::ImportlibUtil],

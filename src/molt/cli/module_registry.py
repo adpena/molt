@@ -13,6 +13,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple, TypedDict
 
+from molt._python_release_generated import CPYTHON_C_MODULES
+from molt.cli.models import ModuleSourceRole
+from molt.target_python import TargetPythonVersion
 from molt._intrinsic_symbols import (
     INTRINSIC_MANIFEST_FINGERPRINT,
     RUNTIME_ROOTS,
@@ -82,9 +85,9 @@ def _optional_row_index(
     return value
 
 
-# Modules whose registry kind is RuntimeBuiltin: the runtime itself
-# participates in their construction (sys populates argv/stdio during
-# publication).  They still initialize through MODULE_INIT_TABLE.
+# The runtime itself participates in the construction of these two (sys
+# populates argv/stdio during publication), so every build initializes them.
+# They still initialize through MODULE_INIT_TABLE.
 RUNTIME_BUILTIN_MODULES = frozenset({"sys", "builtins"})
 
 
@@ -491,8 +494,26 @@ def build_module_registry(
     )
 
 
-def runtime_builtin_kind(name: str) -> ModuleRegistryKind:
-    return "runtime_builtin" if name in RUNTIME_BUILTIN_MODULES else "source"
+def compiled_module_kind(
+    name: str,
+    *,
+    source_role: ModuleSourceRole,
+    has_init: bool,
+    target_python: TargetPythonVersion,
+) -> ModuleRegistryKind:
+    """Kind of a row with a compiled body.
+
+    A provider of a module that CPython implements in C is a built-in module:
+    the runtime gives it `BuiltinImporter`, the origin `built-in` and no
+    `__file__` (HF-1407). A row without a body cannot be imported.
+    """
+    if name in RUNTIME_BUILTIN_MODULES or (
+        has_init
+        and source_role == "stdlib"
+        and name in CPYTHON_C_MODULES[target_python.short]
+    ):
+        return "runtime_builtin"
+    return "source"
 
 
 def check_registry_json_payload(payload: Mapping[str, object]) -> list[str]:

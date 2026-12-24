@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from molt._intrinsic_symbols import INTRINSIC_RUNTIME_ROOTS
-from molt.cli.module_registry import runtime_builtin_kind
+from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli import module_resolution as _module_resolution
 from molt.cli.python_import_topology import PythonImportTopology
 from molt.compiler_analysis import python_import_scan as _source_import_scan
@@ -29,15 +29,15 @@ from molt.target_python import (
 # The runtime roots the import protocol's Rust body imports (manifest
 # `runtime_roots` of `molt_importlib_import_transaction`, bedrock §13 D6):
 # the meta-path walk warns through `_warnings` as CPython's `_find_spec`
-# does, the archive path hook imports `zipimport` and file hits use the
-# `importlib.machinery` loaders. The protocol also reads `sys`, a
-# runtime-builtin row that every build admits by its kind. A root's package
+# does, and the default path hooks load `zipimport` and
+# `_frozen_importlib_external`. The protocol also reads `sys`, a
+# module that every build admits (RUNTIME_BUILTIN_MODULES). A root's package
 # parents come first: the plan is closed under package parents.
 _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES = tuple(
     dict.fromkeys(
         ".".join(root.split(".")[:depth])
         for root in INTRINSIC_RUNTIME_ROOTS["molt_importlib_import_transaction"]
-        if runtime_builtin_kind(root) != "runtime_builtin"
+        if root not in RUNTIME_BUILTIN_MODULES
         for depth in range(1, root.count(".") + 2)
     )
 )

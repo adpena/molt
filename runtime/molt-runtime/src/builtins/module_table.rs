@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use molt_obj_model::MoltObject;
-use molt_runtime_core::{RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
+use molt_runtime_core::{CompletionStep, RUNTIME_ROOTS_FINGERPRINT, RuntimeRoot};
 
 use crate::PyToken;
 #[cfg(test)]
@@ -128,6 +128,8 @@ pub(crate) struct CompiledModuleSpec {
     pub(crate) origin: &'static str,
     pub(crate) is_package: bool,
     pub(crate) has_location: bool,
+    /// Molt's provider of a module that CPython implements in C.
+    pub(crate) is_builtin: bool,
     pub(crate) namespace_portions: Option<NamespacePortions>,
 }
 
@@ -302,6 +304,12 @@ impl ModuleRegistry {
             .filter(|spec| spec.has_body || spec.namespace_portions.is_some())
     }
 
+    fn is_builtin(&self, id: u32) -> bool {
+        let row = self.row(id);
+        row.kind == RegistryKind::RuntimeBuiltin
+            && row.module_flags.contains(RegistryFlag::StdlibProvider)
+    }
+
     /// Canonical source/provider facts also describe non-executable rows.
     /// Body admission is a separate fact; aliases inherit their terminal owner.
     pub(crate) fn provider_spec(&self, name: &str) -> Option<CompiledModuleSpec> {
@@ -314,6 +322,7 @@ impl ModuleRegistry {
             origin: self.origin_of(id),
             is_package: row.module_flags.contains(RegistryFlag::Package),
             has_location: row.module_flags.contains(RegistryFlag::HasLocation),
+            is_builtin: self.is_builtin(id),
             namespace_portions: (row.kind == RegistryKind::NamespaceParent)
                 .then(|| self.portions_of(id)),
         })
@@ -1059,6 +1068,9 @@ struct ModuleInitialization {
     /// Each row's interned, immortal name object, made on first use: the key
     /// a compiled import probes the dictionary with (D4). Zero until made.
     keys: Box<[AtomicU64]>,
+    /// The defining globals of each module of `RuntimeRoot::COMPLETED`, owned
+    /// from its first completion until this interpreter retires.
+    completed: [AtomicU64; RuntimeRoot::COMPLETED.len()],
 }
 
 pub(crate) fn lazy_import_policy<'a>(py: &'a PyToken<'_>) -> &'a super::deferred::ImportPolicy {
@@ -1087,6 +1099,7 @@ impl ModuleTable {
                 slots: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 specs: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 keys: (0..n).map(|_| AtomicU64::new(0)).collect(),
+                completed: [const { AtomicU64::new(0) }; RuntimeRoot::COMPLETED.len()],
             }
         })
     }
@@ -1596,6 +1609,12 @@ pub(crate) fn take_module_roots_for_shutdown(
                 detached.push(spec);
             }
         }
+        for slot in &initialization.completed {
+            let globals = slot.swap(0, Ordering::AcqRel);
+            if globals != 0 {
+                detached.push(globals);
+            }
+        }
     }
     // Remove exact retained keys using stored hashes, without callbacks or
     // allocations in the dictionary. Pin all removed values before key release.
@@ -2052,6 +2071,13 @@ impl<'a, 'py> RegisteredSpecImport<'a, 'py> {
         publish_initializing_namespace(self.py, name, module);
     }
 
+    /// The body has completed. A failed step fails the import as the body
+    /// would.
+    pub(crate) fn complete(&self, module: u64) -> Result<(), u64> {
+        let registry = module_registry().expect("registered spec row");
+        complete_runtime_module(self.py, &registry.row(self.id), module)
+    }
+
     pub(crate) fn finish(mut self) {
         finish_import_state(self.py, self.table, self.id);
         molt_cpython_abi::api::errors::with_preserved_error(|| {
@@ -2086,6 +2112,44 @@ pub(crate) fn set_spec_initializing(py: &PyToken<'_>, spec: u64, initializing: b
         molt_cpython_abi::hooks::AttributeMutation::Normal,
     );
     dec_ref_bits(py, key);
+}
+
+/// Whether the module that now initializes `module` is a built-in one. Such a
+/// module has no location, so its prologue stores no `__file__`.
+pub(crate) fn initializes_builtin(py: &PyToken<'_>, module: u64) -> bool {
+    let Some((runtime, id, kind)) = CURRENT_INITIALIZER.with(Cell::get) else {
+        return false;
+    };
+    kind == InitializerKind::Import
+        && runtime == runtime_state(py) as *const _ as usize
+        && module_registry().is_some_and(|registry| registry.is_builtin(id))
+        && module_table(py).is_some_and(|table| {
+            table.initialization().slots[id as usize].load(Ordering::Acquire) == module
+        })
+}
+
+/// The origin of a compiled module's spec is the `__file__` that its body has
+/// stored. A module without a file keeps the origin None.
+fn set_spec_origin(py: &PyToken<'_>, module: u64, spec: u64) -> Option<()> {
+    let namespace = obj_from_bits(module)
+        .as_ptr()
+        .map(|module| unsafe { crate::module_dict_bits(module) })?;
+    let file = crate::NameId::DunderFile.owned_bits(py)?;
+    let origin = unsafe { crate::dict_get_in_place(py, obj_from_bits(namespace).as_ptr()?, file) };
+    dec_ref_bits(py, file);
+    if let Some(origin) = origin.ok()? {
+        let origin = crate::builtins::exceptions::ExceptionValue::pin(py, origin);
+        let key = crate::NameId::Origin.owned_bits(py)?;
+        let _ = crate::builtins::attributes::mutate_attr_name(
+            py,
+            spec,
+            key,
+            crate::builtins::attr::DescriptorMutation::Set(origin.bits()),
+            molt_cpython_abi::hooks::AttributeMutation::Normal,
+        );
+        dec_ref_bits(py, key);
+    }
+    (!exception_pending(py)).then_some(())
 }
 
 /// The compiler explicitly supplies the actual spec SSA value. Ordinary
@@ -2133,7 +2197,19 @@ pub(crate) fn molt_module_initialization_spec_attached_body(
             // until metadata admission finishes; the marker retains no object.
             table.initialization().specs[index].store(none_bits(), Ordering::Release);
         }
-        let spec = crate::builtins::exceptions::ExceptionValue::pin(py, spec);
+        let mut spec = crate::builtins::exceptions::ExceptionValue::pin(py, spec);
+        if initializes_builtin(py, module) {
+            // The compiled body makes the spec of a source module.
+            let Ok(name) = spec_name(py, spec.bits()) else {
+                return none_bits();
+            };
+            let Some(builtin) = crate::builtins::types::builtin_module_spec(py, name.bits()) else {
+                return none_bits();
+            };
+            spec = crate::builtins::exceptions::ExceptionValue::adopt(py, builtin);
+        } else if set_spec_origin(py, module, spec.bits()).is_none() {
+            return none_bits();
+        }
         let Some(key) = crate::NameId::DunderSpec.owned_bits(py) else {
             return none_bits();
         };
@@ -2441,6 +2517,20 @@ pub(crate) fn module_execution_owns_initializing_namespace(
         return false;
     }
     initializing_namespace_bits(_py, name) == Some(module_bits)
+}
+
+/// Whether the initializer of `role`'s module has still to finish. No program
+/// has changed a name that the initializer publishes: the runtime's own value
+/// is then the module's value.
+pub(crate) fn initializer_unfinished(py: &PyToken<'_>, role: ModuleNamespaceRole) -> bool {
+    let row = module_id_of(role.name().as_str());
+    let Some((id, table)) = row.zip(module_table(py)) else {
+        return false;
+    };
+    matches!(
+        table.initialization().states[id as usize].load(Ordering::Acquire),
+        ModuleLifecycleState::Uninit | ModuleLifecycleState::Initializing
+    )
 }
 
 fn initializing_namespace_bits(_py: &PyToken<'_>, name: &str) -> Option<u64> {
@@ -3296,6 +3386,12 @@ fn run_init_transaction_body(
     } else {
         dispatch_module_body(_py, registry, id, initializer);
     }
+    if !exception_pending(_py) {
+        let module = table.initialization().slots[idx].load(Ordering::Acquire);
+        // A failed step leaves its exception pending: the module fails as its
+        // body would.
+        let _ = complete_runtime_module(_py, &row, module);
+    }
 
     if exception_pending(_py) {
         unwind(_py);
@@ -3333,6 +3429,117 @@ fn run_init_transaction_body(
     match completed {
         Ok(bits) | Err(bits) => bits,
     }
+}
+
+/// Run the steps the ABI declares for `row` once its body has completed
+/// (`runtime_module_completion`). CPython does this work in C at startup.
+/// Both owners of a fresh load call it: the registry transaction and the
+/// import through the program's finders. `Err` carries the pending exception.
+fn complete_runtime_module(
+    py: &PyToken<'_>,
+    row: &AdmittedRegistryRow,
+    module: u64,
+) -> Result<(), u64> {
+    use crate::builtins::exceptions::ExceptionValue;
+    let Some(root) = row.runtime_root.and_then(RuntimeRoot::from_index) else {
+        return Ok(());
+    };
+    for step in root.completion() {
+        match *step {
+            CompletionStep::Load(target) => {
+                drop(ExceptionValue::adopt(py, ensure_root_owned(py, target)?));
+            }
+            CompletionStep::Call {
+                function,
+                arguments,
+            } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|&argument| {
+                        ensure_root_owned(py, argument).map(|bits| ExceptionValue::adopt(py, bits))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let bits: Vec<_> = arguments.iter().map(|argument| argument.bits()).collect();
+                let function = crate::lookup_attribute(py, module, function.bits(py))
+                    .into_result()
+                    .map_err(|()| none_bits())?;
+                let Some(function) = function else {
+                    return Err(raise_exception::<_>(
+                        py,
+                        BuiltinExc::AttributeError,
+                        &format!("module '{}' has no completion function", root.name()),
+                    ));
+                };
+                let function = ExceptionValue::adopt(py, function);
+                let result = unsafe {
+                    crate::call::bind::call_bind_borrowed(
+                        py,
+                        function.bits(),
+                        None,
+                        &bits,
+                        &[],
+                        &[],
+                    )
+                };
+                drop(ExceptionValue::adopt(py, result));
+            }
+            CompletionStep::Store { name, into } => {
+                let target = ExceptionValue::adopt(py, ensure_root_owned(py, into)?);
+                let _ = crate::builtins::modules::module_set_attr(
+                    py,
+                    target.bits(),
+                    name.bits(py),
+                    module,
+                );
+            }
+        }
+        if exception_pending(py) {
+            return Err(none_bits());
+        }
+    }
+    if let Some(slot) = completed_slot(py, root)
+        && slot.load(Ordering::Acquire) == 0
+        && let Some(module) = obj_from_bits(module).as_ptr()
+        && unsafe { crate::object_type_id(module) } == crate::TYPE_ID_MODULE
+    {
+        let globals = unsafe { crate::module_dict_bits(module) };
+        inc_ref_bits(py, globals);
+        slot.store(globals, Ordering::Release);
+    }
+    Ok(())
+}
+
+fn completed_slot<'a>(py: &'a PyToken<'_>, root: RuntimeRoot) -> Option<&'a AtomicU64> {
+    let index = RuntimeRoot::COMPLETED
+        .iter()
+        .position(|completed| *completed == root)?;
+    module_table(py)?.initialization().completed.get(index)
+}
+
+/// The defining globals (borrowed) of a pinned module that has completed.
+/// The runtime reads them where CPython's `_bootstrap` reads its own global
+/// `_bootstrap_external`: a later replacement in `sys.modules` is not seen.
+pub(crate) fn completed_globals(py: &PyToken<'_>, root: RuntimeRoot) -> Option<u64> {
+    completed_slot(py, root)
+        .map(|slot| slot.load(Ordering::Acquire))
+        .filter(|globals| *globals != 0)
+}
+
+/// One global (owned) of a completed module, or CPython's NameError.
+pub(crate) fn completed_global(py: &PyToken<'_>, globals: u64, name: NameId) -> Option<u64> {
+    let key = name.owned_bits(py)?;
+    let ptr = obj_from_bits(globals).as_ptr()?;
+    let result = unsafe { crate::dict_get_in_place(py, ptr, key) };
+    dec_ref_bits(py, key);
+    if exception_pending(py) {
+        return None;
+    }
+    let Some(result) = result.ok()? else {
+        let _ = crate::builtins::exceptions::raise_name_error::<u64>(py, name.as_str());
+        return None;
+    };
+    inc_ref_bits(py, result);
+    Some(result)
 }
 
 /// Fresh-load completion owns the one observable parent-attribute publication.

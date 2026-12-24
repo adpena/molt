@@ -1489,7 +1489,6 @@ lifecycle_plan = "atomic_u64"
 native_next = "atomic_u64"
 
 [class_storage.declaration_bits]
-ExtensionLoader = 0
 IntrinsicLayout = 1
 IntValue = 2
 FloatValue = 3
@@ -1751,7 +1750,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "39e5319d0bbbc345"
+fingerprint = "300d7f0770c994fe"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -2262,9 +2261,9 @@ trampoline_abi = "call_frame"
 
 [[import]]
 name = "importlib_module_spec_init"
-type = 10
+type = 8
 runtime_name = "molt_importlib_module_spec_init"
-callable_arity = 5
+callable_arity = 6
 
 [[import]]
 name = "importlib_compiled_loader_create_module"
@@ -3398,6 +3397,12 @@ name = "class_finish_statement"
 type = 4
 runtime_name = "molt_class_finish_statement"
 callable_arity = 3
+
+[[import]]
+name = "class_publish_statement"
+type = 3
+runtime_name = "molt_class_publish_statement"
+callable_arity = 2
 
 [[import]]
 name = "class_verify_cell"
@@ -5746,45 +5751,19 @@ name = "importlib_bootstrap_payload"
 type = 3
 
 [[import]]
-name = "importlib_cache_from_source"
-type = 2
-
-[[import]]
 name = "importlib_coerce_module_name"
 type = 4
-
-[[import]]
-name = "importlib_decode_source"
-type = 2
-runtime_name = "molt_importlib_decode_source"
-callable_arity = 1
 
 [[import]]
 name = "importlib_extension_loader_payload"
 type = 4
 
 [[import]]
-name = "importlib_find_in_path_package_context"
-type = 3
-
-[[import]]
-name = "importlib_frozen_external_payload"
-type = 3
-
-[[import]]
-name = "importlib_frozen_external_commit"
-type = 2
-
-[[import]]
-name = "importlib_frozen_payload"
-type = 0
-
-[[import]]
 name = "importlib_import_transaction"
 boxed_call = true
 type = 10
 runtime_name = "molt_importlib_import_transaction"
-runtime_roots = ["_warnings", "importlib.machinery", "sys", "zipimport"]
+runtime_roots = ["_frozen_importlib_external", "_warnings", "sys", "zipimport"]
 callable_arity = 5
 callable_dispatch = "trampoline"
 
@@ -5875,10 +5854,6 @@ type = 2
 [[import]]
 name = "importlib_metadata_types_payload"
 type = 6
-
-[[import]]
-name = "importlib_module_from_spec"
-type = 2
 
 [[import]]
 name = "importlib_package_root_from_origin"
@@ -6035,22 +6010,10 @@ name = "importlib_resources_resource_path_from_package_parts"
 type = 6
 
 [[import]]
-name = "importlib_source_from_cache"
-type = 2
-
-[[import]]
 name = "importlib_source_hash"
 type = 2
 runtime_name = "molt_importlib_source_hash"
 callable_arity = 1
-
-[[import]]
-name = "importlib_spec_from_file_location"
-type = 10
-
-[[import]]
-name = "importlib_spec_from_loader"
-type = 10
 
 [[import]]
 name = "importlib_validate_resource_name"
@@ -10830,6 +10793,29 @@ boundary_entries = [
   "molt_type_traverse",
 ]
 
+# What the runtime does when the body of a pinned module has completed, before
+# the import returns. CPython does this work in C while it starts. The steps run
+# in order. The runtime executes them and discovery roots what they reach, both
+# from this table. `load` imports a module. `call` calls a function of the
+# completed module with modules as arguments. `store` binds the completed
+# module to a name in another module.
+[[runtime_module_completion]]
+module = "_frozen_importlib"
+steps = [
+  { load = "_thread" },
+  { load = "_warnings" },
+  { load = "_weakref" },
+  { call = "PrivateSetup", arguments = ["sys", "_imp"] },
+  { load = "_frozen_importlib_external" },
+]
+
+[[runtime_module_completion]]
+module = "_frozen_importlib_external"
+steps = [
+  { call = "PrivateSetBootstrapModule", arguments = ["_frozen_importlib"] },
+  { store = "PrivateBootstrapExternal", into = "_frozen_importlib" },
+]
+
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
 [[runtime_callable]]
@@ -12564,25 +12550,21 @@ name = "molt_importlib_compiled_loader_find_spec"
 name = "molt_importlib_compiled_loader_load_module"
 
 [[runtime_callable]]
-name = "molt_importlib_file_finder_find_spec"
+name = "molt_importlib_file_path_hook"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { reached_by = ["sys.path_hooks", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
-name = "molt_importlib_file_finder_init"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_invalidate_caches"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_path_hook"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_path_hook_call"
-
-[[runtime_callable]]
-name = "molt_importlib_file_finder_repr"
+name = "molt_importlib_frozen_importer_create_module"
 
 [[runtime_callable]]
 name = "molt_importlib_frozen_importer_find_spec"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_create_module"
+
+[[runtime_callable]]
+name = "molt_importlib_importer_exec_module"
 
 [[runtime_callable]]
 name = "molt_importlib_module_spec_init"
@@ -12591,19 +12573,47 @@ name = "molt_importlib_module_spec_init"
 name = "molt_importlib_module_spec_parent"
 
 [[runtime_callable]]
+name = "molt_importlib_bootstrap_external_function"
+path = "crate::builtins::types::molt_importlib_bootstrap_external_function"
+importer = { members = "pinned", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+runtime_roots = ["_frozen_importlib_external"]
+
+[[runtime_callable]]
+name = "molt_importlib_bootstrap_function"
+path = "crate::builtins::types::molt_importlib_bootstrap_function"
+importer = { members = "pinned", reached_by = ["*.__loader__", "*.__spec__", "sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+runtime_roots = ["_frozen_importlib"]
+
+[[runtime_callable]]
+name = "molt_importlib_module_spec_eq"
+path = "crate::builtins::types::molt_importlib_module_spec_eq"
+
+[[runtime_callable]]
 name = "molt_importlib_module_spec_repr"
 
 [[runtime_callable]]
+name = "molt_importlib_loader_basics_exec_module"
+path = "crate::builtins::types::molt_importlib_loader_basics_exec_module"
+
+[[runtime_callable]]
 name = "molt_importlib_path_finder_find_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "find_spec", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_path_finder_get_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "_get_spec", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_path_finder_invalidate_caches"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "invalidate_caches", reached_by = ["sys.meta_path", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_importlib_zip_path_hook"
+runtime_roots = ["zipimport"]
+importer = { reached_by = ["sys.path_hooks", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
 
 [[runtime_callable]]
 name = "molt_int_as_integer_ratio"

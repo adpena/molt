@@ -847,6 +847,9 @@ impl<'a> Evaluator<'a> {
                         result: unknown,
                     };
                 }
+                for operand in [left.result, right.result] {
+                    self.copies_contents(results, target, operand);
+                }
                 let result = results.binary(left.result, op, right.result);
                 Fact {
                     effects: NO_EFFECTS,

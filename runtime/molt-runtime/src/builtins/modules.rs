@@ -56,22 +56,6 @@ pub use type_attributes::*;
 pub use type_protocol::*;
 pub use {runpy::molt_runpy_run_module, runpy::molt_runpy_run_path};
 
-/// The defining globals (borrowed) of the admitted body of `name` that this
-/// thread runs now: its private execution, else its initializing row. A
-/// declaration that only the body itself may make checks it here.
-pub(crate) fn module_body_globals(py: &PyToken<'_>, name: &str) -> Option<u64> {
-    execution::execution_globals(py, name)
-        .or_else(|| crate::builtins::module_table::module_execution_initializing_globals(py, name))
-}
-
-/// Original defining globals for an admitted initializer/private body.
-pub(crate) fn module_body_owns_globals(py: &PyToken<'_>, name: &str, globals: u64) -> bool {
-    execution::execution_owns_globals(py, name, globals)
-        || crate::builtins::module_table::module_execution_owns_initializing_globals(
-            py, name, globals,
-        )
-}
-
 fn trace_module_cache() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_MODULE_CACHE)
 }

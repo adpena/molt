@@ -525,8 +525,6 @@ pub enum OperationId {
     EnvUnsetenv,
     FfiBridge,
     ImportlibExtensionLoaderPayload,
-    ImportlibFilefinderFindSpec,
-    ImportlibFindInPathPayload,
     ImportlibMetadataDistPaths,
     ImportlibMetadataDistributionsPayload,
     ImportlibMetadataEntryPointsFilterPayload,
@@ -534,7 +532,6 @@ pub enum OperationId {
     ImportlibMetadataPackagesDistributionsPayload,
     ImportlibMetadataPayload,
     ImportlibMetadataRecordPayload,
-    ImportlibNamespacePaths,
     ImportlibReadFile,
     ImportlibResourcesContentsFromPackage,
     ImportlibResourcesContentsFromPackageParts,
@@ -733,8 +730,6 @@ impl OperationId {
             "env.unsetenv" => Some(Self::EnvUnsetenv),
             "ffi.bridge" => Some(Self::FfiBridge),
             "importlib.extension_loader_payload" => Some(Self::ImportlibExtensionLoaderPayload),
-            "importlib.filefinder.find_spec" => Some(Self::ImportlibFilefinderFindSpec),
-            "importlib.find.in_path_payload" => Some(Self::ImportlibFindInPathPayload),
             "importlib.metadata.dist_paths" => Some(Self::ImportlibMetadataDistPaths),
             "importlib.metadata.distributions_payload" => {
                 Some(Self::ImportlibMetadataDistributionsPayload)
@@ -750,7 +745,6 @@ impl OperationId {
             }
             "importlib.metadata.payload" => Some(Self::ImportlibMetadataPayload),
             "importlib.metadata.record_payload" => Some(Self::ImportlibMetadataRecordPayload),
-            "importlib.namespace_paths" => Some(Self::ImportlibNamespacePaths),
             "importlib.read_file" => Some(Self::ImportlibReadFile),
             "importlib.resources.contents_from_package" => {
                 Some(Self::ImportlibResourcesContentsFromPackage)
@@ -980,8 +974,6 @@ impl OperationId {
             Self::EnvUnsetenv => "env.unsetenv",
             Self::FfiBridge => "ffi.bridge",
             Self::ImportlibExtensionLoaderPayload => "importlib.extension_loader_payload",
-            Self::ImportlibFilefinderFindSpec => "importlib.filefinder.find_spec",
-            Self::ImportlibFindInPathPayload => "importlib.find.in_path_payload",
             Self::ImportlibMetadataDistPaths => "importlib.metadata.dist_paths",
             Self::ImportlibMetadataDistributionsPayload => {
                 "importlib.metadata.distributions_payload"
@@ -995,7 +987,6 @@ impl OperationId {
             }
             Self::ImportlibMetadataPayload => "importlib.metadata.payload",
             Self::ImportlibMetadataRecordPayload => "importlib.metadata.record_payload",
-            Self::ImportlibNamespacePaths => "importlib.namespace_paths",
             Self::ImportlibReadFile => "importlib.read_file",
             Self::ImportlibResourcesContentsFromPackage => {
                 "importlib.resources.contents_from_package"
@@ -1243,8 +1234,6 @@ impl OperationId {
             Self::EnvUnsetenv => &[CapabilityId::EnvWrite],
             Self::FfiBridge => &[CapabilityId::PythonBridge],
             Self::ImportlibExtensionLoaderPayload => &[CapabilityId::FsRead],
-            Self::ImportlibFilefinderFindSpec => &[CapabilityId::FsRead],
-            Self::ImportlibFindInPathPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataDistPaths => &[CapabilityId::FsRead],
             Self::ImportlibMetadataDistributionsPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataEntryPointsFilterPayload => &[CapabilityId::FsRead],
@@ -1252,7 +1241,6 @@ impl OperationId {
             Self::ImportlibMetadataPackagesDistributionsPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataPayload => &[CapabilityId::FsRead],
             Self::ImportlibMetadataRecordPayload => &[CapabilityId::FsRead],
-            Self::ImportlibNamespacePaths => &[CapabilityId::FsRead],
             Self::ImportlibReadFile => &[CapabilityId::FsRead],
             Self::ImportlibResourcesContentsFromPackage => &[CapabilityId::FsRead],
             Self::ImportlibResourcesContentsFromPackageParts => &[CapabilityId::FsRead],
@@ -1453,8 +1441,6 @@ impl OperationId {
             | Self::EnvUnsetenv
             | Self::FfiBridge
             | Self::ImportlibExtensionLoaderPayload
-            | Self::ImportlibFilefinderFindSpec
-            | Self::ImportlibFindInPathPayload
             | Self::ImportlibMetadataDistPaths
             | Self::ImportlibMetadataDistributionsPayload
             | Self::ImportlibMetadataEntryPointsFilterPayload
@@ -1462,7 +1448,6 @@ impl OperationId {
             | Self::ImportlibMetadataPackagesDistributionsPayload
             | Self::ImportlibMetadataPayload
             | Self::ImportlibMetadataRecordPayload
-            | Self::ImportlibNamespacePaths
             | Self::ImportlibReadFile
             | Self::ImportlibResourcesContentsFromPackage
             | Self::ImportlibResourcesContentsFromPackageParts

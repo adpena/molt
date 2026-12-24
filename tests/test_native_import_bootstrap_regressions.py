@@ -1499,15 +1499,10 @@ def test_native_from_import_missing_child_reports_import_from_error(
         ],
     )
     assert run.returncode == 0, run.stdout + run.stderr
+    # A path entry that may not be read holds no child module.
     lines = run.stdout.strip().splitlines()
-    if allow_read:
-        assert lines[0] == "ImportError"
-        assert "cannot import name 'missing_child' from 'pkg'" in lines[1]
-    else:
-        assert lines == [
-            "PermissionError",
-            "missing [fs.read] capabilities for 'os.stat'",
-        ]
+    assert lines[0] == "ImportError"
+    assert "cannot import name 'missing_child' from 'pkg'" in lines[1]
 
 
 @pytest.mark.parametrize("allow_read", [True, False], ids=["read", "denied"])
@@ -1540,11 +1535,10 @@ def test_native_from_import_child_dependency_error_propagates(
         ],
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == (
-        ["ModuleNotFoundError", "No module named 'definitely_missing_dependency'"]
-        if allow_read
-        else ["PermissionError", "missing [fs.read] capabilities for 'os.stat'"]
-    )
+    assert run.stdout.strip().splitlines() == [
+        "ModuleNotFoundError",
+        "No module named 'definitely_missing_dependency'",
+    ]
 
 
 def test_native_package_entry_alias_imports_and_sys_modules_identity_are_resolved(

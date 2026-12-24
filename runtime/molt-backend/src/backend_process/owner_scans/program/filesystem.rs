@@ -26,7 +26,7 @@ use molt_ir::deterministic_hash::HashSet;
 use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_source_capture::SourceCapture;
 
-use crate::backend_process::stdlib_members_generated::{Member, inventory};
+use crate::backend_process::stdlib_members_generated::{Member, frozen_sources, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
 
 use super::{
@@ -106,6 +106,7 @@ impl DiscoveredSources {
             source: selected.input.source.clone(),
             namespace: selected.input.namespace.clone(),
             parsed: false,
+            pinned_classes: Arc::clone(&selected.pinned_classes),
         })
     }
 
@@ -574,6 +575,8 @@ struct AdmittedSource {
     capture: Arc<SourceCapture>,
     view: SourceAcquisition,
     codec_authority: Option<[u8; 32]>,
+    /// The class statements of a pinned Lib member whose class the runtime owns.
+    pinned_classes: super::super::PinnedClasses,
 }
 
 impl AdmittedSource {
@@ -949,6 +952,8 @@ struct UpstreamStdlib {
     lib: PathBuf,
     release: &'static str,
     members: &'static [Member],
+    /// Each frozen name and the member whose source it runs.
+    frozen: &'static [(&'static str, &'static str)],
     import_members: Vec<&'static str>,
 }
 
@@ -991,6 +996,15 @@ impl UpstreamStdlib {
             .collect();
         ordered.push(lib.to_owned());
         let exact = |name| (name, SearchExtent::Module);
+        // A frozen module runs the source of another Lib module. No Lib path
+        // spells its name.
+        let frozen = frozen_sources(target.minor());
+        for &(name, source) in frozen {
+            let source = lib.join(source.replace('.', "/"));
+            search
+                .alias_package(name, source)
+                .map_err(|error| error.to_string())?;
+        }
         search
             .restrict_packages(startup.into_iter().map(exact), vec![lib.to_owned()])
             .and_then(|()| search.restrict_packages(ordinary.into_iter().map(exact), ordered))
@@ -1001,6 +1015,7 @@ impl UpstreamStdlib {
                 .to_path_buf(),
             release,
             members,
+            frozen,
             import_members: members
                 .iter()
                 .filter(|m| !m.runtime_imports.is_empty())
@@ -1011,6 +1026,11 @@ impl UpstreamStdlib {
 
     /// The generator orders rows by import identity, including packages.
     fn member(&self, name: &str) -> Option<&'static Member> {
+        let name = self
+            .frozen
+            .iter()
+            .find(|&&(frozen, _)| frozen == name)
+            .map_or(name, |&(_, source)| source);
         self.members
             .binary_search_by(|m| m.name.cmp(name))
             .ok()
@@ -1282,6 +1302,12 @@ impl DiscoveryStage<'_> {
             Some(upstream) => upstream.expected(&name, &path)?,
             None => None,
         };
+        // The Lib module whose pinned source this is.
+        let pinned_module = upstream
+            .is_some()
+            .then(|| self.admission.upstream.as_ref()?.member(&name))
+            .flatten()
+            .map(|member| member.name);
         let sdk_root = sdk_expected
             .and(self.sdk_sources.root())
             .or(upstream.as_ref().map(|(_, root)| *root));
@@ -1371,6 +1397,7 @@ impl DiscoveryStage<'_> {
                             capture: Arc::clone(&prior.capture),
                             view,
                             codec_authority: prior.codec_authority,
+                            pinned_classes: Arc::clone(&prior.pinned_classes),
                         },
                     );
                     return Ok(SourceAdmission::Admitted(id));
@@ -1443,6 +1470,20 @@ impl DiscoveryStage<'_> {
                     });
                 match input {
                     Ok(input) => {
+                        // Only a pinned Lib file can bind a runtime class. An
+                        // application module of the same name cannot.
+                        let pinned_classes = if let Some(pinned_module) = pinned_module {
+                            molt_discovery::pinned_class::pinned_classes(
+                                input.source.tree(),
+                                captured.text.as_str(),
+                                pinned_module,
+                                target,
+                            )
+                            .map_err(|refusal| refusal.to_string())?
+                            .into()
+                        } else {
+                            super::super::PinnedClasses::default()
+                        };
                         self.sources.insert(
                             name,
                             AdmittedSource {
@@ -1450,6 +1491,7 @@ impl DiscoveryStage<'_> {
                                 capture: Arc::new(capture),
                                 view,
                                 codec_authority,
+                                pinned_classes,
                             },
                         );
                         return Ok(SourceAdmission::Admitted(id));

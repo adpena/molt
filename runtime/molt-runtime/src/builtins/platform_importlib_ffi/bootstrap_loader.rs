@@ -1003,43 +1003,55 @@ pub(crate) fn molt_importlib_read_file_attached_body(
     })
 }
 
-pub(crate) fn molt_importlib_cache_from_source_attached_body(
-    _py: &crate::PyToken<'_>,
-    path_bits: u64,
-) -> u64 {
+/// `sys.implementation.cache_tag`. The `sys` body itself imports source modules,
+/// and before 3.15 each one's `__cached__` needs the tag: until the body ends
+/// the runtime's value is the one it publishes.
+fn cache_tag(_py: &PyToken<'_>) -> Result<String, u64> {
+    use crate::builtins::exceptions::ExceptionValue;
+    use crate::builtins::module_table::{ModuleNamespaceRole, initializer_unfinished};
+    if initializer_unfinished(_py, ModuleNamespaceRole::Sys) {
+        return Ok(crate::object::ops_sys::runtime_cache_tag(runtime_state(
+            _py,
+        )));
+    }
+    let Some(sys) = crate::builtins::modules::interpreter_sys_module(_py) else {
+        return Err(raise_exception::<_>(
+            _py,
+            BuiltinExc::RuntimeError,
+            "sys module is unavailable",
+        ));
+    };
+    inc_ref_bits(_py, sys);
+    let sys = ExceptionValue::adopt(_py, sys);
+    let read = |object, name: &[u8]| -> Option<ExceptionValue<'_, '_>> {
+        let key = dynamic_attr_name_bits(_py, name)?;
+        let key = ExceptionValue::adopt(_py, key);
+        crate::builtins::attributes::get_attr_name(_py, object, key.bits())
+            .ok()
+            .map(|bits| ExceptionValue::adopt(_py, bits))
+    };
+    let Some(implementation) = read(sys.bits(), b"implementation") else {
+        return Err(MoltObject::none().bits());
+    };
+    let Some(tag) = read(implementation.bits(), b"cache_tag") else {
+        return Err(MoltObject::none().bits());
+    };
+    if obj_from_bits(tag.bits()).is_none() {
+        return Err(CompatibilityError::ImportlibCacheTagUnavailable { is_none: true }.raise(_py));
+    }
+    string_arg_from_bits(_py, tag.bits(), "cache_tag")
+}
+
+/// `importlib.util.cache_from_source` for the native `ModuleSpec.cached`.
+pub(crate) fn cache_from_source(_py: &crate::PyToken<'_>, path_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         use crate::builtins::exceptions::ExceptionValue;
         let path = match string_arg_from_bits(_py, path_bits, "path") {
             Ok(value) => value,
             Err(bits) => return bits,
         };
-        let Some(sys) = crate::builtins::modules::interpreter_sys_module(_py) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::RuntimeError,
-                "sys module is unavailable",
-            );
-        };
-        inc_ref_bits(_py, sys);
-        let sys = ExceptionValue::adopt(_py, sys);
-        let read = |object, name: &[u8]| -> Option<ExceptionValue<'_, '_>> {
-            let key = dynamic_attr_name_bits(_py, name)?;
-            let key = ExceptionValue::adopt(_py, key);
-            crate::builtins::attributes::get_attr_name(_py, object, key.bits())
-                .ok()
-                .map(|bits| ExceptionValue::adopt(_py, bits))
-        };
-        let Some(implementation) = read(sys.bits(), b"implementation") else {
-            return MoltObject::none().bits();
-        };
-        let Some(tag) = read(implementation.bits(), b"cache_tag") else {
-            return MoltObject::none().bits();
-        };
-        if obj_from_bits(tag.bits()).is_none() {
-            return CompatibilityError::ImportlibCacheTagUnavailable { is_none: true }.raise(_py);
-        }
-        let tag = match string_arg_from_bits(_py, tag.bits(), "cache_tag") {
-            Ok(value) => value,
+        let tag = match cache_tag(_py) {
+            Ok(tag) => tag,
             Err(bits) => return bits,
         };
         let Some(suffixes) =
@@ -1066,47 +1078,6 @@ pub(crate) fn molt_importlib_cache_from_source_attached_body(
     })
 }
 
-pub(crate) fn molt_importlib_decode_source_attached_body(
-    _py: &crate::PyToken<'_>,
-    source_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(source_ptr) = obj_from_bits(source_bits).as_ptr() else {
-            inc_ref_bits(_py, source_bits);
-            return source_bits;
-        };
-        let source_type = unsafe { object_type_id(source_ptr) };
-        if source_type != TYPE_ID_BYTES && source_type != TYPE_ID_BYTEARRAY {
-            inc_ref_bits(_py, source_bits);
-            return source_bits;
-        }
-        let encoding_bits = match alloc_str_bits(_py, "utf-8") {
-            Ok(bits) => bits,
-            Err(err) => return err,
-        };
-        let decoded_bits = if source_type == TYPE_ID_BYTES {
-            molt_bytes_decode_attached_body(
-                _py,
-                source_bits,
-                encoding_bits,
-                MoltObject::none().bits(),
-            )
-        } else {
-            molt_bytearray_decode_attached_body(
-                _py,
-                source_bits,
-                encoding_bits,
-                MoltObject::none().bits(),
-            )
-        };
-        dec_ref_bits(_py, encoding_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        decoded_bits
-    })
-}
-
 pub(crate) fn molt_importlib_source_hash_attached_body(
     _py: &crate::PyToken<'_>,
     source_bits: u64,
@@ -1125,16 +1096,6 @@ pub(crate) fn molt_importlib_source_hash_attached_body(
         } else {
             MoltObject::from_ptr(out_ptr).bits()
         }
-    })
-}
-
-pub(crate) fn molt_importlib_source_from_cache_attached_body(
-    _py: &crate::PyToken<'_>,
-    path_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        inc_ref_bits(_py, path_bits);
-        path_bits
     })
 }
 

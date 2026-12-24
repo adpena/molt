@@ -30,12 +30,13 @@ use crate::closed_world::regions::{RegionPhase, execution_regions, visit_lowerin
 use crate::closed_world::scope::{ScopeId, ScopeKind};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
-    LoaderImportAnchor, MemberCall, ModuleEvaluation, SourceAttribute, SourceCall, SourceClass,
-    SourceElement, decorator_application, is_loaded,
+    LoaderImportAnchor, MemberCall, ModuleEvaluation, RuntimeValue, SourceAttribute, SourceCall,
+    SourceClass, SourceElement, decorator_application, is_loaded,
 };
 use crate::facts::result::DemandPhase;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
+use molt_codegen_abi::NameId;
 use molt_python_identity::{IdentityMask, PythonIdentity};
 
 /// The import context of the scanned module (`ModuleImportContext`).
@@ -480,7 +481,9 @@ pub struct UnitBody {
     /// Member reads of source values in the unit's region, in key order
     /// (`source_values.attributes`).
     pub attributes: Vec<SourceAttribute>,
-    pub(super) runtime_values: Vec<(SourceKey, molt_codegen_abi::RuntimeCallable)>,
+    pub(super) runtime_values: Vec<(SourceKey, RuntimeValue)>,
+    /// The imported names that can give a native import object.
+    pub(super) importer_names: Vec<NameId>,
     /// The member facts of each class statement executed in the unit's
     /// region, in key order.
     pub classes: Vec<SourceClass>,
@@ -1015,9 +1018,29 @@ pub fn scan_unit(
     // Execution admits providers only for reached syntax. The lowering
     // inventory below uses the same rules over all emitted regions.
     let mut providers = SyntaxProviders::default();
+    let mut pattern_reads = Vec::new();
     for node in executed {
-        providers.observe(tree.node(node));
+        let data = tree.node(node);
+        providers.observe(data);
+        // A class pattern reads each attribute that it names.
+        if let Node::MatchClass { kwd_attrs, .. } = data {
+            pattern_reads.extend(
+                kwd_attrs
+                    .iter()
+                    .filter_map(|name| super::importer_source(name)),
+            );
+        }
     }
+    pattern_reads.sort_unstable_by_key(|name| name.as_str());
+    out.importer_names = out
+        .bindings
+        .iter()
+        .filter_map(|binding| match &binding.member {
+            ImportedMember::Name(name) => super::importer_source(name),
+            ImportedMember::Module | ImportedMember::All => None,
+        })
+        .chain(pattern_reads)
+        .collect();
     out.imports.extend(providers.names());
     Some(UnitScan {
         body: Arc::new(out),

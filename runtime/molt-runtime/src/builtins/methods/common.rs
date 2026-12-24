@@ -1,6 +1,7 @@
 use crate::BuiltinExc;
 use crate::PyToken;
 use crate::builtins::functions::native_callable::{NativeCallableSpec, configure_native_callable};
+use crate::object::function_metadata::FunctionMetadataField as Field;
 use crate::*;
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
@@ -25,23 +26,14 @@ enum BuiltinFunctionMetadata<'a> {
     },
 }
 
-unsafe fn set_function_metadata_attr(
-    _py: &PyToken<'_>,
-    ptr: *mut u8,
-    name: crate::NameId,
-    value: u64,
-) -> bool {
-    unsafe {
-        let name_bits = name.bits(_py);
-        if exception_pending(_py) {
-            return false;
-        }
-        function_set_attr_bits(_py, ptr, name_bits, value)
-    }
+/// Store one binder fact of a function that no Python code has seen. The caller
+/// refreshes the derived binder flag once, after its last store.
+unsafe fn set_binder_fact(py: &PyToken<'_>, ptr: *mut u8, field: Field, value: u64) {
+    drop(unsafe { field.replace_deferred(py, ptr, value) });
 }
 
-/// Attach borrowed defaults through the same fallible metadata authority used
-/// by ordinary and bootstrap callables. The temporary tuple is always released.
+/// Attach borrowed defaults to an ordinary or bootstrap callable. The function
+/// takes its own reference to the tuple.
 #[must_use]
 pub(crate) unsafe fn set_function_defaults(
     py: &PyToken<'_>,
@@ -49,19 +41,24 @@ pub(crate) unsafe fn set_function_defaults(
     defaults: &[u64],
 ) -> bool {
     unsafe {
-        if exception_pending(py) {
-            return false;
-        }
-        let defaults_ptr = alloc_tuple(py, defaults);
-        if defaults_ptr.is_null() {
-            return false;
-        }
-        let defaults_bits = MoltObject::from_ptr(defaults_ptr).bits();
-        let configured =
-            set_function_metadata_attr(py, ptr, crate::NameId::DunderDefaults, defaults_bits);
-        dec_ref_bits(py, defaults_bits);
-        configured
+        let stored = store_defaults(py, ptr, defaults);
+        crate::call::bind::refresh_function_requires_binder_flag(py, ptr);
+        stored
     }
+}
+
+unsafe fn store_defaults(py: &PyToken<'_>, ptr: *mut u8, defaults: &[u64]) -> bool {
+    if exception_pending(py) {
+        return false;
+    }
+    let tuple = alloc_tuple(py, defaults);
+    if tuple.is_null() {
+        return false;
+    }
+    let tuple = MoltObject::from_ptr(tuple).bits();
+    unsafe { set_binder_fact(py, ptr, Field::Defaults, tuple) };
+    dec_ref_bits(py, tuple);
+    true
 }
 
 /// Configure the binder metadata of an internal runtime callable. Existing
@@ -95,15 +92,21 @@ pub(crate) fn configure_builtin_signature(
             );
             return false;
         }
-        let names_key = crate::NameId::DunderMoltArgNames.bits(py);
-        if exception_pending(py) {
-            return false;
-        }
-        let existing = match function_attr_bits(py, ptr, names_key) {
-            Ok(value) => value,
-            Err(()) => return false,
-        };
-        if existing.is_none() {
+        let stored = store_signature(py, ptr, arg_names, has_vararg, has_varkw);
+        crate::call::bind::refresh_function_requires_binder_flag(py, ptr);
+        stored
+    }
+}
+
+unsafe fn store_signature(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    arg_names: &[&[u8]],
+    has_vararg: bool,
+    has_varkw: bool,
+) -> bool {
+    unsafe {
+        if crate::object::function_metadata::metadata_bits(ptr, Field::ArgumentNames).is_none() {
             let mut names = Vec::new();
             if names.try_reserve_exact(arg_names.len()).is_err() {
                 crate::record_memory_error_without_allocation(py);
@@ -127,34 +130,43 @@ pub(crate) fn configure_builtin_signature(
                 return false;
             }
             let names_bits = MoltObject::from_ptr(names_ptr).bits();
-            let installed = function_set_attr_bits(py, ptr, names_key, names_bits);
+            set_binder_fact(py, ptr, Field::ArgumentNames, names_bits);
             dec_ref_bits(py, names_bits);
-            if !installed {
-                return false;
-            }
         }
-        for (name, enabled) in [
-            (crate::NameId::DunderMoltVararg, has_vararg),
-            (crate::NameId::DunderMoltVarkw, has_varkw),
+        for (field, enabled) in [
+            (Field::Varargs, has_vararg),
+            (Field::VarKeywords, has_varkw),
         ] {
             let value = if enabled {
                 MoltObject::from_bool(true).bits()
             } else {
                 MoltObject::none().bits()
             };
-            if !set_function_metadata_attr(py, ptr, name, value) {
-                return false;
-            }
+            set_binder_fact(py, ptr, field, value);
         }
         !exception_pending(py)
     }
 }
 
 unsafe fn configure_builtin_function(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
     ptr: *mut u8,
     metadata: BuiltinFunctionMetadata<'_>,
 ) -> bool {
+    let bare = matches!(metadata, BuiltinFunctionMetadata::None);
+    let stored = unsafe { store_metadata(py, ptr, metadata) };
+    if !bare {
+        unsafe { crate::call::bind::refresh_function_requires_binder_flag(py, ptr) };
+    }
+    stored && !exception_pending(py)
+}
+
+unsafe fn store_metadata(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    metadata: BuiltinFunctionMetadata<'_>,
+) -> bool {
+    let int = |value: i64| MoltObject::from_int(value).bits();
     unsafe {
         match metadata {
             BuiltinFunctionMetadata::Signature {
@@ -164,120 +176,57 @@ unsafe fn configure_builtin_function(
                 has_vararg,
                 has_varkw,
             } => {
-                (defaults.is_empty() || set_function_defaults(_py, ptr, defaults))
-                    && (positional_only == 0
-                        || set_function_metadata_attr(
-                            _py,
-                            ptr,
-                            crate::NameId::DunderMoltPosonly,
-                            MoltObject::from_int(positional_only as i64).bits(),
-                        ))
-                    && configure_builtin_signature(
-                        _py,
-                        MoltObject::from_ptr(ptr).bits(),
-                        arg_names,
-                        has_vararg,
-                        has_varkw,
-                    )
+                if positional_only != 0 {
+                    let count = int(positional_only as i64);
+                    set_binder_fact(py, ptr, Field::PositionalOnly, count);
+                }
+                (defaults.is_empty() || store_defaults(py, ptr, defaults))
+                    && store_signature(py, ptr, arg_names, has_vararg, has_varkw)
             }
             BuiltinFunctionMetadata::Clinic {
                 defaults,
                 arg_names,
             } => {
-                let kwonly = alloc_tuple(_py, &[]);
+                let kwonly = alloc_tuple(py, &[]);
                 if kwonly.is_null() {
                     return false;
                 }
                 let kwonly = MoltObject::from_ptr(kwonly).bits();
-                let configured = (defaults.is_empty() || set_function_defaults(_py, ptr, defaults))
-                    && set_function_metadata_attr(
-                        _py,
-                        ptr,
-                        crate::NameId::DunderMoltPosonly,
-                        MoltObject::from_int(0).bits(),
-                    )
-                    && set_function_metadata_attr(
-                        _py,
-                        ptr,
-                        crate::NameId::DunderMoltKwonlyNames,
-                        kwonly,
-                    )
-                    && configure_builtin_signature(
-                        _py,
-                        MoltObject::from_ptr(ptr).bits(),
-                        arg_names,
-                        false,
-                        false,
-                    )
-                    && set_function_metadata_attr(
-                        _py,
-                        ptr,
-                        crate::NameId::DunderMoltBindKind,
-                        MoltObject::from_int(
-                            crate::builtins::functions::BuiltinBindingPolicy::ClinicNamed as i64,
-                        )
-                        .bits(),
-                    );
-                dec_ref_bits(_py, kwonly);
-                configured && !exception_pending(_py)
+                set_binder_fact(py, ptr, Field::PositionalOnly, int(0));
+                set_binder_fact(py, ptr, Field::KeywordOnlyNames, kwonly);
+                dec_ref_bits(py, kwonly);
+                let policy = crate::builtins::functions::BuiltinBindingPolicy::ClinicNamed;
+                set_binder_fact(py, ptr, Field::BindKind, int(policy as i64));
+                (defaults.is_empty() || store_defaults(py, ptr, defaults))
+                    && store_signature(py, ptr, arg_names, false, false)
             }
             BuiltinFunctionMetadata::None => true,
-            BuiltinFunctionMetadata::BindKind(bind_kind) => {
-                if !set_function_metadata_attr(
-                    _py,
-                    ptr,
-                    crate::NameId::DunderMoltBindKind,
-                    MoltObject::from_int(bind_kind).bits(),
-                ) {
-                    return false;
-                }
-                !exception_pending(_py)
+            BuiltinFunctionMetadata::BindKind(kind) => {
+                set_binder_fact(py, ptr, Field::BindKind, int(kind));
+                true
             }
-            BuiltinFunctionMetadata::Defaults(defaults) => {
-                set_function_defaults(_py, ptr, defaults)
-            }
+            BuiltinFunctionMetadata::Defaults(defaults) => store_defaults(py, ptr, defaults),
             BuiltinFunctionMetadata::Variadic => {
-                let arg_names_ptr = alloc_tuple(_py, &[]);
-                if arg_names_ptr.is_null() {
+                let no_names = alloc_tuple(py, &[]);
+                if no_names.is_null() {
                     return false;
                 }
-                let arg_names_bits = MoltObject::from_ptr(arg_names_ptr).bits();
-                let vararg_ptr = alloc_string(_py, b"args");
-                if vararg_ptr.is_null() {
-                    dec_ref_bits(_py, arg_names_bits);
-                    return false;
+                let no_names = MoltObject::from_ptr(no_names).bits();
+                set_binder_fact(py, ptr, Field::ArgumentNames, no_names);
+                dec_ref_bits(py, no_names);
+                for (field, name) in [
+                    (Field::Varargs, &b"args"[..]),
+                    (Field::VarKeywords, b"kwargs"),
+                ] {
+                    let name = alloc_string(py, name);
+                    if name.is_null() {
+                        return false;
+                    }
+                    let name = MoltObject::from_ptr(name).bits();
+                    set_binder_fact(py, ptr, field, name);
+                    dec_ref_bits(py, name);
                 }
-                let vararg_bits = MoltObject::from_ptr(vararg_ptr).bits();
-                let varkw_ptr = alloc_string(_py, b"kwargs");
-                if varkw_ptr.is_null() {
-                    dec_ref_bits(_py, vararg_bits);
-                    dec_ref_bits(_py, arg_names_bits);
-                    return false;
-                }
-                let varkw_bits = MoltObject::from_ptr(varkw_ptr).bits();
-                let configured = set_function_metadata_attr(
-                    _py,
-                    ptr,
-                    crate::NameId::DunderMoltArgNames,
-                    arg_names_bits,
-                ) && set_function_metadata_attr(
-                    _py,
-                    ptr,
-                    crate::NameId::DunderMoltVararg,
-                    vararg_bits,
-                ) && set_function_metadata_attr(
-                    _py,
-                    ptr,
-                    crate::NameId::DunderMoltVarkw,
-                    varkw_bits,
-                );
-                dec_ref_bits(_py, varkw_bits);
-                dec_ref_bits(_py, vararg_bits);
-                dec_ref_bits(_py, arg_names_bits);
-                if !configured {
-                    return false;
-                }
-                !exception_pending(_py)
+                true
             }
         }
     }
@@ -361,6 +310,23 @@ pub(crate) fn alloc_builtin_function(
     )
 }
 
+/// Allocate one owned Python function that receives `(args, kwargs)`.
+pub(crate) fn alloc_variadic_function(
+    py: &PyToken<'_>,
+    callable: crate::builtins::functions::RuntimeCallableRef,
+) -> u64 {
+    let ptr = crate::builtins::functions::alloc_runtime_function_obj(py, callable, 2);
+    if ptr.is_null() {
+        return 0;
+    }
+    let bits = MoltObject::from_ptr(ptr).bits();
+    if unsafe { configure_builtin_function(py, ptr, BuiltinFunctionMetadata::Variadic) } {
+        return bits;
+    }
+    dec_ref_bits(py, bits);
+    0
+}
+
 /// Allocate one owned builtin callable with retained positional defaults.
 pub(crate) fn alloc_builtin_function_with_defaults(
     py: &PyToken<'_>,
@@ -410,6 +376,38 @@ pub(crate) fn alloc_builtin_function_with_signature(
             has_varkw: signature.varkw,
         },
     )
+}
+
+/// Allocate one owned Python function with a native body and no name.
+pub(crate) fn alloc_python_function(
+    py: &PyToken<'_>,
+    callable: crate::builtins::functions::RuntimeCallableRef,
+    signature: crate::intrinsics::public_objects_generated::PublicSignatureSpec,
+) -> u64 {
+    let Some(defaults) =
+        crate::intrinsics::registry::materialize_intrinsic_defaults(py, signature.defaults)
+    else {
+        return 0;
+    };
+    let ptr = crate::builtins::functions::alloc_runtime_function_obj(py, callable, signature.arity);
+    if ptr.is_null() {
+        return 0;
+    }
+    let bits = MoltObject::from_ptr(ptr).bits();
+    let metadata = BuiltinFunctionMetadata::Signature {
+        defaults: &defaults,
+        positional_only: signature.posonly,
+        arg_names: signature.positional,
+        has_vararg: signature.vararg,
+        has_varkw: signature.varkw,
+    };
+    if unsafe { configure_builtin_function(py, ptr, metadata) }
+        && crate::intrinsics::public_objects::configure_keyword_only(py, bits, signature)
+    {
+        return bits;
+    }
+    dec_ref_bits(py, bits);
+    0
 }
 
 pub(crate) fn init_native_callable(

@@ -1113,7 +1113,7 @@ fn python_busy_reobservation_retires_old_value_under_first_execution_lock() {
 }
 
 #[test]
-fn deadlock_exception_payload_projects_one_internal_runtime_error_identity() {
+fn deadlock_exception_is_one_internal_runtime_error() {
     use crate::builtins::exceptions::ExceptionValue;
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
@@ -1123,24 +1123,6 @@ fn deadlock_exception_payload_projects_one_internal_runtime_error_identity() {
         assert_ne!(class, 0);
         let base = crate::builtins::exceptions::exception_class_bits(py, BuiltinExc::RuntimeError);
         assert!(crate::issubclass_bits(class, base));
-        let name = ExceptionValue::adopt(
-            py,
-            crate::dynamic_attr_name_bits(py, b"_DeadlockError").unwrap(),
-        );
-        for _ in 0..2 {
-            let payload = ExceptionValue::adopt(
-                py,
-                crate::builtins::platform::molt_importlib_frozen_payload_attached_body(py),
-            );
-            assert!(!exception_pending(py));
-            assert_eq!(
-                unsafe {
-                    crate::dict_get_in_place(py, crate::ptr_from_bits(payload.bits()), name.bits())
-                }
-                .unwrap(),
-                Some(class)
-            );
-        }
         let key = ExceptionValue::adopt(
             py,
             crate::dynamic_attr_name_bits(py, b"__module__").unwrap(),

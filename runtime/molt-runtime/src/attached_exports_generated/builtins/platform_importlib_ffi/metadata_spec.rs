@@ -127,64 +127,6 @@ pub unsafe extern "C" fn molt_importlib_metadata_packages_distributions_payload(
         module_file_bits,
     )
 }
-#[unsafe(export_name = "molt_importlib_module_from_spec__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_module_from_spec(__context: u64, spec_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_module_from_spec,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_module_from_spec_attached_body(_py, spec_bits)
-}
-#[unsafe(export_name = "molt_importlib_spec_from_loader__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_spec_from_loader(
-    __context: u64,
-    name_bits: u64,
-    loader_bits: u64,
-    origin_bits: u64,
-    is_package_bits: u64,
-    machinery_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_spec_from_loader,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_spec_from_loader_attached_body(
-        _py,
-        name_bits,
-        loader_bits,
-        origin_bits,
-        is_package_bits,
-        machinery_bits,
-    )
-}
-#[unsafe(export_name = "molt_importlib_spec_from_file_location__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_spec_from_file_location(
-    __context: u64,
-    name_bits: u64,
-    location_bits: u64,
-    loader_bits: u64,
-    submodule_search_locations_bits: u64,
-    machinery_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_spec_from_file_location,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_spec_from_file_location_attached_body(
-        _py,
-        name_bits,
-        location_bits,
-        loader_bits,
-        submodule_search_locations_bits,
-        machinery_bits,
-    )
-}
 #[unsafe(export_name = "molt_importlib_spec_from_file_location_payload__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_spec_from_file_location_payload(

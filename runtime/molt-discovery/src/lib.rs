@@ -24,6 +24,8 @@ pub mod lower;
 pub mod module_names;
 pub mod namespace_graph;
 pub mod namespace_summary;
+pub mod pinned_class;
+mod pinned_classes_generated;
 pub mod source;
 pub mod string_set;
 pub mod support_slice;

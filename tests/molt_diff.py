@@ -2690,8 +2690,10 @@ def _run_cpython_owned(
     diff_output_layout.enforce_child(env, repo_root=_repo_root())
     bootstrap = """
 def _molt_diff_execute_script():
+    # CPython holds this module before any script. `import importlib` would
+    # rename it, so the guest would see a module it never imported.
+    import _frozen_importlib_external as _machinery
     import builtins as _builtins
-    import importlib.machinery as _machinery
     import os as _os
     import sys as _sys
 

@@ -21,6 +21,20 @@ pub unsafe extern "C" fn molt_importlib_frozen_importer_find_spec(
         _target_bits,
     )
 }
+#[unsafe(export_name = "molt_importlib_loader_basics_exec_module__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_loader_basics_exec_module(
+    __context: u64,
+    _loader: u64,
+    module: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_loader_basics_exec_module,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_loader_basics_exec_module_attached_body(_py, _loader, module)
+}
 #[unsafe(export_name = "molt_importlib_compiled_loader_find_spec__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_compiled_loader_find_spec(
@@ -43,15 +57,45 @@ pub unsafe extern "C" fn molt_importlib_compiled_loader_find_spec(
         _target_bits,
     )
 }
-#[unsafe(export_name = "molt_importlib_compiled_loader_types__molt_context_b975588d9db84349")]
+#[unsafe(export_name = "molt_importlib_builtin_importer_type__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_compiled_loader_types(__context: u64) -> u64 {
+pub unsafe extern "C" fn molt_importlib_builtin_importer_type(__context: u64) -> u64 {
     molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_compiled_loader_types,
+        molt_runtime_core::call_census::id::molt_importlib_builtin_importer_type,
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_compiled_loader_types_attached_body(_py)
+    molt_importlib_builtin_importer_type_attached_body(_py)
+}
+#[unsafe(export_name = "molt_importlib_frozen_importer_type__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_frozen_importer_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_frozen_importer_type,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_frozen_importer_type_attached_body(_py)
+}
+#[unsafe(export_name = "molt_importlib_path_finder_type__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_path_finder_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_path_finder_type,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_path_finder_type_attached_body(_py)
+}
+#[unsafe(export_name = "molt_importlib_loader_basics_type__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_loader_basics_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_loader_basics_type,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_loader_basics_type_attached_body(_py)
 }
 #[unsafe(export_name = "molt_importlib_compiled_loader__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
@@ -90,6 +134,45 @@ pub unsafe extern "C" fn molt_importlib_compiled_loader_exec_module(
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_importlib_compiled_loader_exec_module_attached_body(_py, self_bits, module_bits)
+}
+#[unsafe(export_name = "molt_importlib_importer_create_module__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_importer_create_module(
+    __context: u64,
+    spec_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_importer_create_module,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_importer_create_module_attached_body(_py, spec_bits)
+}
+#[unsafe(export_name = "molt_importlib_frozen_importer_create_module__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_frozen_importer_create_module(
+    __context: u64,
+    spec_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_frozen_importer_create_module,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_frozen_importer_create_module_attached_body(_py, spec_bits)
+}
+#[unsafe(export_name = "molt_importlib_importer_exec_module__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_importlib_importer_exec_module(
+    __context: u64,
+    module_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_importlib_importer_exec_module,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_importlib_importer_exec_module_attached_body(_py, module_bits)
 }
 #[unsafe(export_name = "molt_importlib_compiled_loader_load_module__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
