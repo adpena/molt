@@ -31,7 +31,7 @@ pub(crate) struct FormatLookup<'a> {
 }
 
 fn next_format_code(text: &[u8], offset: &mut usize) -> Option<u32> {
-    let (next, code) = crate::object::ops_string::wtf8_step(text, *offset, false)?;
+    let (next, code) = molt_obj_model::text_storage::step(text, *offset, false)?;
     *offset = next;
     Some(code)
 }

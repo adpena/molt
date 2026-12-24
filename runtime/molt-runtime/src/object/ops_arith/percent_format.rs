@@ -10,11 +10,11 @@ use crate::object::ops_format::{
     FormatOutput, FormatWriter, format_float_value_with_spec, format_obj_output,
     format_obj_str_output,
 };
-use crate::object::ops_string::wtf8_step;
 use crate::object::tuple_storage::{TupleComparisonItem, TupleStorage, is_tuple};
 use molt_cpython_abi::abi_types::PyObject;
 use molt_cpython_abi::api::{abstract_number, errors, numbers, object, strings, typeobj};
 use molt_cpython_abi::hooks::DecodedHandleResult;
+use molt_obj_model::text_storage::step as wtf8_step;
 
 fn percent_native(bits: u64) -> Option<*mut PyObject> {
     let ptr = obj_from_bits(bits).as_ptr()?;

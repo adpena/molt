@@ -3254,7 +3254,7 @@ fn format_text_span(text: &[u8], precision: Option<usize>) -> (&[u8], usize) {
     let mut cursor = 0;
     let mut count = 0;
     while count < limit {
-        let Some((next, _)) = super::ops_string::wtf8_step(text, cursor, false) else {
+        let Some((next, _)) = molt_obj_model::text_storage::step(text, cursor, false) else {
             break;
         };
         cursor = next;

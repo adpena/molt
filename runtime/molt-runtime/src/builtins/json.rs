@@ -306,7 +306,7 @@ impl<'a> JsonDecodedString<'a> {
 fn char_index_to_byte_index(text: &[u8], char_idx: usize) -> Option<usize> {
     let mut idx = 0;
     for _ in 0..char_idx {
-        idx = crate::object::ops_string::wtf8_step(text, idx, false)?.0;
+        idx = molt_obj_model::text_storage::step(text, idx, false)?.0;
     }
     Some(idx)
 }
@@ -314,7 +314,7 @@ fn char_index_to_byte_index(text: &[u8], char_idx: usize) -> Option<usize> {
 fn byte_index_to_char_index(text: &[u8], byte_idx: usize) -> usize {
     let mut idx = 0;
     let mut count = 0;
-    while let Some((next, _)) = crate::object::ops_string::wtf8_step(text, idx, false) {
+    while let Some((next, _)) = molt_obj_model::text_storage::step(text, idx, false) {
         if next > byte_idx {
             break;
         }

@@ -9,6 +9,7 @@ license = "Apache-2.0"
 [dependencies]
 molt-text-storage = { path = "../molt-text-storage" }
 molt-codegen-abi = { path = "../molt-codegen-abi" }
+memchr = "2"
 
 [dev-dependencies]
 criterion = "0.8"
