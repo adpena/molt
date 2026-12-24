@@ -512,7 +512,6 @@ def compare_selection(
     from tools.molt_dev_policy import (
         changed_test_files,
         landing_gate_config,
-        modified_test_targets,
         red_failure_gates,
         uncovered_red_failures,
     )
@@ -599,18 +598,23 @@ def compare_selection(
         for part in _base_parts(parent, git.repo, cases, grant=grant):
             paired_gates[part] = gate
     # A deleted file cannot occur in the candidate's collection. Run its real
-    # parent tests too, and of a surviving file each target that may have
-    # lost a case.
+    # parent tests too. A modified file replays through the candidate's own
+    # command, which the selection sized. One that no candidate command names
+    # runs whole here.
+    named = {
+        argument.partition("::")[0]
+        for gate in trials
+        if gate.precheck
+        for argument in gate.argv
+        if argument.startswith("tests/")
+    }
     old = (
         []
         if approval
         else uncovered_red_failures(
             [
-                MainFailure(FailureKind.TEST, target)
-                for target in (
-                    *sorted(changed("D")),
-                    *modified_test_targets(git, base, head),
-                )
+                MainFailure(FailureKind.TEST, path)
+                for path in sorted(changed("D") | (changed("M") - named))
             ],
             trials,
         )

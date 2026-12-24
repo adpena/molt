@@ -1275,17 +1275,58 @@ def _opt_in_fixture(old: ast.stmt, new: ast.stmt) -> bool:
     return True
 
 
-def _marks_only(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Whether each decorator is a pytest mark. A mark stores data on the
-    function and returns that function, so no other code gains its body."""
+# Syntax whose value is never callable. A mark called with one positional
+# argument and no keyword decorates that argument when it is callable.
+_NEVER_CALLABLE = (
+    ast.Constant,
+    ast.JoinedStr,
+    ast.List,
+    ast.Tuple,
+    ast.Dict,
+    ast.Set,
+    ast.Compare,
+)
+
+
+def _imports_pytest(statements: Iterable[ast.stmt]) -> bool:
+    """Whether a top-level ``import pytest`` is the module's one binding of
+    that name, nested scopes included."""
+    bindings = [
+        statement
+        for statement in statements
+        if "pytest" in (_bound_names(statement) or ())
+    ]
+    return (
+        len(bindings) == 1
+        and isinstance(bindings[0], ast.Import)
+        and any(
+            alias.name == "pytest" and alias.asname is None
+            for alias in bindings[0].names
+        )
+    )
+
+
+def _marks_only(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, pytest_imported: bool
+) -> bool:
+    """Whether each decorator only stores a pytest mark on the function and
+    returns that function, so no other code gains its body."""
     for decorator in function.decorator_list:
         mark = decorator.func if isinstance(decorator, ast.Call) else decorator
         if not (
-            isinstance(mark, ast.Attribute)
+            pytest_imported
+            and isinstance(mark, ast.Attribute)
             and isinstance(mark.value, ast.Attribute)
             and mark.value.attr == "mark"
             and isinstance(mark.value.value, ast.Name)
             and mark.value.value.id == "pytest"
+        ):
+            return False
+        if (
+            isinstance(decorator, ast.Call)
+            and len(decorator.args) == 1
+            and not decorator.keywords
+            and not isinstance(decorator.args[0], _NEVER_CALLABLE)
         ):
             return False
     return True
@@ -1409,6 +1450,10 @@ def changed_module_nodes(
                 for statement in (*definitions.values(), *rest)
                 for n in ast.walk(statement)
             )
+        imported = tuple(
+            _imports_pytest((*definitions.values(), *rest))
+            for definitions, rest in (old, new)
+        )
         for name in touched:
             left, right = old[0][name], new[0][name]
             if not isinstance(
@@ -1418,7 +1463,9 @@ def changed_module_nodes(
             if fixtures:
                 if not _opt_in_fixture(left, right):
                     break
-            elif not tests or not (_marks_only(left) and _marks_only(right)):
+            elif not tests or not (
+                _marks_only(left, imported[0]) and _marks_only(right, imported[1])
+            ):
                 break
             left.body = []
             right.body = []
@@ -2787,8 +2834,12 @@ def graph_selection(
                 () if presubmit else postsubmit_select(envelope.select),
                 envelope.cells,
                 skip_slow=presubmit,
+                # A target is a file or one function; keep the skipped
+                # cases under either.
                 skip=tuple(
-                    node for node in envelope.skip if node.partition("::")[0] == test
+                    node
+                    for node in envelope.skip
+                    if node.partition("::")[0] == test or node.startswith(f"{test}[")
                 ),
             )
         else:

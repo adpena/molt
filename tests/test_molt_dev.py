@@ -7268,23 +7268,29 @@ def test_integrate_dry_run_mutates_nothing(
     _assert_no_patch_diff_work(commands)
     assert not any(args[0] == "rebase" for args in commands)
 
-    # An unowned test with a changed body runs during recovery, even if the
-    # ordinary selection contains no pytest gate.
+    # An unowned modified test file runs during recovery, even if the
+    # ordinary selection contains no pytest gate: the changed test when only
+    # its body changed, the whole file when a test left it.
     from tools import molt_dev_land_fast, molt_dev_queue
 
     path = "tests/test_changed.py"
-    _commit_file(work, path, "def test_x(): pass\n", "base witness")
-    base = git.head_sha()
-    _commit_file(work, path, "def test_x(): assert False\n", "change witness")
-    head = git.head_sha()
+    both = "def test_x(): pass\ndef test_y(): pass\n"
+    _commit_file(work, path, both, "base witness")
     _git(work, "update-ref", molt_dev_queue.LAST_GREEN_REF, head_before)
-    capsys.readouterr()
-    assert molt_dev_land_fast._dry_run(git, work, head=head, base=base) == EXIT_OK
-    assert any(
-        "try-run" in line and "pytest" in line and line.endswith(f"{path}::test_x")
-        for line in capsys.readouterr().err.splitlines()
-    )
-    assert git.head_sha() == head
+    for text, target in (
+        (both.replace("test_x(): pass", "test_x(): assert False"), f"{path}::test_x"),
+        ("def test_x(): assert False\n", path),
+    ):
+        base = git.head_sha()
+        _commit_file(work, path, text, "change witness")
+        head = git.head_sha()
+        capsys.readouterr()
+        assert molt_dev_land_fast._dry_run(git, work, head=head, base=base) == EXIT_OK
+        assert any(
+            "try-run" in line and "pytest" in line and line.endswith(target)
+            for line in capsys.readouterr().err.splitlines()
+        )
+        assert git.head_sha() == head
 
 
 @pytest.mark.parametrize("has_source", [False, True])

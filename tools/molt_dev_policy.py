@@ -2083,28 +2083,24 @@ def changed_test_files(git: Git, base: str, head: str, status: str) -> set[str]:
     ) - {""}
 
 
-def modified_test_targets(git: Git, base: str, head: str) -> tuple[str, ...]:
+def modified_test_targets(
+    git: Git, base: str, head: str, selected: Iterable[str]
+) -> tuple[str, ...]:
     """What a comparison runs of each test file ``head`` modified over ``base``.
 
-    A change to the bodies of a file's own tests alone leaves every other
-    statement equal, so both revisions collect the same IDs and no pass can
-    leave the file unseen: the changed tests stand for it. Any other change
-    may remove a case, so that file stands whole."""
-    from tools.test_dependency_graph import changed_module_nodes, git_blob_reader
-
-    before, after = git_blob_reader(git.repo, base), git_blob_reader(git.repo, head)
+    ``selected`` is the dependency graph's selection for the change, and the
+    graph decides. It names single tests of a file only when the change is
+    the bodies of that file's own tests and nothing else the file reads
+    changed. Both revisions then collect the same IDs, so no case can leave
+    the file unseen. A file the graph names whole, or does not name, stands
+    whole."""
+    chosen: dict[str, list[str]] = {}
+    for target in selected:
+        chosen.setdefault(target.partition("::")[0], []).append(target)
     targets: list[str] = []
     for path in sorted(changed_test_files(git, base, head, "M")):
-        old, new = before(path), after(path)
-        change = (
-            changed_module_nodes(path, old, new)
-            if old is not None and new is not None
-            else None
-        )
-        if change is not None and change.isolated_test_bodies:
-            targets.extend(sorted(change.definitions))
-        else:
-            targets.append(path)
+        own = chosen.get(path, [path])
+        targets.extend([path] if path in own else own)
     return tuple(targets)
 
 
@@ -2303,13 +2299,19 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs, mode))
-    # A comparison replays the targets of each modified test file on the
-    # base. Run them on the candidate too, or each base pass lacks a partner.
+    # A comparison replays the candidate's commands on the base. Give each
+    # modified test file a command here, or a case that left it has no
+    # base run. The graph's own selection says how much of the file.
     if comparison and upstream is not None and trigger_paths is None:
+        selection = config.graph_selection(
+            touched, mode=mode, recent_failures=recent_failures
+        )
         modified = uncovered_red_failures(
             [
                 MainFailure(FailureKind.TEST, target)
-                for target in modified_test_targets(git, upstream, commit)
+                for target in modified_test_targets(
+                    git, upstream, commit, selection.selected if selection else ()
+                )
             ],
             gates,
         )
