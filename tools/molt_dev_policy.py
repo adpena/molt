@@ -557,7 +557,6 @@ class GateConfig:
     # The revision the change applies to; with it, presubmit refines a touched
     # module to the definitions the change touches (``direct_readers``).
     change_base: str | None = None
-    comparison: bool = False
     # Mechanical repairs, in order; `land` applies them before its precheck.
     repair: list[str] = field(default_factory=list)
     # One graph selection per request: the gates it selects and the receipt
@@ -744,7 +743,6 @@ class GateConfig:
             mode,
             tuple(recent_failures),
             self.change_base,
-            self.comparison,
             self.selection,
         )
         if key not in self._graph_selections:
@@ -781,7 +779,6 @@ class GateConfig:
             foreign_cells=self.foreign_cells(*(self.selection or ())),
             controller_foreign=self.foreign_cells(),
             base=self.change_base,
-            comparison=self.comparison,
             observations=(
                 ObservedTestInputs(
                     observation_directory(
@@ -2086,6 +2083,31 @@ def changed_test_files(git: Git, base: str, head: str, status: str) -> set[str]:
     ) - {""}
 
 
+def modified_test_targets(git: Git, base: str, head: str) -> tuple[str, ...]:
+    """What a comparison runs of each test file ``head`` modified over ``base``.
+
+    A change to the bodies of a file's own tests alone leaves every other
+    statement equal, so both revisions collect the same IDs and no pass can
+    leave the file unseen: the changed tests stand for it. Any other change
+    may remove a case, so that file stands whole."""
+    from tools.test_dependency_graph import changed_module_nodes, git_blob_reader
+
+    before, after = git_blob_reader(git.repo, base), git_blob_reader(git.repo, head)
+    targets: list[str] = []
+    for path in sorted(changed_test_files(git, base, head, "M")):
+        old, new = before(path), after(path)
+        change = (
+            changed_module_nodes(path, old, new)
+            if old is not None and new is not None
+            else None
+        )
+        if change is not None and change.isolated_test_bodies:
+            targets.extend(sorted(change.definitions))
+        else:
+            targets.append(path)
+    return tuple(targets)
+
+
 def red_failure_gates(
     failures: Sequence[MainFailure], config: GateConfig, *, upstream_commit: str
 ) -> list[SelectedGate]:
@@ -2229,7 +2251,6 @@ def select_landing_gates(
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
     config.fail_fast = fail_fast
-    config.comparison = comparison
     # Postsubmit (no upstream) selects every tracked input; nothing to refine.
     config.change_base = upstream
 
@@ -2282,13 +2303,13 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs, mode))
-    # A comparison replays each modified test file whole on the base. Run it
-    # on the candidate too, or every base pass in it lacks a partner.
+    # A comparison replays the targets of each modified test file on the
+    # base. Run them on the candidate too, or each base pass lacks a partner.
     if comparison and upstream is not None and trigger_paths is None:
         modified = uncovered_red_failures(
             [
-                MainFailure(FailureKind.TEST, path)
-                for path in sorted(changed_test_files(git, upstream, commit, "M"))
+                MainFailure(FailureKind.TEST, target)
+                for target in modified_test_targets(git, upstream, commit)
             ],
             gates,
         )

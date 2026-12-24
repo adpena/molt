@@ -1275,6 +1275,22 @@ def _opt_in_fixture(old: ast.stmt, new: ast.stmt) -> bool:
     return True
 
 
+def _marks_only(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether each decorator is a pytest mark. A mark stores data on the
+    function and returns that function, so no other code gains its body."""
+    for decorator in function.decorator_list:
+        mark = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if not (
+            isinstance(mark, ast.Attribute)
+            and isinstance(mark.value, ast.Attribute)
+            and mark.value.attr == "mark"
+            and isinstance(mark.value.value, ast.Name)
+            and mark.value.value.id == "pytest"
+        ):
+            return False
+    return True
+
+
 def git_blob_reader(root: Path, revision: str) -> Callable[[str], bytes | None]:
     """Each path's content at ``revision``, or None where it did not exist."""
 
@@ -1378,7 +1394,8 @@ def changed_module_nodes(
             return [ast.dump(node) for node in statements]
 
         # Only erase bodies after checking references on both sides. Any
-        # shared setup, signature, decorator or ordering change stays whole.
+        # shared setup, signature, decorator or ordering change stays whole,
+        # and so does a test under a decorator that is not a pytest mark.
         if tests:
             tests = all(name.startswith("test_") for name in touched) and not any(
                 (isinstance(n, ast.Name) and n.id in touched)
@@ -1401,7 +1418,7 @@ def changed_module_nodes(
             if fixtures:
                 if not _opt_in_fixture(left, right):
                     break
-            elif not tests or left.decorator_list or right.decorator_list:
+            elif not tests or not (_marks_only(left) and _marks_only(right)):
                 break
             left.body = []
             right.body = []
@@ -2681,7 +2698,6 @@ def graph_selection(
     controller_foreign: frozenset[str] = frozenset(),
     observations: ObservedTestInputs | None = None,
     base: str | None = None,
-    comparison: bool = False,
 ) -> GraphSelection:
     """``base``, the revision the change applies to, lets presubmit refine a
     changed module to the definitions it touches (``direct_readers``)."""
@@ -2709,13 +2725,7 @@ def graph_selection(
                 for target in readers.data_readers
                 if "::" in target and target in recent_nodes
             )
-            # Comparison replays this selection on the parent. An edited
-            # file may have lost nodes, so collect the entire file on both
-            # sides, keeping node precision for readers outside the diff.
-            own = frozenset(
-                target.partition("::")[0] if comparison else target
-                for target in readers.importers
-            )
+            own = frozenset(readers.importers)
             selected = tuple(
                 dict.fromkeys(
                     (

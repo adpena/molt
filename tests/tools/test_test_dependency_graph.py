@@ -1879,25 +1879,25 @@ def test_argument(x): assert x == 3
 def test_shared(): assert value() == 4
 def test_other(): test_shared()
 def test_subject(): assert value() == 5
+def wrap(function): return function
+@wrap
+def test_wrapped(): assert value() == 6
 """
     root = _repository(
         tmp_path / "repo", {path: source, module: "def value(): return 4"}
     )
     prior = git_blob_reader(root, "HEAD")
-    for old in ("2", "1", "== 3", "== 4", "== 5"):
+    # A mark stores data on its test; any other decorator may share the body.
+    narrowed = {"== 3": "test_argument", "== 5": "test_subject"}
+    for old in ("2", "1", "== 3", "== 4", "== 5", "== 6"):
         (root / path).write_text(source.replace(old, old + "0"), encoding="utf-8")
         graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
         commands = _landing_commands(graph)
-        expected = (path + "::test_subject",) if old == "== 5" else (path,)
+        expected = (f"{path}::{narrowed[old]}",) if old in narrowed else (path,)
         assert graph.direct_readers([path], before=prior).importers == expected
         assert (
             graph_selection(graph, [path], commands, base="HEAD").selected == expected
         )
-        paired = graph_selection(graph, [path], commands, base="HEAD", comparison=True)
-        assert paired.selected == (path,)
-        assert [target for run in paired.run.values() for target in run.targets] == [
-            path
-        ]
         assert graph_selection(
             graph, [path], commands, mode=LandingMode.POSTSUBMIT, base="HEAD"
         ).selected == (path,)

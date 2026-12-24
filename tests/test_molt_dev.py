@@ -7268,7 +7268,7 @@ def test_integrate_dry_run_mutates_nothing(
     _assert_no_patch_diff_work(commands)
     assert not any(args[0] == "rebase" for args in commands)
 
-    # An unowned modified test runs whole during recovery, even if the
+    # An unowned test with a changed body runs during recovery, even if the
     # ordinary selection contains no pytest gate.
     from tools import molt_dev_land_fast, molt_dev_queue
 
@@ -7281,7 +7281,7 @@ def test_integrate_dry_run_mutates_nothing(
     capsys.readouterr()
     assert molt_dev_land_fast._dry_run(git, work, head=head, base=base) == EXIT_OK
     assert any(
-        "try-run" in line and "pytest" in line and line.endswith(path)
+        "try-run" in line and "pytest" in line and line.endswith(f"{path}::test_x")
         for line in capsys.readouterr().err.splitlines()
     )
     assert git.head_sha() == head

@@ -428,11 +428,17 @@ fall into groups of at most two. Each stride closes under its own guard.
 Every attempt recollects the base, and every executed stride checks the
 same inventory digest. All strides must report before comparison. The
 5,400 second deadline applies to each attempt.
-Build one selection for both sides. In comparison, select each edited test
-file in full before grouping graph targets into commands. Only the base
-runs deleted files. A case still collected without a matching execution
-is NOT COMPARED and blocks admission. Only an absent ID can enter the
-retirement proof. Outside comparison, keep isolated body selection.
+Build one selection for both sides. An edited test file stands whole unless
+the change is only the bodies of its own tests. Then every other statement
+is equal, both revisions collect the same IDs and no case can leave the
+file unseen, so its changed tests stand for it on both sides. A test under
+a decorator that is not a pytest mark keeps the file whole: such a
+decorator may hand the body to other code. Only the base runs deleted
+files. A case still collected without a matching execution is NOT COMPARED
+and blocks admission. Only an absent ID can enter the retirement proof.
+Landing 384386cb replayed 154 native-build test functions for 4 edited
+bodies and could not close both sides inside the deadline. Of 16,657
+top-level tests 5,399 carry a decorator, and 5,353 of those carry marks only.
 An unrelated postsubmit failure does not expand the selection. Main moving
 invalidates the comparison.
 
