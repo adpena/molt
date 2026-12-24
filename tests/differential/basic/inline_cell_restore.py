@@ -121,3 +121,19 @@ except NameError as error:
     print(type(error).__name__)
 
 print([y for x in (0, 1) for y in ([y] if x else [23])])
+
+
+def nested_cells():
+    x = 5
+
+    def ordinary():
+        return [(lambda: x, [lambda: x for x in (10,)], x) for x in (x, 1)]
+
+    def suspended():
+        yield [(lambda: x, [lambda: x for x in (10,)], x) for x in (x, 1)]
+
+    for rows in (ordinary(), next(suspended())):
+        print([(a(), [g() for g in b], c) for a, b, c in rows])
+
+
+nested_cells()

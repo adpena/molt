@@ -748,9 +748,23 @@ const NO_FRAME_FAILURE: i64 = 2;
 // body has a namespace rather than an optimized frame for its body locals.
 enum InlineTarget {
     Home,
-    BorrowedCell(String),
     Local { slot: String, bound: bool },
-    Cell(String),
+    Cell(InlineCell),
+}
+
+#[derive(Clone)]
+enum InlineCell {
+    Fixed(String),
+    Borrowed(String),
+    Rebound(ReboundCell),
+}
+
+struct SavedInlineHome {
+    slot: usize,
+    prior: String,
+    home: Home,
+    outer: i64,
+    kind: SlotValue,
 }
 
 // A captured inline target can share its spelling with a free variable.
@@ -799,7 +813,7 @@ struct Emitter<'t> {
     protected_homes: Vec<HomeJoin>,
     inline_slots: Vec<(
         molt_discovery::symtable::BindingId,
-        Option<usize>,
+        Option<SavedInlineHome>,
         InlineTarget,
     )>,
     writable_frame: bool,
@@ -1904,18 +1918,29 @@ impl<'t> Emitter<'t> {
         match (&*place, operation) {
             (InlineTarget::Home, _)
             | (InlineTarget::Local { .. }, NameOperation::Fast)
-            | (InlineTarget::Cell(_), NameOperation::Deref)
-            | (InlineTarget::BorrowedCell(_), NameOperation::Fast) => {}
+            | (InlineTarget::Cell(InlineCell::Borrowed(_)), NameOperation::Fast)
+            | (
+                InlineTarget::Cell(InlineCell::Fixed(_) | InlineCell::Rebound(_)),
+                NameOperation::Deref,
+            ) => {}
             _ => return Err(BodyRefusal::BindingStorage),
         }
         Ok(Some(place))
     }
 
+    fn inline_cell(&mut self, cell: InlineCell, pos: Option<Position>) -> String {
+        match cell {
+            InlineCell::Fixed(cell) | InlineCell::Borrowed(cell) => cell,
+            InlineCell::Rebound(address) => self.load_rebound_cell(address, pos),
+        }
+    }
+
     fn capture_cell(&mut self, key: BindingId, pos: Option<Position>) -> Option<String> {
         if let Some((_, _, InlineTarget::Cell(cell))) =
             self.inline_slots.iter().rev().find(|(id, _, _)| *id == key)
+            && !matches!(cell, InlineCell::Borrowed(_))
         {
-            return Some(cell.clone());
+            return Some(self.inline_cell(cell.clone(), pos));
         }
         self.binding_cell(key, pos)
     }
@@ -2518,8 +2543,9 @@ impl<'t> Emitter<'t> {
                         self.push(store, Some(pos));
                         return Ok(());
                     }
-                    Some(InlineTarget::Cell(cell) | InlineTarget::BorrowedCell(cell)) => {
+                    Some(InlineTarget::Cell(cell)) => {
                         let cell = cell.clone();
+                        let cell = self.inline_cell(cell, Some(pos));
                         self.runtime_call(RuntimeFn::CellSet, [cell, value], Some(pos));
                         return Ok(());
                     }
@@ -2946,8 +2972,9 @@ impl<'t> Emitter<'t> {
                 }
                 return Ok(value);
             }
-            Some(InlineTarget::Cell(cell) | InlineTarget::BorrowedCell(cell)) => {
+            Some(InlineTarget::Cell(cell)) => {
                 let cell = cell.clone();
+                let cell = self.inline_cell(cell, pos);
                 let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
                 self.check_local(&value, name, pos);
                 return Ok(value);

@@ -79,16 +79,16 @@ impl Emitter<'_> {
         let depth = self.loop_depth;
         let outer = self.exception_label;
         let homes = self.homes.clone();
-        let slot_values = self.slot_values.clone();
         let result = emit(self);
         if result.is_err() {
-            self.inline_slots.truncate(slots);
+            while self.inline_slots.len() > slots {
+                self.pop_inline_home();
+            }
             self.protected_homes.truncate(protected);
             self.regions.truncate(regions);
             self.loop_depth = depth;
             self.exception_label = outer;
             self.homes = homes;
-            self.slot_values = slot_values;
         }
         result
     }

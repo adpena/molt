@@ -3178,6 +3178,13 @@ home retains its own reference before any take, including on a path to
 exception cleanup. Other declared cells keep the frame view. A suspended
 frame rereads the cell from its task slot on each use.
 
+A captured inline target sharing a free name saves the fast slot, but
+cell creation replaces the free cell for this activation. An inner target
+can replace it again. Reads, writes and captures therefore use the current
+cell at that address. An earlier closure retains the cell it captured.
+Normal exit and refusal unwind the saved slot kinds in reverse order
+without copying the slot table on entry to each control region (HF-1452).
+
 The symbol pass keeps CPython's declaration order and free-name propagation.
 A child can add a global declaration, shadow a type parameter or discard
 a bound name, so the current implementation copies the inherited symbol
