@@ -96,6 +96,15 @@ unsafe fn unpack(positional: usize, keywords: &[&CStr], vector: bool) -> Result<
 
 /// `PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O:f", {"", "first", "second"})`.
 unsafe fn parse(positional: usize, keywords: &[&CStr]) -> Result<(), String> {
+    unsafe { parse_as(c"OO|O:f", [c"", c"first", c"second"], positional, keywords) }
+}
+
+unsafe fn parse_as<const N: usize>(
+    format: &CStr,
+    names: [&CStr; N],
+    positional: usize,
+    keywords: &[&CStr],
+) -> Result<(), String> {
     unsafe {
         let args = owned(sequences::PyTuple_New(positional as Py_ssize_t));
         for index in 0..positional {
@@ -113,23 +122,22 @@ unsafe fn parse(positional: usize, keywords: &[&CStr]) -> Result<(), String> {
                 0
             );
         }
-        let mut names = [
-            c"".as_ptr().cast_mut(),
-            c"first".as_ptr().cast_mut(),
-            c"second".as_ptr().cast_mut(),
-            ptr::null_mut::<c_char>(),
-        ];
-        let mut outputs = [ptr::null_mut::<PyObject>(); 3];
+        let mut names: Vec<*mut c_char> = names
+            .iter()
+            .map(|name| name.as_ptr().cast_mut())
+            .chain([ptr::null_mut()])
+            .collect();
+        let mut outputs = [ptr::null_mut::<PyObject>(); N];
         let mut addresses = outputs
             .each_mut()
             .map(|output| ptr::from_mut(output).cast::<c_void>());
         let parsed: c_int = errors::molt_pyarg_parse_tuple_keywords_inner(
             args.as_ptr(),
             dict.as_ptr(),
-            c"OO|O:f".as_ptr(),
+            format.as_ptr(),
             names.as_mut_ptr(),
             addresses.as_mut_ptr(),
-            3,
+            N as c_int,
         );
         if parsed == 0 {
             Err(raised_text())
@@ -187,6 +195,48 @@ fn c_argument_refusals_have_the_texts_and_order_of_cpython() {
                     assert_eq!(unpack(positional, keywords, vector), Err(text.to_owned()));
                 }
                 assert_eq!(parse(positional, keywords), Err(text.to_owned()));
+            }
+            // `|` and `$` each move the bound that CPython names.
+            let bounds: [(&CStr, &CStr, usize, &[&CStr], &str); 4] = [
+                (
+                    c"O$O:f",
+                    c"a",
+                    2,
+                    &[],
+                    "exactly 1 positional argument (2 given)",
+                ),
+                (
+                    c"O|$O:f",
+                    c"a",
+                    2,
+                    &[],
+                    "at most 1 positional argument (2 given)",
+                ),
+                (
+                    c"O$O:f",
+                    c"",
+                    0,
+                    &[c"b"],
+                    "exactly 1 positional argument (0 given)",
+                ),
+                (
+                    c"OO:f",
+                    c"",
+                    0,
+                    &[c"b"],
+                    "at least 1 positional argument (0 given)",
+                ),
+            ];
+            // A keyword parse takes the name after `:` even inside a message.
+            assert_eq!(
+                parse_as(c"OO;why:g", [c"a", c"b"], 1, &[]),
+                Err("g() missing required argument 'b' (pos 2)".to_owned())
+            );
+            for (format, first, positional, keywords, text) in bounds {
+                assert_eq!(
+                    parse_as(format, [first, c"b"], positional, keywords),
+                    Err(format!("f() takes {text}"))
+                );
             }
         });
         transaction.with_target_python_minor(py, 12, || {
