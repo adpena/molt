@@ -765,7 +765,7 @@ def _prepare_frontend_stage_state(
                 target,
                 prepared_build_config.target_python,
                 emit=emit_mode,
-                linked=is_linked,
+                linked=is_linked and not split_runtime,
                 backend=prepared_build_config.codegen.backend,
             ),
             syntax_facts=syntax_facts,

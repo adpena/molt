@@ -624,9 +624,19 @@ class PinnedCPlan:
 
 
 @dataclass(frozen=True)
+class PinnedCArchive:
+    """The built archive: what the link takes, and what its objects ask for."""
+
+    requirements: SourceExtensionLinkRequirements
+    runtime_symbols: frozenset[str]
+
+
+@dataclass(frozen=True)
 class _ExternalPackageNativeArtifactPlan:
     artifacts: tuple[_ExternalPackageNativeArtifact, ...] = ()
     pinned_c: PinnedCPlan | None = None
+    # Set once, before any runtime build reads the exports that it needs.
+    pinned_c_archive: PinnedCArchive | None = None
 
     @property
     def links_native_code(self) -> bool:
@@ -650,6 +660,8 @@ class _ExternalPackageNativeArtifactPlan:
         authority.
         """
         symbols: set[str] = set()
+        if self.pinned_c_archive is not None:
+            symbols.update(self.pinned_c_archive.runtime_symbols)
         for artifact in self.artifacts:
             symbols.update(
                 symbol.symbol

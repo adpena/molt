@@ -34,7 +34,8 @@ from molt.cli.cargo_build_reads import (
 )
 from molt.cli.cargo_execution import _cargo_build_env, _run_resolved_cargo_plan
 from molt.cli.diagnostic_text import cargo_failure_summary
-from molt.cli.models import PinnedCPlan
+from molt.cli.models import PinnedCArchive, PinnedCPlan
+from molt.cli.native_symbol_inspection import _native_archive_global_symbol_facts
 from molt.cli.runtime_build_identity import resolve_stdlib_c_build_identity
 from molt.cli.runtime_cargo_plan import RuntimeCargoPlan, resolve_runtime_cargo_plan
 from molt.cli.runtime_fingerprints import (
@@ -67,7 +68,12 @@ _ARCHIVE = "libmolt_stdlib_c.a"
 _HEADERS = "molt-stdlib-c-headers"
 # A cell enters when its differential has passed there. In every other cell the
 # module stays without a provider, and an import raises ModuleNotFoundError.
-_QUALIFIED_CELLS = frozenset({("aarch64-unknown-linux-gnu", "bin", "cranelift")})
+_QUALIFIED_CELLS = frozenset(
+    {
+        ("aarch64-unknown-linux-gnu", "bin", "cranelift"),
+        ("wasm32-wasip1", "linked", "llvm"),
+    }
+)
 _C_IMPORT = re.compile(r"\b_?PyImport_(?:Import\w*|Get(?:ModuleAttr|Attr)\w*)\s*\(\s*")
 _C_LITERAL = re.compile(r'"([A-Za-z0-9_.]+)"')
 
@@ -171,7 +177,7 @@ def ensure_stdlib_c_archive(
     cargo_profile: str,
     cargo_timeout: float | None,
     json_output: bool,
-) -> SourceExtensionLinkRequirements:
+) -> PinnedCArchive:
     """Build or reuse the archive, and ask the link for the reached modules."""
     artifact = resolve_artifact_target(target)
     triple = artifact_triple(artifact)
@@ -296,12 +302,28 @@ def ensure_stdlib_c_archive(
 
 def _link_requirements(
     archive: Path, modules: tuple[str, ...], triple: str
-) -> SourceExtensionLinkRequirements:
-    """The link takes only the objects whose `PyInit` the program names."""
+) -> PinnedCArchive:
+    """The link takes only the objects whose `PyInit` the program names.
+
+    The bridge names come from the objects, so no list of them can go stale.
+    """
     macho = source_extension_link_dialect(triple) is SourceExtensionLinkDialect.MACHO
     prefix = "_PyInit_" if macho else "PyInit_"
-    return SourceExtensionLinkRequirements(
-        triple,
-        (SourceExtensionLinkInput(str(archive), _sha256_file(archive)),),
-        tuple(sorted(prefix + name for name in modules)),
+    entries = frozenset(f"PyInit_{name}" for name in modules)
+    facts = _native_archive_global_symbol_facts(archive, target_triple=triple)
+    reached = [
+        member.symbols
+        for member in facts.members or ()
+        if member.symbols.defined & entries
+    ]
+    if missing := entries.difference(*(symbols.defined for symbols in reached)):
+        raise ValueError(f"The archive does not define {sorted(missing)}")
+    undefined = frozenset().union(*(symbols.undefined for symbols in reached))
+    return PinnedCArchive(
+        SourceExtensionLinkRequirements(
+            triple,
+            (SourceExtensionLinkInput(str(archive), _sha256_file(archive)),),
+            tuple(sorted(prefix + name for name in modules)),
+        ),
+        undefined & frozenset(cpython_abi_link_exports()),
     )
