@@ -37,9 +37,9 @@ def test_private_entries_refuse_headers_of_another_version(
 ) -> None:
     include = tmp_path / "Include"
     include.mkdir()
-    (include / "Python.h").write_text("")
+    (include / "Python.h").write_text("", encoding="utf-8")
     if patchlevel is not None:
-        (include / "patchlevel.h").write_text(patchlevel)
+        (include / "patchlevel.h").write_text(patchlevel, encoding="utf-8")
     out = tmp_path / "out"
     with pytest.raises(failure):
         write_private_headers(out, include=include, sources=(), sdk_headers=())
