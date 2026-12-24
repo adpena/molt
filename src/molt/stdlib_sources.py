@@ -1,14 +1,15 @@
-"""One revision-addressed CPython Lib for discovery and source audits."""
+"""One revision-addressed copy of the CPython sources that a build may read."""
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator
+import shutil
+from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
-    from molt._stdlib_members_generated import Member, ReleaseIndex
+    from molt._stdlib_members_generated import Member, ReleaseIndex, SourcePin
 
 
 def source_index(release: str) -> ReleaseIndex:
@@ -42,65 +43,123 @@ def upstream_lib(checkout: Path, release: str) -> Path:
     return lib
 
 
+class _SourceTree(NamedTuple):
+    """Pinned files that become visible together or not at all."""
+
+    root: Path
+    upstream: str
+    files: Mapping[str, Member | SourcePin]
+
+
+def _c_tree(checkout: Path, index: ReleaseIndex) -> _SourceTree:
+    # The admitted C files change without a new revision, so their pins name
+    # the directory.
+    pins = "".join(
+        f"{path} {pin.git_object}\n" for path, pin in sorted(index.c_sources.items())
+    )
+    name = f"c-{hashlib.sha256(pins.encode('ascii')).hexdigest()[:16]}"
+    return _SourceTree(_directory(checkout, index) / name, "", index.c_sources)
+
+
+def upstream_c_sources(checkout: Path, release: str) -> Path:
+    """The root of the pinned `Include` and `Modules` files."""
+    root = _c_tree(checkout, source_index(release)).root
+    if not root.is_dir() or root.resolve(strict=True) != root:
+        raise RuntimeError(
+            f"missing pinned CPython {release} C sources at {root}. "
+            f"Run molt setup --install-stdlib-sources {release}"
+        )
+    return root
+
+
 def git_blob_id(data: bytes) -> str:
     payload = hashlib.sha1(f"blob {len(data)}\0".encode("ascii"), usedforsecurity=False)
     payload.update(data)
     return payload.hexdigest()
 
 
-def verify_member(member: Member, data: bytes) -> None:
+def verify_member(path: str, pin: Member | SourcePin, data: bytes) -> None:
     observed = git_blob_id(data)
     sha256 = hashlib.sha256(data).hexdigest()
-    if observed != member.git_object or sha256 != member.sha256:
+    if observed != pin.git_object or sha256 != pin.sha256:
         raise ValueError(
-            f"pinned source changed for Lib/{member.relative}: "
-            f"expected Git blob {member.git_object}, SHA-256 {member.sha256}, "
+            f"pinned source changed for {path}: "
+            f"expected Git blob {pin.git_object}, SHA-256 {pin.sha256}, "
             f"got {observed}, {sha256}"
         )
 
 
-def verified_stdlib_sources(index: ReleaseIndex, lib: Path) -> Iterator[Path]:
-    for member in index.upstream.values():
-        path = lib / member.relative
+def _verified_files(tree: _SourceTree, root: Path) -> Iterator[Path]:
+    for relative, pin in tree.files.items():
+        path = root / relative
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError(f"invalid pinned CPython source at {path}")
-        verify_member(member, path.read_bytes())
+        verify_member(f"{tree.upstream}{relative}", pin, path.read_bytes())
         yield path
+
+
+def _lib_tree(index: ReleaseIndex, lib: Path) -> _SourceTree:
+    members = {member.relative: member for member in index.upstream.values()}
+    return _SourceTree(lib, "Lib/", members)
+
+
+def verified_stdlib_sources(index: ReleaseIndex, lib: Path) -> Iterator[Path]:
+    return _verified_files(_lib_tree(index, lib), lib)
+
+
+def _source_trees(checkout: Path, index: ReleaseIndex) -> tuple[_SourceTree, ...]:
+    lib = _lib_tree(index, _directory(checkout, index) / "Lib")
+    return (lib, _c_tree(checkout, index)) if index.c_sources else (lib,)
 
 
 def verify_stdlib(checkout: Path, release: str) -> str:
     index = source_index(release)
-    lib = upstream_lib(checkout, release)
-    count = sum(1 for _ in verified_stdlib_sources(index, lib))
-    return f"CPython {release} at {index.revision}, {count} upstream Lib files in {lib}"
+    trees = _source_trees(checkout, index)
+    upstream_lib(checkout, release)
+    if index.c_sources:
+        upstream_c_sources(checkout, release)
+    counts = ", ".join(
+        f"{sum(1 for _ in _verified_files(tree, tree.root))} files in {tree.root}"
+        for tree in trees
+    )
+    return f"CPython {release} at {index.revision}, {counts}"
 
 
 def install_stdlib(checkout: Path, release: str) -> str:
     """The explicit setup action is the sole network boundary."""
+    index = source_index(release)
+    store = _directory(checkout, index)
+    store.mkdir(parents=True, exist_ok=True)
+    if store.resolve(strict=True) != store:
+        raise ValueError(f"unsafe CPython source store at {store}")
+    for tree in _source_trees(checkout, index):
+        if not tree.root.exists():
+            _install_tree(tree, index.revision)
+    if index.c_sources:
+        current = _c_tree(checkout, index).root
+        for replaced in store.glob("c-*"):
+            if replaced != current:
+                shutil.rmtree(replaced)
+    return verify_stdlib(checkout, release)
+
+
+def _install_tree(tree: _SourceTree, revision: str) -> None:
     import http.client
     import tempfile
     import time
     from concurrent.futures import ThreadPoolExecutor
     from urllib.parse import quote
 
-    index = source_index(release)
-    destination = _directory(checkout, index)
-    if destination.exists():
-        return verify_stdlib(checkout, release)
-    store = destination.parent
-    store.mkdir(parents=True, exist_ok=True)
-    if store.resolve(strict=True) != store:
-        raise ValueError(f"unsafe CPython source store at {store}")
     deadline = time.monotonic() + 600
-    with tempfile.TemporaryDirectory(dir=store, prefix=".stdlib-") as temporary:
-        staged = Path(temporary) / index.revision
-        lib = staged / "Lib"
+    with tempfile.TemporaryDirectory(dir=tree.root.parent, prefix=".sources-") as made:
+        staged = Path(made) / tree.root.name
 
-        def fetch(member: Member) -> str | None:
+        def fetch(item: tuple[str, Member | SourcePin]) -> str | None:
+            relative, pin = item
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(f"source install timed out at {member.relative}")
-            path = f"/python/cpython/{index.revision}/Lib/{quote(member.relative)}"
+                raise TimeoutError(f"source install timed out at {relative}")
+            path = f"/python/cpython/{revision}/{tree.upstream}{quote(relative)}"
             # Fixed upstream, no redirects. Bound error bodies and source bytes.
             connection = http.client.HTTPSConnection(
                 "raw.githubusercontent.com", timeout=min(remaining, 30)
@@ -114,10 +173,10 @@ def install_stdlib(checkout: Path, release: str) -> str:
             finally:
                 connection.close()
             try:
-                verify_member(member, data)
+                verify_member(f"{tree.upstream}{relative}", pin, data)
             except ValueError as exc:
                 return str(exc)
-            target = lib / member.relative
+            target = staged / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as output:
                 output.write(data)
@@ -127,7 +186,7 @@ def install_stdlib(checkout: Path, release: str) -> str:
         try:
             failures = [
                 error
-                for error in pool.map(fetch, index.upstream.values(), timeout=600)
+                for error in pool.map(fetch, tree.files.items(), timeout=600)
                 if error
             ]
             if failures:
@@ -135,12 +194,11 @@ def install_stdlib(checkout: Path, release: str) -> str:
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         # Refuse a partial or damaged write before publishing a root. A
-        # concurrent setup can only win by publishing this same revision.
-        for _ in verified_stdlib_sources(index, lib):
+        # concurrent setup can only win by publishing these same files.
+        for _ in _verified_files(tree, staged):
             pass
         try:
-            staged.rename(destination)
+            staged.rename(tree.root)
         except OSError:
-            if not destination.is_dir():
+            if not tree.root.is_dir():
                 raise
-    return verify_stdlib(checkout, release)
