@@ -3578,7 +3578,8 @@ LLVM exceptions). Molt uses its own function keys, row rebinding and provider ev
 
 ## Each migration closes debt
 
-Under [the switch](#the-switch-adopted-2026-12-23) the phases land as one change. The accounting rule still holds.
+Under [the switch](#the-switch-adopted-2026-12-23) the discovery, binding and lowering phases land as one change.
+The driver (HF-982) follows later. The accounting rule holds for both.
 A phase's move is the moment its debt is cheapest to pay. Before a phase's Rust implementation lands,
 its design accounts for every open ledger row touching that phase: closed by the new design (how,
 with its test), or out of scope with a reason and an owner. Nothing is carried silently. Approved
