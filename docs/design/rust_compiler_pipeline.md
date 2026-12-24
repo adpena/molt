@@ -559,7 +559,20 @@ binding closure and graph publication separately before changing reuse.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
 on stdin with `--corpus`. It emits one JSON line per program, distinguishing
-verified modules from partial and refused closures. The frontend stop is after
+partial and refused closures from failed checks and complete judgments.
+For each required stage, `not_examined` counts module occurrences that never
+entered it. Zero counts are omitted. A null map means no plan was available.
+Refused source leaves count as entering nothing. Stage counts use one occurrence
+per module per selector. Refusal groups count distinct module revisions across
+published selectors. The summary reports occurrences examined and programs
+whose entire plan entered each stage out of all selectors, with unknown
+plans counted separately. Source site counts remain independent. Reuse
+credits only the stages entered by that exact fragment. Only a
+complete closure with no diagnostics and no missing stage through image
+binding, sealing and judgment can contribute to `judged_complete`.
+The switch counts whole judged programs, currently zero because the route
+ends at verified fragments.
+The frontend stop is after
 the first lift. Optimization also runs each admitted fragment through the
 module pipeline. Neither constitutes a linked differential result. Compiler
 errors fail the run even when later programs finish. In `0e239b77` on
@@ -665,11 +678,13 @@ entries and send one request per shared policy.
 ```sh
 jq '{target_minor,target_sys_platform,filesystem,through:"frontend"}' revision.json |
   molt-backend --corpus > rows.jsonl
-jq -c '{index,selector,outcome,diagnostics,declines,timings}' rows.jsonl
+jq -c '{index,selector,outcome,reached,not_examined,diagnostics,declines,timings}' rows.jsonl
 ```
 
-Use `through: "optimization"` to obtain pass declines. Only a complete
-closure may proceed to a result comparison. Report execution separately.
+Use `through: "optimization"` to obtain pass declines. The current route ends at
+fragment verification, so even a clean closure reports partial. Compare
+stage work on those rows. Result comparison requires a judged image and
+a separate execution record.
 The provider interval includes demand solves. Propagation, initializer
 evaluation and local scans can be nested in those solves. Count an observed
 transfer once per demand fixpoint, even if it is visited on each round.
