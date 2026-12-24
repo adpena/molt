@@ -267,8 +267,10 @@ launched run allocations stay outside automatic farm reclamation.
 The inventory declares eligible purposes. `tools/trunk_landing.farm_platform`
 identifies the OS before gate selection. `place_run` then applies the
 [placement policy](host_capacity.md#farm-placement-and-admission) to the
-actual gates. Both Linux hosts accept worker proofs, measurements and
-prechecks, including the try run of `land --fast`. The x86 host alone has
+actual gates. Both Linux hosts accept prechecks, including the try run of
+`land --fast`. Worker commands and measurements go to the aarch64 guest
+only. A proof cell sent to the x86 host by name still runs there
+(HF-1475). The x86 host alone has
 the batch landing and postsubmit cells. A try run placed on the aarch64 Lima
 guest proves aarch64; its x86 cell comes from postsubmit. Only the
 workstation owns merge, publication, queue records and lane retirement.
@@ -493,6 +495,28 @@ its cgroup before the caller records `cancelled`. Native macOS and Windows
 retain the run if they lack a terminal receipt. A receipt that arrived first
 is collected. A verified result that refuses admission closes the run with
 `result_refused`. A transport or archive error retains the launched record.
+
+While a collector holds the lease, `cancel` only leaves a request that the
+collector reads at its next round. A collector that never reaches its next
+round therefore made `cancel` do nothing (HF-1456, 2026-12-24: directory
+system calls of six collectors never returned, for 34 minutes). No thread can
+interrupt a system call, so the bound is the process: each round of a waiting
+collector has `STALLED_ROUND_S` (1,800 s; one observation and one stop take
+about 1,130 s at worst, and a cancelled cell run that also pulls its log and
+retires could reach about 3,180 s if nearly every retry failed just before its
+timeout). A watcher thread ends the
+process with status 1 when a round outlasts it; it writes every thread's stack
+to descriptor 2 and does not wait more than 5 s for that write. The OS then
+frees the leases and the run stays launched on its host. The retirement
+watcher, which waits on the starter lease, collects or cancels it; `cancel`
+by hand works again.
+
+The exit runs no `finally` block. A landing is this same process, so it
+leaves no stop row, its candidate and base runs keep their farm slots until
+the retirement watcher closes them, and its `molt-landing-base-*` worktree
+stays registered. Still without a bound, and so still able to hold the lease:
+`transfer_for_record` before the first round, the archive copy after the last
+one, and final retirement.
 
 The collected terminal receipt records `slot_acquired_at` before worker
 provisioning. Compare it with launch and the first gate's start to measure

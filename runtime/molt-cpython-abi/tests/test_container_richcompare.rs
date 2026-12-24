@@ -75,7 +75,13 @@ unsafe extern "C" fn fx_richcompare(
             loop {
                 let (mut key, mut value) = (0, 0);
                 if unsafe {
-                    support::fake_runtime::dict_next(dict, &mut position, &mut key, &mut value)
+                    support::fake_runtime::dict_next(
+                        dict,
+                        &mut position,
+                        &mut key,
+                        &mut value,
+                        std::ptr::null_mut(),
+                    )
                 } == 0
                 {
                     break;

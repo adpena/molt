@@ -1018,6 +1018,7 @@ pub enum RuntimeFn {
     ExceptionKind,
     ExceptionLast,
     ExceptionLastPending,
+    ExceptionLostStderr,
     ExceptionMatchBuiltin,
     ExceptionMatchHandler,
     ExceptionMessage,
@@ -3880,6 +3881,7 @@ impl RuntimeFn {
         Self::ExceptionKind,
         Self::ExceptionLast,
         Self::ExceptionLastPending,
+        Self::ExceptionLostStderr,
         Self::ExceptionMatchBuiltin,
         Self::ExceptionMatchHandler,
         Self::ExceptionMessage,
@@ -5855,7 +5857,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2858;
+    pub const COUNT: usize = 2859;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -20690,6 +20692,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF3442584E1A,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_exception_lost_stderr",
+        linker_symbol: "molt_exception_lost_stderr__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFB930EC5C3F,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53545,7 +53564,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "3cd72b0ed4fa1b972efda88bccda393e01ddd980ad18661c73aa17ffa8692b75";
+    "00d60b4f0342d99bd008d41f76c76b68de4d6dbaf571493967313252df0ad1db";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
