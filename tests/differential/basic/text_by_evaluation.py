@@ -2,7 +2,6 @@
 
 import collections
 import functools
-import traceback
 
 Point = collections.namedtuple("Point", ["x", "y"], defaults=[7])
 point = Point(1)
@@ -19,7 +18,15 @@ def local():
 
 
 print(local())
-print(functools._CacheInfo(1, 2, 3, 4), traceback.__name__)
+print(functools._CacheInfo(1, 2, 3, 4))
+
+
+@functools.lru_cache(maxsize=2)
+def doubled(value):
+    return value * 2
+
+
+print(doubled(1), doubled(1), doubled(2), doubled.cache_info())
 
 
 def run(source, mapping):
@@ -61,8 +68,9 @@ print(run("answer = 6 * 7", {})["answer"])
 try:
     exec("value = 1\nvalue.missing", {})
 except AttributeError as error:
-    frames = traceback.extract_tb(error.__traceback__)
-    print([(frame.filename, frame.lineno, frame.name) for frame in frames][1:])
+    entry = error.__traceback__.tb_next
+    code = entry.tb_frame.f_code
+    print(code.co_filename, entry.tb_lineno, code.co_name, entry.tb_next)
 try:
     eval("absent", {})
 except NameError as error:
