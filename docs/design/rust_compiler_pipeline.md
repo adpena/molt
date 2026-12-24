@@ -3349,6 +3349,12 @@ bodies comes from Molt's own module set, which is larger than CPython's: I count
 4. **Not checked:** any Molt program, the census on Linux and WASM, a real application, and whether `eval` can read the position of its caller in each backend. `typing` and `traceback` have
    other stops (`_typing`, `_sre`, HF-1350) that this page does not remove.
 
+**End state, after the compare.** A call whose text arguments are build-time constants is specialized at build. The program then builds no text at run time, and the code that
+builds the text is shaken out. The compare stays as the fallback for every other call. Slice 1 has no code for this.
+
+**A text that is not valid Python.** It raises `NotImplementedError` today, where CPython raises `SyntaxError`. The runtime's parser cannot decide this: its grammar is older than the
+targets, so it also rejects valid text (HF-1416). When that parser is the target's own, a miss is parsed after the compare, and an invalid text raises `SyntaxError`.
+
 ## Porting method
 
 The Rust frontend translates an admitted syntax tree to typed TIR. The pinned
