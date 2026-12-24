@@ -1,6 +1,6 @@
 """Purpose: _collections.deque matches CPython, also when an element calls back.
 
-`_collections` is imported directly: `import collections` needs lazy imports on 3.15.
+`_collections` is the provider under test, so the program imports it directly.
 """
 
 import _weakref

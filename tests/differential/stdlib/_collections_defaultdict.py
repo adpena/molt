@@ -1,6 +1,6 @@
 """Purpose: _collections.defaultdict matches CPython, also when a factory or key calls back.
 
-`_collections` is imported directly: `import collections` needs lazy imports on 3.15.
+`_collections` is the provider under test, so the program imports it directly.
 """
 
 import _weakref

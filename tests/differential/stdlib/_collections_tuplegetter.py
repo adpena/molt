@@ -1,6 +1,6 @@
 """Purpose: _collections._tuplegetter reads tuple storage, owns its doc and rebuilds.
 
-`_collections` is imported directly: `import collections` needs lazy imports on 3.15.
+`_collections` is the provider under test, so the program imports it directly.
 """
 
 import _weakref

@@ -6,7 +6,7 @@
 //! while Python code can run.
 use std::collections::VecDeque;
 
-use super::{Method, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
+use super::{boxed_or_default, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
 use crate::builtins::classes::{class_name_for_error, class_short_name};
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::not_implemented_bits;
@@ -148,7 +148,11 @@ fn push(py: &PyToken<'_>, deque: *mut Deque, item: u64, left: bool) -> bool {
     let removed = {
         let deque = unsafe { &mut *deque };
         let limit = deque.maxlen();
-        let items = deque.items.get_or_insert_default();
+        let Some(items) = boxed_or_default(&mut deque.items) else {
+            dec_ref_bits(py, item);
+            let _ = raise(py, BuiltinExc::MemoryError, "");
+            return false;
+        };
         // A full deque drops first, so that its ring does not grow.
         let removed = match limit {
             Some(0) => Some(item),
@@ -233,24 +237,25 @@ fn rotate(deque: *mut Deque, steps: i64) {
     items.rotate_right(right);
 }
 
-/// An exact deque with the same limit and `items`, whose references it takes.
-fn new_exact(py: &PyToken<'_>, items: VecDeque<u64>, limit: u64) -> u64 {
-    let class = class(py);
-    let instance = match obj_from_bits(class).as_ptr() {
+/// An exact deque with no items and this limit.
+fn new_exact(py: &PyToken<'_>, limit: u64) -> u64 {
+    let instance = match obj_from_bits(class(py)).as_ptr() {
         Some(class) => unsafe { alloc_instance_for_class(py, class) },
         None => none(),
     };
-    let Some(deque) = deque_ptr(instance) else {
-        for item in items {
-            dec_ref_bits(py, item);
-        }
-        return none();
-    };
-    unsafe {
-        (*deque).limit = limit;
-        (*deque).items = (!items.is_empty()).then(|| Box::new(items));
+    if let Some(deque) = deque_ptr(instance) {
+        unsafe { (*deque).limit = limit };
     }
     instance
+}
+
+/// A second ring with the same items, which it does not own yet. None means
+/// that memory ran out.
+fn same_items(items: &VecDeque<u64>, capacity: usize) -> Option<VecDeque<u64>> {
+    let mut ring = VecDeque::new();
+    ring.try_reserve_exact(capacity.max(items.len())).ok()?;
+    ring.extend(items);
+    Some(ring)
 }
 
 fn copy(py: &PyToken<'_>, bits: u64) -> u64 {
@@ -259,19 +264,21 @@ fn copy(py: &PyToken<'_>, bits: u64) -> u64 {
     };
     let kind = type_of_bits(py, bits);
     if kind == class(py) {
-        let (items, limit) = unsafe {
-            (
-                (*deque)
-                    .items
-                    .as_ref()
-                    .map_or_else(VecDeque::new, |items| (**items).clone()),
-                (*deque).limit,
-            )
+        let result = owned(py, new_exact(py, unsafe { (*deque).limit }));
+        let Some(target) = deque_ptr(result.bits()) else {
+            return none();
         };
-        for &item in &items {
-            inc_ref_bits(py, item);
+        // The new object could run a collection, so the items are read now.
+        if let Some(items) = unsafe { (*deque).items.as_ref() } {
+            let ring = same_items(items, items.len());
+            let slot = boxed_or_default(unsafe { &mut (*target).items });
+            let (Some(ring), Some(slot)) = (ring, slot) else {
+                return raise(py, BuiltinExc::MemoryError, "");
+            };
+            ring.iter().for_each(|&item| inc_ref_bits(py, item));
+            *slot = ring;
         }
-        return new_exact(py, items, limit);
+        return result.into_bits();
     }
     let result = match unsafe { (*deque).maxlen() } {
         None => unsafe { call_callable1(py, kind, bits) },
@@ -425,59 +432,61 @@ fn position(py: &PyToken<'_>, deque: *mut Deque, key: u64) -> Option<usize> {
 pub(crate) fn class(py: &PyToken<'_>) -> u64 {
     let slot = |name, callable, arity| fixed(name, Kind::WrapperDescriptor, callable, arity);
     let method = |name, callable, arity| fixed(name, Kind::MethodDescriptor, callable, arity);
-    let methods: [Method<'static>; 38] = [
-        variadic(NameId::DunderNew, Kind::Constructor, fn_ref!(deque_new)).with_owner_context(),
-        variadic(
-            NameId::DunderInit,
-            Kind::WrapperDescriptor,
-            fn_ref!(deque_init),
-        ),
-        slot(NameId::DunderRepr, fn_ref!(deque_repr), 1),
-        slot(NameId::DunderLen, fn_ref!(deque_len), 1),
-        slot(NameId::DunderIter, fn_ref!(deque_iter), 1),
-        slot(NameId::DunderContains, fn_ref!(deque_contains), 2),
-        slot(NameId::DunderGetitem, fn_ref!(deque_getitem), 2),
-        slot(NameId::DunderSetitem, fn_ref!(deque_setitem), 3),
-        slot(NameId::DunderDelitem, fn_ref!(deque_delitem), 2),
-        slot(NameId::DunderAdd, fn_ref!(deque_add), 2),
-        slot(NameId::DunderIadd, fn_ref!(deque_iadd), 2),
-        slot(NameId::DunderMul, fn_ref!(deque_mul), 2),
-        slot(NameId::DunderRmul, fn_ref!(deque_mul), 2),
-        slot(NameId::DunderImul, fn_ref!(deque_imul), 2),
-        slot(NameId::DunderLt, fn_ref!(deque_lt), 2),
-        slot(NameId::DunderLe, fn_ref!(deque_le), 2),
-        slot(NameId::DunderEq, fn_ref!(deque_eq), 2),
-        slot(NameId::DunderNe, fn_ref!(deque_ne), 2),
-        slot(NameId::DunderGt, fn_ref!(deque_gt), 2),
-        slot(NameId::DunderGe, fn_ref!(deque_ge), 2),
-        fixed(
-            NameId::DunderClassGetitem,
-            Kind::ClassMethodDescriptor,
-            fn_ref!(molt_generic_alias_new),
-            2,
-        ),
-        method(NameId::DunderReversed, fn_ref!(deque_reversed), 1),
-        method(NameId::DunderReduce, fn_ref!(deque_reduce), 1),
-        method(NameId::DunderCopy, fn_ref!(deque_copy), 1),
-        method(NameId::Copy, fn_ref!(deque_copy), 1),
-        method(NameId::Append, fn_ref!(deque_append), 2),
-        method(NameId::Appendleft, fn_ref!(deque_appendleft), 2),
-        method(NameId::Extend, fn_ref!(deque_extend), 2),
-        method(NameId::Extendleft, fn_ref!(deque_extendleft), 2),
-        method(NameId::Pop, fn_ref!(deque_pop), 1),
-        method(NameId::Popleft, fn_ref!(deque_popleft), 1),
-        method(NameId::Clear, fn_ref!(deque_clear), 1),
-        method(NameId::Count, fn_ref!(deque_count), 2),
-        method(NameId::Insert, fn_ref!(deque_insert), 3),
-        method(NameId::Remove, fn_ref!(deque_remove), 2),
-        method(NameId::Reverse, fn_ref!(deque_reverse), 1),
-        variadic(
-            NameId::Rotate,
-            Kind::MethodDescriptor,
-            fn_ref!(deque_rotate),
-        ),
-        variadic(NameId::Index, Kind::MethodDescriptor, fn_ref!(deque_index)),
-    ];
+    let methods = || {
+        [
+            variadic(NameId::DunderNew, Kind::Constructor, fn_ref!(deque_new)).with_owner_context(),
+            variadic(
+                NameId::DunderInit,
+                Kind::WrapperDescriptor,
+                fn_ref!(deque_init),
+            ),
+            slot(NameId::DunderRepr, fn_ref!(deque_repr), 1),
+            slot(NameId::DunderLen, fn_ref!(deque_len), 1),
+            slot(NameId::DunderIter, fn_ref!(deque_iter), 1),
+            slot(NameId::DunderContains, fn_ref!(deque_contains), 2),
+            slot(NameId::DunderGetitem, fn_ref!(deque_getitem), 2),
+            slot(NameId::DunderSetitem, fn_ref!(deque_setitem), 3),
+            slot(NameId::DunderDelitem, fn_ref!(deque_delitem), 2),
+            slot(NameId::DunderAdd, fn_ref!(deque_add), 2),
+            slot(NameId::DunderIadd, fn_ref!(deque_iadd), 2),
+            slot(NameId::DunderMul, fn_ref!(deque_mul), 2),
+            slot(NameId::DunderRmul, fn_ref!(deque_mul), 2),
+            slot(NameId::DunderImul, fn_ref!(deque_imul), 2),
+            slot(NameId::DunderLt, fn_ref!(deque_lt), 2),
+            slot(NameId::DunderLe, fn_ref!(deque_le), 2),
+            slot(NameId::DunderEq, fn_ref!(deque_eq), 2),
+            slot(NameId::DunderNe, fn_ref!(deque_ne), 2),
+            slot(NameId::DunderGt, fn_ref!(deque_gt), 2),
+            slot(NameId::DunderGe, fn_ref!(deque_ge), 2),
+            fixed(
+                NameId::DunderClassGetitem,
+                Kind::ClassMethodDescriptor,
+                fn_ref!(molt_generic_alias_new),
+                2,
+            ),
+            method(NameId::DunderReversed, fn_ref!(deque_reversed), 1),
+            method(NameId::DunderReduce, fn_ref!(deque_reduce), 1),
+            method(NameId::DunderCopy, fn_ref!(deque_copy), 1),
+            method(NameId::Copy, fn_ref!(deque_copy), 1),
+            method(NameId::Append, fn_ref!(deque_append), 2),
+            method(NameId::Appendleft, fn_ref!(deque_appendleft), 2),
+            method(NameId::Extend, fn_ref!(deque_extend), 2),
+            method(NameId::Extendleft, fn_ref!(deque_extendleft), 2),
+            method(NameId::Pop, fn_ref!(deque_pop), 1),
+            method(NameId::Popleft, fn_ref!(deque_popleft), 1),
+            method(NameId::Clear, fn_ref!(deque_clear), 1),
+            method(NameId::Count, fn_ref!(deque_count), 2),
+            method(NameId::Insert, fn_ref!(deque_insert), 3),
+            method(NameId::Remove, fn_ref!(deque_remove), 2),
+            method(NameId::Reverse, fn_ref!(deque_reverse), 1),
+            variadic(
+                NameId::Rotate,
+                Kind::MethodDescriptor,
+                fn_ref!(deque_rotate),
+            ),
+            variadic(NameId::Index, Kind::MethodDescriptor, fn_ref!(deque_index)),
+        ]
+    };
     init_cached_runtime_class_configured(
         py,
         &runtime_state(py).collections.deque,
@@ -488,7 +497,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             if let Some(class) = obj_from_bits(owner).as_ptr() {
                 unsafe { class_install_pattern_flags(class, Py_TPFLAGS_SEQUENCE) };
             }
-            configure_runtime_class_methods(py, owner, dict, &methods)
+            configure_runtime_class_methods(py, owner, dict, &methods())
                 && publish_getter(py, owner, dict, NameId::Maxlen, fn_ref!(deque_maxlen))
                 && crate::builtins::types::set_class_method(py, dict, NameId::DunderHash, none())
         },
@@ -834,7 +843,10 @@ fn take(py: &PyToken<'_>, bits: u64, left: bool) -> u64 {
         };
         // Free half of a ring that is three quarters empty: O(1) for each pop.
         if items.capacity() > SMALL_RING && items.len() < items.capacity() / 4 {
-            items.shrink_to(items.capacity() / 2);
+            // Without memory for the smaller ring, the large one stays.
+            if let Some(ring) = same_items(items, items.capacity() / 2) {
+                **items = ring;
+            }
         }
         item
     });
@@ -900,7 +912,9 @@ attached!(deque_insert, py, (bits, index, item), {
         index.min(len as i64)
     } as usize;
     let deque = unsafe { &mut *deque };
-    let items = deque.items.get_or_insert_default();
+    let Some(items) = boxed_or_default(&mut deque.items) else {
+        return raise(py, BuiltinExc::MemoryError, "");
+    };
     if items.try_reserve(1).is_err() {
         return raise(py, BuiltinExc::MemoryError, "");
     }
@@ -1083,34 +1097,36 @@ fn directed_class(py: &PyToken<'_>, direction: Direction) -> u64 {
             fn_ref!(deque_reverse_iterator_next),
         ),
     };
-    let methods = [
-        variadic(NameId::DunderNew, Kind::Constructor, new).with_owner_context(),
-        fixed(
-            NameId::DunderIter,
-            Kind::WrapperDescriptor,
-            fn_ref!(deque_iterator_iter),
-            1,
-        ),
-        fixed(NameId::DunderNext, Kind::WrapperDescriptor, next, 1),
-        fixed(
-            NameId::DunderLengthHint,
-            Kind::MethodDescriptor,
-            fn_ref!(deque_iterator_length_hint),
-            1,
-        ),
-        fixed(
-            NameId::DunderReduce,
-            Kind::MethodDescriptor,
-            fn_ref!(deque_iterator_reduce),
-            1,
-        ),
-    ];
+    let methods = || {
+        [
+            variadic(NameId::DunderNew, Kind::Constructor, new).with_owner_context(),
+            fixed(
+                NameId::DunderIter,
+                Kind::WrapperDescriptor,
+                fn_ref!(deque_iterator_iter),
+                1,
+            ),
+            fixed(NameId::DunderNext, Kind::WrapperDescriptor, next, 1),
+            fixed(
+                NameId::DunderLengthHint,
+                Kind::MethodDescriptor,
+                fn_ref!(deque_iterator_length_hint),
+                1,
+            ),
+            fixed(
+                NameId::DunderReduce,
+                Kind::MethodDescriptor,
+                fn_ref!(deque_iterator_reduce),
+                1,
+            ),
+        ]
+    };
     init_cached_runtime_class_configured(
         py,
         slot,
         name,
         heap_layout::<DequeIterator>(direction.shape(), false),
-        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods),
+        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods()),
     )
 }
 

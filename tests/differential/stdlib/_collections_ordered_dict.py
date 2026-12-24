@@ -1,6 +1,6 @@
 """Purpose: _collections.OrderedDict matches CPython, with its order and its live views.
 
-`_collections` is imported directly: `import collections` needs lazy imports on 3.15.
+`_collections` is the provider under test, so the program imports it directly.
 """
 
 import _weakref
@@ -122,6 +122,48 @@ print("added by dict", list(o), len(o), "c" in o, o.pop("c", "absent"), list(rev
 o["c"] = 4
 print("added to the order", o)
 
+
+def replaced():
+    """A plain dict method leaves the old place of "a" in the order."""
+    table = OrderedDict(a=1, b=2)
+    dict.__delitem__(table, "a")
+    table["a"] = 9
+    return table
+
+
+o = replaced()
+print("replaced by dict", list(o), list(reversed(o)), list(o.items()), len(o))
+attempt("replaced copy", lambda: list(o.copy()))
+attempt("replaced equal", lambda: o == OrderedDict(b=2, a=9))
+print("replaced first", o.popitem(last=False), len(o))
+attempt("replaced rest", lambda: list(o))
+attempt("replaced popitem", lambda: o.popitem(last=False))
+o = replaced()
+o.move_to_end("a", last=False)
+print("replaced move", list(o), list(reversed(o)))
+o = replaced()
+for number in range(20):
+    o[number] = number
+print("replaced and grown", list(o), list(reversed(o)))
+o = OrderedDict(a=1, b=2)
+dict.__delitem__(o, "a")
+
+
+def grow():
+    for number in range(20):
+        o[number] = number
+
+
+attempt("grown without a key", grow)
+attempt("popitem without a key", lambda: o.popitem(last=False))
+attempt("iterate without a key", lambda: list(o))
+o = OrderedDict(a=1, b=2)
+step = iter(o)
+dict.__delitem__(o, "a")
+dict.__setitem__(o, "c", 3)
+attempt("step without a key", lambda: next(step))
+attempt("step after the error", lambda: next(step, "end"))
+
 o = OrderedDict(x=1, y=2)
 drained = OrderedDict.fromkeys(range(6))
 del drained[3], drained[2]
@@ -225,6 +267,50 @@ o.move_to_end(k[2], last=False)
 del o[k[0]]
 o[Key("b")] = 5
 print("colliding", o, k[0] in o, o[k[3]], o.popitem(last=False), o)
+
+
+class Counted:
+    """A key that counts its hash calls and can refuse one."""
+
+    calls = 0
+    refuse = False
+
+    def __hash__(self):
+        Counted.calls += 1
+        if Counted.refuse:
+            raise ValueError("no hash")
+        return 11
+
+
+def calls(label, operation):
+    Counted.calls = 0
+    result = len(operation())
+    print("hash calls", label, result, Counted.calls)
+
+
+o = OrderedDict([(Counted(), 1), ("other", 2)])
+calls("keys", lambda: list(o))
+calls("values", lambda: list(o.values()))
+calls("items", lambda: list(o.items()))
+calls("copy", o.copy)
+step = iter(o)
+Counted.refuse = True
+attempt("refused hash", lambda: next(step))
+attempt("after the refused hash", lambda: next(step, "end"))
+Counted.refuse = False
+
+
+class Again:
+    """Its finalizer uses the iterator that released it."""
+
+    def __del__(self):
+        print("again", next(again, "end"))
+
+
+table = OrderedDict(only=Again())
+again = iter(table)
+del table
+print("last owner", next(again), next(again, "end"), next(again, "end"))
 
 
 class Node:

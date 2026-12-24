@@ -1,13 +1,14 @@
 //! `collections.OrderedDict`: a dict subclass whose order can change.
 //!
 //! The order is a linked list beside the dict storage ([`KeyOrder`]), as in
-//! CPython: every step costs O(1) whatever keys were deleted, and a move leaves
-//! the plain dict's own order alone. Pinned CPython Objects/odictobject.c owns
-//! the order of calls, errors and mutation checks. A plain dict method on an
+//! CPython: a step costs O(1) whatever keys were deleted, and a move leaves the
+//! plain dict's own order alone. The first step after the storage was rebuilt
+//! costs O(n), as in CPython. Pinned CPython Objects/odictobject.c owns the
+//! order of calls, errors and mutation checks. A plain dict method on an
 //! OrderedDict changes the storage alone. A key that it removed then raises
-//! KeyError when the order reaches it.
-use super::key_order::{End, KeyOrder, NO_NODE};
-use super::{Method, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
+//! KeyError when the order reaches it, unless the key has a new row.
+use super::key_order::{End, KeyOrder, NO_NODE, Unfollowed};
+use super::{boxed_or_default, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
 use crate::builtins::classes::class_short_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::{missing_bits, not_implemented_bits};
@@ -47,9 +48,8 @@ struct OrderedDictIterator {
     owner: u64,
     /// The next key to give, owned while `node` is not `NO_NODE`.
     key: u64,
+    /// Where the order had that key when the iterator took it.
     node: usize,
-    /// The storage layout that gave `node`.
-    layout: Option<u64>,
     state: u64,
     size: usize,
     /// Bits of `ITEMS`, `VALUES` and `REVERSE`.
@@ -151,18 +151,49 @@ impl Receiver {
         self.order().map_or(NO_NODE, |order| order.end(end))
     }
 
-    /// The pair at `node`, borrowed. None raises KeyError: a plain dict method
-    /// removed the key.
-    fn pair(self, py: &PyToken<'_>, node: usize) -> Option<(u64, u64, u64)> {
-        let order = self.order()?;
-        let entry = order.node(node);
-        match unsafe { order.row(self.dict, node) } {
-            Some(row) => {
-                let value = unsafe { dict_entries(self.dict) }[row].value;
-                Some((entry.key, value, entry.hash))
+    /// The order under the row numbers of the present storage. None, with no
+    /// error pending, means that no key has a node ([`Unfollowed::LostKey`]).
+    fn follow<'a>(self, py: &PyToken<'_>) -> Option<&'a mut KeyOrder> {
+        let order = unsafe { (*self.object).order.as_deref_mut() }?;
+        match unsafe { order.follow(self.dict) } {
+            Ok(()) => Some(order),
+            Err(Unfollowed::LostKey) => None,
+            Err(Unfollowed::Memory) => {
+                crate::record_memory_error_without_allocation(py);
+                None
             }
-            None => raise_key_error_with_key(py, entry.key),
         }
+    }
+
+    /// The row of `key`, tried first at `near`, where the order had it. A search
+    /// can run Python code; the caller holds the key and the dict. `u64::MAX` is
+    /// the hash of a key whose `__hash__` raised.
+    fn row_near(self, py: &PyToken<'_>, key: u64, near: usize, hash: u64) -> Option<usize> {
+        if hash == u64::MAX {
+            return None;
+        }
+        let there = unsafe { dict_entries(self.dict) }
+            .get(near)
+            .is_some_and(|row| row.key == key && row.hash.is_some());
+        if there {
+            return Some(near);
+        }
+        unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()?
+    }
+
+    /// The node of `key`, which is also its row. None raises KeyError: a plain
+    /// dict method removed the key.
+    fn node_near(self, py: &PyToken<'_>, key: u64, near: usize, hash: u64) -> Option<usize> {
+        let row = self.row_near(py, key, near, hash);
+        if let Some(row) = row
+            && self.follow(py).is_some_and(|order| order.has(row))
+        {
+            return Some(row);
+        }
+        if exception_pending(py) {
+            return None;
+        }
+        raise_key_error_with_key(py, key)
     }
 
     /// `self[key] = value`. A subclass can override `__setitem__`.
@@ -188,11 +219,16 @@ impl Receiver {
         let Ok((row, _retired)) = stored else {
             return false;
         };
-        let order = unsafe { (*self.object).order.get_or_insert_default() };
-        if !unsafe { order.follow(py, self.dict) } {
-            drop(unsafe { dict_remove_row_at(py, self.dict, row) });
-            return false;
+        if boxed_or_default(unsafe { &mut (*self.object).order }).is_none() {
+            crate::record_memory_error_without_allocation(py);
         }
+        let Some(order) = self.follow(py) else {
+            let _reverted = unsafe { dict_remove_row_at(py, self.dict, row) };
+            if !exception_pending(py) {
+                let _: Option<()> = raise_key_error_with_key(py, key);
+            }
+            return false;
+        };
         if !order.has(row) {
             inc_ref_bits(py, key);
             order.insert(row, key, hash, End::Last);
@@ -204,10 +240,11 @@ impl Receiver {
     /// The row of `key` and whether the order holds it.
     fn find(self, py: &PyToken<'_>, key: u64, hash: u64) -> Option<(usize, bool)> {
         let row = unsafe { dict_find_entry_with_hash(py, self.dict, key, hash) }.ok()??;
-        let Some(order) = (unsafe { (*self.object).order.as_deref_mut() }) else {
-            return Some((row, false));
-        };
-        unsafe { order.follow(py, self.dict) }.then(|| (row, order.has(row)))
+        match self.follow(py) {
+            Some(order) => Some((row, order.has(row))),
+            None if exception_pending(py) => None,
+            None => Some((row, false)),
+        }
     }
 
     /// Takes `node` out of the order and `row` out of the dict. Both change
@@ -241,10 +278,11 @@ impl Receiver {
 }
 
 /// A place in the order that stays correct while Python code runs, as long as
-/// the state of the OrderedDict is the same.
+/// the state of the OrderedDict is the same. CPython holds the node itself.
 struct Walk {
     node: usize,
     layout: Option<u64>,
+    passed: usize,
 }
 
 impl Walk {
@@ -252,17 +290,22 @@ impl Walk {
         Self {
             node: dict.end(End::First),
             layout: dict.order().and_then(|order| order.layout()),
+            passed: 0,
         }
     }
 
-    /// Go past the node of `key`.
-    fn step(&mut self, dict: Receiver, key: u64) {
+    fn step(&mut self, dict: Receiver) {
         let Some(order) = dict.order() else {
             self.node = NO_NODE;
             return;
         };
-        let node = order.find(self.node, self.layout, key);
-        self.node = order.toward(node, End::Last);
+        self.passed += 1;
+        // New row numbers for the same order are rare, so that walk starts again.
+        self.node = if self.layout == order.layout() {
+            order.toward(self.node, End::Last)
+        } else {
+            order.nth(self.passed)
+        };
         self.layout = order.layout();
     }
 }
@@ -271,39 +314,41 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
     let slot = |name, callable, arity| fixed(name, Kind::WrapperDescriptor, callable, arity);
     let method = |name, callable, arity| fixed(name, Kind::MethodDescriptor, callable, arity);
     let named = |name, callable| variadic(name, Kind::MethodDescriptor, callable);
-    let methods: [Method<'static>; 23] = [
-        variadic(
-            NameId::DunderInit,
-            Kind::WrapperDescriptor,
-            fn_ref!(ordered_dict_init),
-        ),
-        slot(NameId::DunderRepr, fn_ref!(ordered_dict_repr), 1),
-        slot(NameId::DunderSetitem, fn_ref!(ordered_dict_setitem), 3),
-        slot(NameId::DunderDelitem, fn_ref!(ordered_dict_delitem), 2),
-        slot(NameId::DunderIter, fn_ref!(ordered_dict_iter), 1),
-        slot(NameId::DunderEq, fn_ref!(ordered_dict_eq), 2),
-        slot(NameId::DunderNe, fn_ref!(ordered_dict_ne), 2),
-        slot(NameId::DunderOr, fn_ref!(ordered_dict_or), 2),
-        slot(NameId::DunderRor, fn_ref!(ordered_dict_ror), 2),
-        slot(NameId::DunderIor, fn_ref!(ordered_dict_ior), 2),
-        method(NameId::DunderReversed, fn_ref!(ordered_dict_reversed), 1),
-        method(NameId::DunderReduce, fn_ref!(ordered_dict_reduce), 1),
-        method(NameId::Keys, fn_ref!(ordered_dict_keys), 1),
-        method(NameId::Values, fn_ref!(ordered_dict_values), 1),
-        method(NameId::Items, fn_ref!(ordered_dict_items), 1),
-        method(NameId::Copy, fn_ref!(ordered_dict_copy), 1),
-        method(NameId::Clear, fn_ref!(ordered_dict_clear), 1),
-        named(NameId::Setdefault, fn_ref!(ordered_dict_setdefault)),
-        named(NameId::Pop, fn_ref!(ordered_dict_pop)),
-        named(NameId::Popitem, fn_ref!(ordered_dict_popitem)),
-        named(NameId::MoveToEnd, fn_ref!(ordered_dict_move_to_end)),
-        named(NameId::Update, fn_ref!(ordered_dict_update)),
-        variadic(
-            NameId::Fromkeys,
-            Kind::ClassMethodDescriptor,
-            fn_ref!(ordered_dict_fromkeys),
-        ),
-    ];
+    let methods = || {
+        [
+            variadic(
+                NameId::DunderInit,
+                Kind::WrapperDescriptor,
+                fn_ref!(ordered_dict_init),
+            ),
+            slot(NameId::DunderRepr, fn_ref!(ordered_dict_repr), 1),
+            slot(NameId::DunderSetitem, fn_ref!(ordered_dict_setitem), 3),
+            slot(NameId::DunderDelitem, fn_ref!(ordered_dict_delitem), 2),
+            slot(NameId::DunderIter, fn_ref!(ordered_dict_iter), 1),
+            slot(NameId::DunderEq, fn_ref!(ordered_dict_eq), 2),
+            slot(NameId::DunderNe, fn_ref!(ordered_dict_ne), 2),
+            slot(NameId::DunderOr, fn_ref!(ordered_dict_or), 2),
+            slot(NameId::DunderRor, fn_ref!(ordered_dict_ror), 2),
+            slot(NameId::DunderIor, fn_ref!(ordered_dict_ior), 2),
+            method(NameId::DunderReversed, fn_ref!(ordered_dict_reversed), 1),
+            method(NameId::DunderReduce, fn_ref!(ordered_dict_reduce), 1),
+            method(NameId::Keys, fn_ref!(ordered_dict_keys), 1),
+            method(NameId::Values, fn_ref!(ordered_dict_values), 1),
+            method(NameId::Items, fn_ref!(ordered_dict_items), 1),
+            method(NameId::Copy, fn_ref!(ordered_dict_copy), 1),
+            method(NameId::Clear, fn_ref!(ordered_dict_clear), 1),
+            named(NameId::Setdefault, fn_ref!(ordered_dict_setdefault)),
+            named(NameId::Pop, fn_ref!(ordered_dict_pop)),
+            named(NameId::Popitem, fn_ref!(ordered_dict_popitem)),
+            named(NameId::MoveToEnd, fn_ref!(ordered_dict_move_to_end)),
+            named(NameId::Update, fn_ref!(ordered_dict_update)),
+            variadic(
+                NameId::Fromkeys,
+                Kind::ClassMethodDescriptor,
+                fn_ref!(ordered_dict_fromkeys),
+            ),
+        ]
+    };
     init_cached_runtime_class_with_base(
         py,
         &runtime_state(py).collections.ordered_dict,
@@ -322,7 +367,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
                 variable_sized: false,
             }),
         },
-        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods),
+        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods()),
     )
 }
 
@@ -335,20 +380,22 @@ fn view_class(py: &PyToken<'_>, kind: DictionaryViewKind) -> u64 {
         DictionaryViewKind::Values => (&state.ordered_values, "odict_values", builtins.dict_values),
         DictionaryViewKind::Items => (&state.ordered_items, "odict_items", builtins.dict_items),
     };
-    let methods = [
-        fixed(
-            NameId::DunderIter,
-            Kind::WrapperDescriptor,
-            fn_ref!(ordered_dict_view_iter),
-            1,
-        ),
-        fixed(
-            NameId::DunderReversed,
-            Kind::MethodDescriptor,
-            fn_ref!(ordered_dict_view_reversed),
-            1,
-        ),
-    ];
+    let methods = || {
+        [
+            fixed(
+                NameId::DunderIter,
+                Kind::WrapperDescriptor,
+                fn_ref!(ordered_dict_view_iter),
+                1,
+            ),
+            fixed(
+                NameId::DunderReversed,
+                Kind::MethodDescriptor,
+                fn_ref!(ordered_dict_view_reversed),
+                1,
+            ),
+        ]
+    };
     init_cached_runtime_class_with_base(
         py,
         slot,
@@ -365,31 +412,33 @@ fn view_class(py: &PyToken<'_>, kind: DictionaryViewKind) -> u64 {
                 variable_sized: false,
             }),
         },
-        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods),
+        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods()),
     )
 }
 
 fn iterator_class(py: &PyToken<'_>) -> u64 {
-    let methods = [
-        fixed(
-            NameId::DunderIter,
-            Kind::WrapperDescriptor,
-            fn_ref!(ordered_dict_iterator_iter),
-            1,
-        ),
-        fixed(
-            NameId::DunderNext,
-            Kind::WrapperDescriptor,
-            fn_ref!(ordered_dict_iterator_next),
-            1,
-        ),
-        fixed(
-            NameId::DunderReduce,
-            Kind::MethodDescriptor,
-            fn_ref!(ordered_dict_iterator_reduce),
-            1,
-        ),
-    ];
+    let methods = || {
+        [
+            fixed(
+                NameId::DunderIter,
+                Kind::WrapperDescriptor,
+                fn_ref!(ordered_dict_iterator_iter),
+                1,
+            ),
+            fixed(
+                NameId::DunderNext,
+                Kind::WrapperDescriptor,
+                fn_ref!(ordered_dict_iterator_next),
+                1,
+            ),
+            fixed(
+                NameId::DunderReduce,
+                Kind::MethodDescriptor,
+                fn_ref!(ordered_dict_iterator_reduce),
+                1,
+            ),
+        ]
+    };
     let mut layout =
         heap_layout::<OrderedDictIterator>(ObjectShapeId::CollectionsOrderedDictIterator, false);
     layout.native_module = None;
@@ -398,7 +447,7 @@ fn iterator_class(py: &PyToken<'_>) -> u64 {
         &runtime_state(py).collections.ordered_dict_iterator,
         "odict_iterator",
         layout,
-        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods),
+        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods()),
     )
 }
 
@@ -715,13 +764,13 @@ attached!(ordered_dict_popitem, py, (args, kwargs), {
             let Some(order) = target.order().filter(|_| node != NO_NODE) else {
                 return raise_exception(py, BuiltinExc::KeyError, "dictionary is empty");
             };
-            let key = order.node(node).key;
-            let Some(row) = (unsafe { order.row(target.dict, node) }) else {
-                return raise_key_error_with_key(py, key);
+            let entry = order.node(node);
+            inc_ref_bits(py, entry.key);
+            let key = owned(py, entry.key);
+            let Some(node) = target.node_near(py, key.bits(), node, entry.hash) else {
+                return none();
             };
-            inc_ref_bits(py, key);
-            let key = owned(py, key);
-            let value = target.remove(py, Some(node), row);
+            let value = target.remove(py, Some(node), node);
             object_bits(alloc_tuple(py, &[key.bits(), value.bits()]))
         }
     )
@@ -802,16 +851,24 @@ attached!(ordered_dict_copy, py, (bits), {
     let state = source.state();
     let mut walk = Walk::start(source);
     while walk.node != NO_NODE {
-        let Some((key, value, hash)) = source.pair(py, walk.node) else {
+        let Some(entry) = source.order().map(|order| order.node(walk.node)) else {
             return none();
         };
-        inc_ref_bits(py, key);
-        let key = owned(py, key);
+        inc_ref_bits(py, entry.key);
+        let key = owned(py, entry.key);
         let stored = match target {
             Some(target) => {
+                let row = source.row_near(py, key.bits(), walk.node, hash_bits(py, key.bits()));
+                let Some(row) = row else {
+                    if exception_pending(py) {
+                        return none();
+                    }
+                    return raise_key_error_with_key(py, key.bits());
+                };
+                let value = unsafe { dict_entries(source.dict) }[row].value;
                 inc_ref_bits(py, value);
                 let value = owned(py, value);
-                target.set_hashed(py, key.bits(), value.bits(), hash)
+                target.set_hashed(py, key.bits(), value.bits(), entry.hash)
             }
             None => {
                 let value = owned(py, crate::molt_index_attached_body(py, bits, key.bits()));
@@ -827,7 +884,7 @@ attached!(ordered_dict_copy, py, (bits), {
         if source.state() != state {
             return raise_exception(py, BuiltinExc::RuntimeError, MUTATED);
         }
-        walk.step(source, key.bits());
+        walk.step(source);
     }
     copy.into_bits()
 });
@@ -893,8 +950,8 @@ fn same_order(py: &PyToken<'_>, left: Receiver, right: Receiver) -> Option<bool>
         if !matches!(outcome, CompareBoolOutcome::True) {
             return Some(false);
         }
-        walk.step(left, key.bits());
-        other_walk.step(right, other.bits());
+        walk.step(left);
+        other_walk.step(right);
     }
 }
 
@@ -1058,7 +1115,6 @@ fn iterate(py: &PyToken<'_>, bits: u64, kind: u64) -> u64 {
             owner: bits,
             key,
             node,
-            layout: order.and_then(|order| order.layout()),
             state: dict.state(),
             size: dict_len(dict.dict),
             kind,
@@ -1115,58 +1171,79 @@ attached!(ordered_dict_iterator_iter, py, (bits), {
 });
 
 /// The next item, or None when the iterator has ended or has raised. CPython's
-/// `odictiter_iternext`.
-fn advance(py: &PyToken<'_>, iterator: &mut OrderedDictIterator) -> Option<u64> {
-    if iterator.owner == 0 {
+/// `odictiter_iternext`. A release or a key search can run code that uses this
+/// iterator again, so no borrow of it lives across one.
+fn advance(py: &PyToken<'_>, iterator: *mut OrderedDictIterator) -> Option<u64> {
+    let OrderedDictIterator {
+        owner,
+        key,
+        node,
+        state,
+        size,
+        kind,
+    } = unsafe { iterator.read() };
+    if owner == 0 {
         return None;
     }
-    let dict = Receiver::admit(py, iterator.owner)?;
-    let ended = iterator.node == NO_NODE;
-    if ended || dict.state() != iterator.state {
-        let _owner = owned(py, std::mem::take(&mut iterator.owner));
+    let dict = Receiver::admit(py, owner)?;
+    let ended = node == NO_NODE;
+    if ended || dict.state() != state {
+        unsafe {
+            (*iterator).owner = 0;
+            (*iterator).node = NO_NODE;
+        }
+        let _owner = owned(py, owner);
         if ended {
             return None;
         }
-        iterator.node = NO_NODE;
-        let _key = owned(py, iterator.key);
+        let _key = owned(py, key);
         return raise_exception(py, BuiltinExc::RuntimeError, MUTATED);
     }
-    if iterator.size != unsafe { dict_len(dict.dict) } {
+    if size != unsafe { dict_len(dict.dict) } {
         // No dict has this size, so the error stays.
-        iterator.size = usize::MAX;
+        unsafe { (*iterator).size = usize::MAX };
         return raise_exception(
             py,
             BuiltinExc::RuntimeError,
             "OrderedDict changed size during iteration",
         );
     }
-    let order = dict.order()?;
-    let node = order.find(iterator.node, iterator.layout, iterator.key);
-    let Some((_, value, _)) = dict.pair(py, node) else {
-        iterator.node = NO_NODE;
-        let _key = owned(py, iterator.key);
-        return None;
+    // This step owns the key and holds the dict from here.
+    unsafe { (*iterator).node = NO_NODE };
+    let key = owned(py, key);
+    inc_ref_bits(py, owner);
+    let _dict = owned(py, owner);
+    let node = dict.node_near(py, key.bits(), node, hash_bits(py, key.bits()))?;
+    let direction = if kind & REVERSE == 0 {
+        End::Last
+    } else {
+        End::First
     };
-    let key = owned(py, iterator.key);
-    iterator.node = order.toward(
-        node,
-        if iterator.kind & REVERSE == 0 {
-            End::Last
-        } else {
-            End::First
-        },
-    );
-    iterator.layout = order.layout();
-    if iterator.node != NO_NODE {
-        iterator.key = order.node(iterator.node).key;
-        inc_ref_bits(py, iterator.key);
+    let order = dict.order()?;
+    let next = order.toward(node, direction);
+    if next != NO_NODE && unsafe { (*iterator).owner } != 0 {
+        let key = order.node(next).key;
+        inc_ref_bits(py, key);
+        unsafe {
+            (*iterator).key = key;
+            (*iterator).node = next;
+        }
     }
-    if iterator.kind & (ITEMS | VALUES) == 0 {
+    if kind & (ITEMS | VALUES) == 0 {
         return Some(key.into_bits());
     }
+    // CPython reads the value with a second lookup, which hashes the key again.
+    let Some(row) = dict.row_near(py, key.bits(), node, hash_bits(py, key.bits())) else {
+        unsafe { detach_iterator(iterator.cast(), |bits| dec_ref_bits(py, bits)) };
+        if exception_pending(py) {
+            return None;
+        }
+        return raise_key_error_with_key(py, key.bits());
+    };
+    let value = unsafe { dict_entries(dict.dict) }[row].value;
     inc_ref_bits(py, value);
     let value = owned(py, value);
-    if iterator.kind & VALUES != 0 {
+    if kind & VALUES != 0 {
         return Some(value.into_bits());
     }
     let item = object_bits(alloc_tuple(py, &[key.bits(), value.bits()]));
@@ -1187,7 +1264,7 @@ attached!(ordered_dict_iterator_next, py, (bits), {
     let Some(ptr) = iterator_payload(py, bits) else {
         return none();
     };
-    match advance(py, unsafe { &mut *ptr }) {
+    match advance(py, ptr) {
         Some(item) => item,
         None if exception_pending(py) => none(),
         None => raise_exception(py, BuiltinExc::StopIteration, ""),
@@ -1203,7 +1280,7 @@ attached!(ordered_dict_iterator_reduce, py, (bits), {
     let mut rest = OrderedDictIterator { ..*source };
     unsafe { visit_iterator((&raw mut rest).cast(), |bits| inc_ref_bits(py, bits)) };
     let mut items = Vec::new();
-    while let Some(item) = advance(py, &mut rest) {
+    while let Some(item) = advance(py, &raw mut rest) {
         items.push(owned(py, item));
     }
     unsafe { detach_iterator((&raw mut rest).cast(), |bits| dec_ref_bits(py, bits)) };

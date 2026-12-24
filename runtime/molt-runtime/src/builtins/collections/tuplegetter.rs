@@ -49,47 +49,49 @@ fn replace_doc(py: &PyToken<'_>, ptr: *mut TupleGetterPayload, new: u64) {
 pub(crate) fn class(py: &PyToken<'_>) -> u64 {
     let signature = RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true);
     use NativeCallableKind::{Constructor, MethodDescriptor, WrapperDescriptor};
-    let methods = [
-        RuntimeClassMethodSpec::with_signature(
-            NameId::DunderNew,
-            Constructor,
-            fn_ref!(tuplegetter_new),
-            2,
-            signature,
-        )
-        .with_owner_context(),
-        RuntimeClassMethodSpec::with_signature(
-            NameId::DunderGet,
-            WrapperDescriptor,
-            fn_ref!(tuplegetter_get),
-            2,
-            signature,
-        ),
-        RuntimeClassMethodSpec::fixed(
-            NameId::DunderSet,
-            WrapperDescriptor,
-            fn_ref!(tuplegetter_set),
-            3,
-        ),
-        RuntimeClassMethodSpec::fixed(
-            NameId::DunderDelete,
-            WrapperDescriptor,
-            fn_ref!(tuplegetter_delete),
-            2,
-        ),
-        RuntimeClassMethodSpec::fixed(
-            NameId::DunderRepr,
-            WrapperDescriptor,
-            fn_ref!(tuplegetter_repr),
-            1,
-        ),
-        RuntimeClassMethodSpec::fixed(
-            NameId::DunderReduce,
-            MethodDescriptor,
-            fn_ref!(tuplegetter_reduce),
-            1,
-        ),
-    ];
+    let methods = || {
+        [
+            RuntimeClassMethodSpec::with_signature(
+                NameId::DunderNew,
+                Constructor,
+                fn_ref!(tuplegetter_new),
+                2,
+                signature,
+            )
+            .with_owner_context(),
+            RuntimeClassMethodSpec::with_signature(
+                NameId::DunderGet,
+                WrapperDescriptor,
+                fn_ref!(tuplegetter_get),
+                2,
+                signature,
+            ),
+            RuntimeClassMethodSpec::fixed(
+                NameId::DunderSet,
+                WrapperDescriptor,
+                fn_ref!(tuplegetter_set),
+                3,
+            ),
+            RuntimeClassMethodSpec::fixed(
+                NameId::DunderDelete,
+                WrapperDescriptor,
+                fn_ref!(tuplegetter_delete),
+                2,
+            ),
+            RuntimeClassMethodSpec::fixed(
+                NameId::DunderRepr,
+                WrapperDescriptor,
+                fn_ref!(tuplegetter_repr),
+                1,
+            ),
+            RuntimeClassMethodSpec::fixed(
+                NameId::DunderReduce,
+                MethodDescriptor,
+                fn_ref!(tuplegetter_reduce),
+                1,
+            ),
+        ]
+    };
     init_cached_runtime_class_configured(
         py,
         &runtime_state(py).collections.tuplegetter,
@@ -102,7 +104,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class, dict| {
-            configure_runtime_class_methods(py, class, dict, &methods)
+            configure_runtime_class_methods(py, class, dict, &methods())
                 && publish_attribute(
                     py,
                     class,

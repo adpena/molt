@@ -125,6 +125,24 @@ fn object_bits(ptr: *mut u8) -> u64 {
     }
 }
 
+/// `slot`'s value, made in a new box when it is absent. None, with nothing
+/// changed, means that memory ran out: `Box::new` would end the process.
+fn boxed_or_default<T: Default>(slot: &mut Option<Box<T>>) -> Option<&mut T> {
+    if slot.is_none() {
+        let layout = std::alloc::Layout::new::<T>();
+        assert_ne!(layout.size(), 0, "a box without storage has no allocation");
+        let ptr = unsafe { std::alloc::alloc(layout) }.cast::<T>();
+        if ptr.is_null() {
+            return None;
+        }
+        *slot = Some(unsafe {
+            ptr.write(T::default());
+            Box::from_raw(ptr)
+        });
+    }
+    slot.as_deref_mut()
+}
+
 fn owned<'a>(py: &'a PyToken<'_>, bits: u64) -> OwnedRuntimeValue<'a> {
     unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), bits) }
 }

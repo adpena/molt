@@ -3,7 +3,7 @@
 //! The word sits in front of the dict storage that every dict subclass has, so
 //! lookup, iteration and update are the ordinary dict operations. A missing key
 //! reaches `__missing__` through the ordinary subscript path.
-use super::{Method, fixed, none, object_bits, owned, variadic};
+use super::{fixed, none, object_bits, owned, variadic};
 use crate::builtins::classes::class_short_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::not_implemented_bits;
@@ -70,26 +70,28 @@ fn set_factory(py: &PyToken<'_>, dict: *mut DefaultDict, factory: u64) {
 pub(crate) fn class(py: &PyToken<'_>) -> u64 {
     let slot = |name, callable, arity| fixed(name, Kind::WrapperDescriptor, callable, arity);
     let method = |name, callable, arity| fixed(name, Kind::MethodDescriptor, callable, arity);
-    let methods: [Method<'static>; 9] = [
-        variadic(
-            NameId::DunderInit,
-            Kind::WrapperDescriptor,
-            fn_ref!(defaultdict_init),
-        ),
-        slot(NameId::DunderRepr, fn_ref!(defaultdict_repr), 1),
-        slot(NameId::DunderOr, fn_ref!(defaultdict_or), 2),
-        slot(NameId::DunderRor, fn_ref!(defaultdict_ror), 2),
-        method(NameId::DunderMissing, fn_ref!(defaultdict_missing), 2),
-        method(NameId::Copy, fn_ref!(defaultdict_copy), 1),
-        method(NameId::DunderCopy, fn_ref!(defaultdict_copy), 1),
-        method(NameId::DunderReduce, fn_ref!(defaultdict_reduce), 1),
-        fixed(
-            NameId::DunderClassGetitem,
-            Kind::ClassMethodDescriptor,
-            fn_ref!(molt_generic_alias_new),
-            2,
-        ),
-    ];
+    let methods = || {
+        [
+            variadic(
+                NameId::DunderInit,
+                Kind::WrapperDescriptor,
+                fn_ref!(defaultdict_init),
+            ),
+            slot(NameId::DunderRepr, fn_ref!(defaultdict_repr), 1),
+            slot(NameId::DunderOr, fn_ref!(defaultdict_or), 2),
+            slot(NameId::DunderRor, fn_ref!(defaultdict_ror), 2),
+            method(NameId::DunderMissing, fn_ref!(defaultdict_missing), 2),
+            method(NameId::Copy, fn_ref!(defaultdict_copy), 1),
+            method(NameId::DunderCopy, fn_ref!(defaultdict_copy), 1),
+            method(NameId::DunderReduce, fn_ref!(defaultdict_reduce), 1),
+            fixed(
+                NameId::DunderClassGetitem,
+                Kind::ClassMethodDescriptor,
+                fn_ref!(molt_generic_alias_new),
+                2,
+            ),
+        ]
+    };
     init_cached_runtime_class_with_base(
         py,
         &runtime_state(py).collections.default_dict,
@@ -109,7 +111,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             }),
         },
         |owner, dict| {
-            configure_runtime_class_methods(py, owner, dict, &methods)
+            configure_runtime_class_methods(py, owner, dict, &methods())
                 && publish_attribute(
                     py,
                     owner,
