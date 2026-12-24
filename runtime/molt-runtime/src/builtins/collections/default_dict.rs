@@ -4,7 +4,7 @@
 //! lookup, iteration and update are the ordinary dict operations. A missing key
 //! reaches `__missing__` through the ordinary subscript path.
 use super::{Method, fixed, none, object_bits, owned, variadic};
-use crate::builtins::classes::class_name_for_error;
+use crate::builtins::classes::class_short_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::not_implemented_bits;
 use crate::builtins::native_arguments::NativeArguments;
@@ -335,7 +335,7 @@ attached!(defaultdict_repr, py, (bits), {
     ) else {
         return none();
     };
-    let mut text = class_name_for_error(type_of_bits(py, bits)).into_bytes();
+    let mut text = class_short_name(type_of_bits(py, bits)).into_bytes();
     text.push(b'(');
     text.extend(factory);
     text.extend(b", ");

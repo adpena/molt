@@ -190,6 +190,16 @@ class Marked(OrderedDict):
 
 
 marked = Marked(a=1)
+dotted = [
+    type("a.b", (kind,), {})(*arguments)
+    for kind, arguments in (
+        (OrderedDict, ()),
+        (OrderedDict, ([("x", 1)],)),
+        (defaultdict, (int,)),
+        (_collections.deque, ([1],)),
+    )
+]
+print("dotted", dotted)
 print("overrides", marked, marked.copy() == {"a": "marked"}, dict(marked))
 attempt("not reversible", lambda: reversed(marked))
 

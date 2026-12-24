@@ -6,7 +6,7 @@
 //! owns the order of calls, errors and mutation checks. The storage's structure
 //! epoch does the work of CPython's `od_state`.
 use super::{Method, fixed, heap_layout, none, object_bits, owned, shaped, variadic};
-use crate::builtins::classes::class_name_for_error;
+use crate::builtins::classes::class_short_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::{missing_bits, not_implemented_bits};
 use crate::builtins::native_arguments::NativeArguments;
@@ -823,7 +823,7 @@ attached!(ordered_dict_repr, py, (bits), {
     let Some(ptr) = obj_from_bits(bits).as_ptr() else {
         return none();
     };
-    let name = class_name_for_error(type_of_bits(py, bits)).into_bytes();
+    let name = class_short_name(type_of_bits(py, bits)).into_bytes();
     if unsafe { dict_len(dict.dict) } == 0 {
         return object_bits(alloc_string(py, &[&name[..], b"()"].concat()));
     }

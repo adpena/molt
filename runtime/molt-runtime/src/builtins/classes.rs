@@ -1609,6 +1609,15 @@ pub(crate) fn class_name_for_error(class_bits: u64) -> String {
     }
 }
 
+/// `_PyType_Name`: the text after the last dot of the class's name.
+pub(crate) fn class_short_name(class_bits: u64) -> String {
+    let mut name = class_name_for_error(class_bits);
+    if let Some(dot) = name.rfind('.') {
+        name.drain(..=dot);
+    }
+    name
+}
+
 /// The class's `tp_name`, which names a native class with its module. Bytes, so
 /// a lone surrogate stays.
 pub(crate) fn class_tp_name(py: &PyToken<'_>, class_bits: u64) -> Vec<u8> {
