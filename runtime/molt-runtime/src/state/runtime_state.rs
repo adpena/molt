@@ -226,10 +226,26 @@ impl Drop for StatefulLocalsLease<'_, '_> {
     }
 }
 
+/// What a weak reference object names.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WeakLink {
+    Live(crate::object::gc::GcNode),
+    /// The referent is gone. A reference whose callback is due names the next
+    /// one that is due; `null` ends that queue.
+    Cleared {
+        next: PtrSlot,
+    },
+}
+
+impl WeakLink {
+    pub(crate) const DEAD: Self = Self::Cleared {
+        next: PtrSlot(std::ptr::null_mut()),
+    };
+}
+
 #[derive(Clone)]
 pub(crate) struct WeakRefEntry {
-    /// The live referent, or None once it has been cleared.
-    pub(crate) target: Option<crate::object::gc::GcNode>,
+    pub(crate) link: WeakLink,
     pub(crate) callback_bits: u64,
     pub(crate) container_cookie: Option<WeakContainerCookie>,
 }
@@ -262,6 +278,15 @@ impl ExitRegistry {
         let id = self.next_callback_id;
         self.next_callback_id = self.next_callback_id.checked_add(1)?;
         Some(id)
+    }
+}
+
+impl WeakRefEntry {
+    pub(crate) fn target(&self) -> Option<crate::object::gc::GcNode> {
+        match self.link {
+            WeakLink::Live(target) => Some(target),
+            WeakLink::Cleared { .. } => None,
+        }
     }
 }
 
