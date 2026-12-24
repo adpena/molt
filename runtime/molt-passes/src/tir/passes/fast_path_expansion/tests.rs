@@ -594,9 +594,11 @@ fn a_fast_path_pays_in_loops_and_in_ordinary_blocks_of_hot_code() {
 
 /// `while True: try: yield; except: pass`: each path of the loop suspends, so
 /// the CFG has no cycle. The resume closes it, and the handler is loop code.
+/// The code after the last `yield` runs once.
 #[test]
 fn a_loop_that_suspends_on_each_path_is_a_loop() {
     use crate::tir::blocks::TirBlock;
+    use crate::tir::ops::OpPayload;
     let mut func = TirFunction::new(
         "g_poll".into(),
         vec![TirType::DynBox],
@@ -604,21 +606,28 @@ fn a_loop_that_suspends_on_each_path_is_a_loop() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let task = func.block(func.entry_block).args[0].id;
-    let [body, resumed, handler] = [(); 3].map(|()| func.fresh_block());
+    let [body, resumed, handler, last] = [(); 4].map(|()| func.fresh_block());
     func.has_exception_handling = true;
     func.label_id_map.insert(handler.0, 1);
     let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
     check.set_exception_label(Some(1));
-    let mut suspend = TirOp::new(OpCode::StateYield, vec![task], vec![]);
-    suspend.payload = crate::tir::ops::OpPayload::ResumeState(9);
+    let state = |opcode, state| {
+        TirOp::new(opcode, vec![], vec![]).with_payload(OpPayload::ResumeState(state))
+    };
+    let yielded = || Terminator::Return { values: vec![task] };
     let to_body = || Terminator::Branch {
         target: body,
         args: vec![],
     };
     for (id, ops, terminator) in [
-        (body, vec![suspend], Terminator::Unreachable),
-        (resumed, vec![check], to_body()),
+        (body, vec![state(OpCode::StateSet, 9)], yielded()),
+        (
+            resumed,
+            vec![state(OpCode::StateBlockStart, 9), check],
+            to_body(),
+        ),
         (handler, vec![], to_body()),
+        (last, vec![state(OpCode::StateBlockStart, 12)], yielded()),
     ] {
         func.insert_block(TirBlock {
             id,
@@ -629,19 +638,19 @@ fn a_loop_that_suspends_on_each_path_is_a_loop() {
     }
     let entry = func.entry_block;
     func.block_mut(entry).terminator = Terminator::StateDispatch {
-        cases: vec![(9, resumed, vec![])],
+        cases: vec![(9, resumed, vec![]), (12, last, vec![])],
         default: body,
         default_args: vec![],
     };
-    for (temperature, entered_once) in [
+    for (temperature, runs_once) in [
         (molt_ir::ir::CodeTemperature::Hot, true),
         (molt_ir::ir::CodeTemperature::Cold, false),
     ] {
         func.code_temperature = temperature;
         let placement = super::FastPathBlocks::of(&func);
         assert_eq!(
-            [entry, body, resumed, handler].map(|block| placement.contains(block)),
-            [entered_once, true, true, true],
+            [entry, body, resumed, handler, last].map(|block| placement.contains(block)),
+            [runs_once, true, true, true, runs_once],
         );
     }
 }

@@ -347,6 +347,15 @@ pub fn executable_reverse_postorder(func: &TirFunction) -> Vec<BlockId> {
     reverse_postorder_with(func, CfgEdgePolicy::Full)
 }
 
+/// Whether the operation sets the state its activation resumes at. The marker
+/// at the head of a resume block names that state too, and sets nothing.
+fn publishes_resume_state(opcode: OpCode) -> bool {
+    matches!(
+        opcode,
+        OpCode::StateSet | OpCode::StateYield | OpCode::StateTransition
+    )
+}
+
 /// The executable blocks that one activation can run more than once: every
 /// block of a cycle, reducible or not.
 ///
@@ -379,6 +388,7 @@ pub fn repeated_blocks(func: &TirFunction) -> HashSet<BlockId> {
                 block
                     .ops
                     .iter()
+                    .filter(|op| publishes_resume_state(op.opcode))
                     .filter_map(TirOp::resume_state)
                     .filter_map(|state| resumes.get(&state).copied()),
             );
