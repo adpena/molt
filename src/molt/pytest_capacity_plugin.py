@@ -99,8 +99,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         type=Path,
         metavar="FILE",
         help=(
-            "with the replay inventory, write the collected node IDs that are "
-            "neither settled nor skipped by a mark: what this base could still pass"
+            "with the replay inventory, write the collected node IDs, and "
+            "those of them that are neither settled nor skipped by a mark: "
+            "what this base could still pass"
         ),
     )
     group.addoption(
@@ -327,15 +328,21 @@ def pytest_collection_modifyitems(
             if still_open is not None:
                 # A pass the candidate lost is a node that can pass here and
                 # that the candidate did not pass. With none, no result of
-                # this base can change the landing's verdict.
+                # this base can change the landing's verdict. The driver
+                # closes the base only when ``collected`` is also what the
+                # candidate reported: this process cannot know that list.
                 settled = _node_list(config, "molt_settled_nodes") or frozenset()
                 still_open.write_text(
                     json.dumps(
-                        sorted(
-                            item.nodeid
-                            for item in items
-                            if item.nodeid not in settled and not _skipped_by_mark(item)
-                        )
+                        {
+                            "collected": nodes,
+                            "open": sorted(
+                                item.nodeid
+                                for item in items
+                                if item.nodeid not in settled
+                                and not _skipped_by_mark(item)
+                            ),
+                        }
                     ),
                     encoding="utf-8",
                 )

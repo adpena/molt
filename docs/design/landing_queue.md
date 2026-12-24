@@ -427,9 +427,16 @@ candidate did not pass. Land71 replayed 936 tests its candidate had passed:
 245 s of 569 s. Each base replay now carries the nodes its candidate gate
 passed (`SelectedGate.settled`; no part of the gate's identity). The base's
 collection writes the nodes that are neither settled nor stopped by a
-`skip` mark. When that list is empty the replay records a closed
-observation with no test, does not run and stores nothing. When it holds
-one node the replay runs whole, as before, so every result still comes
+`skip` mark, and the whole collection beside them. The replay does not
+run when that list is empty and the collection is exactly the nodes the
+candidate reported in files the base holds (`SelectedGate.known`). It
+stores nothing, and its closed observation reports each collected node as
+not run. A pass of such a node is then no gain, so a closed gate cannot
+answer a pass that another gate lost in the same file. A collection that
+differs from the candidate's report proves nothing: a module can skip
+itself on a probe of the host, and a probe can pick a parametrization, in
+one process and not in the next. That base runs whole. When the list holds
+one node the replay also runs whole, as before, so every result still comes
 from a whole session. A `skipif` condition closes nothing: each process
 computes it again, and a host probe can answer one way in the collection
 and another in the run. A skip decided in a test body closes nothing
@@ -442,7 +449,10 @@ test time: its one source is a `skip` mark set at collection by a
 deterministic authority, today the slow policy. With every `skipif` skip
 also closed the share is 64 %. Those conditions name the platform and the
 Python version. They close when a declared cell requirement, resolved
-once by the plugin into a `skip` mark, replaces the condition.
+once by the plugin into a `skip` mark, replaces the condition. The closed
+replay is one case of a wider rule that is not built (HF-1442): the base
+runs only the nodes its collection leaves open and reports the rest as not
+run.
 
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least

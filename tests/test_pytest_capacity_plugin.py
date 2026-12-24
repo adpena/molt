@@ -556,7 +556,8 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
         extra_source=source,
     )
     assert code == 0, log
-    assert json.loads(still_open.read_text(encoding="utf-8")) == sorted(
+    answer = json.loads(still_open.read_text(encoding="utf-8"))
+    assert answer["open"] == sorted(
         f"test_sel.py::{name}"
         for name in (
             "test_ab",
@@ -568,6 +569,34 @@ def test_a_base_lists_only_the_tests_it_could_still_pass(tmp_path: Path) -> None
             "test_expected",
         )
     )
+    # The whole collection goes with it: the driver closes a base only on
+    # the nodes its candidate reported, and this process cannot know them.
+    marked = ["test_sel.py::test_bare", "test_sel.py::test_marked"]
+    assert answer["collected"] == sorted({*answer["open"], *settled, *marked})
+
+    from tools import molt_dev_gates as gates
+    from tools.molt_dev_policy import SelectedGate
+
+    def closes(open_nodes: list[str], collected: list[str], known: list[str]) -> bool:
+        gate = SelectedGate(
+            ("python", "-m", "pytest", "test_sel.py"),
+            ("python",),
+            pytest=True,
+            settled=tuple(settled),
+            known=tuple(known),
+        )
+        return gates._collection_closes(
+            gate, {"open": open_nodes, "collected": collected}
+        )
+
+    reported = sorted({*settled, *marked})
+    # This collection still holds tests its base could pass: it runs.
+    assert not closes(answer["open"], answer["collected"], answer["collected"])
+    assert closes([], reported, reported)
+    # A module that skipped itself on a probe leaves its nodes out of the
+    # collection, and a probe can add a parameter: neither is the report.
+    assert not closes([], reported[:-1], reported)
+    assert not closes([], [*reported, "test_sel.py::test_param[probe]"], reported)
     # The list belongs to one collection: without its inventory it is refused.
     code, _, log = _select(
         tmp_path, "lone", "--collect-only", f"--molt-replay-open={still_open}"

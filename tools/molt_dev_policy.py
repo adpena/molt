@@ -225,6 +225,10 @@ class SelectedGate:
     # sorted. They decide whether the replay has to run, never what it runs,
     # so they are no part of the gate's identity (landing_verdicts.settled_nodes).
     settled: tuple[str, ...] = field(default=(), compare=False)
+    # With them: every node that candidate gate reported, in files the base
+    # holds, sorted. A base that collects another set runs
+    # (landing_verdicts.reported_nodes).
+    known: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -244,6 +248,7 @@ class SelectedGate:
             del record["pytest_grant"]
         if not self.settled:
             del record["settled"]
+            del record["known"]
         return record
 
     @classmethod
@@ -253,7 +258,7 @@ class SelectedGate:
         if grant is None:
             expected.remove("pytest_grant")
         if "settled" not in record:
-            expected.remove("settled")
+            expected -= {"settled", "known"}
         if record.keys() != expected:
             raise ValueError("incomplete or unknown gate execution fields")
 
@@ -278,6 +283,7 @@ class SelectedGate:
             toolchains=arguments("toolchains"),
             pytest_grant=grant,
             settled=arguments("settled") if "settled" in record else (),
+            known=arguments("known") if "settled" in record else (),
             concurrent=flag("concurrent"),
             pytest=flag("pytest"),
             collection_command=(

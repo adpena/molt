@@ -341,9 +341,13 @@ def settled_nodes(
     and the receipt records its repair.
 
     A lost pass is then a node that can pass on the base and is not settled.
-    The base's own collection lists those nodes; with none, its replay
-    records a closed observation and does not run (``_settled_base`` in
-    ``molt_dev_gates``). With one, it runs whole, as before.
+    The verdict also refuses a base failure that the candidate neither passed
+    nor retired; such a node is not settled either. The base's own collection
+    lists the nodes it could still pass. Its replay records a closed
+    observation and does not run (``_settled_base`` in ``molt_dev_gates``)
+    only when that list is empty and the collection is exactly the nodes the
+    candidate reported (``reported_nodes``). Otherwise it runs whole, as
+    before.
     """
     own = [unit for unit in units if unit.gate == gate]
     if any(unit.failures for unit in own):
@@ -353,11 +357,37 @@ def settled_nodes(
     )
 
 
+def reported_nodes(
+    units: Iterable[Unit], gate: SelectedGate, *, added: Collection[str] = ()
+) -> frozenset[str]:
+    """The nodes the candidate's run of ``gate`` reported, in files the base holds.
+
+    A base closes without a run only when it collects exactly these nodes.
+    A module that skips itself on a probe of the host, or a parametrization
+    that a probe decides, can give the base's collection another set than
+    its run would have. A collection that differs from the candidate's
+    report proves nothing, so that base runs. A file in ``added`` does not
+    exist on the base; its nodes are not expected there.
+    """
+    return frozenset(
+        node
+        for unit in units
+        if unit.gate == gate
+        for node in (*unit.passed_tests, *unit.skipped_tests)
+        if node.partition("::")[0] not in added
+    )
+
+
 def record_settled(
     gate: SelectedGate, directory: Path, ordinal: int, commit: str
 ) -> None:
     """Close a base replay that did not run: it has no failure, and no pass
-    its candidate lacks (``settled_nodes``)."""
+    its candidate lacks (``settled_nodes``).
+
+    It reports every node it collected as not run. A candidate pass of one
+    of them is then no gain (``_answered_passes``): a closed gate cannot
+    answer a pass that another gate lost in the same file.
+    """
     _write_unit(
         gate,
         directory,
@@ -366,8 +396,24 @@ def record_settled(
         FailureKind.TEST,
         [],
         [],
+        skipped=gate.known,
         pytest_grant=gate.pytest_grant,
     )
+
+
+def _pair_replay(
+    paired: dict[SelectedGate, SelectedGate], part: SelectedGate, gate: SelectedGate
+) -> None:
+    """Pair a base replay with the candidate gate it answers.
+
+    Two candidate gates can share one replay: a command that names an added
+    file projects onto the command without it. What one of them settled says
+    nothing for the other, so that replay carries no list and runs whole.
+    """
+    if part in paired:
+        del paired[part]
+        part = replace(part, settled=(), known=())
+    paired[part] = gate
 
 
 def _base_parts(
@@ -377,6 +423,7 @@ def _base_parts(
     *,
     grant: PytestGrant | None = None,
     settled: frozenset[str] = frozenset(),
+    known: frozenset[str] = frozenset(),
 ) -> Iterable[SelectedGate]:
     from tools.molt_dev_gates import LOCAL_CARGO_GATE_BYTES, gate_runs_pytest
     from tools.proof_command_argv import pytest_allocation_request, with_pytest_options
@@ -405,6 +452,7 @@ def _base_parts(
             collection_command=collect,
             pytest_grant=grant,
             settled=tuple(sorted(settled)),
+            known=tuple(sorted(known)),
         )
 
 
@@ -658,13 +706,11 @@ def compare_selection(
             if approval or red is None
             else settled_nodes(after, gate, red=red)
         )
-        for part in _base_parts(parent, git.repo, cases, grant=grant, settled=settled):
-            if part in paired_gates:
-                # Two candidate gates share this replay. What one settled
-                # says nothing for the other, so the replay runs whole.
-                del paired_gates[part]
-                part = replace(part, settled=())
-            paired_gates[part] = gate
+        known = reported_nodes(after, gate, added=added) if settled else frozenset()
+        for part in _base_parts(
+            parent, git.repo, cases, grant=grant, settled=settled, known=known
+        ):
+            _pair_replay(paired_gates, part, gate)
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too. A modified file replays through the candidate's own
     # command, which the selection sized: `select_landing_gates` gives every

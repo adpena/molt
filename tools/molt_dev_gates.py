@@ -539,9 +539,10 @@ class GateRuntime:
     base_controller: str | None = None
     inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
     # The base replays with nothing left to observe, as (collection command,
-    # settled nodes): that candidate passed every test this base could pass.
-    settled_bases: set[tuple[tuple[str, ...], tuple[str, ...]]] = field(
-        default_factory=set
+    # settled nodes, reported nodes): that candidate passed every test this
+    # base could pass, and this base collected exactly what it reported.
+    settled_bases: set[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = (
+        field(default_factory=set)
     )
     cancelled: Callable[[], bool] = lambda: False
     # The owner's reason; required of every runtime that can be cancelled.
@@ -1756,8 +1757,10 @@ def _run_selected_phases(
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise DriverError("incomplete base collection")
         runtime.inventories[command] = digest
-        if gate.settled and not json.loads(still_open.read_text(encoding="utf-8")):
-            runtime.settled_bases.add((command, gate.settled))
+        if gate.settled and _collection_closes(
+            gate, json.loads(still_open.read_text(encoding="utf-8"))
+        ):
+            runtime.settled_bases.add((command, gate.settled, gate.known))
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
@@ -2955,10 +2958,22 @@ def _base_observation(
         controller=runtime.base_controller,
         cell=execution_cell(gate),
         # One slot per stride: what a candidate settled is no part of the run.
-        gate=replace(gate, settled=()).record(),
+        gate=replace(gate, settled=(), known=()).record(),
         toolchains=runtime.toolchains,
         inventory=digest,
     )
+
+
+def _collection_closes(gate: SelectedGate, answer: Mapping[str, object]) -> bool:
+    """Whether a base collection leaves its replay nothing to observe.
+
+    ``answer`` is what ``--molt-replay-open`` wrote. The base could still
+    pass none of its nodes, and it collected exactly the nodes the candidate
+    reported. A collection that is not that report proves nothing: a probe
+    of the host can skip a module, or pick a parametrization, in one process
+    and not in the next.
+    """
+    return not answer["open"] and tuple(answer["collected"]) == gate.known
 
 
 def _settled_base(
@@ -2971,15 +2986,17 @@ def _settled_base(
     """Close a base replay whose collection found no test it could still pass.
 
     Its candidate passed every test this base can pass
-    (``landing_verdicts.settled_nodes``), so no result of the replay can
-    change the verdict. It records an observation with no test and stores
-    nothing: there is no run to reuse.
+    (``landing_verdicts.settled_nodes``), and the base collected exactly the
+    nodes that candidate reported, so no result of the replay can change the
+    verdict. It records every collected node as not run and stores nothing:
+    there is no run to reuse.
     """
-    # The collection answered for one settled list. A replay that carries
-    # another list, or none, has no answer and runs.
+    # The collection answered for one settled list and one report. A replay
+    # that carries other lists, or none, has no answer and runs.
     if (
         not gate.settled
-        or (gate.collection_command, gate.settled) not in runtime.settled_bases
+        or (gate.collection_command, gate.settled, gate.known)
+        not in runtime.settled_bases
         or runtime.observation_commit is None
     ):
         return False
