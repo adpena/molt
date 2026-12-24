@@ -71,3 +71,5 @@ import lazy_import_missing_name_pkg.holder as holder
 
 show("holder required", lambda: holder.broken)
 show("holder required", lambda: holder.broken)
+reads("holder import", holder, "attribute")
+reads("holder from", holder, "attribute_value")

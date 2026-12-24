@@ -599,6 +599,19 @@ enum ModuleLookupPolicy<'a> {
     Normal(AttributeLookupMode<'a>),
 }
 
+impl ModuleLookupPolicy<'_> {
+    /// The answer of an import that this lookup ran. Its failure is never a
+    /// missing attribute, whatever its class is.
+    fn imported(self, result: Result<Option<u64>, ()>) -> Result<Option<u64>, ()> {
+        if let (Self::Normal(AttributeLookupMode::Optional(import_failed)), Err(())) =
+            (self, &result)
+        {
+            import_failed.set(true);
+        }
+        result
+    }
+}
+
 unsafe fn module_attr_lookup_impl(
     py: &PyToken<'_>,
     object: *mut u8,
@@ -607,7 +620,12 @@ unsafe fn module_attr_lookup_impl(
 ) -> Result<Option<u64>, ()> {
     unsafe {
         if let Some(value) = object_attr_lookup_raw(py, object, name).into_result()? {
-            return super::deferred::read_binding(py, module_dict_bits(object), name, value);
+            return policy.imported(super::deferred::read_binding(
+                py,
+                module_dict_bits(object),
+                name,
+                value,
+            ));
         }
         let Some(dictionary) = obj_from_bits(module_dict_bits(object)).as_ptr() else {
             return Ok(None);
@@ -711,20 +729,14 @@ unsafe fn module_attr_lookup_impl(
             }
             _ => super::deferred::ChildRead::Probe,
         };
-        match super::module_table::lazy_import_policy(py).child_on_miss(
+        let child = super::module_table::lazy_import_policy(py).child_on_miss(
             py,
             module_dict_bits(object),
             name,
             read,
-        ) {
-            Ok(Some(child)) => return Ok(Some(child)),
-            Ok(None) => {}
-            Err(()) => {
-                if let AttributeLookupMode::Optional(import_failed) = mode {
-                    import_failed.set(true);
-                }
-                return Err(());
-            }
+        );
+        if let Some(child) = policy.imported(child)? {
+            return Ok(Some(child));
         }
         if let Some(method) = method {
             let result = call_callable1(py, method.bits(), name);
