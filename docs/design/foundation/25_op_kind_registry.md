@@ -631,7 +631,9 @@ and module-slot promotion consume that table instead of carrying private
 generator/async opcode sets. `lowered_state_machine_body_opcodes` separately
 feeds `opcode_is_lowered_state_machine_body_table`, the opcode half of
 `TirFunction::has_state_machine` beside the non-opcode `StateDispatch`
-terminator check. Raw-i64 arithmetic also uses generated opcode facts:
+terminator check. `resume_state_publisher_opcodes` feeds
+`opcode_publishes_resume_state_table`, which `repeated_blocks` reads to follow
+a suspension to the block it resumes at. Raw-i64 arithmetic also uses generated opcode facts:
 `checked_int_loop_rules` names the checked opcode of each exact-int
 arithmetic opcode, so loop versioning (`checked_int_loops.rs`) carries no
 pass-local opcode match beside the registry. (`overflow_peel_guard_compare_opcodes`

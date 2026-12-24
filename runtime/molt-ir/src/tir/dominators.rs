@@ -13,7 +13,7 @@ use super::blocks::{BlockId, Terminator, TirBlock};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
     ExceptionRegionNestingRole, kind_to_opcode_table, opcode_exception_region_nesting_role_table,
-    opcode_is_exception_transfer_edge_table,
+    opcode_is_exception_transfer_edge_table, opcode_publishes_resume_state_table,
 };
 use super::ops::{OpCode, TirOp};
 
@@ -347,17 +347,6 @@ pub fn executable_reverse_postorder(func: &TirFunction) -> Vec<BlockId> {
     reverse_postorder_with(func, CfgEdgePolicy::Full)
 }
 
-/// Whether the operation sets the state its activation resumes at. The marker
-/// at the head of a resume block names that state too, and sets nothing. Nor
-/// does `TaskWait`: it registers the sleeping task after the `StateSet` of its
-/// own block.
-fn publishes_resume_state(opcode: OpCode) -> bool {
-    matches!(
-        opcode,
-        OpCode::StateSet | OpCode::StateYield | OpCode::StateTransition
-    )
-}
-
 /// The executable blocks that one activation can run more than once: every
 /// block of a cycle, reducible or not.
 ///
@@ -390,7 +379,7 @@ pub fn repeated_blocks(func: &TirFunction) -> HashSet<BlockId> {
                 block
                     .ops
                     .iter()
-                    .filter(|op| publishes_resume_state(op.opcode))
+                    .filter(|op| opcode_publishes_resume_state_table(op.opcode))
                     .filter_map(TirOp::resume_state)
                     .filter_map(|state| resumes.get(&state).copied()),
             );
