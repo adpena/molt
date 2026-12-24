@@ -350,7 +350,8 @@ pub(super) unsafe fn call_type_with_arguments(
                 let Some(bound) = bind_keyword_only::<1>(
                     _py,
                     "zip",
-                    KeywordOnlyCall::Variadic,
+                    // CPython parses the keywords of zip() with no positional arguments.
+                    KeywordOnlyCall::NoPositional(0),
                     NativeKeywords::vector(kw_names, kw_values),
                     &["strict"],
                 ) else {
