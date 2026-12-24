@@ -433,11 +433,11 @@ Metadata construction and native-provider publication use that same cleanup path
   `PYTHONPATH` entries in the compiled module graph; runtime source roots must
   be explicit through `MOLT_MODULE_ROOTS`.
 - Runtime mutation of `sys.path` is allowed only when explicitly enabled.
-- `sys.path` does not decide the import of a compiled provider. The compiled
-  catalog is a finder on `sys.meta_path`, as CPython's builtin and frozen
-  importers are; a program that sets `sys.path = []` still imports a module the
-  binary holds. Stores to `sys.modules` and `sys.meta_path` decide, as they do
-  in CPython (owner, 2026-12-24).
+- `sys.path` does not decide the import of a compiled provider:
+  `BuiltinImporter` on `sys.meta_path` serves the catalog. CPython would search
+  `sys.path` for a source module; Molt does not. Mutating `sys.path` never adds
+  a compiled body. The current contents of `sys.modules` and `sys.meta_path`
+  decide, as in CPython (owner, 2026-12-24).
 - Resolution order is stable and documented in build metadata.
 - The entry search root is CPython's `sys.path[0]`: a file entry uses the
   script's own directory, including when it lies inside a package;
@@ -518,9 +518,13 @@ when its initializer executes. Native and WASM execution qualification is
 separate from host graph and binding-fact validation.
 
 ### 3.3 Dynamic Imports
-- Closed world (owner, 2026-12-18). An import whose module name the build
-  cannot list links no module. At run time the name resolves among the modules
-  the binary holds; any other name raises `ModuleNotFoundError`.
+- Closed world (owner, 2026-12-18). When the build cannot bound an import's
+  module names to a finite set, the unknown part adds no module; known
+  candidates stay. The build does not fail for it. At run time the ordinary
+  protocol applies over the admitted runtime catalog, admitted native
+  extensions and the program's own finders. If every finder declines, the
+  import raises `ModuleNotFoundError`; `find_spec` returns `None`. Argument,
+  relative-name, capability and finder errors keep their own classes.
 - Import-call dependency binding distinguishes a proven invalid call from an
   unresolved expansion. Missing, excess, duplicate, and unexpected arguments
   remain ordinary runtime calls so their argument expressions execute and their
@@ -1039,9 +1043,9 @@ Build emits an import manifest:
 - list of resolved modules,
 - module origin and admitted source/extension custody,
 - import scan mode and reason/profile impact for each admitted support edge,
-- hash or version for each module.
-- each import site whose module name the build cannot list, with its source
-  location.
+- hash or version for each module,
+- each import site whose module names the build cannot bound, with its
+  logical source path and line.
 
 This manifest is part of reproducible builds.
 
