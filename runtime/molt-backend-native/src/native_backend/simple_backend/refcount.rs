@@ -111,14 +111,6 @@ pub(super) fn emit_refcount_for_owner(
     owner: Option<molt_codegen_abi::frame_record::FrameOwner>,
 ) {
     if !site.inline {
-        // The block is as cold as the slow arm of an inline site. Cranelift
-        // takes no cold entry block.
-        let block = builder
-            .current_block()
-            .expect("a refcount site has a block");
-        if builder.func.layout.entry_block() != Some(block) {
-            builder.set_cold_block(block);
-        }
         builder.ins().call(site.slow, &[value]);
         return;
     }

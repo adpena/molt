@@ -186,22 +186,15 @@ impl<'ctx> LlvmCodegen<'_, 'ctx> {
         };
         let sites = self.state.refcount_sites.get();
         self.state.refcount_sites.set(sites + 1);
-        let inline = self.state.inline_fast_paths.get();
-        let cold = (!inline).then(|| {
-            self.words.context.create_enum_attribute(
-                inkwell::attributes::Attribute::get_named_enum_kind_id("cold"),
-                0,
-            )
-        });
-        let function = if inline && sites < INLINE_REFCOUNT_SITES_PER_FUNCTION {
-            self.backend.ensure_refcount_helper(operation)
-        } else {
-            self.backend.ensure_outlined_refcount_helper(operation)
-        };
+        let function =
+            if self.state.inline_fast_paths.get() && sites < INLINE_REFCOUNT_SITES_PER_FUNCTION {
+                self.backend.ensure_refcount_helper(operation)
+            } else {
+                self.backend.ensure_outlined_refcount_helper(operation)
+            };
         LlvmRefcountSite {
             function,
             admission,
-            cold,
         }
     }
     /// Add this block's edge to each parameter phi of `target`.
