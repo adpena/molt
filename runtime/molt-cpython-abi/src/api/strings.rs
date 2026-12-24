@@ -415,6 +415,26 @@ pub(crate) fn unicode_data() -> Option<&'static molt_lang_obj_model::unicode::Un
     None
 }
 
+/// CPython's simple mapping: the first character of the full one.
+fn simple_case(ch: u32, mapping: molt_lang_obj_model::unicode::CaseMapping) -> u32 {
+    if ch >= 0x110000 {
+        return ch;
+    }
+    unicode_data()
+        .and_then(|data| data.mapping(ch, mapping).next())
+        .unwrap_or(ch)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _PyUnicode_ToLowercase(ch: u32) -> u32 {
+    simple_case(ch, molt_lang_obj_model::unicode::CaseMapping::Lower)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _PyUnicode_ToUppercase(ch: u32) -> u32 {
+    simple_case(ch, molt_lang_obj_model::unicode::CaseMapping::Upper)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn _PyUnicode_IsLowercase(ch: u32) -> c_int {
     // CPython's out-of-range domain is false independently of admission.
@@ -1417,6 +1437,56 @@ pub unsafe extern "C" fn PyBytes_FromStringAndSize(
     object
 }
 
+/// `bytes(x)` for a buffer, a list, a tuple or an iterable. An integer is refused,
+/// and `__bytes__` does not run.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytes_FromObject(x: *mut PyObject) -> *mut PyObject {
+    if x.is_null() {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return ptr::null_mut();
+    }
+    if unsafe { PyBytes_CheckExact(x) } != 0 {
+        unsafe { crate::api::refcount::Py_INCREF(x) };
+        return x;
+    }
+    let Some(value) = (unsafe { crate::bridge::RuntimeValue::acquire(x) }) else {
+        return ptr::null_mut();
+    };
+    let result = unsafe { (hooks_or_stubs().object_bytes)(value.bits(), false) };
+    unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytes_Join(
+    separator: *mut PyObject,
+    items: *mut PyObject,
+) -> *mut PyObject {
+    if separator.is_null() {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return ptr::null_mut();
+    }
+    if unsafe { PyBytes_Check(separator) } == 0 {
+        let message = format!("sep: expected bytes, got {}", unsafe {
+            pyobj_type_name(separator)
+        });
+        unsafe {
+            set_exc(
+                (&raw mut crate::abi_types::PyExc_TypeError).cast(),
+                &message,
+            )
+        };
+        return ptr::null_mut();
+    }
+    let Some(separator) = (unsafe { crate::bridge::RuntimeValue::acquire(separator) }) else {
+        return ptr::null_mut();
+    };
+    let Some(items) = (unsafe { crate::bridge::RuntimeValue::acquire(items) }) else {
+        return ptr::null_mut();
+    };
+    let result = unsafe { (hooks_or_stubs().bytes_join)(separator.bits(), items.bits()) };
+    unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyBytes_FromString(s: *const c_char) -> *mut PyObject {
     if s.is_null() {
@@ -1553,23 +1623,6 @@ pub unsafe extern "C" fn PyUnicode_Join(
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return ptr::null_mut();
     }
-    let sep: &[u8] = if separator.is_null() {
-        b" "
-    } else {
-        match unsafe { unicode_bytes(separator) } {
-            Some(bytes) => bytes,
-            None => {
-                unsafe {
-                    set_exc(
-                        (&raw mut crate::abi_types::PyExc_TypeError)
-                            .cast::<crate::abi_types::PyObject>(),
-                        "separator: expected str instance",
-                    )
-                };
-                return ptr::null_mut();
-            }
-        }
-    };
     // Fast-path exact list/tuple like CPython's `PySequence_Fast` (`PyUnicode_Join`
     // itself calls `PySequence_Fast` before iterating). This is not just a perf
     // shortcut here: the ABI's own native tuple layout (`PyTuple_New`'s boxed
@@ -1594,27 +1647,86 @@ pub unsafe extern "C" fn PyUnicode_Join(
         }
         return ptr::null_mut();
     }
+    unsafe {
+        join_text(separator, n, |i| {
+            // PyTuple_GetItem/PyList_GetItem return a BORROWED reference (unlike
+            // PySequence_GetItem's new reference) — incref so the single DECREF
+            // below is correct for all three paths.
+            if is_tuple {
+                let borrowed = crate::api::sequences::PyTuple_GetItem(seq, i);
+                if !borrowed.is_null() {
+                    crate::api::refcount::Py_INCREF(borrowed);
+                }
+                borrowed
+            } else if is_list {
+                let borrowed = crate::api::sequences::PyList_GetItem(seq, i);
+                if !borrowed.is_null() {
+                    crate::api::refcount::Py_INCREF(borrowed);
+                }
+                borrowed
+            } else {
+                crate::api::abstract_sequence::PySequence_GetItem(seq, i)
+            }
+        })
+    }
+}
+
+/// `PyUnicode_Join` over a C array of borrowed items.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyUnicode_JoinArray(
+    separator: *mut PyObject,
+    items: *const *mut PyObject,
+    len: Py_ssize_t,
+) -> *mut PyObject {
+    unsafe {
+        join_text(separator, len, |i| {
+            let item = *items.offset(i);
+            crate::api::refcount::Py_XINCREF(item);
+            item
+        })
+    }
+}
+
+/// Join `n` text items; `item_at` gives a new reference to each one.
+unsafe fn join_text(
+    separator: *mut PyObject,
+    n: Py_ssize_t,
+    item_at: impl Fn(Py_ssize_t) -> *mut PyObject,
+) -> *mut PyObject {
+    if n == 1 {
+        // CPython returns a single exact string itself and never reads the separator.
+        let item = item_at(0);
+        if !item.is_null() && unsafe { PyUnicode_CheckExact(item) } != 0 {
+            return item;
+        }
+        unsafe { crate::api::refcount::Py_XDECREF(item) };
+    }
+    if n == 0 {
+        return unsafe { unicode_from_utf8_bytes(&[]) };
+    }
+    let sep: &[u8] = if n == 1 || separator.is_null() {
+        b" "
+    } else {
+        match unsafe { unicode_bytes(separator) } {
+            Some(bytes) => bytes,
+            None => {
+                let message = format!("separator: expected str instance, {:.80} found", unsafe {
+                    pyobj_type_name(separator)
+                });
+                unsafe {
+                    set_exc(
+                        (&raw mut crate::abi_types::PyExc_TypeError).cast(),
+                        &message,
+                    )
+                };
+                return ptr::null_mut();
+            }
+        }
+    };
     // Writer pattern: one output buffer, one final allocation via alloc_str.
     let mut out: Vec<u8> = Vec::new();
     for i in 0..n {
-        // PyTuple_GetItem/PyList_GetItem return a BORROWED reference (unlike
-        // PySequence_GetItem's new reference) — incref so the single DECREF
-        // below is correct for all three paths.
-        let item = if is_tuple {
-            let borrowed = unsafe { crate::api::sequences::PyTuple_GetItem(seq, i) };
-            if !borrowed.is_null() {
-                unsafe { crate::api::refcount::Py_INCREF(borrowed) };
-            }
-            borrowed
-        } else if is_list {
-            let borrowed = unsafe { crate::api::sequences::PyList_GetItem(seq, i) };
-            if !borrowed.is_null() {
-                unsafe { crate::api::refcount::Py_INCREF(borrowed) };
-            }
-            borrowed
-        } else {
-            unsafe { crate::api::abstract_sequence::PySequence_GetItem(seq, i) }
-        };
+        let item = item_at(i);
         if item.is_null() {
             if unsafe { crate::api::errors::PyErr_Occurred() }.is_null() {
                 unsafe { crate::api::errors::PyErr_BadArgument() };
@@ -1911,6 +2023,47 @@ pub unsafe extern "C" fn PyUnicode_InternFromString(s: *const c_char) -> *mut Py
         unsafe { PyUnicode_InternInPlace(&raw mut text) };
     }
     text
+}
+
+/// The object that `_Py_ID` or `_Py_STR` names in a pinned C module. The image
+/// holds a fixed set of these names, so each view lives as long as the process.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _molt_global_string(
+    text: *const c_char,
+    len: Py_ssize_t,
+) -> *mut PyObject {
+    let mut name = unsafe { PyUnicode_FromStringAndSize(text, len) };
+    if !name.is_null() {
+        unsafe { PyUnicode_InternInPlace(&raw mut name) };
+    }
+    unsafe { process_lived(name) }
+}
+
+/// `_Py_SINGLETON(bytes_empty)` in a pinned C module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _molt_singleton_bytes_empty() -> *mut PyObject {
+    unsafe { process_lived(PyBytes_FromStringAndSize(ptr::null(), 0)) }
+}
+
+/// Turn the caller's reference to a canonical object into a permanent one. The
+/// C macros take the address of the result, so they have no error path.
+unsafe fn process_lived(object: *mut PyObject) -> *mut PyObject {
+    assert!(
+        !object.is_null(),
+        "a global object of a C module needs memory"
+    );
+    unsafe { GLOBAL_BRIDGE.set_pyobj_refcnt(object, crate::abi_types::IMMORTAL_REFCNT) };
+    object
+}
+
+/// A new exact string with the same characters.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyUnicode_Copy(text: *mut PyObject) -> *mut PyObject {
+    let Some(bytes) = (unsafe { unicode_bytes(text) }) else {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return ptr::null_mut();
+    };
+    unsafe { unicode_from_python_bytes(bytes) }
 }
 
 /// Explicit Unicode percent formatting shares the runtime's declaring str slot.

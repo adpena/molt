@@ -1314,6 +1314,32 @@ unsafe extern "C" fn hook_dict_mutate(
     })
 }
 
+unsafe extern "C" fn hook_dict_set_with_hash(
+    dict_bits: u64,
+    key_bits: u64,
+    val_bits: u64,
+    hash: i64,
+) -> i32 {
+    with_gil(|py| {
+        let Some(pointer) = MoltObject::from_bits(dict_bits).as_ptr() else {
+            return -1;
+        };
+        if unsafe { object_type_id(pointer) } != TYPE_ID_DICT {
+            return -1;
+        }
+        let stored = unsafe {
+            crate::object::ops::dict_set_with_hash_in_place(
+                py,
+                pointer,
+                key_bits,
+                val_bits,
+                hash as u64,
+            )
+        };
+        if stored { 0 } else { -1 }
+    })
+}
+
 unsafe extern "C" fn hook_dict_get(
     dict_bits: u64,
     key_bits: u64,
@@ -1403,6 +1429,7 @@ unsafe extern "C" fn hook_dict_next(
     position: *mut usize,
     out_key: *mut u64,
     out_val: *mut u64,
+    out_hash: *mut i64,
 ) -> i32 {
     if position.is_null() {
         return 0;
@@ -1424,6 +1451,10 @@ unsafe extern "C" fn hook_dict_next(
         }
         if !out_val.is_null() {
             *out_val = row.value;
+        }
+        if !out_hash.is_null() {
+            let hash = row.hash.expect("a live dictionary row has a hash");
+            *out_hash = hash.get() as i64;
         }
         1
     })
@@ -3513,6 +3544,29 @@ unsafe extern "C" fn hook_set_discard(set_bits: u64, key_bits: u64) -> c_int {
 unsafe extern "C" fn hook_object_dir(obj_bits: u64) -> OwnedHandleResult {
     crate::with_gil_entry_nopanic!(__entry_py, {
         owned_result_from_pending(crate::molt_dir_builtin_attached_body(__entry_py, obj_bits))
+    })
+}
+
+unsafe extern "C" fn hook_bytes_join(separator_bits: u64, items_bits: u64) -> OwnedHandleResult {
+    with_gil(|py| {
+        owned_result_from_pending(crate::object::ops_bytes::molt_bytes_join_attached_body(
+            py,
+            separator_bits,
+            items_bits,
+        ))
+    })
+}
+
+unsafe extern "C" fn hook_call_iter_new(
+    callable_bits: u64,
+    sentinel_bits: u64,
+) -> OwnedHandleResult {
+    with_gil(|py| {
+        owned_result_from_pending(crate::object::ops_iter::call_iter_new(
+            py,
+            callable_bits,
+            sentinel_bits,
+        ))
     })
 }
 
@@ -6125,6 +6179,7 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 mappingproxy_new: hook_mappingproxy_new,
                 dict_resolve: hook_dict_resolve,
                 dict_mutate: hook_dict_mutate,
+                dict_set_with_hash: hook_dict_set_with_hash,
                 dict_get: hook_dict_get,
                 dict_pop: hook_dict_pop,
                 dict_len: hook_dict_len,
@@ -6271,6 +6326,8 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 tuple_uses_length_hint: hook_tuple_uses_length_hint,
                 exception_group_admit: hook_exception_group_admit,
                 private_c_heap_contains: crate::c_api::molt_c_heap_contains,
+                bytes_join: hook_bytes_join,
+                call_iter_new: hook_call_iter_new,
                 object_bytes: hook_object_bytes,
                 memoryview_new: hook_memoryview_new,
                 memoryview_release: hook_memoryview_release,
