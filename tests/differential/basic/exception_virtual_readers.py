@@ -7,7 +7,6 @@ traceback reads, Python code running inside the handler).
 """
 
 import sys
-import traceback
 
 
 def str_reader(n):
@@ -199,9 +198,13 @@ def traceback_reader(n):
             raise ValueError(i)
         except ValueError as e:
             # The raise's own line, as an offset: WASM has no source text.
-            frames = traceback.extract_tb(e.__traceback__)
+            tb = e.__traceback__
+            length = 1
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+                length += 1
             first = traceback_reader.__code__.co_firstlineno
-            out.append((frames[-1].lineno - first, frames[-1].name))
+            out.append((tb.tb_lineno - first, tb.tb_frame.f_code.co_name, length))
     return out
 
 
