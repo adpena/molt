@@ -230,3 +230,35 @@ fn display_exception(py: &PyToken<'_>, exc_bits: u64) {
         eprintln!("{}", format_exception_with_traceback(py, ptr));
     }
 }
+
+/// CPython's PyErr_DisplayException has no Python stream to call when
+/// sys.stderr is absent. Report the real object directly to descriptor 2.
+/// A replaced __stderr__ is neither a trusted destination nor required.
+pub(crate) fn molt_exception_lost_stderr_attached_body(
+    _py: &crate::PyToken<'_>,
+    value: u64,
+) -> u64 {
+    use std::io::Write;
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let obj = obj_from_bits(value);
+        let class = type_of_bits(_py, value);
+        let address = obj.as_ptr().map_or(value, |ptr| ptr as u64);
+        let class_address = obj_from_bits(class)
+            .as_ptr()
+            .map_or(class, |ptr| ptr as u64);
+        let count = obj.as_ptr().map_or(1, |ptr| {
+            // SAFETY: the caller holds a live reference throughout this call.
+            unsafe { (*header_from_obj_ptr(ptr)).ref_count_snapshot() }
+        });
+        let name = class_name_for_error(class);
+        // CPython prints an empty repr when the repr fails, and `None` for None.
+        let repr = super::unraisable::repr_or(_py, value, "");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "object address  : {address:#x}\nobject refcount : {count}\nobject type     : {class_address:#x}\nobject type name: {name}\nobject repr     : {repr}\nlost sys.stderr"
+        );
+        MoltObject::none().bits()
+    })
+}
+
+include!("../../attached_exports_generated/builtins/exceptions/main_exit.rs");
