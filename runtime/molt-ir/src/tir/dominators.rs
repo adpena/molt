@@ -348,7 +348,9 @@ pub fn executable_reverse_postorder(func: &TirFunction) -> Vec<BlockId> {
 }
 
 /// Whether the operation sets the state its activation resumes at. The marker
-/// at the head of a resume block names that state too, and sets nothing.
+/// at the head of a resume block names that state too, and sets nothing. Nor
+/// does `TaskWait`: it registers the sleeping task after the `StateSet` of its
+/// own block.
 fn publishes_resume_state(opcode: OpCode) -> bool {
     matches!(
         opcode,

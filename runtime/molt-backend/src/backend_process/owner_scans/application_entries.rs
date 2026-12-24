@@ -375,8 +375,10 @@ mod tests {
             include_str!("../../../../../tests/fixtures/synthetic_application_entries.json"),
         )
         .expect("captured Python application entries");
-        // The capture has no temperatures. An entry without parameters starts
-        // the program or its image, once. One with a parameter serves requests.
+        // The capture has no temperatures, so this states them from its own
+        // data: an entry without parameters starts the program or its image,
+        // once, and one with a parameter serves requests. `build` never reads
+        // the parameters; it marks an entry where it makes it.
         for function in captured.values_mut().flat_map(|row| &mut row.functions) {
             if function.params.is_empty() {
                 function.code_temperature = CodeTemperature::Cold;
