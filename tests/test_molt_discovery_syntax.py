@@ -10,9 +10,8 @@ library and the pinned Ruff parser corpus:
   universe, initializer bindings, isolate spawn line and flat callables.
 - the nested symbol tables: lexical block kind, nesting and each symbol's
   resolved scope, also over the compiled-program differential corpus.
-- the lowering scope tree (`closed_world::scope`): the storage each scope's
-  code reads for each name it uses, against the symtable scope classes, over
-  the same sources. Lowering reads this tree, not the symtable port.
+- the lowering scope tree (`closed_world::scope`): the storage of each name
+  occurrence against CPython bytecode positions, including PEP 709 scopes.
 
 The universe oracle reads each symbol's real scope. ``Lib/symtable.py``
 also treats any table named ``top`` as module scope (``module_scope =
@@ -167,7 +166,10 @@ for line in sys.stdin:
         continue
     try:
         table = symtable.symtable(text, "<module>", "exec")
-    except (SyntaxError, ValueError):
+    except SyntaxError as error:
+        print(f"NONE\t{error.msg}")
+        continue
+    except ValueError:
         print("NONE")
         continue
     universe = scope_names(table) | IMPLICIT
@@ -219,25 +221,31 @@ def _cpython(
             target, verifier=verifier, cwd=ROOT
         )
     isolation = ("-I",) if site else ("-I", "-S")
-    return run_guarded_test_process(
+    result = run_guarded_test_process(
         [*command, *isolation, "-B", "-W", "ignore", "-c", script],
         cwd=ROOT,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
         input=stdin,
-    ).stdout
+    )
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return result.stdout
 
 
-def _rust(example: str, minor: int, paths: list[str]) -> str:
+def _rust(
+    example: str, minor: int, paths: list[str], *, package: str = "molt-discovery"
+) -> str:
     return run_guarded_test_process(
         [
             "cargo",
             "run",
             "--quiet",
-            "--release",
+            "--profile",
+            "release-fast",
             "-p",
-            "molt-discovery",
+            package,
             "--example",
             example,
             "--",
@@ -331,6 +339,71 @@ debug = f"{'\ud800'=}"
     assert _by_file(_rust("syntax_dump", target.feature_version[1], paths)) == expected
 
 
+def test_assignment_expression_scopes(
+    target: TargetPythonVersion, tmp_path: Path
+) -> None:
+    programs = (
+        "[i for i in (xs := range(3))]",
+        "[(i := 2) for i in r]",
+        "[[ (i := j) for j in r ] for i in r]",
+        "[(x := 1) for i in r for x in r]",
+        "class C:\n    seq = [(x := i) for i in r]",
+        "type Alias = [(t := i) for i in seq]",
+        "class C[T: [(x := i) for i in r]]: pass",
+        "class C[T]([(x := i) for i in r]): pass",
+        "def f(a: [(y := 1) for _ in r]): pass",
+        "def g():\n    z: [(y := 1) for _ in [1]]\n    return y",
+        "from __future__ import annotations\ndef g():\n    z: [(y := 1) for _ in [1]]\n    return y",
+        "def g():\n    def f(a: [(y := 1) for _ in [1]]): pass\n    class C:\n        nonlocal y\n        y = 2\n    return y",
+        "from math import *\ntype X = int",
+        "class Base: pass\nclass Outer:\n    class Base: pass\n    class C[T](Base): pass",
+        "def f():\n    class Base: pass\n    class Outer:\n        class C[T](Base): pass",
+        "class C[T](Base): pass",
+        "def f(flag):\n    try:\n        if flag: return\n        first = 1\n        last = 2\n    finally:\n        print(last)",
+        "def g(xs):\n    for x in xs:\n        try:\n            if x: continue\n            a, b = x\n        finally:\n            print(b)",
+        "type A = tuple[[int for int in (str,)][0], int]",
+        "class Base[T]: pass\nclass Outer:\n    class Node[T](Base[T]):\n        def get(self) -> T: ...",
+        "def f():\n    global n\n    n += 1",
+        "[(__all__ := ['a']) for _ in [1]]",
+        "class Base: pass\ndef f(ns):\n    class K[T](ns.update(limit=2) or Base): pass",
+        "def f(ns):\n    def g(a:ns.update(limit=2)): pass\n    return g.__annotations__",
+        "conv=int\ndef f(conv):\n    class C:\n        conv=conv\n        def m(self,s):return conv(s)",
+        "def f():\n    __class__=2\n    class C:\n        r=[__class__ for _ in [1]]",
+        "def f(ns):return [ns[k] for k in ks]",
+        "def outer():\n    x=5\n    def f():\n        a=[x for x in [1]]\n        b=[x for _ in [1]]\n        return a,b",
+        "x=5\ndef f():\n    a=[x for x in [1]]\n    b=[x for _ in [1]]\n    return a,b",
+    )
+    paths = []
+    for index, program in enumerate(programs):
+        source = tmp_path / f"scope_{index}.py"
+        source.write_text(program + "\n", encoding="utf-8")
+        paths.append(str(source))
+    _compare_storage(
+        paths,
+        _by_file(_cpython(target, _SCOPES, "\n".join(paths) + "\n")),
+        _by_file(
+            _rust(
+                "scopes_dump", target.feature_version[1], paths, package="molt-backend"
+            )
+        ),
+    )
+    # An unchanged opcode cannot excuse a missing physical home.
+    frame = ["F\t0\tf\tx\tz\ta,b", "Z\t1\t2\t0"]
+    changed = [frame[0].removesuffix(",b"), frame[1]]
+    assert _compare_frames(frame, frame) == (1, [])
+    assert _compare_frames(frame, changed)[1]
+    sibling = paths[-1]
+    assert any(
+        row.startswith("N\t4\t") and row.endswith("\tGLOBAL")
+        for row in _by_file(_cpython(target, _SCOPES, sibling + "\n"))[sibling]
+    )
+    expected = _by_file(_cpython(target, _NAMES, "\n".join(paths) + "\n"))
+    assert (
+        _by_file(_rust("module_names_dump", target.feature_version[1], paths))
+        == expected
+    )
+
+
 @pytest.mark.slow
 def test_rust_symbols_match_cpython_symtable(target: TargetPythonVersion) -> None:
     programs = tuple(str(path) for path in (ROOT / "tests/differential").rglob("*.py"))
@@ -341,277 +414,426 @@ def test_rust_symbols_match_cpython_symtable(target: TargetPythonVersion) -> Non
 
 
 _SCOPES = r"""
-import symtable, sys
+import ast, dis, symtable, sys, types
+
+LAMBDA = symtable.symtable("lambda: None","<lambda>","exec").get_children()[0].get_name()
 GLOBAL = (symtable.GLOBAL_IMPLICIT, symtable.GLOBAL_EXPLICIT)
-PEP695 = ("type alias", "type parameters", "type variable")
 def storage(block, scope):
     if block == "module" or scope in GLOBAL: return "global"
     if scope == symtable.FREE: return "free"
     if scope == symtable.CELL: return "cell"
     if scope == symtable.LOCAL: return "class" if block == "class" else "fast"
     return "unclassified"
-def used(symbol):
-    # A free name that only passes a capture through this scope is not read
-    # or written by its code, so lowering never asks for its storage.
-    return (symbol.is_referenced() or symbol.is_assigned() or symbol.is_parameter()
-            or symbol.is_imported() or symbol.is_declared_global() or symbol.is_nonlocal())
-def bound(symbol):
-    # A walrus target in a module-level comprehension is a declared global.
-    return symbol.is_assigned() or symbol.is_imported() or symbol.is_declared_global()
-def pep695(table):
-    return any(
-        getattr(c.get_type(), "value", c.get_type()) in PEP695 or pep695(c)
-        for c in table.get_children()
-    )
-def dump(table, owner=""):
+BLOCK = {"TypeVar bound": "type variable", "type parameter": "type parameters"}
+
+def blocks(table, depth):
     block = table.get_type()
     block = getattr(block, "value", block)
-    # Lambda and comprehension blocks are named `<lambda>`, `<genexpr>`, ...
-    name = table.get_name().strip("<>")
-    # The Rust tree spells a private definition name mangled, as it binds.
-    private = name.startswith("__") and not name.endswith("__")
-    if owner and private and block in ("function", "class"):
-        name = f"_{owner}{name}"
-    print(f"B\t{block}\t{name}\t{table.get_lineno()}")
-    # A block enclosing a PEP 695 scope (a `type` statement, a generic
-    # definition): lowering refuses it, so the comparison states its differences.
-    if pep695(table):
-        print("G")
-    if block == "class":
-        owner = table.get_name().lstrip("_")
-    # Every module name is a global by rule, so the module block lists the
-    # names it binds: the Rust module scope has no body region to read.
-    keep = bound if block == "module" else used
+    block_index.setdefault((BLOCK.get(block,block),table.get_name(),table.get_lineno()),[]).append(table)
+    print(f"B\t{depth}\t{BLOCK.get(block, block)}\t{table.get_name()}")
     for name in sorted(table.get_identifiers()):
         symbol = table.lookup(name)
-        if keep(symbol):
-            print(f"N\t{name}\t{storage(block, symbol._Symbol__scope)}")
+        print(f"Y\t{name}\t{storage(block, symbol._Symbol__scope)}")
     for child in table.get_children():
-        dump(child, owner)
+        blocks(child, depth + 1)
+
+def binder(node):
+    if isinstance(node,ast.arg):
+        name=node.arg
+    elif isinstance(node,ast.alias):
+        name=node.asname or node.name.partition(".")[0]
+    elif isinstance(node,ast.MatchMapping):
+        name=node.rest
+    else:
+        name=node.name
+    current=node
+    while True:
+        parent,field=parents[current]
+        if isinstance(parent,ast.Module):
+            return "global"
+        if isinstance(node,ast.type_param) and field=="type_params":
+            identity=("type parameters",parent.name.id if isinstance(parent,ast.TypeAlias) else parent.name,parent.lineno)
+            break
+        if isinstance(parent,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef,ast.Lambda)) and field in ("body","args"):
+            kind="class" if isinstance(parent,ast.ClassDef) else "function"
+            identity=(kind,getattr(parent,"name",LAMBDA),parent.lineno)
+            break
+        current=parent
+    # Python mangles a private identifier in the enclosing class.
+    scope=parent
+    while not isinstance(scope,(ast.Module,ast.ClassDef)):
+        scope,_=parents[scope]
+    if isinstance(scope,ast.ClassDef) and name.startswith("__") and not name.endswith("__") and scope.name.lstrip("_"):
+        name="_"+scope.name.lstrip("_")+name
+    choices=block_index.get(identity,())
+    symbols=(t.lookup(name) for t in choices if name in t.get_identifiers())
+    answers={storage(identity[0],symbol._Symbol__scope) for symbol in symbols
+             if not isinstance(node,ast.arg) or symbol.is_parameter()}
+    assert len(answers)==1,(path,node.lineno,identity,name,answers)
+    return answers.pop()
+
+def stops(op, value):
+    return isinstance(value,ast.Constant) and bool(value.value)==isinstance(op,ast.Or)
+
+def truth(expr):
+    if isinstance(expr,ast.Constant):
+        return bool(expr.value)
+    if isinstance(expr,ast.BoolOp) and stops(expr.op,expr.values[0]):
+        return isinstance(expr.op,ast.Or)
+    return None
+
+def dump(code, sites, parents=()):
+    # CPython locals-plus places free slots after locals and unshared
+    # cells. A PEP 709 target can create a cell at a free slot for the
+    # extent of the inlined comprehension. Names alone are ambiguous.
+    frame=len(frames)
+    frames.append(code)
+    if not original:
+        print("F",frame,code.co_name,",".join(code.co_cellvars),",".join(code.co_freevars),",".join(code.co_varnames),sep="\t")
+    for item in code.co_consts:
+        if isinstance(item,types.CodeType):
+            dump(item,sites,(code, *parents))
+    first_free=code.co_nlocals+sum(name not in code.co_varnames for name in code.co_cellvars)
+    inline_cells={}
+    for inst in dis.get_instructions(code):
+        if inst.opname=="MAKE_CELL" and inst.positions.lineno is not None:
+            inline_cells[inst.arg]=inst.positions
+        op = inst.opname
+        if not op.startswith(("LOAD_", "STORE_", "DELETE_")):
+            continue
+        p = inst.positions
+        key = (p.lineno,p.col_offset,p.end_lineno,p.end_col_offset)
+        key = original.get(key,key)
+        if op.startswith("STORE_") and key in declarations:
+            key=declarations[key]
+        if key not in sites:
+            continue
+        kind = op.split("_",1)[1]
+        if kind.startswith("FAST"):
+            kind = "FAST"
+        if kind not in {"FAST","NAME","GLOBAL","DEREF","FROM_DICT_OR_DEREF","FROM_DICT_OR_GLOBALS"}:
+            continue
+        name = sites[key]
+        # Trust the child value operation over the enclosing LOAD_FAST
+        # that passes its cell to MAKE_FUNCTION at the very same span.
+        # A PEP 709 slot can also be used as an ordinary fast local.
+        if key in observed and op.startswith("LOAD_FAST") and inst.argval in (*code.co_cellvars,*code.co_freevars):
+            continue
+        operands = inst.argval if isinstance(inst.argval,tuple) else (inst.argval,)
+        if not any(isinstance(arg,str) and (arg==name or (name.startswith("__") and arg.endswith(name))) for arg in operands):
+            continue
+        if kind in ("DEREF","FROM_DICT_OR_DEREF"):
+            for depth,owner in enumerate((code,*parents)):
+                local=inst.argval in owner.co_cellvars
+                if depth==0 and inst.argval in owner.co_freevars:
+                    extent=inline_cells.get(inst.arg)
+                    inside=extent and (extent.lineno,extent.col_offset)<=(p.lineno,p.col_offset) and (p.end_lineno,p.end_col_offset)<=(extent.end_lineno,extent.end_col_offset)
+                    local=inst.arg<first_free or inside
+                if local:
+                    print("C",*key,depth,sep="\t")
+                    break
+                assert inst.argval in owner.co_freevars, (path,inst,owner.co_name)
+            else:
+                raise AssertionError((path,inst))
+        print("Z",*key,frame,sep="\t")
+        observed.add(key)
+        print("U" if original else "N",*key,kind,sep="\t")
+
 for line in sys.stdin:
     path = line.rstrip("\n")
     print(f"#\t{path}")
     try:
-        text = open(path, "rb").read().decode("utf-8")
-        table = symtable.symtable(text, "<module>", "exec")
-    except (SyntaxError, ValueError, UnicodeDecodeError, RecursionError, MemoryError):
-        print("REFUSED")
+        text = open(path,"rb").read().decode("utf-8")
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        print("PARSE\t" + error.msg.replace("\n","\\n"))
         continue
-    dump(table)
+    try:
+        table=symtable.symtable(text,"<module>","exec")
+    except SyntaxError as error:
+        print(f"NONE\t{error.msg}")
+        continue
+    except ValueError:
+        print("NONE")
+        continue
+    sites = {(n.lineno,n.col_offset,n.end_lineno,n.end_col_offset):n.id for n in ast.walk(tree) if isinstance(n,ast.Name)}
+    declarations={(n.lineno,n.col_offset,n.end_lineno,n.end_col_offset):(n.name.lineno,n.name.col_offset,n.name.end_lineno,n.name.end_col_offset) for n in ast.walk(tree) if isinstance(n,ast.TypeAlias)}
+    print("S",len(sites),sep="\t")
+    block_index={}
+    blocks(table,0)
+    parents={child:(parent,field) for parent in ast.walk(tree) for field,items in ast.iter_fields(parent)
+             for child in (items if isinstance(items,list) else (items,)) if isinstance(child,ast.AST)}
+    for node in ast.walk(tree):
+        if (isinstance(node,(ast.arg,ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.type_param))
+            or isinstance(node,ast.alias) and node.name!="*"
+            or isinstance(node,(ast.ExceptHandler,ast.MatchAs,ast.MatchStar)) and node.name
+            or isinstance(node,ast.MatchMapping) and node.rest):
+            print("D",node.lineno,node.col_offset,node.end_lineno,node.end_col_offset,binder(node),sep="\t")
+    try:
+        code = compile(text,"<module>","exec")
+    except SyntaxError as error:
+        print("COMPILE",error.msg,sep="\t")
+        continue
+    observed = set()
+    original = {}
+    frames=[]
+    dump(code,sites)
+    # A superinstruction has both operands but only its first span.
+    # CPython's make_super_instruction cannot combine different lines.
+    # Give each missing Name its own line in a second public compile,
+    # preserving the syntax and mapping the operand back to its real span.
+    missing = {key:sites[key] for key in sites.keys()-observed}
+    if missing:
+        line = text.count("\n")+1
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Name):
+                key=node.lineno,node.col_offset,node.end_lineno,node.end_col_offset
+                if key in missing:
+                    line += 1
+                    original[line,node.col_offset,line,node.end_col_offset]=key
+                    node.lineno=node.end_lineno=line
+        frames=[]
+        dump(compile(tree,"<module>","exec"),missing)
+    remaining=sites.keys()-observed
+    if remaining:
+        future=any(isinstance(st,ast.ImportFrom) and st.module=="__future__" and any(a.name=="annotations" for a in st.names) for st in tree.body)
+        for node in ast.walk(tree):
+            if not isinstance(node,ast.Name):continue
+            key=node.lineno,node.col_offset,node.end_lineno,node.end_col_offset
+            key=original.get(key,key)
+            if key not in remaining:continue
+            current=node
+            reason=None
+            while current in parents:
+                child=current
+                current,field=parents[child]
+                if isinstance(current,ast.AnnAssign) and field=="target" and current.value is None:
+                    reason="declaration without assignment"
+                    break
+                if isinstance(current,(ast.If,ast.IfExp)) and truth(current.test) is not None and field==("orelse" if truth(current.test) else "body"):
+                    reason="dead conditional expression" if isinstance(current,ast.IfExp) else "constant branch"
+                    break
+                if isinstance(current,ast.BoolOp) and any(stops(current.op,v) for v in current.values[:current.values.index(child)]):
+                    reason="short circuit"
+                    break
+                if isinstance(current,ast.match_case) and field=="body" and truth(current.guard) is False:
+                    reason="constant match guard"
+                    break
+                if isinstance(current,ast.Try) and field=="orelse" and any(isinstance(st,ast.Raise) for st in current.body):
+                    reason="try body raises"
+                    break
+                siblings=getattr(current,field)
+                if isinstance(siblings,list) and isinstance(child,ast.stmt) and any(isinstance(st,(ast.Raise,ast.Return,ast.Break,ast.Continue)) for st in siblings[:siblings.index(child)]):
+                    reason="after control transfer"
+                    break
+                if field in ("annotation","returns"):
+                    if future:
+                        reason="postponed annotation"
+                    elif isinstance(current,ast.AnnAssign) and not current.simple:
+                        reason="non-simple annotation target"
+                    else:
+                        while current in parents:
+                            current,_=parents[current]
+                            if isinstance(current,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                                reason="function-local annotation"
+                                break
+                            if isinstance(current,(ast.ClassDef,ast.Module)):break
+                    break
+            if node.id=="__debug__": reason="compile-time debug flag"
+            print("X",*key,reason or "unexplained",sep="\t")
+    del code
 """
 
-type _ScopeBlocks = dict[tuple[str, ...], dict[str, str]] | None
 
-_TYPE_PARAMETER_BLOCKS = frozenset({"type parameters", "type alias", "type variable"})
-
-# Differences that are model choices, each with why lowering does not read the
-# storage the two sides disagree on. Any other difference fails the test.
-_STATED_ANNOTATION = (
-    "annotation scopes: CPython 3.14+ has one `__annotate__` block per annotated "
-    "definition, Rust one scope per deferred annotation expression; annotation "
-    "scopes are not compared"
-)
-_STATED_GENERIC = (
-    "PEP 695 scopes: Rust has no type-parameter or type-alias scopes, and lowering "
-    "refuses a generic definition (the plans' `parameters`), a `type` statement "
-    "(no statement arm), and so every body enclosing either"
-)
-_STATED_MODULE = (
-    "module block name set: every module name is global by rule, so only the "
-    "names listed can differ (CPython lists `global` declarations, Rust merged "
-    "comprehension targets); no storage differs"
-)
-_STATED_CLASS_CELL = (
-    "implicit `__class__`: CPython lists the class cell and a method's free name "
-    "even without a `__class__` read (for `super()`); lowering builds that cell "
-    "from the class layout, not from `storage`"
-)
-_STATED_CONDITIONAL = (
-    "`__conditional_annotations__`: CPython 3.14+ compiler bookkeeping for "
-    "conditional class annotations; the class plan refuses such a class"
-)
-_STATED_IMPLICIT_PARAMETER = (
-    "`.0`: the implicit iterator parameter of a generator expression; lowering "
-    "passes the first iterator as the argument, not by name"
-)
-_STATED_CLASS_COMPREHENSION = (
-    "inline comprehension in a class body: CPython's merged table marks its "
-    "targets local to the class block, but they run as fast locals "
-    "(`LOAD_FAST_AND_CLEAR`), as Rust says"
-)
-_STATED_ANNOTATION_READ = (
-    "annotation-only read: Rust counts a name an annotation reads; CPython 3.14+ "
-    "moves it into `__annotate__` or never evaluates it (a local's annotation); "
-    "lowering reads no storage for it"
-)
+def _frame_rows(
+    rows: list[str],
+) -> tuple[dict[str, tuple[str, str, str, str]], dict[str, str]]:
+    frames: dict[str, tuple[str, str, str, str]] = {}
+    sites: dict[str, str] = {}
+    for row in rows:
+        if row.startswith("F\t"):
+            _, index, name, cells, free, variables = row.split("\t")
+            assert index not in frames
+            frames[index] = name, cells, free, variables
+        elif row.startswith("Z\t"):
+            site, index = row.rsplit("\t", 1)
+            assert sites.setdefault(site, index) == index
+    return frames, sites
 
 
-def _stated_difference(
-    kind: str,
-    name: str | None,
-    line: str,
-    generic_lines: frozenset[str],
-    cpython: str | None = None,
-    rust: str | None = None,
-) -> str | None:
-    if kind == "annotation":
-        return _STATED_ANNOTATION
-    if kind in _TYPE_PARAMETER_BLOCKS or line in generic_lines:
-        return _STATED_GENERIC
-    if name is None:
-        return None
-    if kind == "module" and (cpython is None or rust is None):
-        return _STATED_MODULE
-    if rust is None and name == "__class__":
-        return _STATED_CLASS_CELL
-    if rust is None and name == "__conditional_annotations__":
-        return _STATED_CONDITIONAL
-    if rust is None and name.startswith("."):
-        return _STATED_IMPLICIT_PARAMETER
-    if kind == "class" and (cpython, rust) == ("class", "fast"):
-        return _STATED_CLASS_COMPREHENSION
-    if kind in ("class", "function") and cpython is None and rust == "global":
-        return _STATED_ANNOTATION_READ
-    return None
-
-
-def _scope_blocks(
-    output: str,
-) -> tuple[dict[str, _ScopeBlocks], dict[str, frozenset[tuple[str, ...]]]]:
-    """Each file's blocks, and the blocks that host a PEP 695 scope."""
-    files: dict[str, _ScopeBlocks] = {}
-    hosts: dict[str, frozenset[tuple[str, ...]]] = {}
-    for path, lines in _by_file(output).items():
-        blocks: dict[tuple[str, ...], dict[str, str]] = {}
-        seen: Counter[tuple[str, ...]] = Counter()
-        names: dict[str, str] = {}
-        key: tuple[str, ...] = ()
-        generic: set[tuple[str, ...]] = set()
-        refused = False
-        for line in lines:
-            if line == "REFUSED":
-                refused = True
-                break
-            tag, *fields = line.split("\t")
-            if tag == "B":
-                head = tuple(fields)
-                seen[head] += 1
-                key = (*head, str(seen[head]))
-                names = blocks.setdefault(key, {})
-            elif tag == "G":
-                generic.add(key)
-            else:
-                names[fields[0]] = fields[1]
-        files[path] = None if refused else blocks
-        hosts[path] = frozenset(generic)
-    return files, hosts
-
-
-def _scope_differences(
-    expected: dict[str, _ScopeBlocks],
-    actual: dict[str, _ScopeBlocks],
-    generic_hosts: dict[str, frozenset[tuple[str, ...]]],
-) -> tuple[Counter[str], Counter[str], dict[str, str], int]:
-    """Count storage disagreements by class, with one example of each.
-
-    The first table holds unstated differences; the second counts the stated
-    model classes by reason.
-    """
-    table: Counter[str] = Counter()
-    stated: Counter[str] = Counter()
-    examples: dict[str, str] = {}
-    compared = 0
-
-    def note(difference: str, where: str, reason: str | None = None) -> None:
-        if reason is not None:
-            stated[reason] += 1
-            return
-        table[difference] += 1
-        examples.setdefault(difference, where)
-
-    for path, cpython in expected.items():
-        rust = actual.get(path)
-        if cpython is None or rust is None:
-            if (cpython is None) != (rust is None):
-                note(
-                    f"file refused by {'CPython' if cpython is None else 'Rust'}", path
+def _compare_frames(
+    source: list[str], lowered: list[str]
+) -> tuple[int, list[tuple[str, ...]]]:
+    """Match code objects by emitted source positions, independent of traversal order."""
+    expected, observed = _frame_rows(source)
+    actual, owners = _frame_rows(lowered)
+    paired: dict[str, str] = {}
+    matched: set[str] = set()
+    differences: list[tuple[str, ...]] = []
+    for row in lowered:
+        if row.startswith("NO_FRAME\t"):
+            differences.append(("unavailable code layout", row))
+    for site, index in observed.items():
+        owner = owners.get(site)
+        if owner is None or owner not in actual:
+            differences.append(("missing owner", site))
+        elif index in paired:
+            if owner != paired[index]:
+                differences.append(("split frame", site))
+        elif owner in matched:
+            differences.append(("shared frame", site))
+        else:
+            paired[index] = owner
+            matched.add(owner)
+            if expected[index][1:] != actual[owner][1:]:
+                differences.append(
+                    ("frame layout", site, *expected[index], *actual[owner])
                 )
+    # Constant-only and empty bodies have no executable Name. Each still
+    # consumes its own code object, even when several have the same name.
+    remaining = Counter(row for owner, row in actual.items() if owner not in matched)
+    for index, layout in expected.items():
+        if index not in paired:
+            if not remaining[layout]:
+                differences.append(("unmatched frame", *layout))
+            else:
+                remaining[layout] -= 1
+    return len(expected), differences
+
+
+def _compare_storage(
+    paths: list[str], expected: dict[str, list[str]], actual: dict[str, list[str]]
+) -> None:
+    assert len(expected) == len(actual) == len(paths)
+    assert set(paths) == expected.keys() == actual.keys()
+
+    # Grammar admission precedes the symbol table. Report its diagnostic
+    # differences separately. A one-sided refusal always fails the comparison.
+    def parse_refusals(rows: dict[str, list[str]]) -> set[str]:
+        return {
+            path
+            for path, lines in rows.items()
+            if lines and lines[0].startswith("PARSE\t")
+        }
+
+    parser = parse_refusals(expected)
+    assert parser == parse_refusals(actual)
+    wording = sum(expected[path] != actual[path] for path in parser)
+    symbols = {
+        path for path, rows in expected.items() if rows and rows[0].startswith("NONE")
+    }
+    admitted = len(paths) - len(parser) - len(symbols)
+    print(
+        f"scopes_dump: {len(paths)} sources, {admitted} admitted, {len(parser)} parser refusals ({wording} different messages), {len(symbols)} symbol refusals",
+        file=sys.stderr,
+    )
+    errors = []
+    checked = total = compiled = sites = emitted = unfused = rejected = 0
+    blocks = symbols_checked = owners = declarations = frames = 0
+    omitted: dict[str, int] = {}
+    for path in paths:
+        if path in parser:
             continue
-        generic_lines = frozenset(
-            block[2] for block in cpython if block[0] in _TYPE_PARAMETER_BLOCKS
-        ) | frozenset(
-            block[2]
-            for block in generic_hosts.get(path, frozenset())
-            if block[0] in ("function", "class")
+        if path in symbols:
+            assert expected[path] == actual[path], path
+            continue
+        assert actual[path] and actual[path][0].startswith("S\t"), path
+        projection = [r for r in expected[path] if r.startswith(("B\t", "Y\t"))]
+        measured = [r for r in actual[path] if r.startswith(("B\t", "Y\t"))]
+        blocks += sum(r.startswith("B\t") for r in projection)
+        symbols_checked += len(projection) - sum(
+            r.startswith("B\t") for r in projection
         )
-        for block in sorted(cpython.keys() | rust.keys()):
-            where = f"{path}:{block[2]} {block[0]} {block[1]}"
-            reason = _stated_difference(block[0], None, block[2], generic_lines)
-            if block not in rust:
-                note(f"{block[0]} block only in CPython", where, reason)
+        if projection != measured:
+            errors.append(
+                (
+                    path,
+                    "blocks",
+                    next(
+                        ((a, b) for a, b in zip(projection, measured) if a != b),
+                        (len(projection), len(measured)),
+                    ),
+                )
+            )
+        source_binders = {r for r in expected[path] if r.startswith("D\t")}
+        projected_binders = {r for r in actual[path] if r.startswith("D\t")}
+        if source_binders != projected_binders:
+            errors.append(
+                (path, "binders", sorted(source_binders ^ projected_binders)[:4])
+            )
+        declarations += len(source_binders)
+        if expected[path][-1].startswith("COMPILE"):
+            rejected += 1
+            continue
+        sites += int(expected[path][0].split()[1])
+        positions = set()
+        compiled += 1
+        count, frame_errors = _compare_frames(expected[path], actual[path])
+        frames += count
+        if frame_errors:
+            errors.append((path, "frames", len(frame_errors), frame_errors[:3]))
+        bindings = {
+            line.rsplit("\t", 1)[0]: line.rsplit("\t", 1)[1]
+            for line in actual[path][1:]
+            if line.startswith(("N\t", "C\t"))
+        }
+        for row in expected[path][1:]:
+            if row.startswith(("B\t", "Y\t", "D\t", "F\t", "Z\t")):
                 continue
-            if block not in cpython:
-                note(f"{block[0]} block only in Rust", where, reason)
+            if row.startswith("X\t"):
+                reason = row.rsplit("\t", 1)[1]
+                omitted[reason] = omitted.get(reason, 0) + 1
+                site = "N" + row[1:].rsplit("\t", 1)[0]
+                if bindings.get(site) in {None, "UNRESOLVED"}:
+                    errors.append((path, site, reason, bindings.get(site)))
+                if reason == "unexplained":
+                    errors.append((path, row))
                 continue
-            ours, theirs = rust[block], cpython[block]
-            for name in sorted(ours.keys() | theirs.keys()):
-                if name not in ours:
-                    note(
-                        f"{block[0]}: {theirs[name]} name only in CPython",
-                        f"{where}: {name}",
-                        reason
-                        or _stated_difference(
-                            block[0], name, block[2], generic_lines, theirs[name]
-                        ),
-                    )
-                elif name not in theirs:
-                    note(
-                        f"{block[0]}: {ours[name]} name only in Rust",
-                        f"{where}: {name}",
-                        reason
-                        or _stated_difference(
-                            block[0], name, block[2], generic_lines, None, ours[name]
-                        ),
-                    )
-                else:
-                    compared += 1
-                    if ours[name] != theirs[name]:
-                        note(
-                            f"{block[0]}: CPython {theirs[name]}, Rust {ours[name]}",
-                            f"{where}: {name}",
-                            reason
-                            or _stated_difference(
-                                block[0],
-                                name,
-                                block[2],
-                                generic_lines,
-                                theirs[name],
-                                ours[name],
-                            ),
-                        )
-    return table, stated, examples, compared
+            if row.startswith("C\t"):
+                key, depth = row.rsplit("\t", 1)
+                owners += 1
+                if bindings.get(key) != depth:
+                    errors.append((path, key, depth, bindings.get(key)))
+                continue
+            key, opcode = row.rsplit("\t", 1)
+            total += 1
+            unfused += key.startswith("U")
+            key = "N" + key[1:]
+            positions.add(key)
+            if bindings.get(key) != opcode:
+                errors.append((path, key, opcode, bindings.get(key)))
+            else:
+                checked += 1
+        emitted += len(positions)
+        assert len(positions) <= int(expected[path][0].split()[1]), path
+        assert sum(k.startswith("N\t") for k in bindings) == int(
+            actual[path][0].split()[1]
+        ), path
+    print(
+        f"storage: {blocks} blocks, {frames} code objects, {symbols_checked} symbols, {owners} cell owners, {declarations} binding sites, {compiled}/{admitted} compiled, {emitted}/{sites} syntax sites emitted, {checked}/{total} opcodes ({unfused} with distinct lines)",
+        file=sys.stderr,
+    )
+    print("No exact opcode span", omitted, file=sys.stderr)
+    assert emitted + sum(omitted.values()) == sites
+    assert compiled + rejected == admitted
+    assert 0 < emitted <= total
+    if errors:
+        for path, *difference in errors[:12]:
+            print(Path(path).name, difference, file=sys.stderr)
+    assert checked == total and not errors, (len(errors), errors[:20])
 
 
 @pytest.mark.slow
 def test_rust_scope_storage_matches_cpython_symtable(
     target: TargetPythonVersion,
 ) -> None:
-    """Lowering reads `ScopeTree::storage`, not the symtable port; check it."""
     programs = tuple(str(path) for path in (ROOT / "tests/differential").rglob("*.py"))
+    assert programs
     corpus = sorted({*_corpus(target), *programs})
-    expected, generic_hosts = _scope_blocks(
+    expected = _by_file(
         _cpython(target, _SCOPES, "".join(f"{path}\n" for path in corpus))
     )
-    actual, _ = _scope_blocks(_rust("scopes_dump", target.feature_version[1], corpus))
-    table, stated, examples, compared = _scope_differences(
-        expected, actual, generic_hosts
+    actual = _by_file(
+        _rust("scopes_dump", target.feature_version[1], corpus, package="molt-backend")
     )
-    print(
-        f"{target.short} scopes_dump: {len(corpus)} sources, {compared} names compared",
-        file=sys.stderr,
-    )
-    for reason, count in stated.most_common():
-        print(f"stated {count}\t{reason}", file=sys.stderr)
-    for difference, count in table.most_common():
-        print(f"{count}\t{difference}\t{examples[difference]}", file=sys.stderr)
-    assert not table
+    _compare_storage(corpus, expected, actual)

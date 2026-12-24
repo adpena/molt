@@ -108,7 +108,12 @@ impl Emitter<'_> {
                                 value = emitter.import_member(value, None, attr, pos);
                             }
                         }
-                        emitter.store_import_name(tree.import_binding(alias), value, position)
+                        emitter.store_declaration(
+                            alias,
+                            tree.import_binding(alias),
+                            value,
+                            position,
+                        )
                     });
                 }
             }
@@ -142,7 +147,12 @@ impl Emitter<'_> {
                         }
                         self.import_binding(alias, |emitter| {
                             let value = emitter.intrinsic_member(name, pos)?;
-                            emitter.store_import_name(tree.import_binding(alias), value, position)
+                            emitter.store_declaration(
+                                alias,
+                                tree.import_binding(alias),
+                                value,
+                                position,
+                            )
                         });
                     }
                     return Ok(());
@@ -180,7 +190,12 @@ impl Emitter<'_> {
                         self.import_binding(alias, |emitter| {
                             let member =
                                 emitter.import_member(value.clone(), provider, member, pos);
-                            emitter.store_import_name(tree.import_binding(alias), member, position)
+                            emitter.store_declaration(
+                                alias,
+                                tree.import_binding(alias),
+                                member,
+                                position,
+                            )
                         });
                     }
                 }
@@ -238,14 +253,6 @@ impl Emitter<'_> {
         op.value = Some(entry.params() as i64);
         op.cold_mut().builtin_name = op.s_value.clone();
         Ok(self.value(op, pos).name)
-    }
-
-    fn store_import_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
-        if let Some(module) = self.module.clone() {
-            self.store_source_name(&module, name, value, Some(pos));
-            return Ok(());
-        }
-        self.store_callable_name(name, value, pos)
     }
 
     fn import_member(

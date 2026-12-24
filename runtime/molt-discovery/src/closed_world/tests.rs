@@ -31,7 +31,11 @@ pub(super) fn tree_of(source: &str, minor: u8) -> Tree {
 
 fn scopes_of(tree: &Tree, minor: u8) -> ScopeTree {
     let target = TargetMinor::from_minor(minor).expect("a supported minor");
-    ScopeTree::build(tree, lexical::module_annotation_execution(tree, target))
+    ScopeTree::build(
+        tree,
+        tree.symbol_table().unwrap().clone(),
+        lexical::module_annotation_execution(tree, target),
+    )
 }
 
 pub(super) fn run_program_fixture(
@@ -946,6 +950,7 @@ def outer():
         global counter
         counter += 1
         seen = seen + [counter]
+        return len(seen)
     plain = 1
     copied = [plain for item in range(2)]
     return inner, plain
@@ -956,16 +961,26 @@ def outer():
         .map(|index| ScopeId(index as u32))
         .find(|&id| matches!(tree.node(scopes.scope(id).node), Node::FunctionDef { name, .. } if &**name == "outer"))
         .unwrap();
-    let inner = (0..scopes.scopes.len())
-        .map(|index| ScopeId(index as u32))
-        .find(|&id| matches!(tree.node(scopes.scope(id).node), Node::FunctionDef { name, .. } if &**name == "inner"))
-        .unwrap();
-    assert_eq!(scopes.storage(outer, "seen"), Storage::Cell(outer));
-    assert_eq!(scopes.storage(outer, "plain"), Storage::Fast);
-    assert_eq!(scopes.storage(inner, "seen"), Storage::Cell(outer));
-    assert_eq!(scopes.storage(inner, "counter"), Storage::Global);
-    assert_eq!(scopes.storage(inner, "len"), Storage::Global);
-    assert_eq!(scopes.storage(ScopeId::MODULE, "counter"), Storage::Global);
+    let at = |line, name: &str| {
+        let rows: Vec<_> = scopes
+            .symbols()
+            .occurrences()
+            .filter(|&(node, _, text)| {
+                text == name && tree.position(node).is_some_and(|pos| pos.line == line)
+            })
+            .map(|(node, _, _)| scopes.resolve(node))
+            .collect();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|storage| *storage == rows[0]));
+        rows[0]
+    };
+    assert_eq!(at(3, "seen"), Storage::Cell(outer));
+    assert_eq!(at(10, "plain"), Storage::Fast);
+    assert_eq!(at(8, "seen"), Storage::Cell(outer));
+    assert_eq!(at(7, "counter"), Storage::Global);
+    assert_eq!(at(9, "len"), Storage::Global);
+    assert_eq!(scopes.resolve(Tree::ROOT), Storage::UnresolvedOwner);
+    assert_eq!(at(1, "counter"), Storage::Global);
 }
 
 #[test]
@@ -988,12 +1003,56 @@ fn inline_comprehensions_only_use_cells_for_real_captures() {
         } else {
             Storage::Fast
         };
-        assert_eq!(scopes.storage(function, "value"), expected, "{expression}");
+        let parameter = scopes
+            .symbols()
+            .occurrences()
+            .find(|&(node, _, _)| matches!(tree.node(node), Node::Arg { .. }))
+            .unwrap()
+            .0;
+        assert_eq!(scopes.resolve(parameter), expected, "{expression}");
     }
 }
 
 #[test]
 fn a_class_body_reads_its_namespace_then_the_globals() {
+    let tree = tree_of(
+        "conv=int\ndef f(conv):\n    class C:\n        conv=conv\n        def m(self,s):return conv(s)\n    return C\n",
+        15,
+    );
+    let table = super::table::module_table(&tree, TargetMinor::from_minor(15).unwrap());
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        unreachable!()
+    };
+    let function = table.scopes.scope_of(body[1]).unwrap();
+    let Node::FunctionDef { body, .. } = tree.node(body[1]) else {
+        unreachable!()
+    };
+    let class_binding = table.names.find("C").unwrap();
+    assert_eq!(
+        table.resolution.get(body[0]),
+        super::resolved::Resolved::Local {
+            owner: function,
+            name: class_binding
+        }
+    );
+    let captured: HashSet<_> = table.graphs[function.index()]
+        .cfg()
+        .blocks
+        .iter()
+        .flat_map(|block| &block.events)
+        .filter_map(|event| match event {
+            Event::Read { node, var }
+                if *node == body[0] && table.names.get(var.name) == "conv" =>
+            {
+                Some(var.storage)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        captured,
+        HashSet::from([Storage::Cell(function), Storage::Global])
+    );
     let source = "\
 x = 1
 def f():
@@ -1006,13 +1065,22 @@ def f():
 ";
     let tree = tree_of(source, 12);
     let scopes = scopes_of(&tree, 12);
-    let class = (0..scopes.scopes.len())
-        .map(|index| ScopeId(index as u32))
-        .find(|&id| matches!(tree.node(scopes.scope(id).node), Node::ClassDef { .. }))
-        .unwrap();
-    // `y` is bound in the class body, so both reads go to the class
-    // namespace; the first finds it unbound (entry) and falls back.
-    assert_eq!(scopes.storage(class, "y"), Storage::ClassNamespace);
+    let reads: Vec<_> = scopes
+        .symbols()
+        .occurrences()
+        .filter(|&(node, _, name)| {
+            name == "y"
+                && matches!(
+                    tree.node(node),
+                    Node::Name {
+                        ctx: crate::Ctx::Load,
+                        ..
+                    }
+                )
+        })
+        .map(|(node, _, _)| scopes.resolve(node))
+        .collect();
+    assert_eq!(reads, [Storage::ClassNamespace; 2]);
     assert_eq!(
         reaching_lines(source, Some("C"), "y"),
         lines(&[&["entry"], &["6"]])
@@ -1363,6 +1431,10 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
         (
             "__all__ = names()\n",
             Unknown(NonliteralOrObservableAssignment),
+        ),
+        (
+            "a=1\nb=2\n[(__all__ := ['a']) for _ in [1]]",
+            Unknown(NonliteralOrConditionalBinding),
         ),
         (bootstrap, Unknown(ObservableNamespace)),
         ("pass", Absent),

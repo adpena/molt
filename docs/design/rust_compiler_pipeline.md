@@ -595,9 +595,78 @@ The cache denominator excludes timings tagged `rust_module_initializer`
 base, `publish_module_initializers` also filtered declarations by shape.
 Since `db255dc740` the publication result decides ownership for eligible
 sources. The driver still requires registry and body-source rows and
-excludes support views, native owners and scripts requiring spawn handling.
+excludes support views and native owners. Both script and named entries
+consume discovery's spawn support role. It selects a guard on publishing
+the main alias, independent of the script's absent spec and package.
+HF-1186 tracks the precision of that support role.
 The corpus entry attempts planned modules directly. Compare ownership by
 module and admitted inputs before attributing a cache miss to a refusal.
+
+#### Assignment expressions (PEP 572)
+
+Evaluate the right operand once and keep its value alive across the store.
+Write the target through the same place as a statement assignment before
+the next operand runs. Yield the captured object even if releasing the old
+binding runs a finalizer that changes the target. Never reload the target.
+
+The symbol table records the destination at binding time. A lambda starts a function scope. A
+comprehension passes the write to its nearest enclosing non-comprehension
+scope, respecting global and nonlocal declarations. Iteration variables
+stay private. Reject rebinding one, assignment in an iterable, and escape
+to a class namespace from a comprehension during scope validation. A
+direct class-body assignment follows its declared storage. Record each
+crossed comprehension's destination and each nested write to module
+storage together. The scope graph consumes those destinations. Missing
+required owners refuse lowering. Namespace stability consumes the nested
+writes even when a callable or generator runs after initialization.
+
+At the initializer, use generated operation effects and receiver provenance
+to count both module attribute stores and item writes on the frame globals.
+A store to a separate dictionary cannot invalidate a module binding. An
+unknown key opens the namespace. A single store in the initializer cannot
+prove stability in the presence of a nested writer.
+
+Reuse the entered frame and ordinary capture and store operations from
+`6d2e70ab0b`. Avoid the Python visitor's separate alias emission, scan for
+comprehension cells and special routing for module writes. Compare object
+identity, effect order and binding visibility with pinned CPython, including
+a generator suspended between writes.
+
+A single store site can run repeatedly. The initializer publishes a
+once-only binding only if its store dominates normal returns and lies
+outside executable cycles. Preserve deletes and unknown writes through
+the same publication (HF-981, donor `279bb63501`). Without that proof,
+on Linux ARM the first read after a module-level loop condition assigned
+a value returned the pending sentinel. Across four CPython 3.15.2
+differentials the entered-frame change alone passed three. Adding the
+initializer proof passed all four, including the original module loop.
+
+The storage differential uses CPython's public compile and disassembly
+interfaces for executable operands. For the per-block and binder comparison
+it reads `Symbol._Symbol__scope` from the pinned symtable implementation. This is a private
+field. It distinguishes the actual scope bits when a function named
+`top` would otherwise be treated as a module by Symbol.is_global().
+The frame layout gives each lexical binding a typed home. A comprehension
+borrows its enclosing frame's slot without becoming the enclosing variable.
+Compare ordered locals, cells and free variables against each physical code
+object. In CPython 3.15.2, `codegen_push_inlined_comprehension_locals`
+reserves save slots before the first iteration. A name already used as a
+global can still need a local slot. A nested function capturing that slot
+does not acquire it as a local. Likewise, `codegen_unwind_fblock_stack`
+can emit a cleanup on an early transfer before the next local is assigned.
+Record the first use in emission order, including that cleanup.
+
+A task publishes a cell once. Its saved local must stay a cell even while
+a captured target shadows a free variable. Replace the activation's free
+cell tuple at that point so the resumed body and frame observers read the
+same cells. The defining function keeps its original closure. Restore the
+saved local on normal and exceptional exit.
+
+The opcode comparison checks selection. To check emission, follow the
+prepared class mapping probe through the missing branch to the cell or
+global load and the join. A type parameter used in bases or keywords
+carries its cell from its own evaluator even inside another class.
+Execution also requires the provider graph to initialize successfully.
 
 #### Refusal census
 
@@ -2550,16 +2619,20 @@ second resolver.
 2. **Resolution, once.** `ModuleTable.resolution` (`closed_world/resolved.rs`)
    is a column indexed by `NodeId`. It is a projection of the module's
    graphs: every read, write and delete event already carries the `Var`
-   that `cfg::var` resolved through the `ScopeTree`, and the column
-   classifies each event's var once. No consumer resolves a spelling again.
+   that `ScopeTree::resolve` projects from the occurrence, and the column
+   classifies the source occurrence. A class definition may also carry
+   multiple capture events with that node. The solver keeps them separate
+   by storage, lexical owner and symbol, including the global fallback
+   and a free cell of the same spelling. Inlined targets keep a lexical
+   identity even when the host lends them a physical frame slot.
    - `NotName`: no graph event names the node.
    - `NotEvaluated`: a name node no code evaluates: a string annotation
      (`from __future__ import annotations`), a type comment, or the target
-     of an annotation without a value. Every evaluated name has a storage,
-     so the column has no unresolved state.
+     of an annotation without a value. A missing lexical owner is
+     `UnresolvedOwner` and cannot authorize a global load.
    - `Local { owner, name }` and `Cell { owner, name }`: the owner is the
-     code object that holds the slot (`ScopeTree::cell_owner` follows
-     `nonlocal`). The slot number is the name's index in that owner's
+     code object that holds the slot. Symbol analysis follows `nonlocal`
+     once per lexical binding. The slot number is the name's index in that owner's
      `code_name_layout`, which lowering already builds per lowered owner and
      which covers the module code object too (`f0578f5d3d`). The column
      does not store slots: on SQLGlot (185 modules, 8,638 scopes) the
@@ -2633,14 +2706,13 @@ second resolver.
    writes into it. That is a solve output, so a certificate in the column
    before the solve would be circular. A parameter named `set` resolves
    to `Local`.
-4. **No `&str` names in analyses.** These functions take `Symbol` or
-   `Resolved` instead of a name string: in `namespace_summary`,
-   `builtin_at` (deleted), `scope_binds`, `mapping_read`, `exposes_writer`,
+4. **No `&str` names in analyses.** The remaining migration moves spelling
+   inputs to `Symbol` or `Resolved`. It covers `namespace_summary` functions
+   `builtin_at`, `mapping_read`, `exposes_writer`,
    `namespace_accessor`, `mapping_write_scope`, `star_hook_use`,
-   `binds_only_definitions`, `initializer_write`, `alias_keys` and the callee
-   of `visit_call`; in `string_set`, `module_binds` (deleted) and `builtin`;
-   in `closed_world/scope.rs`, `binds`, `enclosing_owner`, `cell_owner`,
-   `free_owner` and `storage`; in `closed_world/cfg.rs`, `var`, `read`,
+   `binds_only_definitions`, `initializer_write` and the callee of `visit_call`.
+   It also covers `string_set` functions `module_binds` and `builtin`,
+   in `closed_world/cfg.rs`, `occurrence`, `read`,
    `write` and `delete`; in `symtable.rs`, `flags`, `set_flags`, `contains`,
    `remove`, `scope`, `lookup`, the `add_def` family, `members` and
    `module_flags`; the `method` parameter in `call_shapes.rs` and
@@ -3024,7 +3096,7 @@ Use the source pin for each target minor. [Source pins](../../config/cpython_reg
 | Part | Model | Oracle |
 |---|---|---|
 | Binding | Resolve each name to a typed local, cell, free, explicit or implicit global, or class namespace access. Keep comprehension and annotation scopes explicit. Start from the existing Rust symbol table. | Compare each lexical scope and symbol with the selected CPython's `symtable` on its pinned `Lib` and the program corpus. Check cell ordering, implicit class cells and code-object free variables against the corresponding CPython compiled code objects. |
-| Scope storage | `closed_world::scope::ScopeTree` gives each name the storage lowering reads: fast, class namespace, global or a cell with its owner. Inlined comprehensions read their host. | `test_rust_scope_storage_matches_cpython_symtable` compares it with CPython 3.15's `symtable` on the pinned `Lib`, the Ruff corpus and the differential programs: 264,644 names, every remaining difference a stated class with its reason. |
+| Scope storage | `symtable::SymbolTable::resolve` associates each name occurrence with its lexical entry, storage, cell owner and lookup order. Inlining puts a comprehension in the host code object while keeping the comprehension’s own entry. | `test_rust_scope_storage_matches_cpython_symtable` compares the query with CPython 3.15.2 instruction positions over pinned Lib, Ruff and the differential corpus. The sibling comprehension assertion checks the CPython global-load row. The storage comparison uses the operations chosen for each occurrence. |
 | Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Never compare with the old frontend's IR: that comparison rewards a port. |
 | Regions | Use typed transitions for `try`/`finally`, `with`, loops with `else`, generators and async. Model pending exits and cleanup, including a cleanup that replaces an exit or suspends. | Compare CPython's observable order, payloads and exceptions through normal and abrupt exits, nested cleanup, and suspension or resumption. |
 
@@ -3074,7 +3146,7 @@ evaluation and effect witness and the source context in which it applies.
 
 | Existing mechanism | Successor rule |
 |---|---|
-| `ScopeTree` collects declarations and marks captures separately from the Rust symbol table that has already admitted the source. | Carry the symbol table's declaration identity and storage decision through canonicalization and support selection. Retain a lexical region index for evaluation ownership. Lowering consumes the resolved binding and its owner directly. Exercise inlined comprehension storage, type parameters and deferred annotation separately from ordinary functions. |
+| A host name can denote an isolated comprehension target and a global in a sibling comprehension. | The symbol pass records the entry and module-local symbol ID for each load, store and deletion before PEP 709 merges symbols. The analysis carries sets of IDs through child scopes. `ScopeTree` shares declarations, indexes evaluation regions and projects cell owners into those regions. Generated operations such as class metadata stores name their destination explicitly. |
 | Nearly 100 checks compare a generated function name with `molt_main`. Method recognition can depend on the receiver spelling. | Read the typed lexical owner kind and the first positional parameter's binding. Apply a callable specialization only where a proven callee identity and its effects support it. |
 | `Call` dispatch interleaves spelling matches, argument assembly, receiver checks and several emitters. | Use one argument schedule for analysis and lowering. It separates evaluating and materializing operands from binding their values to parameter slots. A proven builtin or callable identity can select specialized TIR. Use the compiled generic binder when the specialization cannot be proved. |
 | Separate try, handler, exception and loop stacks require consumers to recover the same nesting again. | Give each active region one typed entry. Return, break, continue and raise carry their pending exit through the same unwind rules. Suspension preserves the live regions and the completion or exception to restore on resume. |
@@ -3090,6 +3162,26 @@ executes and the original spelling used for diagnostics. Class mapping reads
 can probe a namespace before a cell or global. A class-local name can also
 forward an outer cell to a child. An inline comprehension's temporary binding
 can share a spelling with the binding it restores on exit.
+A fast comprehension target can borrow a slot that a suspended frame
+already publishes as a cell. `InlineTarget::BorrowedCell` preserves that
+representation for both operations without giving the target a lexical
+capture. An exception handler retains a `BindingId` through every exit.
+Cleanup reads the activation's current cell because an inline capture
+can replace it after the exception was stored.
+
+The symbol pass keeps CPython's declaration order and free-name propagation.
+A child can add a global declaration, shadow a type parameter or discard
+a bound name, so the current implementation copies the inherited symbol
+sets for each child. `analyze_block` classifies a reference as free before
+all enclosing cells and inline regions are settled. `index_bindings` then
+projects the physical owner from the settled ancestors once per block
+and symbol. This walk and the copies still cost work. A future pass can
+carry the owner with the inherited ID and save only each child's changes.
+The declaration collector still uses spellings for mangling and for the
+observable sort of cell and free names. Counts, augmented reads, writes
+and capture lookup consume module-local IDs. The typed IDs in this table
+belong to this source and cannot index a separately interned CFG table.
+
 The rows below establish the order and effects the typed emitter must preserve.
 They name existing TIR primitives where the correspondence is known. Consult
 the opcode table for the effect and ownership of a primitive. Check the exact

@@ -41,12 +41,12 @@ impl Emitter<'_> {
         )))
     }
 
-    pub(super) fn guardable_builtin(&self, name: &str) -> bool {
+    pub(super) fn guardable_builtin(&self, site: NodeId, name: &str) -> bool {
         self.class_namespace.is_none()
             && self.stateful.is_none()
             && self.cells.is_empty()
             && self.type_names.is_empty()
-            && self.callable_storage(name) == Some(Storage::Global)
+            && self.source.lexical_scopes().resolve(site) == Storage::Global
             && !self
                 .source
                 .lexical_scopes()

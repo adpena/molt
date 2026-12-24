@@ -4661,7 +4661,7 @@ pytest = [
 
 [[rule]]
 name = "backend-protocol-schema-authority"
-toolchains = ["python", "rustfmt", "cargo"]
+toolchains = ["python", "rustfmt", "rustc", "cargo"]
 description = "One generated CLI-to-backend protocol serves discovery and owns held-link preparation and commit (HF-938, HF-981)."
 globs = [
   "runtime/backend_protocol.toml",
@@ -4682,6 +4682,7 @@ globs = [
 ]
 gates = [
   "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
+  "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend --bin molt-backend --no-fail-fast -- backend_process::stdio::tests",
 ]
 pytest = [
   "tests/test_gen_backend_protocol.py",

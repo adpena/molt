@@ -150,12 +150,10 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
         let entry = table.entry(child);
         universe.extend(
             entry
-                .names()
-                .filter(|name| {
-                    matches!(
-                        entry.scope(name),
-                        Some(Scope::GlobalImplicit | Scope::GlobalExplicit)
-                    )
+                .symbol_scopes()
+                .filter_map(|(name, scope)| {
+                    matches!(scope, Some(Scope::GlobalImplicit | Scope::GlobalExplicit))
+                        .then_some(name)
                 })
                 .map(Box::from),
         );
@@ -241,9 +239,9 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
         .map(|&child| table.entry(child).name())
         .collect();
     let initializer_bindings = top
-        .names()
-        .filter(|name| {
-            table.module_flags(name) & (DEF_LOCAL | DEF_IMPORT) != 0 || namespaces.contains(name)
+        .declarations_with_flags()
+        .filter_map(|(name, flags)| {
+            (flags & (DEF_LOCAL | DEF_IMPORT) != 0 || namespaces.contains(name)).then_some(name)
         })
         .map(Box::from)
         .collect();
@@ -344,7 +342,8 @@ mod tests {
             "def replaced(name): return alternate.load(name)\n",
             "def removed(): pass\n",
             "def writer():\n",
-            "    global removed\n",
+            "    global removed, good\n",
+            "    removed = None\n",
             "    return unrelated.load('ignore')\n",
             "if condition:\n",
             "    alternate = overwritten\n",

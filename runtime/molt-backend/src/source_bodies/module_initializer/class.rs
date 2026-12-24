@@ -4,6 +4,7 @@ use super::{
     BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
     ModuleInitializerInput, Operand, SourceOp,
 };
+use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
 use molt_discovery::closed_world::scope::{ScopeId, Storage};
@@ -55,7 +56,6 @@ impl<'t> Emitter<'t> {
             first_line,
             code: layout,
             static_attributes,
-            globals: global_names,
         } = plan;
         if !self.declaration_binding_valid(enclosing, binding_storage) {
             return Err(BodyRefusal::BindingStorage);
@@ -98,11 +98,7 @@ impl<'t> Emitter<'t> {
         }
         let params = self.type_parameters(parameters, position)?;
         let scope_start = self.type_names.len();
-        self.type_names.extend(
-            params
-                .iter()
-                .map(|param| (param.name.clone(), param.value.clone())),
-        );
+        self.type_names.extend_from_slice(&params);
         let generic = if params.is_empty() {
             None
         } else {
@@ -232,24 +228,20 @@ impl<'t> Emitter<'t> {
         // enclosing function's fast homes, annotations, handler targets and
         // loop exits are not available inside this frame.
         let mut inherited = Vec::with_capacity(layout.freevars.len());
-        for &free in &layout.freevars {
-            let cell = if free == molt_discovery::symtable::TYPE_TUPLE {
+        for &(key, _) in &layout.captures {
+            let cell = if Some(key) == layout.frame.type_tuple {
                 generic.as_ref().map(|(_, _, cell)| cell.clone())
-            } else if let Some(parameter) = params.iter().find(|p| p.name == free) {
+            } else if let Some(parameter) = params.iter().find(|p| p.key == key) {
                 Some(parameter.cell.clone())
             } else {
-                self.binding_cell(free, Some(position))
+                self.capture_cell(key, Some(position))
             }
             .ok_or_else(|| {
                 self.exception_label = outer_failure;
                 BodyRefusal::MissingCell
             })?;
-            inherited.push((free, cell));
+            inherited.push((key, cell));
         }
-        let enclosing_callable = self.callable_scope.take();
-        let enclosing_task = self.stateful.take();
-        let enclosing_regions = std::mem::take(&mut self.regions);
-        let enclosing_module = self.module.replace(module.clone());
         let class_cell = layout.class_cells.class.then(|| {
             let missing = self.value(OpIR::new(OpKind::Missing), None).name;
             self.runtime_call(RuntimeFn::CellNew, [missing], Some(position))
@@ -258,32 +250,49 @@ impl<'t> Emitter<'t> {
             .class_cells
             .namespace
             .then(|| self.runtime_call(RuntimeFn::CellNew, [namespace.clone()], Some(position)));
-        if let Some(cell) = &namespace_cell {
-            inherited.push((molt_discovery::symtable::CLASS_MAPPING_CELL, cell.clone()));
+        for (key, cell) in [
+            (layout.frame.class_object, &class_cell),
+            (layout.frame.class_mapping, &namespace_cell),
+        ] {
+            if let Some(cell) = cell {
+                let key = key.ok_or_else(|| {
+                    self.exception_label = outer_failure;
+                    BodyRefusal::MissingCell
+                })?;
+                inherited.push((key, cell.clone()));
+            }
         }
+        let enclosing_callable = self.callable_scope.take();
+        let enclosing_task = self.stateful.take();
+        let enclosing_regions = std::mem::take(&mut self.regions);
+        let enclosing_module = self.module.replace(module.clone());
+        let prior_mapping = std::mem::replace(
+            &mut self.mapping,
+            crate::source_bodies::MappingFact::Present(crate::source_bodies::MappingSource::Suite),
+        );
         let enclosing_class = self.class_namespace.replace(ClassNamespace {
             scope,
             mapping: namespace.clone(),
-            cell: class_cell.clone(),
-            globals: global_names,
             inherited,
         });
         // A refused suite must not leak its lexical owner to the next statement.
         let suite = (|| -> Lowered<()> {
-            let module_name = self.load_class_name(
+            let module_name = self.lookup_class_mapping(
+                namespace.clone(),
                 module.clone(),
                 molt_codegen_abi::NameId::DunderName.as_str(),
+                None,
                 Some(position),
             )?;
-            self.store_source_name(
-                &module,
+            self.store_mapping_entry(
+                namespace.clone(),
                 molt_codegen_abi::NameId::DunderModule.as_str(),
                 module_name.name,
                 Some(position),
             );
             let qualified_name = self.string(&qualname);
-            self.store_source_name(
-                &module,
+            self.store_mapping_entry(
+                namespace.clone(),
                 molt_codegen_abi::NameId::DunderQualname.as_str(),
                 qualified_name,
                 Some(position),
@@ -291,16 +300,16 @@ impl<'t> Emitter<'t> {
             let source_keys = source.target().minor() >= 13;
             if source_keys {
                 let first_line = self.int(i64::from(first_line));
-                self.store_source_name(
-                    &module,
+                self.store_mapping_entry(
+                    namespace.clone(),
                     molt_codegen_abi::NameId::DunderFirstlineno.as_str(),
                     first_line,
                     Some(position),
                 );
             }
             if let Some((_, tuple, _)) = generic {
-                self.store_source_name(
-                    &module,
+                self.store_mapping_entry(
+                    namespace.clone(),
                     molt_discovery::catalog_generated::TYPE_PARAMETERS,
                     tuple,
                     Some(position),
@@ -315,8 +324,8 @@ impl<'t> Emitter<'t> {
             {
                 let doc_position = self.statement_line(first)?;
                 let doc = self.literal(doc, Some(doc_position));
-                self.store_source_name(
-                    &module,
+                self.store_mapping_entry(
+                    namespace.clone(),
                     molt_codegen_abi::NameId::DunderDoc.as_str(),
                     doc.name,
                     Some(doc_position),
@@ -329,8 +338,8 @@ impl<'t> Emitter<'t> {
             if !layout.deferred_annotations.is_empty() {
                 let evaluator =
                     self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
-                self.store_source_name(
-                    &module,
+                self.store_mapping_entry(
+                    namespace.clone(),
                     molt_discovery::symtable::CLASS_ANNOTATE,
                     evaluator,
                     Some(position),
@@ -342,24 +351,24 @@ impl<'t> Emitter<'t> {
                     .map(|name| self.string(name))
                     .collect();
                 let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
-                self.store_source_name(
-                    &module,
+                self.store_mapping_entry(
+                    namespace.clone(),
                     molt_codegen_abi::NameId::DunderStaticAttributes.as_str(),
                     static_attributes,
                     Some(position),
                 );
             }
             if let Some(cell) = namespace_cell {
-                self.store_source_name(
-                    &module,
+                self.store_mapping_entry(
+                    namespace.clone(),
                     molt_codegen_abi::NameId::DunderClassdictcell.as_str(),
                     cell,
                     Some(position),
                 );
             }
             if let Some(cell) = class_cell.as_ref() {
-                self.store_source_name(
-                    &module,
+                self.store_mapping_entry(
+                    namespace.clone(),
                     molt_codegen_abi::NameId::DunderClasscell.as_str(),
                     cell.clone(),
                     Some(position),
@@ -368,6 +377,7 @@ impl<'t> Emitter<'t> {
             Ok(())
         })();
         self.class_namespace = enclosing_class;
+        self.mapping = prior_mapping;
         self.module = enclosing_module;
         self.callable_scope = enclosing_callable;
         self.stateful = enclosing_task;
@@ -398,7 +408,7 @@ impl<'t> Emitter<'t> {
         for (decorator, position) in decorators.into_iter().rev() {
             class = self.emit_value(OpKind::CallFunc, [decorator, class], position);
         }
-        self.store_declaration(binding, class, position)?;
+        self.store_declaration(id, binding, class, position)?;
         self.namespace
             .as_mut()
             .ok_or(BodyRefusal::MissingActivation)?
@@ -429,16 +439,12 @@ impl<'t> Emitter<'t> {
 
     pub(super) fn store_declaration(
         &mut self,
+        site: NodeId,
         name: &str,
         value: String,
         pos: Position,
     ) -> Lowered<()> {
-        if let Some(module) = self.module.clone() {
-            self.store_source_name(&module, name, value, Some(pos));
-            Ok(())
-        } else {
-            self.store_callable_name(name, value, pos)
-        }
+        self.write_place(super::super::Place::Name(name, site), value, pos)
     }
     fn exit_class_frame(&mut self, code: &str) {
         let mut call = OpIR::new(OpKind::Call);
@@ -455,49 +461,6 @@ impl<'t> Emitter<'t> {
             op.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
         }
         self.push(op, None);
-    }
-
-    pub(in crate::source_bodies) fn load_source_name(
-        &mut self,
-        module: String,
-        name: &str,
-        pos: Option<Position>,
-    ) -> Lowered<Operand> {
-        if self.class_namespace.is_some() {
-            self.load_class_name(module, name, pos)
-        } else {
-            self.load_module_global(module, name, pos)
-        }
-    }
-
-    fn load_class_name(
-        &mut self,
-        module: String,
-        name: &str,
-        pos: Option<Position>,
-    ) -> Lowered<Operand> {
-        let class = self
-            .class_namespace
-            .as_ref()
-            .ok_or(BodyRefusal::MissingActivation)?;
-        if class.globals.contains(name) {
-            return self.load_module_global(module, name, pos);
-        }
-        let namespace = class.mapping.clone();
-        let free = if matches!(
-            self.source.lexical_scopes().storage(class.scope, name),
-            Storage::Cell(_)
-        ) {
-            Some(class.inherited_cell(name).ok_or(BodyRefusal::MissingCell)?)
-        } else if matches!(
-            self.source.lexical_scopes().storage(class.scope, name),
-            Storage::Global
-        ) {
-            class.inherited_cell(name)
-        } else {
-            None
-        };
-        self.lookup_class_mapping(namespace, module, name, free, pos)
     }
 
     pub(in crate::source_bodies) fn lookup_class_mapping(
@@ -536,34 +499,50 @@ impl<'t> Emitter<'t> {
         )))
     }
 
-    pub(in crate::source_bodies) fn store_source_name(
+    /// Class construction writes compiler-owned metadata directly into
+    /// the prepared namespace. It has no source binding or declaration.
+    fn store_mapping_entry(
         &mut self,
-        module: &str,
+        mapping: String,
         name: &str,
         value: String,
         pos: Option<Position>,
     ) {
+        let key = self.string(name);
+        self.emit_effect(OpKind::StoreIndex, [mapping, key, value], pos);
+    }
+
+    pub(in crate::source_bodies) fn store_source_name(
+        &mut self,
+        site: NodeId,
+        module: &str,
+        name: &str,
+        value: String,
+        pos: Option<Position>,
+    ) -> Lowered<()> {
         if let Some(namespace) = &self.class_namespace {
-            if namespace.globals.contains(name) {
-                self.store_global(name, value, pos);
-                return;
+            match namespace.resolve_place(self.source.lexical_scopes(), site)? {
+                ClassBinding::Global => self.store_global(name, value, pos),
+                ClassBinding::Cell(cell) => {
+                    self.runtime_call(RuntimeFn::CellSet, [cell, value], pos);
+                }
+                ClassBinding::Namespace => {
+                    self.store_mapping_entry(namespace.mapping.clone(), name, value, pos);
+                }
             }
-            if matches!(
-                self.source.lexical_scopes().storage(namespace.scope, name),
-                Storage::Cell(_)
-            ) {
-                let cell = namespace
-                    .inherited_cell(name)
-                    .expect("class nonlocal admitted with its cell");
-                self.runtime_call(RuntimeFn::CellSet, [cell, value], pos);
-                return;
-            }
-            let mapping = namespace.mapping.clone();
-            let key = self.string(name);
-            self.emit_effect(OpKind::StoreIndex, [mapping, key, value], pos);
         } else {
-            self.store_module_attribute(module, name, value, pos);
+            use crate::source_bodies::NameOperation;
+            match NameOperation::lower(
+                self.source.lexical_scopes().symbols().resolve(site),
+                molt_discovery::Ctx::Store,
+            ) {
+                NameOperation::Name => self.store_module_attribute(module, name, value, pos),
+                NameOperation::Global => self.store_global(name, value, pos),
+                NameOperation::Unresolved => return Err(BodyRefusal::UnresolvedOwner),
+                _ => return Err(BodyRefusal::BindingStorage),
+            }
         }
+        Ok(())
     }
 }
 

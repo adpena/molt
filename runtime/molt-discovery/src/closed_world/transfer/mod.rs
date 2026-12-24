@@ -583,15 +583,15 @@ struct SolvedScope {
     /// The module or another module may bind `__builtins__`.
     builtins_rebindable: bool,
     /// Reads a class definition makes of the enclosing scope's bindings for
-    /// its body (`cfg::build`'s captures), by (class statement, name).
-    captures: HashMap<(NodeId, LocalSymbol), ValueId>,
+    /// its body (`cfg::build`'s captures), by (class statement, storage identity).
+    captures: HashMap<(NodeId, Var), ValueId>,
     /// Per own cell: the events where a nested definition captures it
     /// (`cell_exposed`), built on first use.
     capture_points: HashMap<Var, Vec<EventRef>>,
     /// Per block: the blocks a path from its end reaches, built on first use.
     reach: HashMap<BlockId, Vec<bool>>,
     /// For a class body: the enclosing bindings it starts from.
-    entries: HashMap<LocalSymbol, Resolution>,
+    entries: HashMap<Var, Resolution>,
     /// This body executes immediately with the initializer's globals mapping.
     initializer_globals: bool,
     /// For a class body: whether a callback may have run before it starts.
@@ -914,7 +914,7 @@ impl<'a> Evaluator<'a> {
         policy: &'a UnitPolicy<'a>,
         callback: PolicyReader<'a>,
         scope: ScopeId,
-        entries: HashMap<LocalSymbol, Resolution>,
+        entries: HashMap<Var, Resolution>,
         entry_tainted: bool,
     ) -> Self {
         let module = &table.graphs[ScopeId::MODULE.index()];
@@ -990,11 +990,7 @@ impl<'a> Evaluator<'a> {
                         | Node::GeneratorExp { .. }
                 ) || table.scopes.defined_annotation(scope, *node).is_some()
                 {
-                    // A class body's own binding of a name comes first.
-                    evaluator
-                        .captures
-                        .entry((*node, var.name))
-                        .or_insert(*value);
+                    evaluator.captures.entry((*node, *var)).or_insert(*value);
                 } else {
                     evaluator.reads.insert(*node, (*at, *var, *value));
                 }
@@ -1357,7 +1353,7 @@ impl<'a> Evaluator<'a> {
                     },
                     _ => at_definition,
                 };
-                entries.insert(name, entry);
+                entries.insert(var, entry);
                 continue;
             }
             // The activation runs after the definition statement binds its
@@ -1397,7 +1393,7 @@ impl<'a> Evaluator<'a> {
                 entry.identities |= OTHER_IDENTITY | UNBOUND_IDENTITY;
                 entry.result = results.without_value_facts(entry.result);
             }
-            entries.insert(name, entry);
+            entries.insert(var, entry);
         }
         if let Some(first) = generator {
             let mut enclosing_facts = HashMap::new();
@@ -1518,7 +1514,7 @@ impl<'a> Evaluator<'a> {
         let scope = self.table.scopes.scope_of(definition)?;
         let mut entries = HashMap::new();
         let mut tainted_at = None;
-        let captures: Vec<((NodeId, LocalSymbol), ValueId)> = self
+        let captures: Vec<((NodeId, Var), ValueId)> = self
             .captures
             .iter()
             .filter(|((node, _), _)| *node == definition)
@@ -2358,7 +2354,7 @@ impl<'a> ModuleEvaluation<'a> {
                 // Keep possible origins while dropping mutable contents and hook contracts.
                 resolution.result = self.results.without_value_facts(resolution.result);
             }
-            entries.insert(var.name, resolution);
+            entries.insert(*var, resolution);
         }
         let body = Evaluator::new_scope(
             self.tree,

@@ -3,8 +3,8 @@
 //!
 //! The column is a projection of the module's control-flow graphs: each
 //! read, write and delete event already carries the [`Var`] that
-//! `cfg::var` resolved through the `ScopeTree`. This module classifies
-//! those vars once per node. No consumer resolves a spelling again.
+//! `cfg::occurrence` resolved through the `ScopeTree`. This module classifies
+//! those vars once per node. Synthetic capture events can share a node with a source binding.
 
 use crate::closed_world::cfg::{Event, Var};
 use crate::closed_world::scope::{ScopeId, ScopeKind, ScopeTree, Storage};
@@ -19,9 +19,16 @@ pub enum Resolved {
     NotName,
     /// A name node that no code evaluates: an annotation stored as a
     /// string (`from __future__ import annotations`), a type comment, or
-    /// the target of an annotation without a value. Every evaluated name has
-    /// a `ScopeTree` storage, so no name is left unresolved.
+    /// the target of an annotation without a value. Missing owners on evaluated
+    /// sites are separate internal faults.
     NotEvaluated,
+    /// An explicit cell declaration without a defining scope.
+    UnresolvedOwner(LocalSymbol),
+    TypeParameterCell {
+        entry: usize,
+        name: LocalSymbol,
+        class: Option<ScopeId>,
+    },
     /// A fast local of `owner`, the scope whose code runs the node.
     Local { owner: ScopeId, name: LocalSymbol },
     /// A cell that `owner` defines; `owner` follows `nonlocal`.
@@ -115,7 +122,17 @@ impl Resolution {
                     writes.push((scope, source));
                 }
                 let (var, node, load) = match *event {
-                    Event::Read { var, node } => (var, node, true),
+                    // A synthetic read of a capture, a mapping key or the
+                    // first parameter has no source load of its own. In
+                    // particular, never let a capture override the class
+                    // statement's own destination in this column.
+                    Event::Read { var, node }
+                        if matches!(tree.node(node), Node::Name { .. })
+                            && scopes.defined_annotation(scope, node).is_none() =>
+                    {
+                        (var, node, true)
+                    }
+                    Event::Read { .. } => continue,
                     Event::Write { var, node, .. } | Event::Delete { var, node } => {
                         (var, node, false)
                     }
@@ -123,16 +140,15 @@ impl Resolution {
                 };
                 // A class body's `global` declaration loads with
                 // `LOAD_GLOBAL`, past the class namespace.
-                let class = class.filter(|&class| {
-                    var.storage != Storage::Global
-                        || !scopes
-                            .scope(class)
-                            .declarations
-                            .globals
-                            .contains(names.get(var.name))
+                let class = class.filter(|_| {
+                    var.storage == Storage::ClassNamespace
+                        || matches!(
+                            scopes.symbols().resolve(node).lookup,
+                            crate::symtable::Lookup::Class | crate::symtable::Lookup::ClassMapping
+                        )
                 });
                 let slot = &mut column[node.index()];
-                // A node's events agree on their var; an augmented target's
+                // An augmented target's
                 // load comes first and names the builtin fallthrough.
                 if *slot == Resolved::NotName {
                     *slot = resolve(var, scope, class, load);
@@ -171,15 +187,14 @@ fn resolve(var: Var, scope: ScopeId, class: Option<ScopeId>, load: bool) -> Reso
         return Resolved::Builtin(BuiltinCandidate { symbol, class });
     }
     match var.storage {
+        Storage::TypeParameterCell(entry) => Resolved::TypeParameterCell { entry, name, class },
+        Storage::UnresolvedOwner => Resolved::UnresolvedOwner(name),
         Storage::Fast => Resolved::Local { owner: scope, name },
         Storage::Cell(owner) => match class {
             Some(class) if load => Resolved::ClassCell { class, owner, name },
             _ => Resolved::Cell { owner, name },
         },
-        Storage::ClassNamespace => Resolved::ClassNamespace {
-            class: class.expect("class namespace storage belongs to a class body"),
-            name,
-        },
+        Storage::ClassNamespace => Resolved::ClassNamespace { class: scope, name },
         Storage::Global => match class {
             Some(class) if load => Resolved::ClassNamespace { class, name },
             _ => Resolved::Global(name),
