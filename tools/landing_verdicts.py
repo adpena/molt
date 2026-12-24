@@ -1371,9 +1371,11 @@ def record_unit(
             outcomes = diff_results.outcomes(diff_results.load_rows(path))
         except ValueError:
             return
-        # CPython itself exits 1 on the program and gives nothing to compare.
-        # On a closed base run that is a red program like a mismatch: it
-        # repeats, and the candidate must pass it. Land107 passed 46 gates and
+        # CPython itself exits 1 on the program, and the test compares no
+        # error text. On a closed base run that is a red program like a
+        # mismatch, and the candidate must pass it. If the base exit was a
+        # flake, the receipt names a repair that was none; no regression lands,
+        # because the candidate passes the program. Land107 passed 46 gates and
         # was undecided, because its base held one such program and recorded
         # nothing. On the candidate it stays no observation.
         rejected = {

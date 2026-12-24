@@ -46,9 +46,9 @@ def _failure_reason(test: Mapping[str, Any], backends: list[Mapping[str, Any]]) 
     tag = test.get("reason_tag")
     if tag == "no_oracle":
         # molt_diff gives this tag to a CPython timeout and to a CPython run
-        # that finished with exit 1 and nothing to compare. It hashes the
-        # oracle's output only after the oracle finished, so the hash tells the
-        # two apart: the second is the program's own fault and repeats.
+        # that finished with exit 1 where the test compares no error text. It
+        # hashes the oracle's output only after the oracle finished, so the
+        # hash tells the two apart: the second is the program's own failure.
         finished = test.get("cpython_returncode") == 1 and isinstance(
             test.get("cpython_stdout_sha256"), str
         )

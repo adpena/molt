@@ -11290,7 +11290,12 @@ def test_a_base_differential_mismatch_is_a_complete_observation(
     # red program on the base and no observation on the candidate. A CPython
     # timeout carries the same tag and no output hash, and decides nothing.
     finished = {"cpython_returncode": 1, "cpython_stdout_sha256": "0" * 64}
-    assert attempt("base-timeout", "uncalibrated", "pass", "no_oracle") is None
+    assert (
+        attempt(
+            "base-timeout", "uncalibrated", "pass", "no_oracle", cpython_returncode=1
+        )
+        is None
+    )
     assert attempt("same-exit", "uncalibrated", "pass", "no_oracle", **finished) is None
     rejected = attempt("base-exit", "uncalibrated", "pass", "no_oracle", **finished)
     assert rejected is not None
