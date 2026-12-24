@@ -2091,7 +2091,7 @@ fn test_module_create2_rejects_slots_before_module_construction() {
 fn test_module_of_another_internal_abi_is_refused_before_creation() {
     let _guard = init();
     MODULE_CREATE_CALLED.store(0, Ordering::Relaxed);
-    let version = molt_cpython_abi::abi_types::PY_VERSION_HEX as u32;
+    let version = support::fixture_python_version((3, 15)).hex();
     let mut info = molt_cpython_abi::abi_types::PyABIInfo {
         abiinfo_major_version: 1,
         abiinfo_minor_version: 0,
@@ -2136,7 +2136,10 @@ fn test_module_of_another_internal_abi_is_refused_before_creation() {
         m_clear: None,
         m_free: None,
     };
+    // The declaration exists from 3.15 on.
+    TARGET_MINOR.store(15, Ordering::Relaxed);
     let module = unsafe { module_from_test_spec(&mut def) };
+    TARGET_MINOR.store(12, Ordering::Relaxed);
     assert!(module.is_null());
     assert_eq!(MODULE_CREATE_CALLED.load(Ordering::Relaxed), 0);
     let message = support::take_current_error_text().expect("the refusal sets an error");
@@ -2987,9 +2990,11 @@ fn module_dictionary_publication_precedes_foreign_retirement_and_preserves_error
     }
 }
 
+static TARGET_MINOR: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(12);
+
 unsafe extern "C" fn test_target_python_version()
 -> molt_lang_obj_model::python_version::PythonVersionInfo {
-    support::fixture_python_version((3, 12))
+    support::fixture_python_version((3, TARGET_MINOR.load(Ordering::Relaxed)))
 }
 
 #[test]
