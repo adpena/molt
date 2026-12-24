@@ -3163,7 +3163,7 @@ can probe a namespace before a cell or global. A class-local name can also
 forward an outer cell to a child. An inline comprehension's temporary binding
 can share a spelling with the binding it restores on exit.
 A fast comprehension target can borrow a slot that a suspended frame
-already publishes as a cell. `InlineTarget::BorrowedCell` preserves that
+already publishes as a cell. `InlineCell::Borrowed` preserves that
 representation for both operations without giving the target a lexical
 capture. An exception handler retains a `BindingId` through every exit.
 Cleanup reads the activation's current cell because an inline capture
@@ -3183,7 +3183,7 @@ cell creation replaces the free cell for this activation. An inner target
 can replace it again. Reads, writes and captures therefore use the current
 cell at that address. An earlier closure retains the cell it captured.
 Normal exit and refusal unwind the saved slot kinds in reverse order
-without copying the slot table on entry to each control region (HF-1452).
+without copying the slot values on entry to each control region (HF-1452).
 
 The symbol pass keeps CPython's declaration order and free-name propagation.
 A child can add a global declaration, shadow a type parameter or discard
