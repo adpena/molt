@@ -251,7 +251,8 @@ pub(crate) fn molt_exception_lost_stderr_attached_body(
             unsafe { (*header_from_obj_ptr(ptr)).ref_count_snapshot() }
         });
         let name = class_name_for_error(class);
-        let repr = super::unraisable::context_repr(_py, value);
+        // CPython prints an empty repr when the repr fails, and `None` for None.
+        let repr = super::unraisable::repr_or(_py, value, "");
         let _ = writeln!(
             std::io::stderr().lock(),
             "object address  : {address:#x}\nobject refcount : {count}\nobject type     : {class_address:#x}\nobject type name: {name}\nobject repr     : {repr}\nlost sys.stderr"

@@ -17,11 +17,13 @@ def observe():
     os.close(reader)
     lines = data.decode().splitlines()
     print(len(lines))
-    for line, base in zip(lines[:3], (16, 10, 16)):
+    bases = {"object address  ": 16, "object refcount ": 10, "object type     ": 16}
+    for line in lines:
         field, _, raw = line.partition(": ")
-        print(field, int(raw, base) > 0)
-    for line in lines[3:]:
-        print(line)
+        if field in bases:
+            print(field, int(raw, bases[field]) > 0)
+        else:
+            print(line)
 
 
 atexit.register(observe)
@@ -29,5 +31,13 @@ sys.stderr = None
 sys.excepthook(ValueError, ValueError("suppressed"), None)
 del sys.stderr
 del sys.__stderr__
+
+class Broken(ValueError):
+    def __repr__(self):
+        raise RuntimeError("no repr")
+
+
+sys.excepthook(ValueError, None, None)
+sys.excepthook(Broken, Broken("x"), None)
 print("raising")
 raise ValueError("lost stream")
