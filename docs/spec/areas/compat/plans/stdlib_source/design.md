@@ -268,9 +268,9 @@ before the deletion. The tests of routes 1 and 2 leave with them, by ledger
 row with their exact IDs.
 
 The archive's member enters the program link only
-when discovery reaches the module. The initializer table is generated from
-the admitted rows. Each entry is the address of `PyInit_<module>`, a constant
-of the link. Nothing is loaded or found by name at run time. A compiled call
+when discovery reaches the module. There is no table of admitted modules.
+Each program's module registry has one row per reached module, and the row's
+`init_symbol` is the address of `PyInit_<module>`, a constant of the link. Nothing is loaded or found by name at run time. A compiled call
 site that discovery binds to a C function converts each argument to its view,
 places the views in the fast-call array and makes one direct call. It builds
 no tuple and no keyword dict, and it does no lookup.
@@ -476,25 +476,25 @@ C source nor a C compiler. The measurement that refutes this version: a
 program that does not reach a pinned module starts a C compiler or links one
 more byte.
 
-*One crate, one key.* `runtime/molt-stdlib-c` is a static library with one
-Cargo feature per admitted module. It is no dependency of `molt-runtime`, so
-admitting a module does not rebuild the runtime. The import graph asks for the
-feature, as it asks for the other optional runtime features. A program that
-reaches no pinned C module does not ask for the archive and carries no byte of
-it: the archive holds one object per module, and the initializer table is
-generated per program from the modules that discovery reached. No static table
-names every `PyInit`. The key is a
+*One crate, one key.* `runtime/molt-stdlib-c` is a static library that holds
+every admitted module, one object for each. There is one archive per cell, so
+an installed Molt ships one file and no feature selects a module. The crate is
+no dependency of `molt-runtime`, so admitting a module does not rebuild the
+runtime. A program that reaches no pinned C module does not ask for the
+archive. A program that reaches one gets that object and nothing of the
+others, because only its registry row names the `PyInit`. The key is a
 `RuntimeBuildIdentity`, the type that the standalone CPython-ABI archive
 already has. Its inputs, and where each one is captured today:
 
 | Input | Captured by |
 | --- | --- |
-| Module sources, clinic header, the `Include` closure, private-header generator, `pyconfig.h`, bridge headers | The crate's declared `build-inputs`, hashed as one source tree |
+| Module sources, clinic header, the `Include` closure | The pin digest that names their directory, checked by `verify_member` |
+| Private-header generator, `pyconfig.h`, bridge headers | The crate's declared `build-inputs`, hashed as one source tree |
 | Compiler, its content, sysroot, linker tools | The toolchain content manifest |
 | `CFLAGS` and the other names that `cc` reads | `ambient_c_build_environment` |
 | Target, profile, features | The family configuration |
 | Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target that reaches the module stops with a message that names the module and the release |
-| libc | The target triple and the sysroot content on WASM. New on native: the libc name and the oldest version that the bridge's own C shim is built for |
+| libc | The target triple and the sysroot content on WASM. New on native: the libc name and its floor. The floor is the highest `GLIBC_` version that the archive's undefined symbols need, read from the build host's libc. A shipped archive states it, and a link against an older libc is refused with both versions |
 | Bridge exports | New: the digest of the generated export list |
 
 The input digest is that identity. The archive digest is the output hash in
@@ -504,10 +504,22 @@ other.
 *An undeclared read fails.* The build script compiles with `-MD` and reports
 each file of the depfile as a build input. `uncovered_build_inputs`
 (`cargo_build_reads.py:621`) already refuses to publish a Cargo product that
-read a file outside its declared tree, and it names the file. `verify_member`
-checks every file of the tree under `cpython-sources/` against its Git blob id
+read a file outside its declared tree, and it names the file. A depfile also
+lists the system headers, and the native build passes no toolchain root today
+(`runtime_native_build.py:1059`), so it would refuse `stdio.h`. The native
+plan therefore passes two roots, both from the compiler that it already
+records: the compiler's resource directory and its system include directories.
+`-MMD` is not used, because it would hide those reads.
+
+*Where the sources are.* `molt setup` owns them. They are in the repository's
+toolchain store, `cpython-stdlib/<revision>/c-<pins>/`, and
+`upstream_c_sources` (`stdlib_sources.py`) is the one function that names the
+place. The store belongs to the repository and not to a checkout, so every
+linked worktree reads the same files, and they are outside the worktree. The
+build admits that directory as one declared root whose identity is the pin
+digest in its name. `verify_member` checks each file against its Git blob id
 before the build and again before publication, so bytes that change during the
-compile are not published.
+compile are not published. The test of this build runs in a linked worktree.
 
 *The compiler.* The one that the runtime's Cargo plan selects and records. On
 WASM that is the pinned wasi-sdk clang. On native it is the `cc` crate's
@@ -519,7 +531,9 @@ asks it and refuses any other.
 
 *The row.* One entry in one table names the module, its sources and its
 releases. The generated `c_sources` pins of `molt setup` are then derived from
-it. Discovery sees a `runtime_only` provider with two generated facts:
+it. Discovery gets a new typed provider, `PinnedC`, with two generated facts.
+`RuntimeOnly` cannot serve: it is a bare variant without facts, and it means
+that no body is linked.
 
 | Fact | Producer | Check |
 | --- | --- | --- |
@@ -551,7 +565,8 @@ producer is smaller now, because this version adds no producer.
 | Question | Answer |
 | --- | --- |
 | Target | aarch64 Linux, Cranelift dev, Python 3.15.2 |
-| Differential | `import re`, one `search`, one `sub` with a template, one `finditer`, and `sorted(vars(_sre))`, equal to CPython 3.15.2 |
+| Slice 1 | `import _sre`, `sorted(vars(_sre))`, and one direct `_sre.compile` call with a code list taken from CPython, whose pattern then matches. Linked, run and equal to CPython 3.15.2 |
+| Slice 2 | `import re`, one `search`, one `sub` with a template and one `finditer`. It needs HF-1408: `re` imports `functools`, which calls `namedtuple` at import, and that call fails at 3.15.2 |
 | Refusing case | One changed byte in the fetched `sre.c`: the build stops and names the file and `molt setup` |
 | Bar and kill number | Per match, in retired instructions: CPython's count is the bar. Over 2.0 times it, in either match case below, the module does not ship |
 
@@ -564,6 +579,7 @@ two input lengths under valgrind.
 | `finditer` over 1 MB with 100,000 short matches | One call of `scanner.search`, one new C object to Molt | 1.5 to 3 |
 | `sub` with a Python callable, same input | One C object to Molt, one call from C, one string back | 1.5 to 2.5 |
 | One `search` over 1 MB without a match | None in the loop | 1.0 to 1.05. Over 1.10 is a defect of the compile or of the string view |
+| `match(text, pos)` in a loop, text of 10,000 and of 1,000,000 characters | One call, one new C object | The cost per call is the same at both lengths. A cost that grows with the text is a copy of the subject, and the module does not ship |
 
 CPython is the floor, so the bar is 1.0. At or under it the module ships
 clean. Between 1.0 and 2.0 it ships with an open release-blocking ledger row
@@ -599,8 +615,8 @@ came in.
 
 *Speed at a proven site.* The first form makes one direct call of the C
 function with boxed arguments. The trigger for the next form is a number:
-crossings are over 10 percent of the retired instructions of a program in the
-corpus. Its path is typed and needs no LLVM. The unit that the archive
+crossings are over 10 percent of the retired instructions, under valgrind, of
+the SQLGlot flagship program once it runs. Its path is typed and needs no LLVM. The unit that the archive
 compiles is a generated file that includes the unmodified source and then
 defines one exported function per clinic `_impl`, with the C types that the
 clinic file declares. A site with proven argument types calls it with raw
@@ -621,7 +637,8 @@ archive's symbols.
 | Thing | Owner | Bound | Ends when |
 | --- | --- | --- | --- |
 | Fetched source file | `molt setup` source store | The admitted rows for one revision | The pin changes: the setup run that writes the new tree deletes the old one. Not built; setup deletes no old tree today (HF-1474) |
-| Private-name header, `pyconfig.h`, initializer table | The archive's build | One per archive generation | The generation is evicted |
+| Private-name header, `pyconfig.h` | The archive's build | One per archive generation | The generation is evicted |
+| Registry row with `PyInit_<module>` | The program's build | One per reached module | The program's object is evicted |
 | Object in the archive | The archive's build | One per admitted module and target | The generation is evicted |
 | Box of an inline int or float | The bridge's word table | One per live word; the free list is bounded | Its count reaches zero: the entry and the box leave together |
 | String projection | The string's view | One per published non-ASCII string | The view ends |
@@ -633,9 +650,10 @@ archive's symbols.
 No object file has a cache entry of its own, so nothing is left to sweep.
 
 **Libc.** The program link owns libc on WASM: wasi-libc from
-that sysroot, linked once. The symbol gate admits four sets and refuses any
+that sysroot, linked once. The symbol gate admits five sets and refuses any
 other undefined symbol by name: the bridge's exports, a listed freestanding
-set (`memcpy`, `memset`, `strlen`, the `math.h` functions), the compiler's
+set (`memcpy`, `memset`, `strlen`, the `math.h` functions), `tolower` and
+`isalnum` from the target's libc, which `_sre` calls, the compiler's
 own helpers from its builtins library, and the WASM linker's symbols
 (`__stack_pointer`, `__memory_base`, `__table_base`,
 `__indirect_function_table`). The `_collections` object has no undefined libc
