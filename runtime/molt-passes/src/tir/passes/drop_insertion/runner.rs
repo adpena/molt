@@ -1049,20 +1049,18 @@ fn run_planned(
             if drop_eligibility.return_requires_owned_publication(value)
                 && retained_roots.insert(root)
             {
-                // A frame binding view names what only its home owns, and the
-                // frame's exit, which immediately precedes every normal return
-                // of a framed body, releases the homes before this retain could
-                // run. No placement keeps it: the frontend returns an owned
-                // capture (`binding_alias`) taken before the exit. The retain
-                // would be a use-after-free, and nothing after this pass knows
-                // views, so the producer contract fails here, before any backend
-                // sees the body.
-                assert!(
-                    !ownership_root_facts.is_binding_view_root(root),
-                    "{}: return of frame binding view {value:?} after the frame's exit; \
-                     the frontend must return an owned capture taken before `trace_exit`",
-                    func.name
-                );
+                // The frontend returns an owned capture (`binding_alias`), never
+                // a frame binding view. A body that owns its frame releases the
+                // homes before it returns, so the lifetime check above already
+                // refused its view. A body with an `Inherited` context has no
+                // exit, so its view is still fresh here. Refuse it too: one
+                // source body must not pass split and fail whole.
+                if ownership_root_facts.is_binding_view_root(root) {
+                    let refusal = crate::tir::passes::ownership_lattice_min::ViewRefusal::returned(
+                        func, &aliases, bid, value,
+                    );
+                    panic!("DropInsertion: {}", refusal.describe(func));
+                }
                 retained_values.push(value);
             }
         }
