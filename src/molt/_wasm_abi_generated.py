@@ -31864,7 +31864,6 @@ PURE_PROFILE_SKIP_PREFIXES: tuple[str, ...] = (
     "scrypt",
     "compare_digest",
     "secrets_",
-    "ast_",
     "zipfile_",
     "glob_",
     "tempfile_",

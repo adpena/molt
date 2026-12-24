@@ -103,7 +103,7 @@ stdlib_unicode_names = ["stdlib_text", "molt-stdlib-text/stdlib_unicode_names"]
 
 # Micro — core plus non-network async scheduling, logging,
 # and filesystem/tempfile intrinsics required by core stdlib imports exercised by
-# the default compiler profile; no crypto/compression/network/ast/tk/email/etc.
+# the default compiler profile; no crypto/compression/network/tk/email/etc.
 # Suitable for edge deployment where binary size matters most.
 stdlib_micro = [
     "stdlib_asyncio",

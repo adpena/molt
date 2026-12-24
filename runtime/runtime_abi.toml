@@ -8509,9 +8509,6 @@ prefix = "compare_digest"
 prefix = "secrets_"
 
 [[pure_skip_prefix]]
-prefix = "ast_"
-
-[[pure_skip_prefix]]
 prefix = "zipfile_"
 
 [[pure_skip_prefix]]
