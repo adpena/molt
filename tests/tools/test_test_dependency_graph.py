@@ -1884,15 +1884,18 @@ def wrap(function): return function
 def test_wrapped(): assert value() == 6
 @pytest.mark.slow(wrap)
 def test_marked_wrap(): assert value() == 7
+@pytest.mark.slow(wrap, *())
+def test_unpacked_wrap(): assert value() == 8
 """
     root = _repository(
         tmp_path / "repo", {path: source, module: "def value(): return 4"}
     )
     prior = git_blob_reader(root, "HEAD")
     # A mark stores data on its test. Any other decorator may share the body,
-    # and a mark called with one callable decorates with that callable.
+    # and a mark called with one callable decorates with that callable. An
+    # unpacked argument hides the count.
     narrowed = {"== 3": "test_argument", "== 5": "test_subject"}
-    for old in ("2", "1", "== 3", "== 4", "== 5", "== 6", "== 7"):
+    for old in ("2", "1", "== 3", "== 4", "== 5", "== 6", "== 7", "== 8"):
         (root / path).write_text(source.replace(old, old + "0"), encoding="utf-8")
         graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
         commands = _landing_commands(graph)

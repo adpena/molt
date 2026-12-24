@@ -1290,14 +1290,12 @@ _NEVER_CALLABLE = (
 
 def _imports_pytest(statements: Iterable[ast.stmt]) -> bool:
     """Whether a top-level ``import pytest`` is the module's one binding of
-    that name, nested scopes included."""
-    bindings = [
-        statement
-        for statement in statements
-        if "pytest" in (_bound_names(statement) or ())
-    ]
+    that name, nested scopes included. A star import can bind any name."""
+    bound = [(statement, _bound_names(statement) or ()) for statement in statements]
+    bindings = [statement for statement, names in bound if "pytest" in names]
     return (
-        len(bindings) == 1
+        not any("*" in names for _, names in bound)
+        and len(bindings) == 1
         and isinstance(bindings[0], ast.Import)
         and any(
             alias.name == "pytest" and alias.asname is None
@@ -1322,12 +1320,18 @@ def _marks_only(
             and mark.value.value.id == "pytest"
         ):
             return False
-        if (
-            isinstance(decorator, ast.Call)
-            and len(decorator.args) == 1
+        if not isinstance(decorator, ast.Call):
+            continue
+        # An unpacked argument hides how many arguments reach pytest.
+        unpacked = any(isinstance(a, ast.Starred) for a in decorator.args) or any(
+            keyword.arg is None for keyword in decorator.keywords
+        )
+        lone = (
+            len(decorator.args) == 1
             and not decorator.keywords
             and not isinstance(decorator.args[0], _NEVER_CALLABLE)
-        ):
+        )
+        if unpacked or lone:
             return False
     return True
 
