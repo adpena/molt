@@ -61,11 +61,12 @@ def raised_by_python_code():
         ("module", module),
     ]
     for label, owner in owners:
-        # CPython 3.15 leaves `owner.name` on an override unset, unlike getattr().
+        show(label + " getattr", lambda: getattr(owner, "missing"), owner)
+        # CPython's `owner.name` and `owner.name()` skip the record on an
+        # override in some versions; getattr() does not.
         if label != "override":
             show(label, lambda: owner.missing, owner)
-        show(label + " getattr", lambda: getattr(owner, "missing"), owner)
-        show(label + " call", lambda: owner.missing(), owner)
+            show(label + " call", lambda: owner.missing(), owner)
         print(label, hasattr(owner, "missing"), getattr(owner, "missing", 7))
     plain = Fallback()
     show("property", lambda: plain.prop, plain)
