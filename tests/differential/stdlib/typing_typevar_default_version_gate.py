@@ -75,3 +75,7 @@ if sys.version_info >= (3, 15):
             print("unexpected success", make())
         except (TypeError, ValueError) as exc:
             print(type(exc).__name__, str(exc))
+
+# The operator of a type parameter asks `typing._type_check`, so it needs that module.
+operand = typing.TypeVar("operand")
+print(operand | int, operand | None, type(operand | int))

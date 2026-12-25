@@ -112,12 +112,10 @@ impl NativePayload {
     pub(crate) unsafe fn admit(self, py: &PyToken<'_>, class: u64) -> Option<*mut u8> {
         unsafe {
             let owner = self.owner(py);
-            let label = owner.map(class_name_for_error);
             let (_, class_ptr) = crate::builtins::type_ops::native_constructor_receiver(
                 py,
                 owner.unwrap_or(class),
                 Some(class),
-                label.as_deref().unwrap_or("IO"),
             )?;
             super::class_finish_definition(py, class_ptr).ok()?;
             if super::class_instance_type_id(class_ptr) != self.type_id()

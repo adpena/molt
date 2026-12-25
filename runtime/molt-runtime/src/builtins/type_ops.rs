@@ -4,15 +4,15 @@ use crate::object::HEADER_FLAG_COROUTINE;
 use crate::*;
 
 /// Shared admission for the public tp_new wrapper and native allocation.
-/// The display label affects diagnostics only; real MRO ancestry owns subtype
+/// The texts name both classes by `tp_name`; real MRO ancestry owns subtype
 /// admission and never dispatches an overridable __subclasscheck__ hook.
 pub(crate) fn native_constructor_receiver(
     py: &PyToken<'_>,
     declaring: u64,
     receiver: Option<u64>,
-    label: &str,
 ) -> Option<(u64, *mut u8)> {
     let Some(class) = receiver else {
+        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -23,6 +23,7 @@ pub(crate) fn native_constructor_receiver(
         .as_ptr()
         .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
     else {
+        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -33,7 +34,8 @@ pub(crate) fn native_constructor_receiver(
         );
     };
     if !unsafe { crate::object::class_layout::is_real_subtype(py, class, declaring) } {
-        let name = class_name_for_error(class);
+        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let name = crate::builtins::classes::class_tp_name_text(py, class);
         return raise_exception(
             py,
             BuiltinExc::TypeError,

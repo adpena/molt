@@ -114,4 +114,3 @@ if sys.version_info >= (3, 14):
     attempt("constant", lambda: constant())
     attempt("constant new", lambda: object.__new__(constant))
     attempt("constant subclass", lambda: type("Sub", (constant,), {}))
-    print(T | int, T | None, type(T | int))

@@ -119,7 +119,6 @@ pub(crate) extern "C" fn buffered_writer_new_method(__context: u64, args: u64, k
             py,
             builtin_classes(py).buffered_writer,
             call.positional.first().copied(),
-            "BufferedWriter",
         ) else {
             return MoltObject::none().bits();
         };
@@ -143,7 +142,6 @@ pub(crate) extern "C" fn buffered_reader_new_method(__context: u64, args: u64, k
             py,
             builtin_classes(py).buffered_reader,
             call.positional.first().copied(),
-            "BufferedReader",
         ) else {
             return MoltObject::none().bits();
         };
@@ -163,7 +161,6 @@ pub(crate) fn molt_buffered_new_attached_body(
             _py,
             builtins.buffered_io_base,
             Some(cls_bits),
-            "_BufferedIOBase",
         ) else {
             return MoltObject::none().bits();
         };
@@ -347,7 +344,6 @@ pub(crate) fn molt_text_io_wrapper_new_attached_body(
             _py,
             builtin_classes(_py).text_io_wrapper,
             Some(cls_bits),
-            "TextIOWrapper",
         )
         .is_none()
         {
@@ -483,7 +479,6 @@ pub(crate) fn molt_bytesio_new_attached_body(
             _py,
             builtin_classes(_py).bytes_io,
             Some(cls_bits),
-            "BytesIO",
         )
         .is_none()
         {
@@ -585,7 +580,6 @@ pub(crate) fn molt_stringio_new_attached_body(
             _py,
             builtin_classes(_py).string_io,
             Some(cls_bits),
-            "StringIO",
         )
         .is_none()
         {

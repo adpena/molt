@@ -94,12 +94,9 @@ fn wrapper_receiver(
 }
 
 fn wrapper_allocate(py: &PyToken<'_>, kind: WrapperKind, class: Option<u64>) -> u64 {
-    let Some((_, ptr)) = crate::builtins::type_ops::native_constructor_receiver(
-        py,
-        kind.class(py),
-        class,
-        kind.name(),
-    ) else {
+    let Some((_, ptr)) =
+        crate::builtins::type_ops::native_constructor_receiver(py, kind.class(py), class)
+    else {
         return MoltObject::none().bits();
     };
     unsafe { alloc_instance_for_class(py, ptr) }

@@ -570,7 +570,6 @@ pub(crate) fn molt_float_new_attached_body(
             _py,
             builtins.float,
             Some(cls_bits),
-            "float",
         ) else {
             return MoltObject::none().bits();
         };
@@ -1329,7 +1328,6 @@ pub(crate) fn molt_int_new_attached_body(
             _py,
             builtins.int,
             Some(cls_bits),
-            "int",
         ) else {
             return MoltObject::none().bits();
         };

@@ -70,7 +70,6 @@ pub(crate) extern "C" fn weakref_new_method(__context: u64, args: u64, kwargs: u
             py,
             builtin_classes(py).reference_type,
             call.positional.first().copied(),
-            "weakref.ReferenceType",
         ) else {
             return MoltObject::none().bits();
         };
@@ -115,7 +114,6 @@ pub(crate) fn molt_weakref_new_attached_body(
             _py,
             builtins.reference_type,
             Some(class_bits),
-            "weakref.ReferenceType",
         ) else {
             return MoltObject::none().bits();
         };
