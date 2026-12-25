@@ -483,11 +483,11 @@ pub(crate) fn path_read_link(
 }
 
 #[cfg(target_os = "wasi")]
-fn wasi_file_identity(path: &std::path::Path) -> Result<(libc::ino_t, libc::dev_t), PathIoError> {
+fn wasi_file_identity(path: &std::path::Path) -> Result<(u64, u64), PathIoError> {
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|error| PathIoError::from_native(error.into()))?;
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe { libc::stat(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+    let mut stat = std::mem::MaybeUninit::<::libc::stat>::uninit();
+    if unsafe { ::libc::stat(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
         return Err(PathIoError::from_native(std::io::Error::last_os_error()));
     }
     let stat = unsafe { stat.assume_init() };
