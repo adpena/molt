@@ -437,7 +437,9 @@ enum Diagnostics {
 }
 
 /// The JIT image layout `src/molt/cli/jit_image.py` writes, with its TIR
-/// cache in `tir-cache` beside the image.
+/// cache in `tir-cache` beside the image. The file is data for the runner and
+/// has no execute permission: this process held its write descriptor, so only
+/// an installed copy may be executed (`install_executable`).
 fn write_image(path: &Path, runtime_image: &Path, program: &[u8], diagnostics: Diagnostics) {
     let (backend_environment, compiler_diagnostics) = match diagnostics {
         Diagnostics::Timing => (serde_json::json!({"MOLT_BACKEND_TIMING": "1"}), "stream"),
@@ -471,13 +473,7 @@ fn write_image(path: &Path, runtime_image: &Path, program: &[u8], diagnostics: D
     )
     .into_bytes();
     bytes.extend_from_slice(program);
-    let written = path.with_extension("written");
-    std::fs::write(&written, bytes).expect("write the JIT image");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&written, std::fs::Permissions::from_mode(0o755))
-        .expect("make the JIT image executable");
-    install_executable(&written, path);
-    std::fs::remove_file(&written).expect("remove the written JIT image");
+    std::fs::write(path, bytes).expect("write the JIT image");
 }
 
 /// The TIR cache root `write_image` names for the image at `image`.
@@ -526,7 +522,14 @@ fn launch(label: &str, extra_import: Option<&str>, start: Start) -> Launch {
             command
         }
         Start::Image => {
-            let mut command = Command::new(&image);
+            use std::os::unix::fs::PermissionsExt;
+            let installed = artifacts.path().join("installed");
+            std::fs::create_dir(&installed).expect("create the install directory");
+            let executable = installed.join("app_molt.jit");
+            install_executable(&image, &executable);
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+                .expect("make the installed JIT image executable");
+            let mut command = Command::new(&executable);
             command
                 .args(["first", "two words"])
                 .env("PWD", "/stale/dir")
@@ -820,11 +823,15 @@ fn entries(directory: &Path) -> Vec<String> {
     names
 }
 
-/// Start the image as `subprocess` would: no receipt, the program's log on
-/// stdout (`-`), MOLT_CACHE unset and TMPDIR unusable.
+/// Start the image with the arguments its interpreter line gives the runner:
+/// no receipt, the program's log on stdout (`-`), MOLT_CACHE unset and TMPDIR
+/// unusable. `executing_the_image_starts_its_runner_with_no_shell_between`
+/// owns the interpreter line itself.
 fn start_image(image: &Path, directory: &Path) -> Command {
-    let mut command = Command::new(image);
+    let mut command = Command::new(RUNNER);
     command
+        .arg(runner_protocol("image_flag"))
+        .arg(image)
         .current_dir(directory)
         .env("FAKE_RUNTIME_LOG", "-")
         .env("FAKE_RUNTIME_RECEIPT", directory.join("no-receipt"))
