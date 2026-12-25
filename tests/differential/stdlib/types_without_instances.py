@@ -448,6 +448,87 @@ attempt("group new", lambda: BaseExceptionGroup.__new__(BaseExceptionGroup))
 attempt("group", lambda: BaseExceptionGroup.__new__(BaseExceptionGroup, "g", [ValueError()]))
 
 
+# `__new__` of an exception stores its arguments; `__init__` fills the members.
+def members(error, names):
+    return error.args, [getattr(error, name) for name in names]
+
+
+class MemoryChild(MemoryError):
+    pass
+
+
+class ErrorBoth(OSError):
+    def __new__(cls, *args, **kwargs):
+        return super().__new__(cls, *args)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+
+class ErrorInit(OSError):
+    def __init__(self, *args, **kwargs):
+        print("  before", members(self, ["errno", "strerror", "filename"]))
+        super().__init__(*args, **kwargs)
+
+
+class StopInit(StopIteration):
+    def __init__(self, *args):
+        print("  before", members(self, ["value"]))
+        super().__init__(*args)
+
+
+for cls, args, names in [
+    (StopIteration, (1,), ["value"]),
+    (SystemExit, (1,), ["code"]),
+    (ImportError, ("m",), ["msg", "name", "path"]),
+    (NameError, ("m",), ["name"]),
+    (AttributeError, ("m",), ["name", "obj"]),
+    (SyntaxError, ("m", ("f", 1, 2, "t")), ["msg", "filename", "lineno", "text"]),
+    (UnicodeDecodeError, ("utf-8", b"x", 0, 1, "why"), ["encoding", "start", "end"]),
+    (UnicodeTranslateError, ("x", 0, 1, "why"), ["object", "start", "reason"]),
+    (OSError, (2, "text", "file"), ["errno", "strerror", "filename"]),
+    (ErrorBoth, (2, "text", "file"), ["errno", "strerror", "filename"]),
+    (ErrorStarter, (2, "text", "file"), ["errno", "strerror", "filename"]),
+    (MemoryError, ("m",), []),
+    (MemoryChild, ("m",), []),
+    (KeyError, ("m",), []),
+]:
+    error = cls.__new__(cls, *args)
+    print(cls.__name__, members(error, names), repr(str(error)), repr(error))
+    # The builtin initializer of the class, also where the class has its own.
+    base = OSError if isinstance(error, OSError) else cls
+    print("  after", base.__init__(error, *args), members(error, names), str(error))
+print(StopInit(5).value)
+error = ErrorInit(2, "text")
+print(members(error, ["errno", "strerror", "filename"]), error)
+print(OSError.__init__(error, 3, "other", "file"), error.errno, error.filename)
+print(OSError.__init__(error), members(error, ["errno", "strerror", "filename"]))
+attempt("ErrorInit keyword", lambda: ErrorInit(2, "text", unknown=1))
+attempt("ErrorBoth keyword", lambda: ErrorBoth(2, "text", unknown=1))
+error = OSError(2, "text")
+print(error.__init__(3, "other"), members(error, ["errno", "strerror"]))
+print(BaseException.__init__(error, 9), members(error, ["errno", "strerror"]))
+
+
+# The best base gives the body, not the first builtin class of the MRO.
+class Middle(Exception):
+    pass
+
+
+class Mixed(Middle, MemoryError):
+    pass
+
+
+class MixedError(Middle, OSError):
+    pass
+
+
+for cls in [Mixed, MixedError]:
+    print(cls.__name__, cls.__base__.__name__)
+    for maker in [Exception, MemoryError, OSError, Middle, cls]:
+        attempt(f"  {maker.__name__}", lambda: repr(maker.__new__(cls, 1)))
+
+
 # `object.__new__` makes the stream wrappers; their `__init__` opens them.
 def layers(raw):
     return [
@@ -474,6 +555,47 @@ for cls, raw in layers(io.BytesIO(b"first")):
 attempt("buffer size", lambda: io.BufferedReader(io.BytesIO(), 0))
 attempt("text keyword", lambda: io.TextIOWrapper(io.BytesIO(), unknown=1))
 attempt("text newline", lambda: io.TextIOWrapper(io.BytesIO(), newline="x"))
+
+
+# A second `__init__` clears the stream first, so no cycle of streams exists.
+upper = io.BufferedRandom(io.BytesIO(b"zz"))
+lower = io.BufferedRandom(upper)
+attempt("cycle", lambda: upper.__init__(lower))
+attempt("cycle read", upper.read)
+reader = io.BufferedReader(io.BytesIO(b"zz"))
+attempt("text cycle", lambda: reader.__init__(io.TextIOWrapper(reader)))
+attempt("text cycle read", reader.read)
+for cls in [io.BufferedReader, io.BufferedWriter, io.BufferedRandom]:
+    stream = cls(io.BytesIO(b"zz"))
+    attempt("own stream", lambda: stream.__init__(stream))
+    attempt("own stream closed", lambda: stream.closed)
+
+
+# A failed second `__init__` drops the old buffer and closes nothing.
+for cls in [io.BufferedReader, io.BufferedWriter, io.BufferedRandom, io.TextIOWrapper]:
+    raw = io.BytesIO(b"abc")
+    stream = cls(raw)
+    if cls is io.TextIOWrapper:
+        stream.write("X")
+    elif cls is not io.BufferedReader:
+        stream.write(b"X")
+    attempt("failed again", lambda: stream.__init__(1))
+    attempt("failed again flush", stream.flush)
+    del stream
+    print(raw.closed, raw.getvalue())
+
+
+class Holder:
+    @property
+    def _handle(self):
+        return io.BytesIO(b"text")
+
+
+attempt("holder", lambda: io.TextIOWrapper(Holder()))
+text = object.__new__(io.TextIOWrapper)
+for name in ["encoding", "line_buffering", "write_through", "errors", "newlines"]:
+    attempt(name, lambda: getattr(text, name))
+attempt("writelines", lambda: object.__new__(io.BufferedRandom).writelines([]))
 
 
 class TextChild(io.TextIOWrapper):
@@ -539,6 +661,13 @@ def proxies(Proxy):
         attempt("  get 0", lambda: proxy.get())
         attempt("  get keyword", lambda: proxy.get(key=1))
         attempt("  setdefault 0", lambda: proxy.setdefault())
+        attempt("  setdefault 3", lambda: proxy.setdefault(1, 2, 3))
+        print(type(iter(proxy)).__name__)
+        attempt("  key", lambda: proxy[[]])
+        attempt("  key in", lambda: [] in proxy)
+        attempt("  key get", lambda: proxy.get([]))
+        attempt("  key set", lambda: proxy.__setitem__([], 1))
+        attempt("  key pop", lambda: proxy.pop([], 1))
         attempt("  update 0", lambda: proxy.update())
         attempt("  update 1", lambda: proxy.update(1))
         attempt("  union", lambda: proxy | 1)
