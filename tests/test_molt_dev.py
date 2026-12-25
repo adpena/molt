@@ -8118,6 +8118,8 @@ def test_controller_exec_retains_source_without_an_extra_process(tmp_path):
         "    except BlockingIOError: pass\n"
         "    else: raise AssertionError('controller source lease lost across exec')\n"
         "assert os.getpid() == int(os.environ['EXPECTED_CONTROLLER_PID'])\n"
+        # The controller's archive has no binding record; its caller's has.
+        "assert os.environ['MOLT_EXT_ROOT'] == os.environ['EXPECTED_ROOT']\n"
         "raise SystemExit(7)\n",
         encoding="utf-8",
     )
@@ -8126,6 +8128,9 @@ def test_controller_exec_retains_source_without_an_extra_process(tmp_path):
         "from tools import controller_source, molt_dev_controller as controller\n"
         "controller.venv_python = lambda _: Path(sys.executable)\n"
         "os.environ['EXPECTED_CONTROLLER_PID'] = str(os.getpid())\n"
+        "from molt.dx import artifact_root\n"
+        "os.environ.pop('MOLT_EXT_ROOT', None)\n"
+        "os.environ['EXPECTED_ROOT'] = str(artifact_root(Path.cwd()))\n"
         f"controller.run_controller(controller_source.Controller({selected.key!r}, Path({str(selected.root)!r})), [], repo=Path.cwd())\n"
     )
     result = run_custody_subject_process(
