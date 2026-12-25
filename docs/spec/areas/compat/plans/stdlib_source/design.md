@@ -514,7 +514,41 @@ records: the compiler's resource directory and its system include directories.
 *Where the sources are.* `molt setup` owns them. They are in the repository's
 toolchain store, `cpython-stdlib/<revision>/c-<pins>/`, and
 `upstream_c_sources` (`stdlib_sources.py`) is the one function that names the
-place. The store belongs to the repository and not to a checkout, so every
+place.
+
+*Each pinned file outside `Lib` has a typed use.* One list holds the pins
+(`pinned_sources` in `config/cpython_stdlib_members.json`), and each row says
+`build`, `reference` or `test_input`. One path rule for each use admits a
+row (`_SOURCE_PATHS`, `gen_stdlib_members.py`); any other row is one typed
+refusal, `SourcePinRefusal`, which names the release, the row and the
+allowed uses. `build` is `Include` and `Modules`. `reference` and
+`test_input` are the files the owner approved by name on 2026-12-24 for the
+syntax work (HF-1416): CPython's parser helpers, tokenizer and
+`c_generator.py`, and five files of `Lib/test`. `Parser/parser.c` is not
+among them and the rule refuses it.
+
+*A build is keyed on the build rows only.* The generator projects the
+`build` rows into `_stdlib_members_generated.py`, which is a keyed input of
+the frontend cache (`cache_fingerprints.py`), and the other rows into
+`_stdlib_reference_pins_generated.py`, which no frontend producer imports.
+So a new reference row changes no frontend key. The check: the lane that
+added 37 reference rows leaves `_stdlib_members_generated.py` byte for byte
+as it was, and a probe that drops or changes a reference row changes only
+the reference projection, where a changed build row changes only the keyed
+one. Each use also has its own directory, named by the digest of its own
+pins: `c-`, `reference-` and `test-input-`. A new reference row does not
+rename the build directory, and the root a build admits holds build files
+only.
+
+*Who reads the reference files.* Nothing at this head: the rows and the
+install path land first, and nobody fetches before they are on main. The
+first reader is the generator of the parser's helper records (HF-1416,
+slice 3), and it adds the function that names a reference root. `molt
+setup --install-stdlib-sources` installs every use. `molt doctor` verifies
+a reference directory that is installed, reports one that is absent
+without failing, and refuses a root that is a plain file or a link.
+
+*The build's place.* The store belongs to the repository and not to a checkout, so every
 linked worktree reads the same files, and they are outside the worktree. The
 build admits that directory as one declared root whose identity is the pin
 digest in its name. `verify_member` checks each file against its Git blob id
@@ -530,7 +564,7 @@ that needs it. The compiler must be Clang or GCC 11 or newer; the build script
 asks it and refuses any other.
 
 *The row.* One entry in one table names the module, its sources and its
-releases. The generated `c_sources` pins of `molt setup` are then derived from
+releases. The generated `c_sources` pins of `molt setup` (the `build` rows) are then derived from
 it. Discovery gets a new typed provider, `PinnedC`, with two generated facts.
 `RuntimeOnly` cannot serve: it is a bare variant without facts, and it means
 that no body is linked.

@@ -4720,27 +4720,56 @@ blob ids; they match. `gen_token_metadata.py` already reads the
 `token_grammar` role. The parser generator reads the `grammar` role the
 same way. It is the first reader of that role.
 
-Two things are not pinned yet. The owner approved the fetch of both on
-2026-12-24, through an opt-in `molt setup` command, at the pinned revision
-of each minor, with a hash check. Nobody runs a fetch before the command
-and its hash rows are on main; that is the first step of slice 2 (lane
-`lane/pinned-parser-sources`). `parser.c` and `Python-ast.c` are not
-approved and not asked for. First,
-the hand-written parser C of each minor, as reference text that is never
-compiled: `action_helpers.c`, `pegen.c`, `pegen_errors.c`,
+Two more things are pinned by lane `lane/pinned-parser-sources`. The
+owner approved the fetch of both on 2026-12-24, through the opt-in `molt
+setup --install-stdlib-sources`, at the pinned revision of each minor,
+with a hash check. Nobody runs a fetch before the command and its hash
+rows are on main. `parser.c` and `Python-ast.c` are not approved and not
+asked for, and the path rule refuses them.
+
+First, the hand-written parser C of each minor, as reference text that
+is never compiled: `action_helpers.c`, `pegen.c`, `pegen_errors.c`,
 `string_parser.c`, `pegen.h`, the tokenizer sources, and
 `Tools/peg_generator/pegen/c_generator.py` for the depth rule. `pegen.h`
 defines the raise macros, and so the position forms (3.12: lines
-177-228). The tokenizer is pinned by directory. The critic recalls that
-3.13 split it into `Parser/lexer/` and `Parser/tokenizer/`; that is
-unverified until the fetch, and the role list is written from what the
-pinned revisions hold. The tokenizer port, the helper records and the
-depth rule are derived from this text, and the 3.15 missing-comma helper
-shows why. Second, five
-`Lib/test` files per minor: `test_syntax`, `test_exceptions`,
-`test_fstring`, `test_tokenize` and `test_codeop`. The ARM guest holds the
-four pinned `Lib` trees with no `Lib/test`. Both enter as new roles
-in the same snapshot, not as a second pin store.
+177-228). The tokenizer port, the helper records and the depth rule are
+derived from this text, and the 3.15 missing-comma helper shows why.
+Second, five `Lib/test` files per minor: `test_syntax`,
+`test_exceptions`, `test_fstring`, `test_tokenize` and `test_codeop`.
+
+- *Where the pins are.* Not in the snapshot, which holds full text: that
+  would put 60,000 to 70,000 lines of CPython in the repository. The
+  rows are hashes in `config/cpython_stdlib_members.json`, in the one
+  list that already holds `Include` and `Modules` (`pinned_sources`),
+  and `molt setup` fetches the files into the store. The first version
+  of this paragraph said new roles in the snapshot; the integrator ruled
+  the members pins.
+- *Each row carries a typed use*: `build`, `reference` or `test_input`.
+  One path rule for each use admits a row. A build reads only `build`
+  rows, and only they enter its keys: the other rows are projected into
+  a module that no frontend producer imports. Each use has its own
+  directory, so a build root never holds a reference or a test file.
+  There is no second store and no second list. The owning text is
+  "Where the sources are" in
+  `docs/spec/areas/compat/plans/stdlib_source/design.md`.
+- *The tokenizer files are rows, one for each file.* 3.12.16 has
+  `Parser/tokenizer.c` and `tokenizer.h`. 3.15.2 has six files in
+  `Parser/lexer/` and seven in `Parser/tokenizer/`. I read both in the
+  pinned clones. 3.13 and 3.14 are not on this machine, so I did not
+  verify in which minor the split happened.
+- *Rows on the lane*: 13 for 3.12.16 (601,724 bytes) and 24 for 3.15.2
+  (724,490 bytes), from the local pinned clones. The rows of 3.13.18 and
+  3.14.10 are the integrator's: they need the pinned tags.
+- *The helper records are a committed generated projection*: (helper,
+  minor, hash over the body and its callees, effect set). Their
+  generator's check reads the pinned C text, so it runs where the store
+  holds the `reference` files. No host holds them yet: nothing has been
+  fetched. The landing host must hold them before that check joins a
+  gate. Elsewhere it
+  reports a typed `input absent` with the setup command, and never
+  passes without reading. The table generator's check needs only
+  `python.gram` and the committed records, so it runs offline on every
+  machine.
 
 The generator carries its own reader for the grammar's meta-syntax. The
 probe used pegen's reader from an untracked 3.12.11 tree. That reader read
@@ -4768,7 +4797,7 @@ target minor. Red rows are counted per raise site, not per program.
 | --- | --- | --- |
 | 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); the landing gates run the gate tests |
 | 1 | Build-time caret anchors (below). Seven dead traceback intrinsics and their entry shapes leave. The two parse sites in `ops_sys_traceback.rs` stop parsing the line of a frame whose code the build made. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15, plus a position that spans lines; no frame of build-made code reaches a parser at traceback time (a counter proves it); hello bytes and startup instructions before and after (no shrink expected: `compile` holds the parser) |
-| 2 | Roles for the parser C text and the five `Lib/test` files (owner's yes). The tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
+| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
 | 3 | Generator, interpreter, `Tree` actions, helper records, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the program-built traceback summaries call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once; untyped sites counted. The bar: time and peak memory at or under CPython's. Size measured again. Hello bytes do not grow. One grammar symbol in a linked program |
 | 4 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; three limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
 | 5 | The `compile` row of the callable table only when the image reaches `compile` | With HF-1492: hello links no grammar table |

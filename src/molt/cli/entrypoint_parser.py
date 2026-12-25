@@ -1640,7 +1640,7 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
     installs.add_argument(
         "--install-stdlib-sources",
         metavar="RELEASE",
-        help="Fetch the pinned upstream Lib Python files for one exact CPython release and verify both Git and SHA-256 identities.",
+        help="Fetch the pinned upstream files for one exact CPython release (Lib, the admitted C sources, and the parser reference and test files where pinned) and verify both Git and SHA-256 identities.",
     )
     installs.add_argument(
         "--install-pinned-python",

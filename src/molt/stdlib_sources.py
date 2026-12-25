@@ -1,4 +1,8 @@
-"""One revision-addressed copy of the CPython sources that a build may read."""
+"""One revision-addressed copy of the pinned CPython sources.
+
+A build reads `Lib` and the C sources. The reference and test-input files have
+their own directories, and no function here gives a build their place.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from molt._stdlib_members_generated import Member, ReleaseIndex, SourcePin
+    from molt._stdlib_reference_pins_generated import ReferencePin, ReferenceUse
 
 
 def source_index(release: str) -> ReleaseIndex:
@@ -47,17 +52,50 @@ class _SourceTree(NamedTuple):
 
     root: Path
     upstream: str
-    files: Mapping[str, Member | SourcePin]
+    files: Mapping[str, Member | SourcePin | ReferencePin]
+    # Set for a tree that no build reads.
+    use: ReferenceUse | None = None
+
+
+def _pinned_name(prefix: str, files: Mapping[str, SourcePin | ReferencePin]) -> str:
+    # The admitted files change without a new revision, so their pins name
+    # the directory.
+    pins = "".join(f"{path} {pin.git_object}\n" for path, pin in sorted(files.items()))
+    return f"{prefix}-{hashlib.sha256(pins.encode('ascii')).hexdigest()[:16]}"
 
 
 def _c_tree(checkout: Path, index: ReleaseIndex) -> _SourceTree:
-    # The admitted C files change without a new revision, so their pins name
-    # the directory.
-    pins = "".join(
-        f"{path} {pin.git_object}\n" for path, pin in sorted(index.c_sources.items())
-    )
-    name = f"c-{hashlib.sha256(pins.encode('ascii')).hexdigest()[:16]}"
+    name = _pinned_name("c", index.c_sources)
     return _SourceTree(_directory(checkout, index) / name, "", index.c_sources)
+
+
+def _reference_trees(checkout: Path, index: ReleaseIndex) -> tuple[_SourceTree, ...]:
+    """One directory for each use, apart from every root a build admits."""
+    from molt._stdlib_reference_pins_generated import REFERENCE_PINS, ReferenceUse
+
+    pins = REFERENCE_PINS.get(index.release, {})
+    trees = []
+    for use in ReferenceUse:
+        files = {path: pin for path, pin in pins.items() if pin.use is use}
+        if files:
+            name = _pinned_name(use.value.replace("_", "-"), files)
+            trees.append(
+                _SourceTree(_directory(checkout, index) / name, "", files, use)
+            )
+    return tuple(trees)
+
+
+def _installed(tree: _SourceTree) -> bool:
+    """Absent, or a real directory. Anything else at the root is refused."""
+    root = tree.root
+    if not root.is_symlink() and not root.exists():
+        return False
+    if not root.is_dir() or root.resolve(strict=True) != root:
+        raise ValueError(
+            f"invalid pinned CPython source root at {root}: it is not a real "
+            "directory. Remove it by hand; install does not replace it"
+        )
+    return True
 
 
 def upstream_c_sources(checkout: Path, release: str) -> Path:
@@ -77,7 +115,9 @@ def git_blob_id(data: bytes) -> str:
     return payload.hexdigest()
 
 
-def verify_member(path: str, pin: Member | SourcePin, data: bytes) -> None:
+def verify_member(
+    path: str, pin: Member | SourcePin | ReferencePin, data: bytes
+) -> None:
     observed = git_blob_id(data)
     sha256 = hashlib.sha256(data).hexdigest()
     if observed != pin.git_object or sha256 != pin.sha256:
@@ -112,16 +152,24 @@ def _source_trees(checkout: Path, index: ReleaseIndex) -> tuple[_SourceTree, ...
 
 
 def verify_stdlib(checkout: Path, release: str) -> str:
+    """Verify what a build reads, and each reference tree that is installed.
+
+    A build needs `Lib` and the C sources, so their absence fails. No build
+    reads a reference tree, so its absence is reported and does not fail.
+    """
     index = source_index(release)
-    trees = _source_trees(checkout, index)
     upstream_lib(checkout, release)
     if index.c_sources:
         upstream_c_sources(checkout, release)
-    counts = ", ".join(
-        f"{sum(1 for _ in _verified_files(tree, tree.root))} files in {tree.root}"
-        for tree in trees
-    )
-    return f"CPython {release} at {index.revision}, {counts}"
+    counts = []
+    for tree in (*_source_trees(checkout, index), *_reference_trees(checkout, index)):
+        if tree.use is not None and not _installed(tree):
+            counts.append(f"{tree.use.value} files not installed")
+            continue
+        counts.append(
+            f"{sum(1 for _ in _verified_files(tree, tree.root))} files in {tree.root}"
+        )
+    return f"CPython {release} at {index.revision}, {', '.join(counts)}"
 
 
 def install_stdlib(checkout: Path, release: str) -> str:
@@ -131,8 +179,8 @@ def install_stdlib(checkout: Path, release: str) -> str:
     store.mkdir(parents=True, exist_ok=True)
     if store.resolve(strict=True) != store:
         raise ValueError(f"unsafe CPython source store at {store}")
-    for tree in _source_trees(checkout, index):
-        if not tree.root.exists():
+    for tree in (*_source_trees(checkout, index), *_reference_trees(checkout, index)):
+        if not _installed(tree):
             _install_tree(tree, index.revision)
     return verify_stdlib(checkout, release)
 
@@ -148,7 +196,9 @@ def _install_tree(tree: _SourceTree, revision: str) -> None:
     with tempfile.TemporaryDirectory(dir=tree.root.parent, prefix=".sources-") as made:
         staged = Path(made) / tree.root.name
 
-        def fetch(item: tuple[str, Member | SourcePin]) -> str | None:
+        def fetch(
+            item: tuple[str, Member | SourcePin | ReferencePin],
+        ) -> str | None:
             relative, pin = item
             remaining = deadline - time.monotonic()
             if remaining <= 0:
