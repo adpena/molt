@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
 import tempfile
 import time
 from contextlib import contextmanager
@@ -18,12 +19,13 @@ from collections.abc import (
     Collection,
     Generator,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from tools.landing_receipt import FailureChange
@@ -275,10 +277,20 @@ def absent_tests(
         else RetirementRefusal.NOT_COMPARED
         for name in missing_passes - absent
     }
+    outcomes.update(_row_proofs(git, base, head, absent))
+    return outcomes
+
+
+def _row_proofs(
+    git: Git, base: str, head: str, absent: Collection[str]
+) -> dict[str, Retirement | RetirementRefusal]:
+    """Prove each absent row node by its unchanged base row and the one
+    non-merge commit that cites the row and alone changes the node's file."""
+    outcomes: dict[str, Retirement | RetirementRefusal] = dict.fromkeys(
+        absent, RetirementRefusal.NO_ROW
+    )
     if not absent:
         return outcomes
-
-    outcomes.update(dict.fromkeys(absent, RetirementRefusal.NO_ROW))
     current = _owner_rulings(git, head)
     rulings: dict[str, list[RetiredTest]] = {}
     for key, row in _owner_rulings(git, base).items():
@@ -330,6 +342,199 @@ def absent_tests(
                         key, path, commit, case.replacement, case.mechanism
                     )
     return outcomes
+
+
+def _rust_package(git: Git, commit: str, source: str) -> str | None:
+    """The package of the nearest manifest above ``source`` in ``commit``."""
+    import tomllib
+
+    directory = PurePosixPath(source).parent
+    while directory.parts:
+        manifest = git._run(["show", f"{commit}:{directory}/Cargo.toml"], check=False)
+        if not manifest.returncode:
+            try:
+                package = tomllib.loads(manifest.stdout).get("package")
+            except tomllib.TOMLDecodeError:
+                return None
+            name = package.get("name") if isinstance(package, dict) else None
+            return name if isinstance(name, str) else None
+        directory = directory.parent
+    return None
+
+
+class _NotText(Exception):
+    """A file the proof must read is not UTF-8 text."""
+
+
+_RUST_TOKEN = re.compile(r"//[^\n]*|/\*|\w+|\S")
+_RUST_COMMENT_EDGE = re.compile(r"/\*|\*/")
+
+
+def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
+    """How often ``source`` in ``commit`` defines ``fn <leaf>``. A Git error raises.
+
+    One pass over the tokens. Space and comments may stand between ``fn`` and
+    the name, and block comments nest, so a depth is counted. Only there is a
+    comment skipped: the scan knows no string, and ``"src/*"`` must hide
+    nothing. All other text is read as code, which can only count more.
+    """
+    if not git._run(["ls-tree", "-z", "--name-only", commit, "--", source]).stdout:
+        return 0
+    try:
+        text = git._run(["show", f"{commit}:{source}"]).stdout
+    except UnicodeDecodeError:
+        raise _NotText(source) from None
+    count = at = depth = 0
+    after_fn = False
+    while found := (_RUST_COMMENT_EDGE if depth else _RUST_TOKEN).search(text, at):
+        token = found.group()
+        at = found.end()
+        if depth:
+            depth += 1 if token == "/*" else -1
+        elif after_fn and token == "/*":
+            depth = 1
+        elif not (after_fn and token.startswith("//")):
+            if token.startswith("//"):
+                at = found.start() + 2
+            count += after_fn and token == leaf
+            after_fn = token == "fn"
+    # A comment that never ends after ``fn`` may hide the name, also beside
+    # one real definition: it counts as two, so no rename reads it as one.
+    return count + 2 * (depth > 0)
+
+
+def _holders(git: Git, base: str, head: str, leaf: str) -> Iterator[str]:
+    """Every file at ``head`` that may still hold the test named ``leaf``.
+
+    A file of any kind that defines a function of that name holds it. So does
+    a Rust file the change touched that still has the name as a word: the
+    change may have turned the test into a macro call.
+    """
+    found = git._run(
+        ["grep", "--no-color", "-a", "-z", "-l", "-w", "-F", "-e", leaf, head],
+        check=False,
+    )
+    if found.returncode not in (0, 1):
+        raise RuntimeError(f"git grep failed in {head}: {found.stderr.strip()}")
+    changed = git._run(["diff", "-z", "--name-only", "--no-renames", base, head])
+    touched = set(changed.stdout.split("\0"))
+    for entry in found.stdout.split("\0"):
+        path = entry.partition(":")[2]
+        if not path:
+            continue
+        held = git._run(["ls-tree", "-z", "--name-only", head, "--", path]).stdout
+        if not held:
+            raise RuntimeError(f"git grep named {path!r}, which {head} does not hold")
+        rewritten = path.endswith(".rs") and path in touched
+        if rewritten or _definitions(git, head, path, leaf):
+            yield path
+
+
+def retired_rust_tests(
+    git: Git,
+    base: str,
+    head: str,
+    gate: SelectedGate,
+    lost: Collection[str],
+    paired: Iterable[Unit],
+) -> dict[str, Retirement | str]:
+    """A proof or a reason for each pass a direct Cargo gate lost.
+
+    A libtest identity names no file, so the row does: its node is the source
+    file, then the whole identity. Source and the paired run establish absence,
+    where pytest has collection. The paired run reports the identity under no
+    status. The row's file is in a package the gate selects by name and held
+    ``fn <leaf>`` on the base. At the head no file in the tree defines
+    ``fn <leaf>`` and no Rust file the change touched names it, so a test that
+    a ``cfg``, a feature, a filter, a move or a macro kept from running is
+    still a loss. The row and its citing commit then prove the rest, as for
+    pytest.
+    """
+    reported: set[str] = set()
+    for unit in paired:
+        reported.update(unit.skipped_tests)
+        reported.update(
+            failure.observation.rust_test
+            for failure in unit.failures
+            if isinstance(failure.observation, CargoFailure)
+        )
+    flags = gate.argv[: gate.argv.index("--")] if "--" in gate.argv else gate.argv
+    packages = {
+        value for flag, value in zip(flags, flags[1:]) if flag in ("-p", "--package")
+    } | {
+        flag.partition("=")[2] if flag.startswith("--") else flag[2:]
+        for flag in flags
+        if flag.startswith("--package=") or (flag[:2] == "-p" != flag[:3])
+    }
+
+    def selected(commit: str, source: str) -> bool:
+        return _rust_package(git, commit, source) in packages
+
+    rows: dict[str, list[RetiredTest]] = {}
+    for _, cases in _owner_rulings(git, base).values():
+        for case in cases:
+            source, _, identity = case.node.partition("::")
+            if source.endswith(".rs") and selected(base, source):
+                rows.setdefault(identity, []).append(case)
+
+    def on_base(identity: str) -> str | None:
+        leaf = identity.rpartition("::")[2]
+        cases = rows.get(identity, ())
+        if identity in reported:
+            return "the candidate still reports the test"
+        if not packages:
+            return "the gate selects no package by name"
+        if not re.fullmatch(r"\w+", leaf, re.ASCII):
+            return "the identity does not end in a function name"
+        if len(cases) != 1:
+            return RetirementRefusal.AMBIGUOUS if cases else RetirementRefusal.NO_ROW
+        if not _definitions(git, base, cases[0].node.partition("::")[0], leaf):
+            return "the row's file did not define the test on the base"
+        nodes[cases[0].node] = identity
+        return None
+
+    def at_head(identity: str, proof: Retirement | str) -> Retirement | str:
+        leaf = identity.rpartition("::")[2]
+        if not isinstance(proof, Retirement):
+            return proof
+        if not (proof.replacement or proof.mechanism):
+            return RetirementRefusal.NO_REASON
+        moved, _, successor = (proof.replacement or "").partition("::")
+        renamed = successor.rpartition("::")[2]
+        if proof.replacement and not (
+            successor in passed
+            and moved.endswith(".rs")
+            and selected(head, moved)
+            and _definitions(git, head, moved, renamed)
+        ):
+            return RetirementRefusal.REPLACEMENT
+        # A rename that keeps the name leaves one definition, in its own file.
+        kept = next(
+            (
+                path
+                for path in _holders(git, base, head, leaf)
+                if (path, renamed) != (moved, leaf)
+                or _definitions(git, head, path, leaf) != 1
+            ),
+            None,
+        )
+        return f"{kept} still names the test" if kept else proof
+
+    reasons: dict[str, Retirement | str] = {}
+    nodes: dict[str, str] = {}
+    passed = {test for unit in paired for test in unit.passed_tests}
+    for identity in sorted(lost):
+        try:
+            if reason := on_base(identity):
+                reasons[identity] = reason
+        except _NotText as unread:
+            reasons[identity] = f"{unread} is not UTF-8 text"
+    for node, proof in _row_proofs(git, base, head, frozenset(nodes)).items():
+        try:
+            reasons[nodes[node]] = at_head(nodes[node], proof)
+        except _NotText as unread:
+            reasons[nodes[node]] = f"{unread} is not UTF-8 text"
+    return reasons
 
 
 def needs_comparison(git: Git, base: str) -> bool:
@@ -1100,15 +1305,35 @@ def _compare_observations(
     }
     verdict = RedVerdict(base, tuple(failures.values()), tuple(failures))
     pairs = []
+    retired_rust: list[str] = []
     missing: set[str] = set()
     for prior in before:
         candidate_gate = paired_gates.get(prior.gate, prior.gate)
         paired = [u for u in after if u.gate == candidate_gate and u.cell == prior.cell]
         lost = prior.passed_tests.difference(*(u.passed_tests for u in paired))
         if lost and _cargo_test(prior.gate):
-            return Decision(
-                Outcome.REFUSED, "lost Rust passes: " + ", ".join(sorted(lost))
+            proofs = retired_rust_tests(git, base, head, prior.gate, lost, paired)
+            unproved = [
+                f"{name} ({proof})"
+                for name, proof in sorted(proofs.items())
+                if not isinstance(proof, Retirement)
+            ]
+            if unproved:
+                return Decision(
+                    Outcome.REFUSED, "lost Rust passes: " + ", ".join(unproved)
+                )
+            retired_rust.extend(
+                f"{name} on {prior.cell} under {proof.finding} at {proof.commit} "
+                + (
+                    f"renamed to {proof.replacement} with the same assertions"
+                    if proof.replacement
+                    else f"deleted with {proof.mechanism}"
+                )
+                for name, proof in sorted(proofs.items())
+                if isinstance(proof, Retirement)
             )
+            pairs.append((prior, paired, frozenset()))
+            continue
         if lost and not prior.gate.pytest:
             return Decision(Outcome.UNDECIDED, "previously passing programs missing")
         missing.update(lost)
@@ -1198,7 +1423,7 @@ def _compare_observations(
                     Outcome.UNDECIDED,
                     "missing same-command result on the original cell",
                 )
-    for message in accepted:
+    for message in (*accepted, *retired_rust):
         print(f"Accepted prior pass retirement: {message}")
     return decide(
         base=base,
@@ -1436,6 +1661,7 @@ def record_unit(
         except (OSError, ValueError):
             return
         called = sorted(test for test, status in cases.items() if status == "pass")
+        skipped = sorted(t for t, status in cases.items() if status == "ignored")
         for test, status in cases.items():
             if status == "fail":
                 failures.append((gate_key(gate), asdict(CargoFailure(test))))
