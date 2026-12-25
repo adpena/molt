@@ -1155,6 +1155,100 @@ with tempfile.TemporaryDirectory() as directory:
     stream.close()
     raw.log.clear()
 
+    # A buffered stream goes by the position that its own raw calls left.
+    def letters(path="made", data=b"abcdefghij"):
+        with open(path, "wb") as stream:
+            stream.write(data)
+
+    for mode in ["rb", "r+b"]:
+        letters()
+        stream = open("made", mode)
+        print(mode, stream.read(1), stream.raw.seek(9), stream.seek(2), stream.read(1))
+        print(stream.raw.tell(), stream.tell(), stream.close())
+        stream = open("made", mode)
+        print(stream.read(1), os.lseek(stream.fileno(), 9, 0), stream.seek(1, 1))
+        print(stream.read(1), os.lseek(stream.fileno(), 0, 1))
+        letters(data=b"ABCDEFGHIJ")
+        print(stream.seek(0), stream.read(3), stream.close())
+        letters()
+        stream = open("made", mode, 4)
+        print(stream.read())
+        with open("made", "ab") as other:
+            other.write(b"klmnop")
+        print(stream.read(1), stream.seek(2), stream.read(1), stream.tell())
+        stream.close()
+        letters()
+        stream = open("made", mode, 8)
+        print(stream.read(1), stream.peek(1), stream.raw.tell())
+        letters(data=b"ABCDEFGHIJ")
+        print(stream.peek(1), stream.read(2), stream.raw.tell(), stream.close())
+        letters()
+        for name in ["readinto", "readinto1"]:
+            for size in [2, 3, 5, 9]:
+                stream = open("made", mode, 4)
+                for _ in range(3):
+                    data = bytearray(size)
+                    print(name, getattr(stream, name)(data), data, end=" ")
+                    print(stream.raw.tell(), stream.tell())
+                stream.close()
+        for name in ["flush", "detach", "close"]:
+            stream = open("made", mode)
+            stream.read(1)
+            second = os.dup(stream.fileno())
+            raw = getattr(stream, name)()
+            print(name, os.lseek(second, 0, 1), raw is None)
+            if name == "flush":
+                print(stream.seek(2), stream.read(1))
+            os.close(second)
+            (raw or stream).close()
+    stream = open("made", "w+b")
+    print(stream.raw.name, stream.write(b"0123456789"), stream.seek(0), stream.read(2))
+    print(os.write(stream.fileno(), b"ABC"), stream.seek(4), stream.read(2))
+    print(stream.close(), content("made"))
+    letters(data=b"0123456789" * 40000)
+    for mode in ["r", "r+"]:
+        stream = open("made", mode, encoding="utf-8")
+        stream.read(1)
+        stream.buffer.read(1)
+        print(stream.buffer.seek(5), stream.buffer.read(1), stream.close())
+    ends = os.pipe()
+    attempt("pipe r+b", lambda: open(ends[0], "r+b", closefd=False))
+    attempt("pipe r+", lambda: open(ends[0], "r+", closefd=False, encoding="utf-8"))
+    os.close(ends[0])
+    os.close(ends[1])
+
+    # Old data never enters a stream that starts again while it is at work.
+    # Molt refuses the start. CPython accepts it, and 3.15 then aborts.
+    def restart():
+        stream.__init__(io.FileIO("file", "r+"))
+        raise ValueError("stop")
+
+    if sys.version_info < (3, 15):
+        for cls in [io.BufferedWriter, io.BufferedRandom]:
+            letters()
+            letters("file", b"zzzz")
+            raw = LoggedFile("made", "r+")
+            raw.hook = ("write", restart)
+            stream = cls(raw)
+            stream.write(b"XY")
+            try:
+                stream.flush()
+            except (RuntimeError, ValueError):
+                stream.close()
+            print(content("file"))
+            raw.log.clear()
+
+    # An argument error shows at most 50 bytes of a type name.
+    LongName = type("LongName" * 8, (), {})
+    with open("made", "w", encoding="utf-8") as stream:
+        attempt("long write", lambda: stream.write(LongName()))
+        attempt("None write", lambda: stream.write(None))
+    attempt("long encode", lambda: "a".encode(LongName()))
+    attempt("long decode", lambda: b"a".decode("utf-8", LongName()))
+    attempt("None decode", lambda: b"a".decode(None))
+    attempt("long note", lambda: ValueError().add_note(LongName()))
+    attempt("None note", lambda: ValueError().add_note(None))
+
     # Each class judges a position and a size in its own way.
     POSITIONS = [(-1,), (0, 9), (1, 1), (1, 2), (-5, 1), (-5, 2), (1.5,), (-(2**70),)]
     for label, make in STREAMS.items():
