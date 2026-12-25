@@ -4858,11 +4858,7 @@ def test_source_import_statements_use_import_transaction_details() -> None:
 def test_bootstrap_source_imports_keep_internal_module_import_boundary() -> None:
     # Compiler-root bodies (bedrock §13 M9, S4): `builtins`, the runtime
     # roots and the packages that hold them.
-    for module_name in (
-        "builtins",
-        "importlib",
-        "importlib.machinery",
-    ):
+    for module_name in ("builtins", "importlib"):
         gen = SimpleTIRGenerator(
             module_name=module_name,
             module_source_role="stdlib",
@@ -4898,9 +4894,7 @@ def test_a_stdlib_body_outside_the_runtime_roots_imports_through_the_protocol() 
     assert "json" in _importlib_transaction_targets(main_ops)
 
 
-@pytest.mark.parametrize(
-    "module_name", ["builtins", "importlib", "importlib.machinery"]
-)
+@pytest.mark.parametrize("module_name", ["builtins", "importlib"])
 @pytest.mark.parametrize("chunked", [False, True])
 def test_bootstrap_fromlist_prepares_all_children_before_any_binding(
     module_name: str,

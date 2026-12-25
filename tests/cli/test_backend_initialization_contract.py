@@ -189,6 +189,7 @@ def test_materialization_requests_completed_application_bodies_once(
                     logical_source_path_by_module={"__main__": "main.py"},
                     namespace_portions_by_module={},
                     module_source_role_by_module={"__main__": "user"},
+                    module_execution_kind_by_module={"__main__": "script"},
                 ),
             ),
         ),

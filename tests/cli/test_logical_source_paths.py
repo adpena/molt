@@ -130,13 +130,10 @@ def _lower(source_path: str, module_name: str) -> tuple[SimpleTIRGenerator, str]
     return generator, json.dumps(generator.to_json(scope="module"), sort_keys=True)
 
 
-def _const_strings(ir_text: str) -> set[str]:
-    strings: set[str] = set()
-    for function in json.loads(ir_text)["functions"]:
-        strings.update(
-            op["s_value"] for op in function["ops"] if op.get("kind") == "const_str"
-        )
-    return strings
+def _source_files(ir_text: str) -> set[str]:
+    return {
+        function.get("source_file") for function in json.loads(ir_text)["functions"]
+    }
 
 
 def test_stdlib_ir_reports_its_logical_path_and_keeps_stdlib_policy(
@@ -151,13 +148,8 @@ def test_stdlib_ir_reports_its_logical_path_and_keeps_stdlib_policy(
         assert str(checkout) not in ir_text
         lowered.append(ir_text)
     assert lowered[0] == lowered[1]
-    strings = _const_strings(lowered[0])
-    # __file__, __spec__.origin and co_filename, then the package __path__.
-    assert {"/__molt__/stdlib/json/__init__.py", "/__molt__/stdlib/json"} <= strings
-    sources = {
-        function.get("source_file") for function in json.loads(lowered[0])["functions"]
-    }
-    assert sources == {"/__molt__/stdlib/json/__init__.py"}
+    # The registry row owns __file__, __spec__.origin and __path__.
+    assert _source_files(lowered[0]) == {"/__molt__/stdlib/json/__init__.py"}
 
 
 def test_program_ir_reports_its_compiled_file(
@@ -167,7 +159,7 @@ def test_program_ir_reports_its_compiled_file(
     program_file = first / "tests" / "prog.py"
     generator, ir_text = _lower(str(program_file), "prog")
     assert not generator.stdlib_hint_trust
-    assert str(program_file) in _const_strings(ir_text)
+    assert _source_files(ir_text) == {str(program_file)}
     assert TOOLCHAIN_ROOT not in ir_text
 
 
