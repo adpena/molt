@@ -198,7 +198,18 @@ pub(crate) fn finish_process_with_live_threads(_py: &PyToken<'_>, state: &Runtim
     shutdown_started_runtime_workers(_py, state);
     write_exit_reports(_py);
     finish_pending_calls_for_teardown(_py);
-    crate::builtins::atexit::atexit_run_exitfuncs_teardown(_py);
+    loop {
+        crate::builtins::atexit::atexit_run_exitfuncs_teardown(_py);
+        // From CPython 3.15 the program also waits for a thread that an exit
+        // callback started, and runs the callbacks that such a thread left.
+        if !crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
+            || (crate::concurrency::isolates::live_non_daemon_threads(_py).is_empty()
+                && !crate::builtins::atexit::atexit_has_callbacks(_py))
+        {
+            break;
+        }
+        crate::concurrency::isolates::shut_down_threading(_py);
+    }
     state.close_thread_borrow_admission();
     state
         .interpreter_finalizing

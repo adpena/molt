@@ -144,7 +144,11 @@ pub(crate) fn parse_thread_timeout(
         return Err(raise_exception::<u64>(
             py,
             BuiltinExc::ValueError,
-            "timeout value must be positive",
+            if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+                "timeout value must be a non-negative number"
+            } else {
+                "timeout value must be positive"
+            },
         ));
     }
     if nanos == -1_000_000_000 {

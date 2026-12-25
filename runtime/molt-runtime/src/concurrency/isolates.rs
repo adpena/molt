@@ -264,8 +264,13 @@ impl MoltThreadHandle {
     /// Start the OS thread of a `Starting` handle. After a success the ident is
     /// known. After a failure the starter still owns the handle.
     fn launch(&self, run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-        self.set_join_handle(spawn_runtime_thread(run)?);
+        let join = spawn_runtime_thread(run)?;
         self.wait_started();
+        // A thread that ended itself must not find its own OS handle to join.
+        let phase = self.phase.lock().unwrap();
+        if *phase != ThreadPhase::Done {
+            self.set_join_handle(join);
+        }
         Ok(())
     }
 
@@ -362,24 +367,26 @@ pub(crate) fn live_thread_count(py: &PyToken<'_>) -> usize {
     registry.entries.len()
 }
 
+/// The live threads, other than the caller, that the end of the program awaits.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn live_non_daemon_threads(py: &PyToken<'_>) -> Vec<Arc<MoltThreadHandle>> {
+    let current = current_thread_id();
+    thread_registry(py)
+        .lock()
+        .unwrap()
+        .entries
+        .values()
+        .filter(|entry| !entry.daemon)
+        .filter_map(|entry| entry.handle.upgrade())
+        .filter(|handle| !handle.is_done() && handle.ident.load(AtomicOrdering::Acquire) != current)
+        .collect()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn join_non_daemon_threads(py: &PyToken<'_>) {
-    let registry = thread_registry(py);
-    let current = current_thread_id();
     let mut lifetime = None;
     loop {
-        let workers = {
-            let registry = registry.lock().unwrap();
-            registry
-                .entries
-                .values()
-                .filter(|entry| !entry.daemon)
-                .filter_map(|entry| entry.handle.upgrade())
-                .filter(|handle| {
-                    !handle.is_done() && handle.ident.load(AtomicOrdering::Acquire) != current
-                })
-                .collect::<Vec<_>>()
-        };
+        let workers = live_non_daemon_threads(py);
         if workers.is_empty() {
             return;
         }
@@ -651,9 +658,9 @@ fn run_isolate_thread(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod bootstrap_failure_tests {
     use super::*;
-    use crate::{alloc_list, string_obj_to_owned};
     use crate::RuntimeName;
     use crate::runtime_flags::RuntimeFlag;
+    use crate::{alloc_list, string_obj_to_owned};
     use crate::{builtin_classes, runtime_state};
     use std::ffi::c_void;
     use std::os::raw::c_int;
@@ -3049,21 +3056,6 @@ pub(crate) unsafe fn molt_thread_stack_size_set_attached_body(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// # Safety
-/// `handle_bits` must be a live thread handle created by this runtime and not already dropped.
-pub(crate) unsafe fn molt_thread_drop_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if thread_handle_from_bits(handle_bits).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid thread handle");
-        }
-        MoltObject::none().bits()
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 /// `_thread._count`: the live threads that Python started, without the main one.
 ///
 /// # Safety
@@ -3183,11 +3175,6 @@ pub(crate) fn molt_thread_stack_size_set_attached_body(
     _size_bits: u64,
 ) -> u64 {
     MoltObject::from_int(0).bits()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_drop_attached_body(_py: &crate::PyToken<'_>, _handle_bits: u64) -> u64 {
-    MoltObject::none().bits()
 }
 
 include!("../attached_exports_generated/concurrency/isolates.rs");

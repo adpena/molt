@@ -16644,14 +16644,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_current_native_id),
     },
     IntrinsicSpec {
-        name: "molt_thread_drop",
-        symbol: "molt_thread_drop",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_drop),
-    },
-    IntrinsicSpec {
         name: "molt_thread_excepthook",
         symbol: "molt_thread_excepthook",
         arity: 4,
@@ -18845,4 +18837,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xa91b8e2878930340;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x72f9c20b7a3235b0;

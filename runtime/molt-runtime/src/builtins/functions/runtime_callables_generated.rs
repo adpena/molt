@@ -4333,7 +4333,6 @@ macro_rules! attached_word_targets {
         ThisPayload() -> u64 = "molt_this_payload__molt_context_b975588d9db84349",
         ThreadCurrentIdent() -> u64 = "molt_thread_current_ident__molt_context_b975588d9db84349",
         ThreadCurrentNativeId() -> u64 = "molt_thread_current_native_id__molt_context_b975588d9db84349",
-        ThreadDrop(a0) -> u64 = "molt_thread_drop__molt_context_b975588d9db84349",
         ThreadExcepthook(a0, a1, a2, a3) -> u64 = "molt_thread_excepthook__molt_context_b975588d9db84349",
         ThreadHandleNew(a0) -> u64 = "molt_thread_handle_new__molt_context_b975588d9db84349",
         ThreadHandleSetDone(a0) -> u64 = "molt_thread_handle_set_done__molt_context_b975588d9db84349",

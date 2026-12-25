@@ -515,6 +515,15 @@ fn atexit_ncallbacks_impl(_py: &PyToken<'_>) -> u64 {
     int_bits_from_i64(_py, count)
 }
 
+pub(crate) fn atexit_has_callbacks(_py: &PyToken<'_>) -> bool {
+    !runtime_state(_py)
+        .exit_registry
+        .lock()
+        .unwrap()
+        .callbacks
+        .is_empty()
+}
+
 pub(crate) fn atexit_run_exitfuncs_teardown(_py: &PyToken<'_>) {
     let _ = atexit_run_exitfuncs_impl(_py);
     if exception_pending(_py) {

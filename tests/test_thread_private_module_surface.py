@@ -182,12 +182,17 @@ def _captured_error(call):
     return None
 
 
-rlock_errors = [
-    _captured_error(lambda: rlock.acquire(timeout=None)),
-    _captured_error(lambda: rlock.acquire(False, 0)),
-    _captured_error(lambda: rlock.acquire(timeout=-2)),
-    _captured_error(rlock.release),
-]
+def _acquire_errors(candidate):
+    return [
+        _captured_error(lambda: candidate.acquire(timeout=None)),
+        _captured_error(lambda: candidate.acquire(False, 0)),
+        _captured_error(lambda: candidate.acquire(timeout=-2)),
+        _captured_error(candidate.release),
+    ]
+
+
+# The fake lock forwards to the host lock, whose texts change with the host version.
+rlock_errors = _acquire_errors(rlock)
 thread_id = _private.start_new_thread(lambda bucket, value: bucket.append(value), (box, "ok"))
 checks = {{
     "behavior": (
@@ -205,15 +210,7 @@ checks = {{
         and _private.stack_size(4096) == 4096
     ),
     "rlock_errors": rlock_errors
-    == [
-        (
-            "TypeError",
-            "'NoneType' object cannot be interpreted as an integer",
-        ),
-        ("ValueError", "can't specify a timeout for a non-blocking call"),
-        ("ValueError", "timeout value must be positive"),
-        ("RuntimeError", "cannot release un-acquired lock"),
-    ],
+    == _acquire_errors(_host_thread.RLock()),
     "rlock_locked_gated": hasattr(_private.RLock, "locked")
     == (sys.version_info >= (3, 14)),
     "private_handles_hidden": (

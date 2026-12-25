@@ -2074,7 +2074,6 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_this_payload",
     "molt_thread_current_ident",
     "molt_thread_current_native_id",
-    "molt_thread_drop",
     "molt_thread_excepthook",
     "molt_thread_handle_new",
     "molt_thread_handle_set_done",

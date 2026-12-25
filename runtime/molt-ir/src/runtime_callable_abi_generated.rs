@@ -10688,11 +10688,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_thread_drop",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_thread_excepthook",
         arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -26371,10 +26366,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_thread_current_native_id" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_thread_current_native_id__molt_context_b975588d9db84349",
-        },
-        "molt_thread_drop" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_thread_drop__molt_context_b975588d9db84349",
         },
         "molt_thread_excepthook" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
