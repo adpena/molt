@@ -81,7 +81,7 @@ pub use metadata_spec::{
     molt_importlib_metadata_record_payload, molt_importlib_spec_from_file_location_payload,
 };
 pub(crate) use path_finder::default_path_hooks;
-pub(super) use path_finder::external_global;
+pub(crate) use path_finder::external_global;
 #[cfg(test)]
 pub(super) use path_finder::{ImportRootFlavor, import_root_is_absolute};
 pub use path_finder::{

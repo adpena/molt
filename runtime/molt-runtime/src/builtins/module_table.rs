@@ -283,6 +283,22 @@ impl ModuleRegistry {
         (self.name_bytes(id) == name.as_bytes()).then_some(id)
     }
 
+    /// The module whose body the build compiled from the file `path`. `name`
+    /// comes first: two rows can share a file (`__main__` and its module).
+    pub(crate) fn source_at(&self, path: &str, name: &str) -> Option<&'static str> {
+        let compiled = |id: u32| {
+            let row = self.row(id);
+            row.kind == RegistryKind::Source
+                && row.module_flags.contains(RegistryFlag::HasLocation)
+                && self.origin_of(id) == path
+        };
+        self.id_of(name)
+            .map(|id| self.execution_target_id(id))
+            .filter(|&id| compiled(id))
+            .or_else(|| (0..self.count).find(|&id| compiled(id)))
+            .map(|id| self.name_of(id))
+    }
+
     fn execution_target_id(&self, mut id: u32) -> u32 {
         loop {
             let row = self.row(id);

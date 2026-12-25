@@ -25,7 +25,7 @@ pub unsafe extern "C" fn molt_importlib_frozen_importer_find_spec(
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_loader_basics_exec_module(
     __context: u64,
-    _loader: u64,
+    loader: u64,
     module: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
@@ -33,7 +33,7 @@ pub unsafe extern "C" fn molt_importlib_loader_basics_exec_module(
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_loader_basics_exec_module_attached_body(_py, _loader, module)
+    molt_importlib_loader_basics_exec_module_attached_body(_py, loader, module)
 }
 #[unsafe(export_name = "molt_importlib_compiled_loader_find_spec__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]

@@ -108,7 +108,7 @@ fn import_probe<T>(
 
 /// A global of `_frozen_importlib_external` (owned), read where CPython's
 /// `_bootstrap_external` reads its own. Loads the module when no import has.
-pub(in super::super) fn external_global<'a, 'py>(
+pub(crate) fn external_global<'a, 'py>(
     py: &'a PyToken<'py>,
     name: crate::NameId,
 ) -> Result<ExceptionValue<'a, 'py>, u64> {

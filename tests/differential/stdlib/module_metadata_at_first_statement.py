@@ -8,7 +8,6 @@ loader and no spec. An imported module has the spec that its finder gives.
 ENTRY = list(globals())
 import os
 import sys
-import traceback
 
 import module_metadata_pkg
 import module_metadata_pkg.leaf as leaf
@@ -23,7 +22,9 @@ print("original", rebinds.original.name, rebinds.original._initializing)
 try:
     import module_metadata_pkg.fails
 except ValueError as error:
-    frames = traceback.extract_tb(error.__traceback__)
-    print("fails", error, [(frame.name, frame.lineno) for frame in frames][-1])
+    last = error.__traceback__
+    while last.tb_next is not None:
+        last = last.tb_next
+    print("fails", error, last.tb_frame.f_code.co_name, last.tb_lineno)
 print("retracted", "module_metadata_pkg.fails" in sys.modules)
 print("builtin", hasattr(sys, "__file__"), sys.__spec__.name, sys.__spec__.origin)

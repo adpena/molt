@@ -198,31 +198,111 @@ fn loader_basics_class(py: &PyToken<'_>) -> u64 {
     )
 }
 
-/// The one place where file code would start to run. CPython reads the source
-/// or the `.pyc` here and executes it. A compiled program has every body that
-/// its build saw, and the finder of those comes first. The module that arrives
-/// here is one the build never saw, so to this program it does not exist.
+/// The body that the build compiled from the file of `loader`, when the code of
+/// `loader` is that file's. `get_filename` checks the name as in CPython.
+fn compiled_body_of_file(
+    py: &PyToken<'_>,
+    loader: u64,
+    name: u64,
+) -> Result<Option<&'static str>, u64> {
+    use crate::builtins::exceptions::ExceptionValue;
+    let none = MoltObject::none().bits();
+    let source = crate::builtins::platform::external_global(py, crate::NameId::SourceFileLoader)?;
+    let class_of = |bits| obj_from_bits(bits).as_ptr();
+    let (Some(class), Some(source)) = (class_of(type_of_bits(py, loader)), class_of(source.bits()))
+    else {
+        return Ok(None);
+    };
+    // A loader that makes its own code has no compiled body.
+    for method in [
+        crate::NameId::GetCode,
+        crate::NameId::GetData,
+        crate::NameId::SourceToCode,
+    ] {
+        let key = method.bits(py);
+        let read = |class| unsafe {
+            crate::builtins::attr::class_attr_lookup_raw_mro(py, class, key)
+                .map(|found| found.map(|bits| ExceptionValue::pin(py, bits)))
+                .map_err(|()| none)
+        };
+        if key == 0 {
+            return Err(none);
+        }
+        let (own, pinned) = (read(class)?, read(source)?);
+        if own.map(|own| own.bits()) != pinned.map(|pinned| pinned.bits()) {
+            return Ok(None);
+        }
+    }
+    let key = crate::NameId::GetFilename.bits(py);
+    if key == 0 {
+        return Err(none);
+    }
+    let method = crate::builtins::attributes::get_attr_name(py, loader, key).map_err(|()| none)?;
+    let method = ExceptionValue::adopt(py, method);
+    let path = unsafe { call_callable1(py, method.bits(), name) };
+    if exception_pending(py) {
+        return Err(none);
+    }
+    let path = ExceptionValue::adopt(py, path);
+    let text = |bits| string_obj_to_owned(obj_from_bits(bits));
+    let (Some(path), Some(name)) = (text(path.bits()), text(name)) else {
+        return Ok(None);
+    };
+    Ok(crate::builtins::module_table::module_registry()
+        .and_then(|registry| registry.source_at(&path, &name)))
+}
+
+/// The one place where file code starts to run. CPython reads the source or the
+/// `.pyc` here and executes it. A compiled program has the body of every file
+/// that its build saw. Another file does not exist for this program.
 pub(crate) fn molt_importlib_loader_basics_exec_module_attached_body(
     _py: &crate::PyToken<'_>,
-    _loader: u64,
+    loader: u64,
     module: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
+        let none = MoltObject::none().bits();
         let key = crate::NameId::DunderName.bits(py);
         if key == 0 {
-            return MoltObject::none().bits();
+            return none;
         }
         let Ok(name) = crate::builtins::attributes::get_attr_name(py, module, key) else {
-            return MoltObject::none().bits();
+            return none;
         };
         let name = crate::builtins::exceptions::ExceptionValue::adopt(py, name);
+        match compiled_body_of_file(py, loader, name.bits()) {
+            Ok(Some(body)) => {
+                let run_name = string_obj_to_owned(obj_from_bits(name.bits())).unwrap_or_default();
+                return execute_body_in(py, body, &run_name, module);
+            }
+            Ok(None) => {}
+            Err(error) => return error,
+        }
         let quoted = crate::object::ops_format::format_obj_bytes(py, obj_from_bits(name.bits()));
         if exception_pending(py) {
-            return MoltObject::none().bits();
+            return none;
         }
         let message = [b"No module named ".as_slice(), &quoted].concat();
         crate::builtins::exceptions::raise_module_not_found(py, &message, name.bits())
     })
+}
+
+/// Run a compiled body in the namespace of `module`. Its metadata stays.
+fn execute_body_in(py: &PyToken<'_>, body: &str, run_name: &str, module_bits: u64) -> u64 {
+    match crate::builtins::modules::execute_compiled_module(
+        py,
+        body,
+        run_name,
+        None,
+        false,
+        crate::builtins::modules::ExecutionMetadata::LoaderNamespace { module_bits },
+    ) {
+        Ok(executed) => {
+            dec_ref_bits(py, executed);
+            MoltObject::none().bits()
+        }
+        Err(error) => error.into_import_error(py, body),
+    }
 }
 
 pub(crate) fn compiled_loader_singleton(py: &PyToken<'_>) -> u64 {
@@ -670,22 +750,9 @@ fn exec_compiled_module(py: &PyToken<'_>, loader_bits: u64, module_bits: u64) ->
         dec_ref_bits(py, name);
         return raise_exception::<_>(py, BuiltinExc::TypeError, "module name must be str");
     };
-    let outcome = crate::builtins::modules::execute_compiled_module(
-        py,
-        &name_text,
-        &name_text,
-        None,
-        false,
-        crate::builtins::modules::ExecutionMetadata::LoaderNamespace { module_bits },
-    );
+    let result = execute_body_in(py, &name_text, &name_text, module_bits);
     dec_ref_bits(py, name);
-    match outcome {
-        Ok(executed) => {
-            dec_ref_bits(py, executed);
-            none
-        }
-        Err(error) => error.into_import_error(py, &name_text),
-    }
+    result
 }
 
 pub(crate) fn molt_importlib_compiled_loader_load_module_attached_body(
