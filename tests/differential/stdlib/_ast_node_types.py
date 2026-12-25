@@ -19,6 +19,10 @@ def attempt(label, action):
         print(label, shown)
 
 
+print(sorted((name, type(value).__name__) for name, value in vars(_ast.AST).items()))
+attempt("new ignores arguments", lambda: type(_ast.AST.__new__(_ast.Name, 1, x=2)))
+attempt("new of int", lambda: _ast.AST.__new__(int))
+attempt("new of nothing", lambda: _ast.AST.__new__())
 # HF-1421 owns the `_molt` names that every compiled module holds.
 names = [name for name in vars(_ast) if name[:2] != "__" and name[:5] != "_molt"]
 print(len(names), sorted(names))

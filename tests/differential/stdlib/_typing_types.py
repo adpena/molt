@@ -11,13 +11,18 @@ def attempt(label, action):
         print(label, type(error).__name__, error)
 
 
+def surface(value):
+    hidden = ("__doc__", "__dict__", "__weakref__")
+    return sorted((k, type(v).__name__) for k, v in vars(value).items() if k not in hidden)
+
+
 # HF-1425 owns the `__dict__` that three of the types publish.
 names = ("TypeVar", "ParamSpec", "ParamSpecArgs", "ParamSpecKwargs", "TypeVarTuple",
          "TypeAliasType", "Generic")
 for name in names:
     value = getattr(_typing, name)
     print(name, value, value.__module__, value.__qualname__, value.__mro__)
-    print("   ", sorted(k for k in vars(value) if k not in ("__doc__", "__dict__", "__weakref__")))
+    print("   ", surface(value))
 # HF-1421 owns the `_molt` names that every compiled module holds.
 print(sorted(name for name in vars(_typing) if name[:2] != "__" and name[:5] != "_molt"))
 print(_typing._idfunc(3), _typing._idfunc)
@@ -67,7 +72,34 @@ attempt("alias parameters", lambda: _typing.TypeAliasType("Bad", int, type_param
 attempt("alias set", lambda: setattr(Plain, "__value__", str))
 attempt("alias subclass", lambda: type("Sub", (_typing.TypeAliasType,), {}))
 
+# Each release takes its own keywords. A bound that is a type needs `typing`.
+for kind in (TypeVar, _typing.ParamSpec, _typing.TypeVarTuple):
+    for keywords in (
+        {"default": int}, {"default": None}, {"bound": None}, {"covariant": True},
+        {"contravariant": True}, {"infer_variance": True}, {"other": 1},
+        {"covariant": True, "contravariant": True}, {"covariant": True, "infer_variance": True},
+    ):
+        attempt((kind.__name__, keywords), lambda: kind("X", **keywords))
+    attempt((kind.__name__, "keyword name"), lambda: kind(name="K"))
+    for name in ("__bound__", "__covariant__", "__infer_variance__", "__default__"):
+        attempt((kind.__name__, name), lambda: getattr(kind("X"), name))
+        attempt((kind.__name__, "set", name), lambda: setattr(kind("X"), name, 1))
+for kind in (_typing.ParamSpec, _typing.TypeVarTuple):
+    attempt((kind.__name__, "two"), lambda: kind("X", int))
+    attempt((kind.__name__, "three"), lambda: kind("X", int, str))
+attempt("alias qualname", lambda: _typing.TypeAliasType("A", int, qualname="B.A").__qualname__)
+attempt("alias other", lambda: _typing.TypeAliasType("A", int, other=1))
+attempt("alias three", lambda: _typing.TypeAliasType("A", int, ()))
+attempt("alias parameter type", lambda: _typing.TypeAliasType("A", int, type_params=(int,)))
+attempt("alias set module", lambda: setattr(Plain, "__module__", "m"))
+print(Plain.__module__)
+
 if sys.version_info >= (3, 13):
+    ordered = (TypeVar("D", default=int), TypeVar("E"))
+    attempt("alias default order", lambda: _typing.TypeAliasType("A", int, type_params=ordered))
+    empty = type(_typing.NoDefault)
+    print(empty, empty.__module__, surface(empty), empty() is _typing.NoDefault)
+    attempt("no default argument", lambda: empty(1))
     print(T.has_default(), TypeVar("D", default=int).__default__, TypeVar("D", default=None).__default__)
     print(TypeVar("D", default=int).has_default(), P.has_default(), Ts.has_default())
 if sys.version_info >= (3, 14):
@@ -77,3 +109,9 @@ if sys.version_info >= (3, 14):
         for evaluator in ("evaluate_bound", "evaluate_constraints", "evaluate_default"):
             value = getattr(item, evaluator)
             print(item, evaluator, value if value is None else value(1))
+    constant = type(TypeVar("D", default=int).evaluate_default)
+    print(constant, constant.__module__, surface(constant))
+    attempt("constant", lambda: constant())
+    attempt("constant new", lambda: object.__new__(constant))
+    attempt("constant subclass", lambda: type("Sub", (constant,), {}))
+    print(T | int, T | None, type(T | int))
