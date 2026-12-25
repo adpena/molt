@@ -276,7 +276,7 @@ def _receipt_for(
 ) -> dict:
     from tools.molt_dev_gates import display
 
-    if precheck.deferred and not failures:
+    if not failures and not all(item.unanswered for item in precheck.deferred):
         raise DriverError("cannot certify a landing with unplaced gates")
     seconds = dict(precheck.seconds)
     passed = set(precheck.passed)
@@ -306,6 +306,11 @@ def _receipt_for(
         postsubmit_only=precheck.postsubmit_only,
         deferred=[
             f"deferred: {item.owner or 'no proof cell'}: {display(item.command.command)}"
+            + (
+                f" (unproven: no answer from {', '.join(m.name for m in item.missing)})"
+                if item.unanswered
+                else ""
+            )
             for item in precheck.deferred
         ],
         status=(
@@ -739,6 +744,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             mode = PrecheckMode.REPAIR
         else:
             mode = PrecheckMode.LAND
+        if receipt is not None and receipt["deferred"]:
+            # Its silent host may answer now. A gate that then fails must not
+            # leave an admission that a push by hand still finds.
+            landing_receipt.receipt_path(common_dir, tree=tree, base=base).unlink(
+                missing_ok=True
+            )
+            receipt = None
         if (
             receipt is not None
             and receipt["status"] == landing_receipt.ReceiptStatus.PASSED
@@ -906,7 +918,13 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                             (run.output_dir, run.farm_host) for run in precheck.runs
                         ),
                         parallel_base=precheck.parallel_base,
-                        incomplete=bool(failed_gates and precheck.deferred),
+                        unanswered=tuple(
+                            item.command
+                            for item in precheck.deferred
+                            if item.unanswered
+                        ),
+                        incomplete=bool(failed_gates)
+                        and not all(item.unanswered for item in precheck.deferred),
                         advanced=advanced.is_set,
                         remaining_seconds=FAST_LANDING_BUDGET.seconds
                         - (time.monotonic() - comparison_start),
