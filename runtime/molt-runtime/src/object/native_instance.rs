@@ -108,15 +108,13 @@ impl NativePayload {
     }
 
     /// Called before conversions as well as at the allocation boundary.
-    /// Real MRO ancestry and the sealed physical kind both have to agree.
+    /// Real MRO ancestry and the sealed physical kind both have to agree. A
+    /// Python-level `__new__` has admitted its receiver before this.
     pub(crate) unsafe fn admit(self, py: &PyToken<'_>, class: u64) -> Option<*mut u8> {
         unsafe {
             let owner = self.owner(py);
-            let (_, class_ptr) = crate::builtins::type_ops::native_constructor_receiver(
-                py,
-                owner.unwrap_or(class),
-                Some(class),
-            )?;
+            let (_, class_ptr) =
+                crate::builtins::type_ops::native_subtype(py, owner.unwrap_or(class), Some(class))?;
             super::class_finish_definition(py, class_ptr).ok()?;
             if super::class_instance_type_id(class_ptr) != self.type_id()
                 || super::class_instance_shape_id(class_ptr) != super::ObjectShapeId::Plain

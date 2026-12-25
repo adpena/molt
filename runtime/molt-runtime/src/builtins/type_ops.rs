@@ -3,10 +3,12 @@ use crate::builtins::attr::lookup_special_method;
 use crate::object::HEADER_FLAG_COROUTINE;
 use crate::*;
 
-/// Shared admission for the public tp_new wrapper and native allocation.
-/// The texts name both classes by `tp_name`; real MRO ancestry owns subtype
-/// admission and never dispatches an overridable __subclasscheck__ hook.
-pub(crate) fn native_constructor_receiver(
+/// A class that has `declaring` as a real base, or its TypeError. The native
+/// allocator asks no more than this: CPython's `tp_alloc` and its factories
+/// make instances of a type that has no `__new__`. The texts name both classes
+/// by `tp_name`; real MRO ancestry owns subtype admission and never dispatches
+/// an overridable __subclasscheck__ hook.
+pub(crate) fn native_subtype(
     py: &PyToken<'_>,
     declaring: u64,
     receiver: Option<u64>,
@@ -42,8 +44,19 @@ pub(crate) fn native_constructor_receiver(
             &format!("{label}.__new__({name}): {name} is not a subtype of {label}"),
         );
     }
-    // `tp_new_wrapper` refuses an unsafe receiver before the constructor reads
-    // its own arguments, so the refusal belongs to this shared admission.
+    Some((class, ptr))
+}
+
+/// The receiver of a Python-level `declaring.__new__`. CPython's
+/// `tp_new_wrapper` refuses a class that `declaring` cannot make, before the
+/// constructor reads its own arguments. Native code that makes an object never
+/// asks this; it uses `native_subtype`.
+pub(crate) fn native_constructor_receiver(
+    py: &PyToken<'_>,
+    declaring: u64,
+    receiver: Option<u64>,
+) -> Option<(u64, *mut u8)> {
+    let (class, ptr) = native_subtype(py, declaring, receiver)?;
     if unsafe { crate::object::class_storage::refuse_inherited_new(py, declaring, ptr) } {
         return None;
     }
