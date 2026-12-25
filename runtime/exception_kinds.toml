@@ -46,6 +46,18 @@
 #   variant   the Rust variant
 #   base      the builtin row the class must derive from
 #
+# [new_slot_stores] says what each `tp_new` body leaves in a new instance, the
+# ExceptionNewStores of the slot. `__init__` fills the rest, so a class whose
+# own `__init__` calls no builtin one keeps only this. Values:
+#   Args                the positional arguments (BaseException_new)
+#   ArgsOfSubclass      the arguments, but nothing for the exact class of the
+#                       slot, which comes from a free list (MemoryError_new)
+#   AllUnlessPythonInit the arguments and the typed members, or nothing when
+#                       the class keeps this `__new__` and has a Python
+#                       `__init__` (OSError_new, oserror_use_init)
+#   All                 the arguments and the typed members
+#                       (BaseExceptionGroup_new)
+#
 # [[layout]] rows are the typed payload families after the common
 # BaseException prefix, in physical order. `kind` is the ExceptionLayoutKind,
 # `roots` the ExceptionLayoutRoot rows that use it. Each member:
@@ -70,6 +82,12 @@ words = [
   "args_payload", "notes", "layout_kind",
 ]
 owned_edges = ["msg", "dict", "args", "args_payload", "notes", "trace", "cause", "context"]
+
+[new_slot_stores]
+Base = "Args"
+MemoryError = "ArgsOfSubclass"
+OSError = "AllUnlessPythonInit"
+Group = "All"
 
 [attribute_operations]
 typed_base = 256

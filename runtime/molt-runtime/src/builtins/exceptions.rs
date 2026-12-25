@@ -91,10 +91,13 @@ pub(crate) use exception_payload::raise_errno_with_class;
 #[cfg(molt_net)]
 pub(crate) use exception_payload::raise_os_error_errno_with_class;
 pub(crate) use exception_payload::{
-    alloc_exception_from_class_bits, format_exception_message, format_exception_message_bytes,
-    format_exception_with_traceback, raise_os_error, raise_os_error_errno,
+    alloc_exception_by_new, alloc_exception_from_class_bits, format_exception_message,
+    format_exception_message_bytes, format_exception_with_traceback, raise_os_error,
+    raise_os_error_errno,
 };
-use exception_payload::{oserror_fields_from_args, unicode_error_fields_from_args};
+use exception_payload::{
+    oserror_fields_from_args, oserror_stored_args, unicode_error_fields_from_args,
+};
 pub(crate) use raised_state::{
     RaisedSnapshot, resolve_raised, take_raised, with_saved_raised_exception,
 };
@@ -3813,6 +3816,57 @@ unsafe fn unicode_error_reinit(
     fields.write(_py, MoltObject::from_ptr(ptr).bits())
 }
 
+/// CPython's `OSError_init`: it does nothing when `__new__` filled the object.
+/// A file name and a character count that the call does not give stay.
+unsafe fn oserror_reinit(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    args_bits: u64,
+    keyword_names: &[u64],
+) -> Result<(), &'static str> {
+    let failed = "OSError initializer failed";
+    let class_bits = unsafe { object_class_bits(ptr) };
+    if !init_reads_call(py, class_bits).map_err(|()| failed)? {
+        return Ok(());
+    }
+    if crate::call::class_init::reject_builtin_exception_keywords(py, class_bits, keyword_names) {
+        return Err(failed);
+    }
+    let fields = unsafe { oserror_fields_from_args(py, class_bits, args_bits) };
+    let mut updates = [(ExceptionTypedField::OSErrorErrno, fields.errno_bits); 6];
+    updates[1] = (ExceptionTypedField::OSErrorStrError, fields.strerror_bits);
+    let mut count = 2;
+    #[cfg(windows)]
+    {
+        updates[count] = (ExceptionTypedField::OSErrorWinError, fields.winerror_bits);
+        count += 1;
+    }
+    let given = |bits: u64| (!exception_field_is_missing(bits)).then_some(bits);
+    for (field, value) in [
+        (
+            ExceptionTypedField::OSErrorFilename,
+            given(fields.filename_bits),
+        ),
+        (
+            ExceptionTypedField::OSErrorFilename2,
+            given(fields.filename2_bits),
+        ),
+        (
+            ExceptionTypedField::OSErrorCharactersWritten,
+            fields.characters_written_bits,
+        ),
+    ] {
+        if let Some(value) = value {
+            updates[count] = (field, value);
+            count += 1;
+        }
+    }
+    let stored = oserror_stored_args(py, fields, args_bits).ok_or(failed)?;
+    let result = unsafe { exception_reinit_default_message(py, ptr, stored, &updates[..count]) };
+    dec_ref_bits(py, stored);
+    result
+}
+
 unsafe fn exception_reinitialize_from_args(
     _py: &PyToken<'_>,
     ptr: *mut u8,
@@ -3824,7 +3878,7 @@ unsafe fn exception_reinitialize_from_args(
     };
     let none = MoltObject::none().bits();
     match layout {
-        ExceptionLayoutKind::OSError => Ok(()),
+        ExceptionLayoutKind::OSError => unsafe { oserror_reinit(_py, ptr, args_bits, &[]) },
         ExceptionLayoutKind::Syntax => unsafe { syntax_error_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Unicode => unsafe { unicode_error_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Import => {
@@ -4534,10 +4588,10 @@ pub(crate) fn molt_exception_new_from_class_attached_body(
     })
 }
 
-/// Whether `__new__` of the exception `class` may ignore keyword arguments.
-/// `OSError` alone refuses them, except when `class` keeps `OSError.__new__`
-/// and has an `__init__` of its own, which then reads them.
-pub(crate) fn new_reads_keywords(py: &PyToken<'_>, class: u64) -> Result<bool, ()> {
+/// Whether `__init__`, not `__new__`, reads the call of the exception `class`.
+/// Only for `OSError` can `__new__` read it. That is not so when `class` keeps
+/// `OSError.__new__` and has an `__init__` of its own (`oserror_use_init`).
+pub(crate) fn init_reads_call(py: &PyToken<'_>, class: u64) -> Result<bool, ()> {
     let pointer = obj_from_bits(class).as_ptr().expect("admitted class");
     if unsafe { crate::object::class_exception_layout_root(pointer) }
         != ExceptionLayoutRoot::OSError

@@ -618,6 +618,31 @@ pub(crate) unsafe fn class_best_base(
     unsafe { select_best_base(py, &class_bases_vec(class_bases_bits(class))) }
 }
 
+/// CPython's `tp_base`. One base needs no selection and no allocation.
+pub(crate) unsafe fn class_layout_base(
+    py: &PyToken<'_>,
+    class: *mut u8,
+) -> Result<Option<*mut u8>, ()> {
+    unsafe {
+        let bases = obj_from_bits(class_bases_bits(class)).as_ptr();
+        let sole = match bases {
+            Some(base) if object_type_id(base) == TYPE_ID_TYPE => Some(base),
+            Some(bases) if object_type_id(bases) == crate::TYPE_ID_TUPLE => {
+                super::seq_access::with_immutable_tuple_slice(bases, |bases| match *bases {
+                    [base] => obj_from_bits(base).as_ptr(),
+                    _ => None,
+                })
+                .flatten()
+            }
+            _ => None,
+        };
+        if sole.is_some() {
+            return Ok(sole);
+        }
+        Ok(class_best_base(py, class)?.and_then(|base| obj_from_bits(base.direct).as_ptr()))
+    }
+}
+
 /// The class owns this exact immutable tuple. Its two edges are the frozen
 /// public name map (or None) and a flat tuple of (name, offset, kind) triples.
 pub(crate) unsafe fn projection_parts(record: u64) -> (u64, u64) {

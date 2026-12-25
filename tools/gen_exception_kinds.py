@@ -84,7 +84,7 @@ STR_SLOTS = {
     "UnicodeEncode",
     "UnicodeTranslate",
 }
-NEW_SLOTS = {"Base", "Group", "OSError", "MemoryError"}
+NEW_STORES = {"Args", "ArgsOfSubclass", "AllUnlessPythonInit", "All"}
 BUILTIN_KEYS = {
     "new_slot",
     "name",
@@ -132,6 +132,7 @@ def load_table(path: Path = TABLE) -> dict:
     unknown = set(data) - {
         "schema_version",
         "payload",
+        "new_slot_stores",
         "attribute_operations",
         "layout",
         "builtin",
@@ -140,6 +141,9 @@ def load_table(path: Path = TABLE) -> dict:
     }
     if unknown:
         _fail(f"unknown top-level keys: {sorted(unknown)}")
+    new_slots = data.get("new_slot_stores", {})
+    if not all(value in NEW_STORES for value in new_slots.values()):
+        _fail("new_slot_stores names an unknown ExceptionNewStores")
     layouts = [dict(row) for row in data.get("layout", [])]
     layout_kinds: set[str] = set()
     layout_roots: set[str] = set()
@@ -239,7 +243,7 @@ def load_table(path: Path = TABLE) -> dict:
             _fail(f"builtin {name!r} has unknown str_slot")
         if row["heap_type"] == ("new_slot" in row):
             _fail(f"builtin {name!r}: a static type, and only one, states new_slot")
-        if row.get("new_slot", "inherited") not in {"inherited", *NEW_SLOTS}:
+        if row.get("new_slot", "inherited") not in {"inherited", *new_slots}:
             _fail(f"builtin {name!r} has unknown new_slot")
         if not bases and row["new_slot"] == "inherited":
             _fail(f"builtin {name!r} is the root and has no new_slot to inherit")
@@ -342,6 +346,7 @@ def load_table(path: Path = TABLE) -> dict:
         "payload": words,
         "payload_owned_edges": owned_edges,
         "payload_py_ssize_missing": payload["py_ssize_missing"],
+        "new_slot_stores": new_slots,
         "attribute_operations": attributes,
         "layout": layouts,
         "builtin": builtins,
@@ -570,6 +575,19 @@ def render_payload_layout(table: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_new_slot_stores(slots: dict[str, str]) -> str:
+    rows = "".join(
+        f"            Self::{slot} => ExceptionNewStores::{stores},\n"
+        for slot, stores in slots.items()
+    )
+    return (
+        "impl ExceptionNewSlot {\n"
+        "    /// What the body leaves in a new instance.\n"
+        "    pub const fn stores(self) -> ExceptionNewStores {\n"
+        f"        match self {{\n{rows}        }}\n    }}\n}}\n\n"
+    )
+
+
 def render_model(table: dict) -> str:
     builtins = table["builtin"]
     modules = table["module"]
@@ -579,11 +597,12 @@ def render_model(table: dict) -> str:
     out.append(
         "use crate::exception_layout::{BuiltinExceptionSpec, ExceptionBaseSpec, "
         "ExceptionFieldPolicy, ExceptionFieldStorage, "
-        "ExceptionMissingRead, ExceptionNewSlot, ExceptionReprSlot, ExceptionStrSlot, exception_alias, "
+        "ExceptionMissingRead, ExceptionNewSlot, ExceptionNewStores, ExceptionReprSlot, ExceptionStrSlot, exception_alias, "
         "exception_spec};\n"
     )
     out.append(render_payload_layout(table))
     out.append(render_layout_members(table["layout"]))
+    out.append(render_new_slot_stores(table["new_slot_stores"]))
     out.append(
         "/// Exception classes the runtime constructs itself. The discriminant is the\n"
         "/// `ExcKind` code; code 0 is reserved so no valid kind is zero.\n"

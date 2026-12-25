@@ -29,7 +29,7 @@ pub use exception_layout::{
     BuiltinExc, BuiltinExceptionSpec, ExcKind, ExceptionAttributeDeclaration,
     ExceptionAttributeField, ExceptionBaseSpec, ExceptionDescriptorKind, ExceptionFieldPolicy,
     ExceptionFieldStorage, ExceptionLayoutKind, ExceptionLayoutRoot, ExceptionMissingRead,
-    ExceptionNewSlot, ExceptionReprSlot, ExceptionStrSlot, ExceptionTypedField,
+    ExceptionNewSlot, ExceptionNewStores, ExceptionReprSlot, ExceptionStrSlot, ExceptionTypedField,
     MAX_EXCEPTION_TYPED_FIELDS, MAX_EXCEPTION_TYPED_TAIL_WORDS, MODULE_EXCEPTION_SPECS, ModuleExc,
     ModuleExcOwner, ModuleExceptionSpec, builtin_exception_spec, builtin_exception_specs,
 };

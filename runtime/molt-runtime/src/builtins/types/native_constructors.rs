@@ -236,10 +236,11 @@ pub(crate) extern "C" fn exact_new(__context: u64, declaring: u64, args: u64, kw
     })
 }
 
-/// `X.__new__` of a builtin exception. The class fixes the layout and the
-/// fields; the slot of `X` decides, before the arguments are read, whether `X`
-/// may make it. Only `OSError` refuses keywords, unless a Python `__init__`
-/// reads them (CPython's `oserror_use_init`).
+/// `X.__new__` of a builtin exception. The class fixes the layout. The slot of
+/// `X` decides, before the arguments are read, whether `X` may make it, and
+/// then what it stores; `__init__` fills the rest. Only `OSError` refuses
+/// keywords, unless a Python `__init__` reads them (CPython's
+/// `oserror_use_init`).
 pub(crate) extern "C" fn exception_new(
     __context: u64,
     declaring: u64,
@@ -257,7 +258,7 @@ pub(crate) extern "C" fn exception_new(
             return none;
         };
         if call.keyword_pairs().next().is_some() {
-            match crate::builtins::exceptions::new_reads_keywords(py, class) {
+            match crate::builtins::exceptions::init_reads_call(py, class) {
                 Ok(true) => {}
                 Ok(false) => {
                     let name = crate::builtins::classes::class_tp_name_text(py, class);
@@ -270,12 +271,20 @@ pub(crate) extern "C" fn exception_new(
                 Err(()) => return none,
             }
         }
+        let slot = obj_from_bits(declaring)
+            .as_ptr()
+            .and_then(|class| unsafe {
+                crate::object::class_storage::class_builtin_exception_kind(class)
+            })
+            .expect("a builtin exception declares this constructor")
+            .spec()
+            .effective_new_slot();
         let values = alloc_tuple(py, call.values());
         if values.is_null() {
             return none;
         }
         let values = MoltObject::from_ptr(values).bits();
-        let instance = alloc_exception_from_class_bits(py, class, values);
+        let instance = crate::builtins::exceptions::alloc_exception_by_new(py, slot, class, values);
         dec_ref_bits(py, values);
         if instance.is_null() {
             none

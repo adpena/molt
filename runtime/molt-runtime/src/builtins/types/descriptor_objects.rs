@@ -233,12 +233,13 @@ impl<'a, 'py> SuperFields<'a, 'py> {
     }
 
     fn allocate(self) -> u64 {
-        let ptr = alloc_super_obj(self.py, self.type_bits, self.receiver, self.receiver_class);
+        let none = MoltObject::none().bits();
+        let ptr = alloc_super_obj(self.py, none, none, none);
         if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
+            return none;
         }
+        unsafe { self.store(ptr) };
+        MoltObject::from_ptr(ptr).bits()
     }
 
     /// Give the words to `object` and take its old ones, which drop here.

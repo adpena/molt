@@ -2,8 +2,8 @@
 // DO NOT EDIT. Regenerate with `python tools/gen_exception_kinds.py --write`.
 use crate::exception_layout::{
     BuiltinExceptionSpec, ExceptionBaseSpec, ExceptionFieldPolicy, ExceptionFieldStorage,
-    ExceptionMissingRead, ExceptionNewSlot, ExceptionReprSlot, ExceptionStrSlot, exception_alias,
-    exception_spec,
+    ExceptionMissingRead, ExceptionNewSlot, ExceptionNewStores, ExceptionReprSlot,
+    ExceptionStrSlot, exception_alias, exception_spec,
 };
 #[repr(C)]
 pub struct ExceptionPrefix {
@@ -910,6 +910,18 @@ pub(crate) const fn layout_field_policies(
                 missing_read: ExceptionMissingRead::None,
             },
         ],
+    }
+}
+
+impl ExceptionNewSlot {
+    /// What the body leaves in a new instance.
+    pub const fn stores(self) -> ExceptionNewStores {
+        match self {
+            Self::Base => ExceptionNewStores::Args,
+            Self::MemoryError => ExceptionNewStores::ArgsOfSubclass,
+            Self::OSError => ExceptionNewStores::AllUnlessPythonInit,
+            Self::Group => ExceptionNewStores::All,
+        }
     }
 }
 

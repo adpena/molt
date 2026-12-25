@@ -488,6 +488,22 @@ pub enum ExceptionNewSlot {
     MemoryError,
 }
 
+/// What a `tp_new` body leaves in a new instance, before any `__init__`. The
+/// `[new_slot_stores]` table of `runtime/exception_kinds.toml` gives each slot
+/// its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExceptionNewStores {
+    /// The positional arguments.
+    Args,
+    /// The arguments, but nothing for the exact class of the slot.
+    ArgsOfSubclass,
+    /// The arguments and the typed members, or nothing when a Python
+    /// `__init__` reads the call.
+    AllUnlessPythonInit,
+    /// The arguments and the typed members.
+    All,
+}
+
 /// Canonical rows own inheritance and physical layout. Compatibility aliases
 /// own only their public name and canonical identity, so alias rows cannot
 /// silently fork the canonical class's hierarchy or storage.

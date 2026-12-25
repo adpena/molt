@@ -480,7 +480,17 @@ fn proxy_snapshot(py: &PyToken<'_>, self_bits: u64) -> Result<u64, ()> {
 
 /// Write (`Some`) or delete (`None`) one key in the proxied frame's storage.
 fn proxy_write(py: &PyToken<'_>, self_bits: u64, key: u64, value: Option<u64>) -> Result<(), ()> {
+    require_hash(py, key)?;
     frame_bindings_write(py, proxy_source(py, self_bits)?, key, value)
+}
+
+/// CPython hashes a key itself, before it looks for a local. So the error of
+/// the key does not name a dict.
+fn require_hash(py: &PyToken<'_>, key: u64) -> Result<(), ()> {
+    if crate::object::ops_hash::hash_bits(py, key) == u64::MAX {
+        return Err(());
+    }
+    Ok(())
 }
 
 /// Run `operation` over a snapshot dict and release the snapshot.
@@ -555,6 +565,9 @@ pub(crate) fn molt_frame_locals_proxy_contains_attached_body(
     key_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
+        if require_hash(py, key_bits).is_err() {
+            return MoltObject::none().bits();
+        }
         with_snapshot(py, self_bits, |snapshot| {
             molt_contains_attached_body(py, snapshot, key_bits)
         })
@@ -577,9 +590,14 @@ pub(crate) fn molt_frame_locals_proxy_iter_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        with_snapshot(py, self_bits, |snapshot| {
-            molt_iter_attached_body(py, snapshot)
-        })
+        // CPython iterates over the list of the names.
+        let keys = molt_frame_locals_proxy_keys_attached_body(py, self_bits);
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        let iterator = molt_iter_attached_body(py, keys);
+        dec_ref_bits(py, keys);
+        iterator
     })
 }
 
@@ -594,6 +612,9 @@ pub(crate) fn molt_frame_locals_proxy_get_attached_body(
         let Some((key, default)) = positional_args(py, "get", args_bits, kwargs_bits, arity) else {
             return MoltObject::none().bits();
         };
+        if require_hash(py, key).is_err() {
+            return MoltObject::none().bits();
+        }
         with_snapshot(py, self_bits, |snapshot| {
             let default = default.unwrap_or_else(|| MoltObject::none().bits());
             molt_dict_get_attached_body(py, snapshot, key, default)
@@ -809,6 +830,7 @@ pub(crate) extern "C" fn frame_locals_proxy_reversed(__context: u64, self_bits: 
 /// The proxied frame's current binding of `key`, owned, or `None` when the
 /// key is not bound. `Err`: an exception is pending.
 fn proxy_lookup(py: &PyToken<'_>, self_bits: u64, key: u64) -> Result<Option<u64>, ()> {
+    require_hash(py, key)?;
     let snapshot = proxy_snapshot(py, self_bits)?;
     let missing = crate::missing_bits(py);
     let value = molt_dict_get_attached_body(py, snapshot, key, missing);
@@ -856,7 +878,7 @@ pub(crate) fn molt_frame_locals_proxy_setdefault_attached_body(
     kwargs_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let arity = |given| format!("setdefault expected 1 or 2 arguments, got {given}");
+        let arity = |_| "setdefault expected 1 or 2 arguments".to_string();
         let Some((key, default)) = positional_args(py, "setdefault", args_bits, kwargs_bits, arity)
         else {
             return MoltObject::none().bits();

@@ -470,6 +470,49 @@ pub(super) fn unicode_error_fields_from_args(
     }
 }
 
+/// The instance that the `__new__` body `slot` makes, before any `__init__`.
+/// A member that the body does not fill keeps its empty value.
+pub(crate) fn alloc_exception_by_new(
+    py: &PyToken<'_>,
+    slot: molt_obj_model::ExceptionNewSlot,
+    class: u64,
+    args: u64,
+) -> *mut u8 {
+    use molt_obj_model::ExceptionNewStores;
+    let keeps_args = match slot.stores() {
+        ExceptionNewStores::All => return alloc_exception_from_class_bits(py, class, args),
+        ExceptionNewStores::AllUnlessPythonInit => match init_reads_call(py, class) {
+            Ok(false) => return alloc_exception_from_class_bits(py, class, args),
+            Ok(true) => false,
+            Err(()) => return std::ptr::null_mut(),
+        },
+        ExceptionNewStores::Args => true,
+        ExceptionNewStores::ArgsOfSubclass => {
+            !obj_from_bits(class).as_ptr().is_some_and(|class| unsafe {
+                crate::object::class_storage::class_builtin_exception_kind(class)
+                    .is_some_and(|kind| kind.spec().declared_new_slot() == Some(slot))
+            })
+        }
+    };
+    let args = if keeps_args {
+        exception_normalize_args(py, args)
+    } else {
+        let empty = alloc_tuple(py, &[]);
+        if empty.is_null() {
+            return empty;
+        }
+        MoltObject::from_ptr(empty).bits()
+    };
+    if exception_pending(py) || obj_from_bits(args).is_none() {
+        return std::ptr::null_mut();
+    }
+    let missing = exception_field_missing_bits();
+    let pointer = alloc_exception_obj(py, class, missing, args, MoltObject::none().bits());
+    dec_ref_bits(py, args);
+    pointer
+}
+
+/// The instance after `__new__` and the builtin `__init__`, in one step.
 pub(crate) fn alloc_exception_from_class_bits(
     _py: &PyToken<'_>,
     class_bits: u64,

@@ -629,24 +629,24 @@ pub(crate) unsafe fn has_python_new(py: &PyToken<'_>, class: *mut u8) -> Result<
     }
 }
 
-/// The builtin `__new__` body of an exception class. A layout with fields fixes
-/// it, as CPython's `tp_base` does; the other classes take the first builtin
-/// exception of their MRO.
-unsafe fn exception_new_slot(
+/// The builtin `__new__` body of an exception class: that of the nearest
+/// builtin exception along the best bases, as CPython's `tp_new_wrapper` walks
+/// `tp_base`.
+pub(crate) unsafe fn exception_new_slot(
     py: &PyToken<'_>,
     class: *mut u8,
-) -> Option<molt_obj_model::ExceptionNewSlot> {
-    use molt_obj_model::{ExceptionLayoutRoot, ExceptionNewSlot};
+) -> Result<Option<molt_obj_model::ExceptionNewSlot>, ()> {
+    let mut current = class;
     unsafe {
-        match super::class_exception_layout_root(class) {
-            ExceptionLayoutRoot::OSError => return Some(ExceptionNewSlot::OSError),
-            ExceptionLayoutRoot::BaseExceptionGroup => return Some(ExceptionNewSlot::Group),
-            _ => {}
+        loop {
+            if let Some(kind) = class_builtin_exception_kind(current) {
+                return Ok(Some(kind.spec().effective_new_slot()));
+            }
+            let Some(base) = super::class_layout::class_layout_base(py, current)? else {
+                return Ok(None);
+            };
+            current = base;
         }
-        crate::class_mro_view(py, class)
-            .iter()
-            .find_map(|&base| class_builtin_exception_kind(crate::obj_from_bits(base).as_ptr()?))
-            .map(|kind| kind.spec().effective_new_slot())
     }
 }
 
@@ -670,8 +670,10 @@ pub(crate) unsafe fn refuse_inherited_new(
             .as_ptr()
             .and_then(|declaring| class_builtin_exception_kind(declaring))
         {
-            if exception_new_slot(py, class) == Some(kind.spec().effective_new_slot()) {
-                return false;
+            match exception_new_slot(py, class) {
+                Ok(slot) if slot == Some(kind.spec().effective_new_slot()) => return false,
+                Ok(_) => {}
+                Err(()) => return true,
             }
         } else if !class_declares(class, ClassDeclaration::StructSequence) {
             let builtins = crate::builtin_classes(py);
@@ -700,8 +702,8 @@ pub(crate) unsafe fn refuse_unsafe_new(py: &PyToken<'_>, declaring: u64, class: 
                 Ok(true) => {}
                 Err(()) => return true,
             }
-            maker = match super::class_layout::class_best_base(py, maker) {
-                Ok(Some(base)) => crate::obj_from_bits(base.direct).as_ptr().unwrap(),
+            maker = match super::class_layout::class_layout_base(py, maker) {
+                Ok(Some(base)) => base,
                 Ok(None) => break,
                 Err(()) => return true,
             };
