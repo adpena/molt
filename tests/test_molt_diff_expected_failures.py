@@ -468,10 +468,16 @@ def test_repo_source_scopes_cover_all_exec_eval_cases() -> None:
         scope="dynamic_execution_policy",
     )
 
+    # Contract 0216 supports one case, so an exec or eval program may pass.
+    # Each one that Molt is expected to refuse must be in the excluded scope.
     basic_dir = REPO_ROOT / "tests" / "differential" / "basic"
     required = {
-        f"tests/differential/basic/{path.name}" for path in basic_dir.glob("exec*.py")
-    } | {f"tests/differential/basic/{path.name}" for path in basic_dir.glob("eval*.py")}
+        f"tests/differential/basic/{path.name}"
+        for pattern in ("exec*.py", "eval*.py")
+        for path in basic_dir.glob(pattern)
+        if test_policy.parse_metadata(path).expect_molt_fail
+    }
+    assert required
 
     missing = sorted(required - declared)
     assert not missing
