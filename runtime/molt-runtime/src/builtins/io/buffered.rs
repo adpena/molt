@@ -331,46 +331,6 @@ pub(super) unsafe fn checked_raw<'a>(
     Ok(current)
 }
 
-/// `object.__new__` of a stream class whose initializer attaches the stream.
-/// The caller has admitted `class` through [`StreamClass::wraps_stream`].
-pub(crate) fn uninitialized(py: &PyToken<'_>, class: u64) -> u64 {
-    let owner = StreamClass::of(py, class);
-    let writable = owner == Some(StreamClass::BufferedWriter);
-    let random = owner == Some(StreamClass::BufferedRandom);
-    let text = owner == Some(StreamClass::TextIOWrapper);
-    let pointer = alloc_file_handle_with_state(
-        py,
-        None,
-        !writable,
-        writable || random,
-        text,
-        false,
-        false,
-        false,
-        false,
-        0,
-        class,
-        MoltObject::none().bits(),
-        match (writable, random) {
-            (true, _) => "wb",
-            (_, true) => "rb+",
-            _ => "rb",
-        }
-        .into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-        0,
-    );
-    if pointer.is_null() {
-        MoltObject::none().bits()
-    } else {
-        MoltObject::from_ptr(pointer).bits()
-    }
-}
-
 /// What a stream may answer for itself.
 #[derive(Clone, Copy)]
 pub(super) enum Capability {

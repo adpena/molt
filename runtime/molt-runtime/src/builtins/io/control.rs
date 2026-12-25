@@ -374,24 +374,14 @@ fn require_seekable_text_backend(
     if let MoltFileBackend::File(file) = backend {
         let error = host_file_seek(state, file, std::io::SeekFrom::Current(0)).err();
         if let Some(error) = error {
-            #[cfg(windows)]
-            let nonseekable = error.raw_os_error() == Some(libc::ESPIPE);
-            #[cfg(not(windows))]
-            let nonseekable = error.kind() == ErrorKind::NotSeekable;
-            if nonseekable {
+            if super::buffer::is_nonseekable(&error) {
                 return Err(raise_exception::<_>(
                     py,
                     BuiltinExc::UnsupportedOperation,
                     "underlying stream is not seekable",
                 ));
             }
-            #[cfg(windows)]
-            return Err(match error.raw_os_error() {
-                Some(errno) => raise_os_error_errno::<u64>(py, i64::from(errno), "tell"),
-                None => raise_os_error::<u64>(py, error, "tell"),
-            });
-            #[cfg(not(windows))]
-            return Err(raise_os_error::<u64>(py, error, "tell"));
+            return Err(super::buffer::seek_error(error).raise_errno(py, None));
         }
     }
     Ok(())

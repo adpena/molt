@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::object::StreamLifecycle;
 use molt_runtime_core::OwnedRuntimeValue;
 
 pub(crate) fn molt_io_default_buffer_size_attached_body(_py: &crate::PyToken<'_>) -> u64 {
@@ -104,17 +105,21 @@ pub(crate) fn molt_io_class_attached_body(_py: &crate::PyToken<'_>, name_bits: u
     })
 }
 
-/// The stream that an initializer of the four wrapper classes fills in.
-fn stream_receiver(py: &PyToken<'_>, bits: u64) -> Option<(*mut u8, StreamClass)> {
+/// The stream that an initializer fills in. `admits` names its classes.
+pub(super) fn stream_receiver(
+    py: &PyToken<'_>,
+    bits: u64,
+    admits: fn(StreamClass) -> bool,
+) -> Option<(*mut u8, StreamClass)> {
     let receiver = obj_from_bits(bits).as_ptr().filter(|&pointer| unsafe {
         object_type_id(pointer) == TYPE_ID_FILE_HANDLE && !file_handle_ptr(pointer).is_null()
     });
     receiver
         .and_then(|pointer| {
             let class = unsafe { StreamClass::of_stream(py, pointer) }?;
-            class.wraps_stream().then_some((pointer, class))
+            admits(class).then_some((pointer, class))
         })
-        .or_else(|| raise_exception(py, BuiltinExc::TypeError, "expected a wrapper stream"))
+        .or_else(|| raise_exception(py, BuiltinExc::TypeError, "expected a stream of this class"))
 }
 
 pub(crate) fn molt_buffered_init_attached_body(
@@ -124,7 +129,8 @@ pub(crate) fn molt_buffered_init_attached_body(
     buffer_size_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some((pointer, owner)) = stream_receiver(py, self_bits) else {
+        let Some((pointer, owner)) = stream_receiver(py, self_bits, StreamClass::is_buffered)
+        else {
             return MoltObject::none().bits();
         };
         unsafe {
@@ -183,7 +189,8 @@ fn initialize_text(
     flags: [u64; 2],
 ) -> Result<(), u64> {
     let failed = || MoltObject::none().bits();
-    let (pointer, _) = stream_receiver(py, self_bits).ok_or_else(failed)?;
+    let (pointer, _) = stream_receiver(py, self_bits, |class| class == StreamClass::TextIOWrapper)
+        .ok_or_else(failed)?;
     let _owner = OwnedRuntimeValue::retain(py.core_token(), self_bits);
     let _buffer = OwnedRuntimeValue::retain(py.core_token(), buffer);
     let text = |bits, name| {
@@ -269,172 +276,220 @@ fn initialize_text(
     }
 }
 
-pub(crate) fn molt_bytesio_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    cls_bits: u64,
-    initial_bits: u64,
+/// `__new__` of a class of this family: the state before the first `__init__`.
+/// A `FileIO` is closed, a `BytesIO` is open and empty, and the others refuse
+/// every operation.
+pub(crate) fn new_stream(py: &PyToken<'_>, class: u64) -> u64 {
+    let failed = || MoltObject::none().bits();
+    let kind = StreamClass::of(py, class).expect("the caller admits a stream class");
+    let (readable, writable, mode) = match kind {
+        StreamClass::FileIO => (false, false, ""),
+        StreamClass::BufferedReader | StreamClass::TextIOWrapper => (true, false, "rb"),
+        StreamClass::BufferedWriter => (false, true, "wb"),
+        StreamClass::BufferedRandom | StreamClass::BytesIO => (true, true, "rb+"),
+        StreamClass::StringIO => (true, true, "r+"),
+    };
+    let wraps = kind.wraps_stream();
+    let memory = (kind == StreamClass::BytesIO).then(|| alloc_bytearray(py, &[]));
+    if memory.is_some_and(|memory| memory.is_null()) {
+        return failed();
+    }
+    let memory = memory.map_or(0, |memory| MoltObject::from_ptr(memory).bits());
+    let state = (memory != 0)
+        .then(|| handle::memory_state(MoltFileBackend::Memory(MoltMemoryBackend { pos: 0 })));
+    let owns = state.is_some();
+    let pointer = alloc_file_handle_with_state(
+        py,
+        state,
+        readable,
+        writable,
+        matches!(kind, StreamClass::TextIOWrapper | StreamClass::StringIO),
+        !wraps,
+        owns,
+        false,
+        false,
+        0,
+        class,
+        if wraps { failed() } else { 0 },
+        mode.to_owned(),
+        None,
+        None,
+        None,
+        None,
+        0,
+        memory,
+    );
+    if memory != 0 {
+        dec_ref_bits(py, memory);
+    }
+    if pointer.is_null() {
+        return failed();
+    }
+    if kind == StreamClass::FileIO {
+        let handle = unsafe { &mut *file_handle_ptr(pointer) };
+        lifecycle::enter(handle, StreamLifecycle::Closed).release(py);
+    }
+    MoltObject::from_ptr(pointer).bits()
+}
+
+/// `__new__` of `FileIO`, `BytesIO` and `StringIO`. It ignores every argument;
+/// `__init__` reads them.
+pub(crate) extern "C" fn io_stream_new(
+    __context: u64,
+    declaring: u64,
+    args: u64,
+    kwargs: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if crate::builtins::type_ops::native_constructor_receiver(
-            _py,
-            builtin_classes(_py).bytes_io,
-            Some(cls_bits),
-        )
-        .is_none()
-        {
-            return MoltObject::none().bits();
-        }
-        // BytesIO requests the contiguous read-only role, including dimensions.
-        // Keep the original exporter live until the owned backing copy exists.
-        let input = if obj_from_bits(initial_bits).is_none() {
-            None
-        } else {
-            match crate::object::buffer_exports::ScopedBuffer::with_flags(
-                _py,
-                initial_bits,
-                molt_cpython_abi::abi_types::PyBUF_CONTIG_RO,
-            ) {
-                Ok(input) => Some(input),
-                Err(error) => {
-                    return error.raise(_py, "a bytes-like object is required");
-                }
-            }
-        };
-        let payload = match input.as_ref() {
-            None => &[][..],
-            Some(input) => {
-                let len = match input.contiguous_len() {
-                    Ok(len) => len,
-                    Err(error) => return error.raise(_py, "a bytes-like object is required"),
-                };
-                unsafe {
-                    std::slice::from_raw_parts(
-                        if len == 0 {
-                            std::ptr::NonNull::<u8>::dangling().as_ptr()
-                        } else {
-                            input.view().data
-                        },
-                        len,
-                    )
-                }
-            }
-        };
-        let bytearray_ptr = alloc_bytearray(_py, payload);
-        drop(input);
-        if bytearray_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        let mem_bits = MoltObject::from_ptr(bytearray_ptr).bits();
-        let state = Arc::new(MoltFileState {
-            backend: Mutex::new(Some(MoltFileBackend::Memory(MoltMemoryBackend { pos: 0 }))),
-            #[cfg(windows)]
-            crt_fd: Mutex::new(None),
-            host_descriptor: false,
-        });
-        let ptr = alloc_file_handle_with_state(
-            _py,
-            Some(state),
-            true,
-            true,
-            false,
-            true,
-            true,
-            false,
-            false,
-            0,
-            cls_bits,
-            0,
-            "rb+".to_string(),
-            None,
-            None,
-            None,
-            None,
-            0,
-            mem_bits,
-        );
-        dec_ref_bits(_py, mem_bits);
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
-        }
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        crate::builtins::native_arguments::NativeArguments::read(py, "stream", args, kwargs)
+            .and_then(|call| call.new_receiver(py, declaring))
+            .map_or_else(|| MoltObject::none().bits(), |class| new_stream(py, class))
     })
 }
 
 pub(crate) fn molt_bytesio_init_attached_body(
     _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-    _initial_bits: u64,
+    self_bits: u64,
+    initial_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, { MoltObject::none().bits() })
+    crate::with_attached_entry_nopanic!(_py, py, {
+        initialize_bytes(py, self_bits, initial_bits)
+            .err()
+            .unwrap_or_else(|| MoltObject::none().bits())
+    })
 }
 
-pub(crate) fn molt_stringio_new_attached_body(
+/// `BytesIO.__init__`, in the order of Modules/_io/bytesio.c. An open stream
+/// becomes empty first. An exact `bytes` object is the new content, and opens a
+/// closed stream too; every other object goes through `write`, which refuses a
+/// closed stream.
+fn initialize_bytes(py: &PyToken<'_>, self_bits: u64, initial: u64) -> Result<(), u64> {
+    let failed = || MoltObject::none().bits();
+    let (pointer, _) =
+        stream_receiver(py, self_bits, |class| class == StreamClass::BytesIO).ok_or_else(failed)?;
+    let _owners = [self_bits, initial].map(|bits| OwnedRuntimeValue::retain(py.core_token(), bits));
+    let handle = || unsafe { &mut *file_handle_ptr(pointer) };
+    let content = obj_from_bits(initial)
+        .as_ptr()
+        .filter(|_| type_of_bits(py, initial) == builtin_classes(py).bytes)
+        .map(|bytes| unsafe { std::slice::from_raw_parts(bytes_data(bytes), bytes_len(bytes)) });
+    let open = handle().lifecycle == StreamLifecycle::Open;
+    if open {
+        let memory = unsafe { buffer::memory_backend_ptr_from_bits(py, handle().mem_bits) }?;
+        if let Err(error) =
+            unsafe { crate::object::buffer_exports::bytearray_require_unexported(py, memory) }
+        {
+            // Through 3.12 the stream lets its content go before it looks at
+            // the exports. The exported buffer stays with its views.
+            if !crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+                let empty = alloc_bytearray(py, &[]);
+                if !empty.is_null() {
+                    let empty = MoltObject::from_ptr(empty).bits();
+                    let exported = std::mem::replace(&mut handle().mem_bits, empty);
+                    rewind_memory(handle());
+                    dec_ref_bits(py, exported);
+                }
+            }
+            return Err(error);
+        }
+    }
+    if open || content.is_some() {
+        let content = content.unwrap_or_default();
+        unsafe {
+            let memory = buffer::memory_backend_ptr_from_bits(py, handle().mem_bits)?;
+            crate::object::buffer_exports::bytearray_mutate(py, memory, content.len(), |data| {
+                data.resize(content.len(), 0);
+                data[..].copy_from_slice(content);
+            })
+            .ok_or_else(failed)?;
+        }
+        rewind_memory(handle());
+        lifecycle::enter(handle(), StreamLifecycle::Open).release(py);
+    }
+    if content.is_none() && !obj_from_bits(initial).is_none() {
+        let written = write::molt_file_write_attached_body(py, self_bits, initial);
+        dec_ref_bits(py, written);
+        if exception_pending(py) {
+            return Err(failed());
+        }
+        rewind_memory(handle());
+    }
+    Ok(())
+}
+
+/// Put the position of a `BytesIO` at the start, with its storage open.
+fn rewind_memory(handle: &MoltFileHandle) {
+    if let crate::object::StreamBacking::Owned(state) = &handle.backing {
+        *state.backend.lock().unwrap() =
+            Some(MoltFileBackend::Memory(MoltMemoryBackend { pos: 0 }));
+    }
+}
+
+pub(crate) fn molt_stringio_init_attached_body(
     _py: &crate::PyToken<'_>,
-    cls_bits: u64,
+    self_bits: u64,
     initial_bits: u64,
     newline_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if crate::builtins::type_ops::native_constructor_receiver(
-            _py,
-            builtin_classes(_py).string_io,
-            Some(cls_bits),
-        )
-        .is_none()
-        {
-            return MoltObject::none().bits();
-        }
-        let Ok(newline) = stringio_newline(_py, newline_bits) else {
-            return MoltObject::none().bits();
-        };
-        let initial = if obj_from_bits(initial_bits).is_none() {
-            String::new()
-        } else if let Some(text) = string_obj_to_owned(obj_from_bits(initial_bits)) {
-            text
-        } else {
-            let type_name = class_name_for_error(type_of_bits(_py, initial_bits));
-            let msg = format!("initial_value must be str or None, not {type_name}");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        };
-        let (stored, newlines) = stored_text(&initial, newline.as_deref());
-        let state = Arc::new(MoltFileState {
-            backend: Mutex::new(Some(MoltFileBackend::Text(MoltTextBackend {
-                data: stored.chars().collect(),
-                pos: 0,
-            }))),
-            #[cfg(windows)]
-            crt_fd: Mutex::new(None),
-            host_descriptor: false,
-        });
-        let ptr = alloc_file_handle_with_state(
-            _py,
-            Some(state),
-            true,
-            true,
-            true,
-            true,
-            true,
-            false,
-            false,
-            0,
-            cls_bits,
-            0,
-            "r+".to_string(),
-            None,
-            None,
-            None,
-            newline,
-            0,
-            0,
-        );
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            unsafe { (*file_handle_ptr(ptr)).newlines = newlines };
-            MoltObject::from_ptr(ptr).bits()
-        }
+    crate::with_attached_entry_nopanic!(_py, py, {
+        initialize_string(py, self_bits, initial_bits, newline_bits)
+            .err()
+            .unwrap_or_else(|| MoltObject::none().bits())
     })
+}
+
+/// `StringIO.__init__`. A refused argument leaves the stream as it was;
+/// otherwise the stream starts anew, open or closed before.
+fn initialize_string(
+    py: &PyToken<'_>,
+    self_bits: u64,
+    initial: u64,
+    newline: u64,
+) -> Result<(), u64> {
+    let failed = || MoltObject::none().bits();
+    let (pointer, _) = stream_receiver(py, self_bits, |class| class == StreamClass::StringIO)
+        .ok_or_else(failed)?;
+    let _owner = OwnedRuntimeValue::retain(py.core_token(), self_bits);
+    let newline = stringio_newline(py, newline)?;
+    let initial = if obj_from_bits(initial).is_none() {
+        String::new()
+    } else if let Some(text) = string_obj_to_owned(obj_from_bits(initial)) {
+        text
+    } else {
+        let found = class_name_for_error(type_of_bits(py, initial));
+        let message = format!("initial_value must be str or None, not {found}");
+        return Err(raise_exception(py, BuiltinExc::TypeError, &message));
+    };
+    let (stored, newlines) = stored_text(&initial, newline.as_deref());
+    let state = handle::memory_state(MoltFileBackend::Text(MoltTextBackend {
+        data: stored.chars().collect(),
+        pos: 0,
+    }));
+    let mut fresh = handle::file_handle(
+        py,
+        Some(state),
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        0,
+        0,
+        "r+".to_owned(),
+        None,
+        None,
+        None,
+        newline,
+        0,
+        0,
+    );
+    fresh.newlines = newlines;
+    unsafe { handle::replace(py, pointer, fresh) };
+    Ok(())
 }
 
 /// StringIO's `newline`: an omitted one is a line feed, an explicit None is
@@ -462,13 +517,10 @@ fn stringio_newline(py: &PyToken<'_>, bits: u64) -> Result<Option<String>, u64> 
     Err(raise_exception(py, BuiltinExc::ValueError, &message))
 }
 
-pub(crate) fn molt_stringio_init_attached_body(
-    _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-    _initial_bits: u64,
-    _newline_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, { MoltObject::none().bits() })
+/// Call a stream class with positional arguments, as a program does.
+#[cfg(test)]
+pub(crate) fn call_stream_class(py: &PyToken<'_>, class: StreamClass, values: &[u64]) -> u64 {
+    unsafe { crate::call::bind::call_bind_capi_vector(py, class.bits(py), values, &[], &[]) }
 }
 
 include!("../../attached_exports_generated/builtins/io/construct.rs");

@@ -11819,6 +11819,10 @@ name = "io_base_flush"
 path = "crate::builtins::io::io_base_flush"
 
 [[runtime_callable]]
+name = "io_stream_new"
+path = "crate::builtins::io::io_stream_new"
+
+[[runtime_callable]]
 name = "io_stream_repr"
 path = "crate::builtins::io::io_stream_repr"
 
@@ -12211,9 +12215,6 @@ name = "molt_bytes_zfill"
 name = "molt_bytesio_init"
 
 [[runtime_callable]]
-name = "molt_bytesio_new"
-
-[[runtime_callable]]
 name = "molt_capi_method_dispatch"
 path = "crate::c_api::molt_api::molt_capi_method_dispatch"
 
@@ -12401,9 +12402,6 @@ name = "molt_file_getvalue"
 
 [[runtime_callable]]
 name = "molt_file_io_init"
-
-[[runtime_callable]]
-name = "molt_file_io_new"
 
 [[runtime_callable]]
 name = "molt_file_isatty"
@@ -13105,9 +13103,6 @@ name = "molt_string_zfill"
 
 [[runtime_callable]]
 name = "molt_stringio_init"
-
-[[runtime_callable]]
-name = "molt_stringio_new"
 
 [[runtime_callable]]
 name = "molt_text_io_wrapper_init"

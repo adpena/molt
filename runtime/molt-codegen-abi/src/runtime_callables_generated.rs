@@ -332,6 +332,7 @@ pub enum RuntimeCallable {
     io_base_truncate = 0xFFFFFFBCABEEE529,
     io_base_unable = 0xFFFFFF503D38C128,
     io_base_writelines = 0xFFFFFF5CF4076046,
+    io_stream_new = 0xFFFFFF55BADBBAA2,
     io_stream_repr = 0xFFFFFF2D4983BE06,
     key_error_str = 0xFFFFFF0763F47D72,
     list_contains_slot = 0xFFFFFF086021E4EA,
@@ -714,7 +715,6 @@ pub enum RuntimeCallable {
     molt_bytes_upper = 0xFFFFFF59A31AAC9B,
     molt_bytes_zfill = 0xFFFFFFD80410C7A0,
     molt_bytesio_init = 0xFFFFFF105C4D2296,
-    molt_bytesio_new = 0xFFFFFF3DFEEAE09D,
     molt_bz2_compress = 0xFFFFFF8516C8D043,
     molt_bz2_compressor_compress = 0xFFFFFFD2E195A8EB,
     molt_bz2_compressor_flush = 0xFFFFFF4633F9998F,
@@ -1282,7 +1282,6 @@ pub enum RuntimeCallable {
     molt_file_getbuffer = 0xFFFFFFE091F63DCE,
     molt_file_getvalue = 0xFFFFFF809166234F,
     molt_file_io_init = 0xFFFFFF5FB7580058,
-    molt_file_io_new = 0xFFFFFF29B42A66C0,
     molt_file_isatty = 0xFFFFFF40C7A2E924,
     molt_file_iter = 0xFFFFFFDCA3DB6C82,
     molt_file_next = 0xFFFFFF25061E7AF4,
@@ -2782,7 +2781,6 @@ pub enum RuntimeCallable {
     molt_string_upper = 0xFFFFFFC62BA30AFB,
     molt_string_zfill = 0xFFFFFFF1F6428B63,
     molt_stringio_init = 0xFFFFFF8A2A90463D,
-    molt_stringio_new = 0xFFFFFFF221C7E80F,
     molt_stringprep_in_table = 0xFFFFFF243CD970C7,
     molt_stringprep_map_table_b2 = 0xFFFFFF759C7094AA,
     molt_stringprep_map_table_b3 = 0xFFFFFFC6E7E52067,
@@ -3760,6 +3758,7 @@ const _: () = {
     assert!(RuntimeCallable::io_base_truncate.key() == runtime_callable_key("io_base_truncate"));
     assert!(RuntimeCallable::io_base_unable.key() == runtime_callable_key("io_base_unable"));
     assert!(RuntimeCallable::io_base_writelines.key() == runtime_callable_key("io_base_writelines"));
+    assert!(RuntimeCallable::io_stream_new.key() == runtime_callable_key("io_stream_new"));
     assert!(RuntimeCallable::io_stream_repr.key() == runtime_callable_key("io_stream_repr"));
     assert!(RuntimeCallable::key_error_str.key() == runtime_callable_key("key_error_str"));
     assert!(RuntimeCallable::list_contains_slot.key() == runtime_callable_key("list_contains_slot"));
@@ -4142,7 +4141,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_bytes_upper.key() == runtime_callable_key("molt_bytes_upper"));
     assert!(RuntimeCallable::molt_bytes_zfill.key() == runtime_callable_key("molt_bytes_zfill"));
     assert!(RuntimeCallable::molt_bytesio_init.key() == runtime_callable_key("molt_bytesio_init"));
-    assert!(RuntimeCallable::molt_bytesio_new.key() == runtime_callable_key("molt_bytesio_new"));
     assert!(RuntimeCallable::molt_bz2_compress.key() == runtime_callable_key("molt_bz2_compress"));
     assert!(RuntimeCallable::molt_bz2_compressor_compress.key() == runtime_callable_key("molt_bz2_compressor_compress"));
     assert!(RuntimeCallable::molt_bz2_compressor_flush.key() == runtime_callable_key("molt_bz2_compressor_flush"));
@@ -4710,7 +4708,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_file_getbuffer.key() == runtime_callable_key("molt_file_getbuffer"));
     assert!(RuntimeCallable::molt_file_getvalue.key() == runtime_callable_key("molt_file_getvalue"));
     assert!(RuntimeCallable::molt_file_io_init.key() == runtime_callable_key("molt_file_io_init"));
-    assert!(RuntimeCallable::molt_file_io_new.key() == runtime_callable_key("molt_file_io_new"));
     assert!(RuntimeCallable::molt_file_isatty.key() == runtime_callable_key("molt_file_isatty"));
     assert!(RuntimeCallable::molt_file_iter.key() == runtime_callable_key("molt_file_iter"));
     assert!(RuntimeCallable::molt_file_next.key() == runtime_callable_key("molt_file_next"));
@@ -6210,7 +6207,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_string_upper.key() == runtime_callable_key("molt_string_upper"));
     assert!(RuntimeCallable::molt_string_zfill.key() == runtime_callable_key("molt_string_zfill"));
     assert!(RuntimeCallable::molt_stringio_init.key() == runtime_callable_key("molt_stringio_init"));
-    assert!(RuntimeCallable::molt_stringio_new.key() == runtime_callable_key("molt_stringio_new"));
     assert!(RuntimeCallable::molt_stringprep_in_table.key() == runtime_callable_key("molt_stringprep_in_table"));
     assert!(RuntimeCallable::molt_stringprep_map_table_b2.key() == runtime_callable_key("molt_stringprep_map_table_b2"));
     assert!(RuntimeCallable::molt_stringprep_map_table_b3.key() == runtime_callable_key("molt_stringprep_map_table_b3"));

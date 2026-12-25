@@ -59,48 +59,26 @@ pub unsafe extern "C" fn molt_file_open_ex(
         opener_bits,
     )
 }
-#[unsafe(export_name = "molt_file_io_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_file_io_new(
-    __context: u64,
-    cls_bits: u64,
-    name_bits: u64,
-    mode_bits: u64,
-    closefd_bits: u64,
-    opener_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_file_io_new);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_file_io_new_attached_body(
-        _py,
-        cls_bits,
-        name_bits,
-        mode_bits,
-        closefd_bits,
-        opener_bits,
-    )
-}
 #[unsafe(export_name = "molt_file_io_init__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_file_io_init(
     __context: u64,
-    _self_bits: u64,
-    _name_bits: u64,
-    _mode_bits: u64,
-    _closefd_bits: u64,
-    _opener_bits: u64,
+    self_bits: u64,
+    name_bits: u64,
+    mode_bits: u64,
+    closefd_bits: u64,
+    opener_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_file_io_init);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_file_io_init_attached_body(
         _py,
-        _self_bits,
-        _name_bits,
-        _mode_bits,
-        _closefd_bits,
-        _opener_bits,
+        self_bits,
+        name_bits,
+        mode_bits,
+        closefd_bits,
+        opener_bits,
     )
 }
 #[unsafe(export_name = "molt_open_builtin__molt_context_b975588d9db84349")]

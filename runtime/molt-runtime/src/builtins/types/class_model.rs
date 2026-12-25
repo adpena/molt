@@ -780,7 +780,7 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
                 return MoltObject::none().bits();
             }
             if crate::object::class_instance_type_id(cls_ptr) == crate::TYPE_ID_FILE_HANDLE {
-                return crate::builtins::io::uninitialized(_py, cls_bits);
+                return crate::builtins::io::new_stream(_py, cls_bits);
             }
             alloc_instance_for_class(_py, cls_ptr)
         }

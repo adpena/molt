@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex};
 
 #[path = "io/buffered.rs"]
 mod buffered;
-pub(crate) use buffered::uninitialized;
 #[path = "io/stream_class.rs"]
 mod stream_class;
 pub(crate) use stream_class::StreamClass;
@@ -99,7 +98,7 @@ use open::{newline_argument, optional_text_argument, validate_newline};
 #[cfg(windows)]
 pub(crate) use open::{windows_crt_fd_from_handle, windows_path_from_handle};
 pub use {
-    open::molt_file_io_init, open::molt_file_io_new, open::molt_file_open, open::molt_file_open_ex,
+    open::molt_file_io_init, open::molt_file_open, open::molt_file_open_ex,
     open::molt_io_open_code, open::molt_open_builtin, open::molt_sys_stderr, open::molt_sys_stdin,
     open::molt_sys_stdout,
 };
@@ -110,15 +109,12 @@ pub(crate) use {
 #[path = "io/construct.rs"]
 mod construct;
 #[cfg(test)]
-pub(crate) use construct::{
-    molt_buffered_init_attached_body, molt_bytesio_new_attached_body,
-    molt_stringio_new_attached_body,
-};
+pub(crate) use construct::{call_stream_class, molt_buffered_init_attached_body};
+pub(crate) use construct::{io_stream_new, new_stream};
 pub use {
-    construct::molt_buffered_init, construct::molt_bytesio_init, construct::molt_bytesio_new,
-    construct::molt_io_class, construct::molt_io_default_buffer_size,
-    construct::molt_io_text_encoding, construct::molt_stringio_init, construct::molt_stringio_new,
-    construct::molt_text_io_wrapper_init,
+    construct::molt_buffered_init, construct::molt_bytesio_init, construct::molt_io_class,
+    construct::molt_io_default_buffer_size, construct::molt_io_text_encoding,
+    construct::molt_stringio_init, construct::molt_text_io_wrapper_init,
 };
 #[path = "io/read.rs"]
 mod read;
@@ -383,6 +379,29 @@ impl PathIoError {
         Self {
             errno,
             message: error.to_string(),
+        }
+    }
+    /// `PyErr_SetFromErrnoWithFilenameObject(OSError, filename)`, and without a
+    /// filename `PyErr_SetFromErrno(OSError)`.
+    pub(crate) fn raise_errno(&self, py: &PyToken<'_>, filename: Option<u64>) -> u64 {
+        crate::builtins::exceptions::raise_os_error_with_filename(
+            py,
+            i64::from(self.errno),
+            &self.strerror(),
+            filename,
+        )
+    }
+    /// The C library's text for the errno. A WASM guest has the text of the
+    /// error itself, without the number that Rust adds.
+    fn strerror(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::builtins::exceptions::strerror(self.errno)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let text = self.message.split(" (os error ").next();
+            text.unwrap_or_default().to_owned()
         }
     }
     pub(crate) fn raise(&self, py: &PyToken<'_>, operation: &str) -> u64 {

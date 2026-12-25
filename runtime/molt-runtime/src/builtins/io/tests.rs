@@ -555,11 +555,7 @@ fn buffered_reader_native_cursor_and_readinto1() {
     crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |py| unsafe {
         use crate::*;
         let source = MoltObject::from_ptr(alloc_bytes(py, b"abc\ndefghij")).bits();
-        let raw = super::construct::molt_bytesio_new_attached_body(
-            py,
-            builtin_classes(py).bytes_io,
-            source,
-        );
+        let raw = super::call_stream_class(py, super::StreamClass::BytesIO, &[source]);
         dec_ref_bits(py, source);
         let size = MoltObject::from_int(4).bits();
         let reader =
@@ -806,14 +802,7 @@ fn open_entry(py: &crate::PyToken<'_>, entry: usize, path: u64, mode: u64, opene
         1 => super::open::molt_file_open_ex_attached_body(
             py, path, mode, buffering, none, none, none, yes, opener,
         ),
-        2 => super::open::molt_file_io_new_attached_body(
-            py,
-            crate::builtin_classes(py).file_io,
-            path,
-            mode,
-            yes,
-            opener,
-        ),
+        2 => super::call_stream_class(py, super::StreamClass::FileIO, &[path, mode, yes, opener]),
         3 => super::open::molt_open_builtin_attached_body(
             py, path, mode, buffering, none, none, none, yes, opener,
         ),
@@ -914,9 +903,9 @@ fn memory_positions_use_target_ssize_bounds_and_preserve_failure_position() {
         let data = crate::MoltObject::from_ptr(crate::alloc_bytes(py, b"abc")).bits();
         let text = io_string(py, "abc");
         let newline = io_string(py, "\n");
-        let bytes_io = super::construct::molt_bytesio_new_attached_body(py, classes.bytes_io, data);
+        let bytes_io = super::call_stream_class(py, super::StreamClass::BytesIO, &[data]);
         let string_io =
-            super::construct::molt_stringio_new_attached_body(py, classes.string_io, text, newline);
+            super::call_stream_class(py, super::StreamClass::StringIO, &[text, newline]);
         assert!(!crate::exception_pending(py));
         let limit = isize::MAX as i128;
         for (handle, string) in [(bytes_io, false), (string_io, true)] {
@@ -1433,17 +1422,19 @@ fn append_seek_failure_preserves_caller_fd_but_retires_opener_fd_and_accepts_pip
             } else {
                 none
             };
-            super::open::molt_file_io_new_attached_body(
+            super::call_stream_class(
                 py,
-                crate::builtin_classes(py).file_io,
-                if custom_opener {
-                    path_bits
-                } else {
-                    crate::MoltObject::from_int(i64::from(descriptor)).bits()
-                },
-                mode,
-                crate::MoltObject::from_bool(closefd).bits(),
-                opener,
+                super::StreamClass::FileIO,
+                &[
+                    if custom_opener {
+                        path_bits
+                    } else {
+                        crate::MoltObject::from_int(i64::from(descriptor)).bits()
+                    },
+                    mode,
+                    crate::MoltObject::from_bool(closefd).bits(),
+                    opener,
+                ],
             );
             assert_eq!(
                 io_error(py).0,
@@ -1474,17 +1465,19 @@ fn append_seek_failure_preserves_caller_fd_but_retires_opener_fd_and_accepts_pip
             } else {
                 none
             };
-            let handle = super::open::molt_file_io_new_attached_body(
+            let handle = super::call_stream_class(
                 py,
-                crate::builtin_classes(py).file_io,
-                if custom_opener {
-                    path_bits
-                } else {
-                    crate::MoltObject::from_int(i64::from(descriptor)).bits()
-                },
-                mode,
-                crate::MoltObject::from_bool(true).bits(),
-                opener,
+                super::StreamClass::FileIO,
+                &[
+                    if custom_opener {
+                        path_bits
+                    } else {
+                        crate::MoltObject::from_int(i64::from(descriptor)).bits()
+                    },
+                    mode,
+                    crate::MoltObject::from_bool(true).bits(),
+                    opener,
+                ],
             );
             assert!(!crate::exception_pending(py));
             let position = super::control::molt_file_tell_attached_body(py, handle);
@@ -1498,13 +1491,15 @@ fn append_seek_failure_preserves_caller_fd_but_retires_opener_fd_and_accepts_pip
         let (mut reader, writer) = std::io::pipe().unwrap();
         let descriptor = unsafe { libc::dup(writer.as_raw_fd()) };
         assert!(descriptor >= 0);
-        let handle = super::open::molt_file_io_new_attached_body(
+        let handle = super::call_stream_class(
             py,
-            crate::builtin_classes(py).file_io,
-            crate::MoltObject::from_int(i64::from(descriptor)).bits(),
-            mode,
-            crate::MoltObject::from_bool(true).bits(),
-            none,
+            super::StreamClass::FileIO,
+            &[
+                crate::MoltObject::from_int(i64::from(descriptor)).bits(),
+                mode,
+                crate::MoltObject::from_bool(true).bits(),
+                none,
+            ],
         );
         assert!(
             !crate::exception_pending(py),

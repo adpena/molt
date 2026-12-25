@@ -128,7 +128,7 @@ pub(crate) use core_types::type_method_bits;
 pub(crate) use core_types::{
     memoryview_method_bits, object_method_bits, range_method_bits, type_delattr, type_setattr,
 };
-pub(crate) use dispatch::{builtin_class_method_bits, io_new_bits, publish_builtin_class_methods};
+pub(crate) use dispatch::{builtin_class_method_bits, publish_builtin_class_methods};
 pub(crate) use io::file_method_bits;
 pub(crate) use numeric::{complex_method_bits, float_method_bits, int_method_bits};
 pub(crate) use sequence::{

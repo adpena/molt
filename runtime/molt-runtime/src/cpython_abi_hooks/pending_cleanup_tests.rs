@@ -2668,10 +2668,7 @@ fn preparation_buffer_instance<'a, 'py>(
 
 fn writable_buffer_preparation_case(deny_lease: bool) {
     use crate::builtins::exceptions::ExceptionValue;
-    use crate::builtins::io::{
-        molt_bytesio_new_attached_body, molt_file_readinto_attached_body,
-        molt_file_tell_attached_body,
-    };
+    use crate::builtins::io::{molt_file_readinto_attached_body, molt_file_tell_attached_body};
     use crate::object::buffer_exports::{BufferAccessError, ScopedWritableBuffer};
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     assert!(register_cpython_hooks());
@@ -2691,7 +2688,11 @@ fn writable_buffer_preparation_case(deny_lease: bool) {
         );
         let stream = ExceptionValue::adopt(
             py,
-            molt_bytesio_new_attached_body(py, crate::builtin_classes(py).bytes_io, initial.bits()),
+            crate::builtins::io::call_stream_class(
+                py,
+                crate::builtins::io::StreamClass::BytesIO,
+                &[initial.bits()],
+            ),
         );
         let failure = ExceptionValue::adopt(py, exception_bits(py, crate::BuiltinExc::MemoryError));
         assert!(!crate::exception_pending(py));

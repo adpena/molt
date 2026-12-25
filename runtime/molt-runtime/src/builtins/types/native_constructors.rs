@@ -17,6 +17,7 @@ enum Constructor {
     /// The binder checks a fixed number of arguments.
     Fixed(RuntimeCallableRef, u64),
     Type,
+    /// `__new__` makes the stream, and `__init__` reads the arguments.
     Io,
     /// The exception table states whether the class has one.
     Exception(BuiltinExc),
@@ -189,7 +190,9 @@ pub(crate) fn constructor_bits(py: &PyToken<'_>, class: u64) -> Option<u64> {
             5,
             BIND_KIND_TYPE_NEW_INIT,
         ),
-        Constructor::Io => methods::io_new_bits(py, class),
+        Constructor::Io => {
+            methods::builtin_owner_context_func_bits(py, spec, fn_ref!(io_stream_new))
+        }
         Constructor::Exact => {
             methods::builtin_owner_context_func_bits(py, spec, fn_ref!(exact_new))
         }

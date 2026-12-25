@@ -287,6 +287,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::io::io_base_truncate;
     pub(crate) use crate::builtins::io::io_base_unable;
     pub(crate) use crate::builtins::io::io_base_writelines;
+    pub(crate) use crate::builtins::io::io_stream_new;
     pub(crate) use crate::builtins::io::io_stream_repr;
     pub(crate) use crate::builtins::io::newline_decoder_decode;
     pub(crate) use crate::builtins::io::newline_decoder_getstate;
@@ -756,7 +757,6 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_bytes_upper;
     pub(crate) use crate::molt_bytes_zfill;
     pub(crate) use crate::molt_bytesio_init;
-    pub(crate) use crate::molt_bytesio_new;
     pub(crate) use crate::molt_classmethod_get;
     pub(crate) use crate::molt_classmethod_init;
     pub(crate) use crate::molt_classmethod_type_new;
@@ -809,7 +809,6 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_file_getbuffer;
     pub(crate) use crate::molt_file_getvalue;
     pub(crate) use crate::molt_file_io_init;
-    pub(crate) use crate::molt_file_io_new;
     pub(crate) use crate::molt_file_isatty;
     pub(crate) use crate::molt_file_iter;
     pub(crate) use crate::molt_file_next;
@@ -1030,7 +1029,6 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_string_upper;
     pub(crate) use crate::molt_string_zfill;
     pub(crate) use crate::molt_stringio_init;
-    pub(crate) use crate::molt_stringio_new;
     pub(crate) use crate::molt_text_io_wrapper_init;
     pub(crate) use crate::molt_thread_poll;
     pub(crate) use crate::molt_tuple_count;
@@ -1554,7 +1552,6 @@ macro_rules! attached_word_targets {
         BytesStartswith(a0, a1) -> u64 = "molt_bytes_startswith__molt_context_b975588d9db84349",
         BytesStartswithSlice(a0, a1, a2, a3, a4, a5) -> u64 = "molt_bytes_startswith_slice__molt_context_b975588d9db84349",
         BytesioInit(a0, a1) -> u64 = "molt_bytesio_init__molt_context_b975588d9db84349",
-        BytesioNew(a0, a1) -> u64 = "molt_bytesio_new__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_compression")]
         Bz2Compress(a0, a1) -> u64 = "molt_bz2_compress__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_compression")]
@@ -2383,7 +2380,6 @@ macro_rules! attached_word_targets {
         FileGetbuffer(a0) -> u64 = "molt_file_getbuffer__molt_context_b975588d9db84349",
         FileGetvalue(a0) -> u64 = "molt_file_getvalue__molt_context_b975588d9db84349",
         FileIoInit(a0, a1, a2, a3, a4) -> u64 = "molt_file_io_init__molt_context_b975588d9db84349",
-        FileIoNew(a0, a1, a2, a3, a4) -> u64 = "molt_file_io_new__molt_context_b975588d9db84349",
         FileIsatty(a0) -> u64 = "molt_file_isatty__molt_context_b975588d9db84349",
         FileIter(a0) -> u64 = "molt_file_iter__molt_context_b975588d9db84349",
         FileNext(a0) -> u64 = "molt_file_next__molt_context_b975588d9db84349",
@@ -4227,7 +4223,6 @@ macro_rules! attached_word_targets {
         StringTemplateScan(a0, a1) -> u64 = "molt_string_template_scan__molt_context_b975588d9db84349",
         StringUpper(a0) -> u64 = "molt_string_upper__molt_context_b975588d9db84349",
         StringioInit(a0, a1, a2) -> u64 = "molt_stringio_init__molt_context_b975588d9db84349",
-        StringioNew(a0, a1, a2) -> u64 = "molt_stringio_new__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_stringprep")]
         StringprepInTable(a0, a1) -> u64 = "molt_stringprep_in_table__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_stringprep")]

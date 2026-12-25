@@ -89,10 +89,12 @@ mod unraisable;
 pub(crate) use exception_payload::raise_errno_with_class;
 #[cfg(molt_net)]
 pub(crate) use exception_payload::raise_os_error_errno_with_class;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use exception_payload::strerror;
 pub(crate) use exception_payload::{
     alloc_exception_by_new, alloc_exception_from_class_bits, format_exception_message,
     format_exception_message_bytes, format_exception_with_traceback, raise_os_error,
-    raise_os_error_errno,
+    raise_os_error_errno, raise_os_error_with_filename,
 };
 use exception_payload::{
     oserror_fields_from_args, oserror_stored_args, unicode_error_fields_from_args,

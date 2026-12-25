@@ -2774,11 +2774,10 @@ mod print_stream_tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
             let none = MoltObject::none().bits();
-            let stream = crate::builtins::io::molt_stringio_new_attached_body(
+            let stream = crate::builtins::io::call_stream_class(
                 _py,
-                builtin_classes(_py).string_io,
-                none,
-                none,
+                crate::builtins::io::StreamClass::StringIO,
+                &[none, none],
             );
             assert!(!exception_pending(_py));
             let args_ptr = alloc_tuple(
@@ -2816,11 +2815,10 @@ mod print_stream_tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
             let none = MoltObject::none().bits();
-            let stream = crate::builtins::io::molt_stringio_new_attached_body(
+            let stream = crate::builtins::io::call_stream_class(
                 _py,
-                builtin_classes(_py).string_io,
-                none,
-                none,
+                crate::builtins::io::StreamClass::StringIO,
+                &[none, none],
             );
             assert!(!exception_pending(_py));
             dec_ref_bits(

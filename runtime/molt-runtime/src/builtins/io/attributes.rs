@@ -6,11 +6,11 @@ use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
 };
+use crate::object::StreamLifecycle;
 use crate::object::layout::{
     native_descriptor_getter_bits, native_descriptor_name_bits, native_descriptor_operation,
     native_descriptor_owner_bits,
 };
-use crate::object::{StreamBacking, StreamLifecycle};
 use molt_codegen_abi::IoOperation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,6 +250,7 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
 /// 3.14 changed `buffer`, `closed` and the delegated ones.
 fn refuse_member(
     py: &PyToken<'_>,
+    class: Option<StreamClass>,
     handle: &MoltFileHandle,
     operation: IoOperation,
 ) -> Option<Option<u64>> {
@@ -267,9 +268,14 @@ fn refuse_member(
         lifecycle::raise_not_open(py, handle);
         Some(None)
     };
-    // StringIO shares the text flag. It has its own storage and is always open.
-    if !handle.text || matches!(handle.backing, StreamBacking::Owned(_)) {
-        return refused();
+    if class != Some(StreamClass::TextIOWrapper) {
+        // `StringIO` inherits these two from `_TextIOBase`, which has no state.
+        let inherited = matches!(operation, IoOperation::Encoding | IoOperation::Errors);
+        return if class == Some(StreamClass::StringIO) && inherited {
+            None
+        } else {
+            refused()
+        };
     }
     match operation {
         IoOperation::Encoding | IoOperation::LineBuffering | IoOperation::WriteThrough => None,
@@ -320,7 +326,8 @@ pub(super) unsafe fn io_member_value(
         if operation == IoOperation::Raw {
             return file_handle_raw_bits(py, object);
         }
-        if let Some(refused) = refuse_member(py, &*handle_ptr, operation) {
+        let class = StreamClass::of_stream(py, object);
+        if let Some(refused) = refuse_member(py, class, &*handle_ptr, operation) {
             return refused;
         }
         // A closed `StringIO` answers for its codec, not for its newlines.
@@ -331,7 +338,7 @@ pub(super) unsafe fn io_member_value(
         };
         if let Some(name) = decoder
             && file_handle_is_closed(&*handle_ptr)
-            && StreamClass::of_stream(py, object) == Some(StreamClass::StringIO)
+            && class == Some(StreamClass::StringIO)
         {
             closed::refuse(py, object, name);
             return None;

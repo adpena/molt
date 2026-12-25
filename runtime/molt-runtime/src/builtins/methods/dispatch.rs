@@ -39,7 +39,7 @@ super::native_method_table!(builtin_special_method_bits, publish_special_methods
     crate::NameId::DunderInit [if class_bits == builtins.super_type] => Some(crate::builtins::methods::builtin_variadic_func_bits(
         py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, class_bits, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"), fn_ref!(super_init),
     )),
-    crate::NameId::DunderInit => io_constructor_bits(py, class_bits, false),
+    crate::NameId::DunderInit => io_initializer_bits(py, class_bits),
 });
 
 fn code_replace_method_bits(py: &PyToken<'_>, owner: u64, name: crate::NameId) -> Option<u64> {
@@ -110,26 +110,17 @@ fn builtin_buffer_method_bits(py: &PyToken<'_>, class: u64, release: bool) -> Op
     }
 }
 
-/// `__new__` of a native IO class.
-pub(crate) fn io_new_bits(py: &PyToken<'_>, class: u64) -> u64 {
-    io_constructor_bits(py, class, true).expect("a declared IO constructor has a body")
-}
-
-// IO phases enter the ordinary type-call binder. The wrapper classes have only
-// an initializer; `object.__new__` makes their uninitialized stream.
-fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64> {
+// IO initializers enter the ordinary type-call binder. The constructor table
+// has their `__new__`.
+fn io_initializer_bits(py: &PyToken<'_>, class: u64) -> Option<u64> {
     let b = builtin_classes(py);
     let none = MoltObject::none().bits();
-    let receiver: &[u8] = if is_new { b"cls" } else { b"self" };
-    let spec = if is_new {
-        NativeCallableSpec::constructor(class).with_text_signature("($type, *args, **kwargs)")
-    } else {
-        NativeCallableSpec::declared(
-            NativeCallableKind::WrapperDescriptor,
-            class,
-            crate::NameId::DunderInit,
-        )
-    };
+    let receiver: &[u8] = b"self";
+    let spec = NativeCallableSpec::declared(
+        NativeCallableKind::WrapperDescriptor,
+        class,
+        crate::NameId::DunderInit,
+    );
     let bind = |body, names: &[&[u8]], defaults: &[u64]| {
         Some(builtin_func_bits_with_signature(
             py,
@@ -150,11 +141,7 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
             return Some(0);
         }
         bind(
-            if is_new {
-                fn_ref!(molt_file_io_new)
-            } else {
-                fn_ref!(molt_file_io_init)
-            },
+            fn_ref!(molt_file_io_init),
             &[receiver, b"file", b"mode", b"closefd", b"opener"],
             &[mode, MoltObject::from_bool(true).bits(), none],
         )
@@ -186,11 +173,7 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
         )
     } else if class == b.bytes_io {
         bind(
-            if is_new {
-                fn_ref!(molt_bytesio_new)
-            } else {
-                fn_ref!(molt_bytesio_init)
-            },
+            fn_ref!(molt_bytesio_init),
             &[receiver, b"initial_bytes"],
             &[none],
         )
@@ -201,11 +184,7 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
             return Some(0);
         }
         bind(
-            if is_new {
-                fn_ref!(molt_stringio_new)
-            } else {
-                fn_ref!(molt_stringio_init)
-            },
+            fn_ref!(molt_stringio_init),
             &[receiver, b"initial_value", b"newline"],
             &[none, newline],
         )

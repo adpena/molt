@@ -216,13 +216,36 @@ pub(crate) fn raise_os_error_errno_with_class<T: ExceptionSentinel>(
     errno: i64,
     message: &str,
 ) -> T {
+    raise_os_error_fields(_py, class_bits, errno, message, None)
+}
+
+/// `OSError(errno, message, filename)`.
+pub(crate) fn raise_os_error_with_filename<T: ExceptionSentinel>(
+    py: &PyToken<'_>,
+    errno: i64,
+    message: &str,
+    filename: Option<u64>,
+) -> T {
+    let class_bits = exception_class_bits(py, BuiltinExc::OSError);
+    raise_os_error_fields(py, class_bits, errno, message, filename)
+}
+
+fn raise_os_error_fields<T: ExceptionSentinel>(
+    _py: &PyToken<'_>,
+    class_bits: u64,
+    errno: i64,
+    message: &str,
+    filename: Option<u64>,
+) -> T {
     let errno_bits = MoltObject::from_int(errno).bits();
     let msg_ptr = alloc_string(_py, message.as_bytes());
     if msg_ptr.is_null() {
         return T::exception_sentinel();
     }
     let msg_bits = MoltObject::from_ptr(msg_ptr).bits();
-    let args_ptr = alloc_tuple(_py, &[errno_bits, msg_bits]);
+    let fields = [errno_bits, msg_bits, filename.unwrap_or_default()];
+    let fields = &fields[..2 + usize::from(filename.is_some())];
+    let args_ptr = alloc_tuple(_py, fields);
     dec_ref_bits(_py, msg_bits);
     if args_ptr.is_null() {
         return T::exception_sentinel();
@@ -250,8 +273,15 @@ pub(crate) fn raise_errno_with_class<T: ExceptionSentinel>(
 
 /// The C library's message for `errno`, which CPython's OSError carries as
 /// `strerror` (Rust's `io::Error` text appends " (os error N)").
+#[cfg(windows)]
+pub(crate) fn strerror(errno: i32) -> String {
+    unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-fn strerror(errno: i32) -> String {
+pub(crate) fn strerror(errno: i32) -> String {
     let mut buffer = [0 as libc::c_char; 256];
     // XSI strerror_r (the libc crate binds glibc's __xpg_strerror_r). For an
     // unknown errno it still writes the C library's "Unknown error" text and

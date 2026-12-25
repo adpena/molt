@@ -70,49 +70,28 @@ pub unsafe extern "C" fn molt_text_io_wrapper_init(
         write_through_bits,
     )
 }
-#[unsafe(export_name = "molt_bytesio_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_bytesio_new(__context: u64, cls_bits: u64, initial_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_bytesio_new);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_bytesio_new_attached_body(_py, cls_bits, initial_bits)
-}
 #[unsafe(export_name = "molt_bytesio_init__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_bytesio_init(
     __context: u64,
-    _self_bits: u64,
-    _initial_bits: u64,
+    self_bits: u64,
+    initial_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_bytesio_init);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_bytesio_init_attached_body(_py, _self_bits, _initial_bits)
-}
-#[unsafe(export_name = "molt_stringio_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_stringio_new(
-    __context: u64,
-    cls_bits: u64,
-    initial_bits: u64,
-    newline_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_stringio_new);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_stringio_new_attached_body(_py, cls_bits, initial_bits, newline_bits)
+    molt_bytesio_init_attached_body(_py, self_bits, initial_bits)
 }
 #[unsafe(export_name = "molt_stringio_init__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_stringio_init(
     __context: u64,
-    _self_bits: u64,
-    _initial_bits: u64,
-    _newline_bits: u64,
+    self_bits: u64,
+    initial_bits: u64,
+    newline_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_stringio_init);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_stringio_init_attached_body(_py, _self_bits, _initial_bits, _newline_bits)
+    molt_stringio_init_attached_body(_py, self_bits, initial_bits, newline_bits)
 }

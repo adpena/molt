@@ -144,6 +144,12 @@ pub(crate) fn molt_file_write_attached_body(
                     .as_ptr()
                     .is_some_and(|data| object_type_id(data) == TYPE_ID_STRING)
             {
+                // `StringIO.write` converts nothing before it reads its state.
+                if StreamClass::of_stream(_py, ptr) == Some(StreamClass::StringIO)
+                    && let Err(error) = file_handle_require_attached(_py, &*handle_ptr)
+                {
+                    return error;
+                }
                 return refuse_text_argument(_py, ptr, data_bits);
             }
             let memory_stream =
@@ -511,10 +517,38 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
     MoltObject::none().bits()
 }
 
-/// Close the stream at the end of a chain, together with its resource.
-unsafe fn close_leaf(py: &PyToken<'_>, pointer: *mut u8) {
-    let handle = unsafe { &mut *file_handle_ptr(pointer) };
-    lifecycle::enter(handle, StreamLifecycle::Closed).release(py);
+/// Close a stream that holds its own resource. A writable file of the virtual
+/// file system gets its bytes first, once. A failure of that step leaves no
+/// open resource; the caller raises it.
+pub(super) unsafe fn close_storage(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+) -> Result<Option<(crate::vfs::VfsError, String)>, u64> {
+    let handle = || unsafe { &mut *file_handle_ptr(pointer) };
+    let entry = vfs_writeback_take(py, file_handle_physical_state(py, handle())?);
+    let published = entry
+        .map(|(backend, path)| -> Result<_, u64> {
+            let memory = unsafe { memory_backend_bits(handle()) };
+            let data = unsafe { super::buffer::memory_backend_bytes_from_bits(py, memory) }?;
+            Ok(backend
+                .open_write(&path, data)
+                .err()
+                .map(|error| (error, path)))
+        })
+        .transpose();
+    lifecycle::enter(handle(), StreamLifecycle::Closed).release(py);
+    Ok(published?.flatten())
+}
+
+/// The close that `FileIO.__init__` makes before it opens again.
+pub(super) unsafe fn close_file(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
+    if unsafe { (*file_handle_ptr(pointer)).lifecycle } != StreamLifecycle::Open {
+        return Ok(());
+    }
+    match unsafe { close_storage(py, pointer) }? {
+        Some((error, path)) => Err(raise_vfs_error(py, error, &path)),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bits: u64) -> u64 {
@@ -544,6 +578,12 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
                 return buffered::close(_py, handle_bits, ptr);
             }
             let handle = &*handle_ptr;
+            if handle.lifecycle == StreamLifecycle::Uninitialized
+                && StreamClass::of_stream(_py, ptr) == Some(StreamClass::StringIO)
+            {
+                // `StringIO.close` has no text to let go, and stays silent.
+                return MoltObject::none().bits();
+            }
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
             }
@@ -635,40 +675,12 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
                 return result;
             }
 
-            // Detach one writeback owner before publication. The leaf of a
-            // native buffer/raw chain owns both publication and physical close.
-            let writeback_error = unsafe {
-                let handle = &*file_handle_ptr(ptr);
-                if let Some((backend, path)) = vfs_writeback_take(
-                    _py,
-                    match file_handle_physical_state(_py, handle) {
-                        Ok(state) => state,
-                        Err(error) => return error,
-                    },
-                ) {
-                    let data = match super::buffer::memory_backend_bytes_from_bits(
-                        _py,
-                        memory_backend_bits(handle),
-                    ) {
-                        Ok(data) => data,
-                        Err(error) => {
-                            close_leaf(_py, ptr);
-                            return error;
-                        }
-                    };
-                    backend
-                        .open_write(&path, data)
-                        .err()
-                        .map(|error| (error, path))
-                } else {
-                    None
-                }
-            };
-            // Publication failure must not leave the resource open or retry
-            // publication on a second close.
-            unsafe { close_leaf(_py, ptr) };
-            if let Some((error, path)) = writeback_error {
-                return raise_vfs_error(_py, error, &path);
+            // The leaf of a native chain owns both the publication and the
+            // physical close.
+            match unsafe { close_storage(_py, ptr) } {
+                Ok(Some((error, path))) => return raise_vfs_error(_py, error, &path),
+                Err(error) => return error,
+                Ok(None) => {}
             }
             MoltObject::none().bits()
         })();

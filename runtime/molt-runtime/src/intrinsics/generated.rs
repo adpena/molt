@@ -1716,14 +1716,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_bytesio_init),
     },
     IntrinsicSpec {
-        name: "molt_bytesio_new",
-        symbol: "molt_bytesio_new",
-        arity: 2,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_bytesio_new),
-    },
-    IntrinsicSpec {
         name: "molt_bz2_compress",
         symbol: "molt_bz2_compress",
         arity: 2,
@@ -5882,14 +5874,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_file_io_init),
-    },
-    IntrinsicSpec {
-        name: "molt_file_io_new",
-        symbol: "molt_file_io_new",
-        arity: 5,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_file_io_new),
     },
     IntrinsicSpec {
         name: "molt_file_isatty",
@@ -15804,14 +15788,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_stringio_init),
     },
     IntrinsicSpec {
-        name: "molt_stringio_new",
-        symbol: "molt_stringio_new",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_stringio_new),
-    },
-    IntrinsicSpec {
         name: "molt_stringprep_in_table",
         symbol: "molt_stringprep_in_table",
         arity: 2,
@@ -18741,4 +18717,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x2e74c40a0cbabf9f;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x7764dff332395d51;

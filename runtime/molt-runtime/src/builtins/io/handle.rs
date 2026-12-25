@@ -74,9 +74,19 @@ pub(super) fn initial_text_bom_written(
     }
 }
 
+/// The storage of a stream that has no descriptor.
+pub(super) fn memory_state(backend: MoltFileBackend) -> Arc<MoltFileState> {
+    Arc::new(MoltFileState {
+        backend: Mutex::new(Some(backend)),
+        #[cfg(windows)]
+        crt_fd: Mutex::new(None),
+        host_descriptor: false,
+    })
+}
+
 /// The native state of one stream. It owns the name, buffer and memory edges.
 #[allow(clippy::too_many_arguments)]
-fn file_handle(
+pub(super) fn file_handle(
     _py: &PyToken<'_>,
     state: Option<Arc<MoltFileState>>,
     readable: bool,
@@ -236,9 +246,23 @@ pub(super) struct TextLayer {
     pub(super) write_through: bool,
 }
 
-/// Open the wrapper at `pointer` above the physical stream of `source`. The
-/// instance dictionary stays; every other field starts anew, as each run of
-/// the initializer does in CPython. Pending data is dropped, not flushed.
+/// Give the stream at `pointer` a new state. The instance dictionary stays;
+/// every other field starts anew, as each run of an initializer does in
+/// CPython. Pending data is dropped, not flushed.
+pub(super) unsafe fn replace(py: &PyToken<'_>, pointer: *mut u8, mut fresh: MoltFileHandle) {
+    let previous = unsafe {
+        let handle = &mut *file_handle_ptr(pointer);
+        fresh.dict_bits = std::mem::take(&mut handle.dict_bits);
+        std::mem::replace(handle, fresh)
+    };
+    for bits in [previous.name_bits, previous.buffer_bits, previous.mem_bits] {
+        if bits != 0 {
+            dec_ref_bits(py, bits);
+        }
+    }
+}
+
+/// Open the wrapper at `pointer` above the physical stream of `source`.
 pub(super) unsafe fn bind_physical_stream(
     py: &PyToken<'_>,
     pointer: *mut u8,
@@ -247,7 +271,7 @@ pub(super) unsafe fn bind_physical_stream(
     buffer_size: i64,
     text: Option<TextLayer>,
 ) -> Result<(), u64> {
-    let mut fresh = {
+    let fresh = {
         let source = unsafe { &*source };
         let state = Arc::clone(file_handle_physical_state(py, source)?);
         let is_text = text.is_some();
@@ -282,16 +306,7 @@ pub(super) unsafe fn bind_physical_stream(
             0,
         )
     };
-    let previous = unsafe {
-        let handle = &mut *file_handle_ptr(pointer);
-        fresh.dict_bits = std::mem::take(&mut handle.dict_bits);
-        std::mem::replace(handle, fresh)
-    };
-    for bits in [previous.name_bits, previous.buffer_bits, previous.mem_bits] {
-        if bits != 0 {
-            dec_ref_bits(py, bits);
-        }
-    }
+    unsafe { replace(py, pointer, fresh) };
     Ok(())
 }
 
@@ -310,10 +325,10 @@ pub(super) fn file_handle_mode<'a>(py: &PyToken<'_>, handle: &'a MoltFileHandle)
         } else {
             "rb+"
         }
-    } else if handle.writable {
-        "wb"
-    } else {
+    } else if handle.readable {
         "rb"
+    } else {
+        "wb"
     }
 }
 

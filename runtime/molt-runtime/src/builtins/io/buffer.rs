@@ -61,7 +61,7 @@ impl BackendReadError {
     pub(super) fn raise(self, py: &PyToken<'_>) -> u64 {
         match self {
             Self::Pending(error) => error,
-            Self::Io(error) => raise_os_error(py, error, "read"),
+            Self::Io(error) => PathIoError::from_native(error).raise_errno(py, None),
         }
     }
 }
@@ -144,7 +144,7 @@ impl BackendWriteError {
     pub(super) fn raise(self, py: &PyToken<'_>) -> u64 {
         match self {
             Self::Pending(error) => error,
-            Self::Io(error) => raise_os_error(py, error, "write"),
+            Self::Io(error) => PathIoError::from_native(error).raise_errno(py, None),
         }
     }
 }
@@ -194,11 +194,7 @@ pub(super) unsafe fn backend_flush(
     match backend {
         MoltFileBackend::File(file) => match file.flush() {
             Ok(()) => Ok(()),
-            Err(_) => Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::OSError,
-                "flush failed",
-            )),
+            Err(error) => Err(PathIoError::from_native(error).raise_errno(_py, None)),
         },
         MoltFileBackend::Memory(_) | MoltFileBackend::Text(_) => Ok(()),
     }
@@ -242,6 +238,28 @@ pub(super) fn host_file_seek(
     }
 }
 
+/// A pipe or another stream that has no position.
+pub(super) fn is_nonseekable(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(libc::ESPIPE)
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == ErrorKind::NotSeekable
+    }
+}
+
+/// The errno of a failed seek. Windows seeks through its C library, whose
+/// errors are errno values already.
+pub(super) fn seek_error(error: std::io::Error) -> PathIoError {
+    #[cfg(windows)]
+    if let Some(errno) = error.raw_os_error() {
+        return PathIoError::canonical(errno, "");
+    }
+    PathIoError::from_native(error)
+}
+
 pub(super) unsafe fn backend_seek(
     _py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
@@ -253,7 +271,7 @@ pub(super) unsafe fn backend_seek(
             MoltFileBackend::File(file) => {
                 match host_file_seek(file_handle_physical_state(_py, handle)?, file, from) {
                     Ok(pos) => Ok(pos),
-                    Err(error) => Err(raise_os_error::<_>(_py, error, "seek")),
+                    Err(error) => Err(seek_error(error).raise_errno(_py, None)),
                 }
             }
             MoltFileBackend::Memory(mem) => {
@@ -292,7 +310,7 @@ pub(super) unsafe fn backend_tell(
         MoltFileBackend::File(file) => {
             match host_file_seek(state, file, std::io::SeekFrom::Current(0)) {
                 Ok(pos) => Ok(pos),
-                Err(error) => Err(raise_os_error::<_>(_py, error, "tell")),
+                Err(error) => Err(seek_error(error).raise_errno(_py, None)),
             }
         }
         MoltFileBackend::Memory(mem) => Ok(mem.pos as u64),
@@ -314,11 +332,7 @@ pub(super) unsafe fn backend_truncate(
         match backend {
             MoltFileBackend::File(file) => match file.set_len(size) {
                 Ok(()) => Ok(()),
-                Err(_) => Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::OSError,
-                    "truncate failed",
-                )),
+                Err(error) => Err(PathIoError::from_native(error).raise_errno(_py, None)),
             },
             MoltFileBackend::Memory(mem) => {
                 let ptr = memory_backend_ptr_from_bits(_py, memory_backend_bits(handle))?;
@@ -400,7 +414,7 @@ pub(super) unsafe fn rewind_read_buffer(
                     clear_read_buffer(handle);
                     Ok(())
                 }
-                Err(error) => Err(raise_os_error::<_>(_py, error, "seek")),
+                Err(error) => Err(seek_error(error).raise_errno(_py, None)),
             }
         }
         MoltFileBackend::Memory(mem) => {
