@@ -8,7 +8,10 @@ use molt_codegen_abi::{CompletionStep, RuntimeRoot};
 use super::super::ModuleId;
 use super::super::demand_flow::{NamespaceView, Origin, Use, Value};
 use super::{Batches, DemandInput, Members, OpenDemand, Selection, SourceDemands};
-use crate::catalog_generated::{DemandPhase, DictLookup, ElementProtocol};
+use crate::catalog_generated::{
+    BuiltinContainer, DICT_VIEW_MAPPING, DemandPhase, DictLookup, ElementProtocol,
+    builtin_method_effect,
+};
 use crate::closed_world::transfer::RuntimeValue;
 use crate::symbol::{Symbol, sym};
 
@@ -28,6 +31,24 @@ fn runtime_members() -> impl Iterator<Item = (molt_codegen_abi::NameId, Origin)>
                 Origin::Namespace(NamespaceView::Getter),
             ),
         ])
+}
+
+impl NamespaceView {
+    /// Whether a value of this view can have the member `name`. Every type
+    /// defines `__x__` members, and only the mapping and its contents (views,
+    /// iterators and pairs) have others that can give an entry.
+    fn defines(self, name: &str) -> bool {
+        crate::namespace_summary::is_dunder(name)
+            || match self {
+                Self::Mapping | Self::Contents => {
+                    [BuiltinContainer::Dict, BuiltinContainer::Tuple]
+                        .into_iter()
+                        .any(|kind| builtin_method_effect(kind, name).is_some())
+                        || name == DICT_VIEW_MAPPING
+                }
+                Self::Method | Self::Lookup | Self::Getter => false,
+            }
+    }
 }
 
 /// The runtime entries an object's namespace can hold, by member name.
@@ -240,6 +261,9 @@ impl SourceDemands {
             }
             Use::Select(select) => {
                 let Selection { name, target, .. } = self.selects[select];
+                if !view.defines(self.names.get(name)) {
+                    return;
+                }
                 let lookup = matches!(view, NamespaceView::Mapping | NamespaceView::Contents)
                     && DictLookup::from_source(self.names.get(name)).is_some();
                 let view = if lookup {

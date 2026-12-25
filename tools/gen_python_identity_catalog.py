@@ -1726,6 +1726,11 @@ def render_discovery_rust(schema: Schema) -> str:
             ]
         )
 
+    lines.append(
+        "/// The member of a dict view that gives the dict again.\n"
+        'pub const DICT_VIEW_MAPPING: &str = "mapping";\n'
+    )
+
     # Match the bit order consumed by the runtime's active-frame guard.
     identities = {row.name: row.identity for row in schema.builtins}
     lines.append(

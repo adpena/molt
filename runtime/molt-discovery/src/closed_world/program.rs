@@ -2536,6 +2536,14 @@ mod tests {
                 false,
             ),
             (
+                "def f(x, name): return getattr(x, name)\nf(object(), input()).run()",
+                false,
+            ),
+            (
+                "def f(x, name): return getattr(x, name)\nf(object(), input()).items()",
+                true,
+            ),
+            (
                 "def f(x, name): return getattr(x, name).__call__()\nf(object(), input())",
                 true,
             ),

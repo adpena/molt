@@ -704,6 +704,8 @@ impl ContainerMethod {
         }
     }
 }
+/// The member of a dict view that gives the dict again.
+pub const DICT_VIEW_MAPPING: &str = "mapping";
 pub fn builtin_guard_mask(identity: PythonIdentity) -> Option<i64> {
     match identity {
         PythonIdentity::BUILTIN_BUILD_CLASS => Some(1 << 0),
