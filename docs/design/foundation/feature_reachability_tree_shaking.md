@@ -154,8 +154,10 @@ Each reported item must be in one exact set:
   object, and the text of each feature-off statement is pinned.
 - A satellite crate's own source, compiled into the runtime while that crate is
   not linked.
-- Open, HF-1501: the import search reads archives itself and finds none without
-  `stdlib_archive`. This set ends when archives leave the search.
+- Open, HF-1501: the import search reads archives itself. For a direct
+  `FileFinder(archive).find_spec(name)`, a runtime without `stdlib_archive`
+  returns `None`, as CPython does, and the full tier takes the zip hit. The full
+  tier is the wrong side. This set ends when archives leave the search.
 
 The check does not see these:
 
@@ -166,7 +168,9 @@ The check does not see these:
   `impl` that replaces a default method.
 - A feature read outside `cfg`: a build script's output, `env!`, or a dependency
   whose own features change with the runtime's.
-- A `cfg` that a macro from another crate writes.
+- A `cfg` that a macro from another crate writes, and `cfg_select!`.
+- A Cargo feature that no symbol declares, such as `source_extension_loader` or
+  `wasm_freestanding`. The check compares the declared features only.
 - Whether a listed statement is right. The check pins its text and the object it
   names. A reviewer reads the reason.
 

@@ -716,9 +716,9 @@ _WITHOUT_FEATURE = {
     )
 }
 
-# OPEN, HF-1501: the import search reads archives itself, and without the
-# feature it answers that no archive holds the module. No program can declare
-# that. It ends when archives leave the search, since zipimport owns them by its
+# OPEN, HF-1501: the import search reads archives itself, so a FileFinder on an
+# archive answers by tier. Without the feature it finds nothing, as CPython
+# does; the full tier takes the zip hit and is the wrong side. It ends when archives leave the search, since zipimport owns them by its
 # path hook (docs/design/foundation/import_native_default_finders.md, section
 # 14). No row may join this set.
 _ARCHIVE_SEARCH_OPEN = {
