@@ -349,6 +349,39 @@ FARM_HOLDER_WAIT_SECONDS = 3600
 FARM_HOLDER_POLL_SECONDS = 30
 
 
+def silent_hosts(
+    repo: Path,
+    purpose: FarmPurpose,
+    gates: Sequence[SelectedGate],
+    *,
+    config: GateConfig,
+) -> tuple[str, ...]:
+    """The hosts whose cells admit ``gates``, when no such host answers.
+
+    Silence is two failed SSH connections in a row. A host that answers late,
+    refuses or fails its probe is not silent: placement judges it."""
+    from molt.uv_environment import pinned_python
+    from tools.cross_run import HostUnreachable
+
+    pin = pinned_python(repo)
+    hosts = [
+        host
+        for host in _pinned_hosts(_inventory_path(repo))
+        if purpose in host.gate_purposes
+        and not config.refused(host.identity(pin), gates)
+    ]
+    for host in hosts:
+        for _ in range(2):
+            try:
+                farm_state(host)
+            except HostUnreachable:
+                continue
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                return ()
+            return ()
+    return tuple(host.name for host in hosts)
+
+
 def place_when_free(
     repo: Path,
     purpose: FarmPurpose,

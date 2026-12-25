@@ -332,7 +332,7 @@ class PrecheckResult:
     def verdict(self) -> GateVerdict:
         if self.refusal is not None:
             return self.refusal.verdict
-        if self.deferred:
+        if not all(item.unanswered for item in self.deferred):
             return GateVerdict.REFUSED
         passed = set(self.passed)
         if any(gate not in passed for run in self.runs for gate in run.gates):
@@ -691,6 +691,34 @@ def precheck_landing(
             for gate in left_out
         ),
     ]
+
+    if split and farm_host:
+        from tools.trunk_landing import silent_hosts
+
+        # A gate this host can run, or that has no cell, is never left out.
+        here = config.foreign_cells()
+        for group in config.farm_groups(farm_host, remote):
+            if any(config.runs_on(gate, here) for gate in group):
+                continue
+            silent = silent_hosts(
+                controller_repo, FarmPurpose.PRECHECK, group, config=config
+            )
+            if not silent:
+                continue
+            remote = tuple(gate for gate in remote if gate not in group)
+            deferred.extend(
+                molt_dev_policy.Deferred(
+                    gate,
+                    tuple(
+                        molt_dev_policy.Prerequisite(
+                            molt_dev_policy.PrerequisiteKind.EXECUTION_HOST, name
+                        )
+                        for name in silent
+                    ),
+                    CellId(gate.cells[0]),
+                )
+                for gate in group
+            )
 
     def admit_here(gates: Sequence[SelectedGate]) -> list[SelectedGate]:
         """Admit farm gates that run here after all (a queued farm, or the
