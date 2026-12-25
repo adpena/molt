@@ -987,6 +987,13 @@ pub(crate) fn molt_frame_locals_set_attached_body(_py: &crate::PyToken<'_>, dict
             }
             Err(()) => return MoltObject::none().bits(),
         };
+        let body = crate::builtins::module_table::InitializingBody::current(_py);
+        if let Some(body) = &body
+            && !body.is_program_entry()
+            && body.publish_metadata(_py, dict_bits).is_err()
+        {
+            return MoltObject::none().bits();
+        }
         let builtins_bits = frame_stack_active_builtins_bits();
         // CPython initializes its native builtins without executing Python
         // module code. Our source facade must preserve that public dictionary:
@@ -1024,6 +1031,12 @@ pub(crate) fn molt_frame_locals_set_attached_body(_py: &crate::PyToken<'_>, dict
                 }
                 Err(()) => return MoltObject::none().bits(),
             }
+        }
+        if let Some(body) = &body
+            && body.is_program_entry()
+            && body.publish_metadata(_py, dict_bits).is_err()
+        {
+            return MoltObject::none().bits();
         }
         let debug = runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_LOCALS);
         if debug {

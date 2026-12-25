@@ -318,10 +318,6 @@ impl Compiler<'_> {
             }
             return Ok(());
         };
-        let policy = request
-            .filesystem
-            .as_ref()
-            .ok_or("missing filesystem inputs")?;
         let entry = selection
             .entries
             .first()
@@ -360,12 +356,10 @@ impl Compiler<'_> {
             .support
             .iter()
             .any(|row| row.role == wire::ProgramSupportRole::Spawn && !row.modules.is_empty());
-        let script = policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File;
-        let entry_mode = match (script, spawn) {
-            (true, true) => wire::ProgramInitializerMode::ScriptUnlessSpawning,
-            (true, false) => wire::ProgramInitializerMode::Script,
-            (false, true) => wire::ProgramInitializerMode::MainUnlessSpawning,
-            (false, false) => wire::ProgramInitializerMode::Main,
+        let entry_mode = if spawn {
+            wire::ProgramInitializerMode::MainUnlessSpawning
+        } else {
+            wire::ProgramInitializerMode::Main
         };
         let units = program
             .plan
@@ -628,17 +622,6 @@ fn context(
         .premise
         .as_ref()
         .ok_or("missing namespace premise")?;
-    let package_directory = if provider.kind == wire::ProgramModuleKind::Package {
-        Some(
-            Path::new(filename)
-                .parent()
-                .and_then(Path::to_str)
-                .ok_or("invalid package directory")?
-                .to_owned(),
-        )
-    } else {
-        None
-    };
     let spelling: String = row
         .name
         .chars()
@@ -663,7 +646,6 @@ fn context(
         filename: filename.clone(),
         mode,
         requires_app_bindings: false,
-        package_directory,
         symbol: format!("pyinit.{spelling}"),
         function_prefix: format!("py.{spelling}."),
         global_layout: globals.into_iter().collect(),

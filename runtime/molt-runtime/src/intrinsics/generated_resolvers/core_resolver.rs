@@ -82,9 +82,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         }
         "molt_imp_set_lazy_attributes" => Some(crate::molt_imp_set_lazy_attributes as *const ()),
         "molt_module_cache_set" => Some(crate::molt_module_cache_set as *const ()),
-        "molt_module_initialization_spec" => {
-            Some(crate::molt_module_initialization_spec as *const ())
-        }
         "molt_exception_match_handler" => Some(crate::molt_exception_match_handler as *const ()),
         "molt_exception_new_builtin_kw" => Some(crate::molt_exception_new_builtin_kw as *const ()),
         "molt_exception_active" => Some(crate::molt_exception_active as *const ()),

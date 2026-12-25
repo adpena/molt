@@ -2633,12 +2633,6 @@ runtime_name = "molt_module_cache_set"
 callable_arity = 2
 
 [[import]]
-name = "module_initialization_spec"
-type = 3
-runtime_name = "molt_module_initialization_spec"
-callable_arity = 2
-
-[[import]]
 name = "module_registry_install"
 # (registry blob, ready block): bedrock §13 D2, IC2.
 return_contract = "raw_bits"

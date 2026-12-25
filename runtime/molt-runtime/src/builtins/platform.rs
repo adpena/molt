@@ -2450,6 +2450,7 @@ pub use importlib_resources::*;
 
 #[path = "platform_importlib_ffi.rs"]
 mod importlib_ffi;
+pub(crate) use importlib_ffi::importlib_init_module_attrs_impl;
 pub use importlib_ffi::*;
 
 #[path = "platform_env_ffi.rs"]

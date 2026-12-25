@@ -425,7 +425,7 @@ enter it:
 | --- | ---: | --- |
 | Locks (`_ModuleLock`, `_BlockingOnManager`, `_ImportLockContext`, `KeyedRef`) | 14 | `run_init_transaction` in `module_table.rs` |
 | Load steps (`_find_and_load`, `_load_unlocked`, `module_from_spec`, ...) | 10 | `molt_module_ensure`, then `dispatch_module_body` |
-| `ModuleSpec`, `spec_from_loader`, `spec_from_file_location` | 5 | `molt_module_initialization_spec` |
+| `ModuleSpec`, `spec_from_loader`, `spec_from_file_location` | 5 | `compiled_module_spec`, from the row of the module table |
 | `_handle_fromlist` | 1 | `molt_module_import_from` |
 | `BuiltinImporter`, `FrozenImporter`, `_requires_builtin` | 9 | A row of the module table, made at build time |
 | Path finder, file loaders and path helpers | 27 | The same row. The build finds and compiles the source. |

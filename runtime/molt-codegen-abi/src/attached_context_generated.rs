@@ -1826,7 +1826,6 @@ macro_rules! attached_symbol {
     ("molt_importlib_bootstrap_payload") => { "molt_importlib_bootstrap_payload__molt_context_b975588d9db84349" };
     ("molt_importlib_builtin_importer_type") => { "molt_importlib_builtin_importer_type__molt_context_b975588d9db84349" };
     ("molt_importlib_coerce_module_name") => { "molt_importlib_coerce_module_name__molt_context_b975588d9db84349" };
-    ("molt_importlib_compiled_loader") => { "molt_importlib_compiled_loader__molt_context_b975588d9db84349" };
     ("molt_importlib_compiled_loader_create_module") => { "molt_importlib_compiled_loader_create_module__molt_context_b975588d9db84349" };
     ("molt_importlib_compiled_loader_exec_module") => { "molt_importlib_compiled_loader_exec_module__molt_context_b975588d9db84349" };
     ("molt_importlib_compiled_loader_find_spec") => { "molt_importlib_compiled_loader_find_spec__molt_context_b975588d9db84349" };
@@ -2393,7 +2392,6 @@ macro_rules! attached_symbol {
     ("molt_module_import_from") => { "molt_module_import_from__molt_context_b975588d9db84349" };
     ("molt_module_import_star") => { "molt_module_import_star__molt_context_b975588d9db84349" };
     ("molt_module_init") => { "molt_module_init__molt_context_b975588d9db84349" };
-    ("molt_module_initialization_spec") => { "molt_module_initialization_spec__molt_context_b975588d9db84349" };
     ("molt_module_new") => { "molt_module_new__molt_context_b975588d9db84349" };
     ("molt_module_repr") => { "molt_module_repr__molt_context_b975588d9db84349" };
     ("molt_module_set_attr") => { "molt_module_set_attr__molt_context_b975588d9db84349" };

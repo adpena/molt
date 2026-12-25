@@ -108,10 +108,10 @@ mod publication;
 pub use code_symbols::{CodeSite, reserve_code_symbols};
 use module_initializer::ImportDependency;
 pub use module_initializer::{
-    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
-    ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal, ModuleInvocation,
-    ModulePublicationRefusal, NamedEntry, NestedBody, emit_tuple_constants,
-    lower_module_initializer, valid_global_layout,
+    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleEntry,
+    ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal,
+    ModulePublicationRefusal, NestedBody, emit_tuple_constants, lower_module_initializer,
+    valid_global_layout,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -3812,7 +3812,7 @@ mod tests {
                 module: "test",
                 symbol: "pyinit.test",
                 filename: "test.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &BTreeMap::new(),
                 imports: ModuleImportPolicy {
                     fixed_rows: &BTreeMap::new(),

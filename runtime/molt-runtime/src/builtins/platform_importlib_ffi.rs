@@ -71,7 +71,8 @@ pub use import_transaction::{
     molt_importlib_lazy_statement, molt_importlib_load_module_shim,
     molt_importlib_prepare_fromlist, molt_importlib_resolve_name, molt_lazy_import_resolve,
 };
-pub(super) use metadata_spec::{importlib_init_module_attrs_impl, importlib_module_from_spec_impl};
+pub(crate) use metadata_spec::importlib_init_module_attrs_impl;
+pub(super) use metadata_spec::importlib_module_from_spec_impl;
 pub use metadata_spec::{
     molt_importlib_metadata_dist_paths, molt_importlib_metadata_distributions_payload,
     molt_importlib_metadata_entry_points_filter_payload,

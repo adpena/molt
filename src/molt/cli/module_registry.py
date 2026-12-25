@@ -101,6 +101,9 @@ class ModuleRegistryEntry:
     is_stdlib_provider: bool
     init_symbol: str = ""
     alias_of: str = ""
+    # On the `__main__` row of a program that runs a module by name (`-m`):
+    # that module. Its row gives `__main__` its spec. A script has none.
+    runs_module: str = ""
     deps: tuple[str, ...] = ()
     is_package: bool = False
     origin: str = ""
@@ -167,6 +170,10 @@ class ModuleRegistryEntry:
             raise ValueError(
                 f"registry entry '{self.name}' has alias_of but kind '{self.kind}'"
             )
+        if self.runs_module and (self.name != "__main__" or self.kind != "source"):
+            raise ValueError(
+                f"registry entry '{self.name}' cannot run module '{self.runs_module}'"
+            )
 
 
 @dataclass(frozen=True)
@@ -176,6 +183,7 @@ class ModuleRegistryRow:
     kind: ModuleRegistryKind
     kind_code: int
     parent: int | None
+    # The provider of an alias, or the module that `__main__` runs by name.
     alias_target: int | None
     init_symbol: str
     flags: int
@@ -237,7 +245,8 @@ class ModuleRegistry:
         return None if row_id is None else self.rows[row_id]
 
     def _terminal_row(self, row: ModuleRegistryRow) -> ModuleRegistryRow:
-        while row.alias_target is not None:
+        while row.kind == "alias":
+            assert row.alias_target is not None
             row = self.rows[row.alias_target]
         return row
 
@@ -430,6 +439,8 @@ def build_module_registry(
         alias_target: int | None = None
         if entry.kind == "alias":
             alias_target = id_by_name[entry.alias_of]
+        elif entry.runs_module:
+            alias_target = id_by_name[entry.runs_module]
         flags = 0
         if entry.kind == "extension":
             flags |= MODULE_FLAG_REINIT_RESURRECT

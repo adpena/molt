@@ -516,7 +516,7 @@ pub(crate) fn molt_importlib_metadata_packages_distributions_payload_attached_bo
 /// The one spec-to-module attribute phase for creation and _exec reload.
 /// Assignment catches AttributeError from its RHS or setter only, as
 /// CPython _init_module_attrs does; other user exceptions remain selected.
-pub(in super::super) fn importlib_init_module_attrs_impl(
+pub(crate) fn importlib_init_module_attrs_impl(
     py: &PyToken<'_>,
     spec: u64,
     module: u64,

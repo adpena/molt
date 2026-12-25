@@ -193,10 +193,12 @@ def test_native_entry_search_path_matches_cpython(tmp_path: Path, module: bool) 
     entry = ModuleEntry("probe_pkg", source_root) if module else source_root / relative
     expected = run_cpython_reference(entry, cwd=source_root, check=False)
     assert expected.returncode == 1
-    assert expected.stdout.splitlines() == (
-        ["self-import-ok self-import-ok", "before-missing-helper"]
+    # The lines between them show the metadata of `__main__`.
+    lines = expected.stdout.splitlines()
+    assert (lines[0], lines[-1]) == (
+        ("self-import-ok self-import-ok", "before-missing-helper")
         if module
-        else ["self-import-ok", "before-missing-package"]
+        else ("self-import-ok", "before-missing-package")
     )
     missing = "helper" if module else "probe_pkg"
     assert f"ModuleNotFoundError: No module named '{missing}'" in expected.stderr

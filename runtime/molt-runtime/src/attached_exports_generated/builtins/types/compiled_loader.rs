@@ -97,16 +97,6 @@ pub unsafe extern "C" fn molt_importlib_loader_basics_type(__context: u64) -> u6
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_importlib_loader_basics_type_attached_body(_py)
 }
-#[unsafe(export_name = "molt_importlib_compiled_loader__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_compiled_loader(__context: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_compiled_loader,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_compiled_loader_attached_body(_py)
-}
 #[unsafe(export_name = "molt_importlib_compiled_loader_create_module__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_compiled_loader_create_module(

@@ -31,8 +31,6 @@ struct ExecutionContext {
     metadata: ExecutionMetadata,
     module_bits: u64,
     sys_modules_swap: Option<SysModulesSwap>,
-    metadata_override_pending: MetadataOverridePending,
-    spec_metadata_pending: bool,
 }
 
 #[derive(Clone)]
@@ -48,45 +46,6 @@ pub(crate) enum ExecutionMetadata {
     },
     ScriptFile(String),
     ImportContainer(String),
-}
-
-#[derive(Default)]
-struct MetadataOverridePending {
-    name: bool,
-    file: bool,
-    package: bool,
-    spec: bool,
-    path: bool,
-}
-
-impl MetadataOverridePending {
-    fn for_execution(metadata: &ExecutionMetadata) -> Self {
-        let script = matches!(metadata, ExecutionMetadata::ScriptFile(_));
-        let loader = matches!(metadata, ExecutionMetadata::LoaderNamespace { .. });
-        Self {
-            name: true,
-            file: script || loader,
-            package: script || loader || matches!(metadata, ExecutionMetadata::ImportContainer(_)),
-            spec: script || loader,
-            // module_from_spec binds the exact list. The loader's compiled
-            // prologue keeps that value and stores nothing if it is absent.
-            path: loader,
-        }
-    }
-
-    fn take(&mut self, attr: NameId) -> bool {
-        match attr {
-            NameId::DunderName => std::mem::take(&mut self.name),
-            NameId::DunderFile => std::mem::take(&mut self.file),
-            NameId::DunderPackage => std::mem::take(&mut self.package),
-            NameId::DunderPath => std::mem::take(&mut self.path),
-            NameId::DunderSpec => {
-                // The prologue publishes spec last. Later stores belong to the body.
-                std::mem::take(self).spec
-            }
-            _ => unreachable!("module_metadata_store admits only prologue attributes"),
-        }
-    }
 }
 
 thread_local! {
@@ -635,188 +594,113 @@ pub(super) fn module_new_target(_py: &PyToken<'_>, name: &str) -> Option<u64> {
     })
 }
 
-/// What one module metadata store writes while a compiled body executes.
-pub(super) enum MetadataStore {
-    /// The stored value itself: no execution context claims this store.
-    Body,
-    /// This value instead; `owned` when the store releases it afterwards.
-    Value { bits: u64, owned: bool },
-    /// Nothing: the loader's module lacks the attribute and keeps lacking it.
-    Absent,
-}
-
-pub(super) fn module_metadata_store(
-    _py: &PyToken<'_>,
-    module_bits: u64,
-    attr_bits: u64,
-    attr: Option<NameId>,
-) -> Result<MetadataStore, u64> {
-    let Some(
-        attr @ (NameId::DunderName
-        | NameId::DunderFile
-        | NameId::DunderPackage
-        | NameId::DunderPath
-        | NameId::DunderSpec),
-    ) = attr
-    else {
-        return Ok(MetadataStore::Body);
-    };
+/// The metadata of the module that a private execution runs. The loader or the
+/// script lane has already given a module its own; `runpy` takes the spec of the
+/// compiled module. The body of a program entry also names its module
+/// `__main__`, so the name that this execution asked for comes last.
+pub(crate) fn publish_execution_metadata<'a, 'py>(
+    _py: &'a PyToken<'py>,
+    namespace: u64,
+    spec: impl FnOnce() -> Result<crate::builtins::exceptions::ExceptionValue<'a, 'py>, u64>,
+) -> Result<(), u64> {
     let runtime_id = runtime_state(_py) as *const _ as usize;
-    enum MetadataOverride {
-        Text(Option<String>),
-        Existing,
-    }
-    let metadata_override = EXECUTION_STACK.with(|stack| {
-        let mut stack = stack.borrow_mut();
-        let ctx = stack.last_mut()?;
-        if ctx.runtime_id != runtime_id
-            || ctx.module_bits != module_bits
-            || !ctx.metadata_override_pending.take(attr)
-        {
-            return None;
-        }
-        Some(match (&ctx.metadata, attr) {
-            (_, NameId::DunderName) => MetadataOverride::Text(Some(ctx.run_name.clone())),
-            (ExecutionMetadata::ScriptFile(path), NameId::DunderFile) => {
-                MetadataOverride::Text(Some(path.clone()))
-            }
-            (ExecutionMetadata::ScriptFile(_), NameId::DunderPackage) => {
-                MetadataOverride::Text(Some(
-                    ctx.run_name
-                        .rsplit_once('.')
-                        .map(|(package, _)| package.to_string())
-                        .unwrap_or_default(),
-                ))
-            }
-            (ExecutionMetadata::ScriptFile(_), NameId::DunderSpec) => MetadataOverride::Text(None),
-            (ExecutionMetadata::ImportContainer(_), NameId::DunderPackage) => {
-                MetadataOverride::Text(Some(String::new()))
-            }
+    let executed = EXECUTION_STACK.with(|stack| {
+        let stack = stack.borrow();
+        let ctx = stack.last()?;
+        (ctx.runtime_id == runtime_id && ctx.module_bits != 0).then(|| {
             (
-                ExecutionMetadata::LoaderNamespace { .. },
-                NameId::DunderFile
-                | NameId::DunderPackage
-                | NameId::DunderPath
-                | NameId::DunderSpec,
-            ) => MetadataOverride::Existing,
-            _ => return None,
+                ctx.module_bits,
+                ctx.run_name.clone(),
+                match ctx.metadata {
+                    ExecutionMetadata::Module { .. } => Some(false),
+                    ExecutionMetadata::ImportContainer(_) => Some(true),
+                    ExecutionMetadata::LoaderNamespace { .. }
+                    | ExecutionMetadata::ScriptFile(_) => None,
+                },
+            )
         })
     });
-    let Some(metadata_override) = metadata_override else {
-        return Ok(
-            if attr == NameId::DunderFile
-                && crate::builtins::module_table::initializes_builtin(_py, module_bits)
-            {
-                MetadataStore::Absent
-            } else {
-                MetadataStore::Body
-            },
-        );
+    let Some((module, run_name, runpy)) = executed else {
+        return Err(raise_exception::<_>(
+            _py,
+            BuiltinExc::SystemError,
+            "compiled body has no matching execution namespace",
+        ));
     };
-    match metadata_override {
-        MetadataOverride::Text(None) => Ok(MetadataStore::Value {
-            bits: MoltObject::none().bits(),
-            owned: false,
-        }),
-        MetadataOverride::Text(Some(text)) => {
-            let ptr = alloc_string(_py, text.as_bytes());
-            if ptr.is_null() {
-                return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
-            }
-            Ok(MetadataStore::Value {
-                bits: MoltObject::from_ptr(ptr).bits(),
-                owned: true,
-            })
+    unsafe {
+        let dict_ptr = module_dict_ptr(_py, module)?;
+        if MoltObject::from_ptr(dict_ptr).bits() != namespace {
+            return Err(raise_exception::<_>(
+                _py,
+                BuiltinExc::SystemError,
+                "compiled body has no matching execution namespace",
+            ));
         }
-        MetadataOverride::Existing => unsafe {
-            let dict_ptr = module_dict_ptr(_py, module_bits)?;
-            let Some(bits) = dict_get_in_place(_py, dict_ptr, attr_bits)
-                .map_err(|()| MoltObject::none().bits())?
-            else {
-                return Ok(MetadataStore::Absent);
-            };
-            inc_ref_bits(_py, bits);
-            Ok(MetadataStore::Value { bits, owned: true })
-        },
+        if let Some(container) = runpy {
+            let spec = spec()?;
+            crate::builtins::platform::importlib_init_module_attrs_impl(
+                _py,
+                spec.bits(),
+                module,
+                true,
+            )?;
+            if container {
+                set_module_dict_text(_py, dict_ptr, NameId::DunderPackage, "")?;
+                rename_container_spec(_py, spec.bits())?;
+            }
+            project_spec_loader(_py, dict_ptr, spec.bits())?;
+        }
+        set_module_dict_text(_py, dict_ptr, NameId::DunderName, &run_name)
     }
 }
 
-/// Complete CPython's module metadata tuple once the compiler publishes the
-/// generated `__spec__`.  The compiler owns spec construction; execution only
-/// reads `spec.loader` and `spec.cached` once before user statements. Loader is
-/// projected; cached is projected only before target 3.15, preserving that
-/// version's observable getter without replacing an init_globals value.
-pub(super) unsafe fn after_module_metadata_set(
+/// `python file.py`: a file, a loader, and no spec.
+pub(crate) fn publish_script_metadata(
     _py: &PyToken<'_>,
-    module_bits: u64,
-    attr: Option<NameId>,
-    effective_val_bits: u64,
+    module: u64,
+    file: &str,
 ) -> Result<(), u64> {
-    if attr != Some(NameId::DunderSpec) {
-        return Ok(());
+    let loader = crate::builtins::types::compiled_loader_singleton(_py);
+    if exception_pending(_py) {
+        return Err(MoltObject::none().bits());
     }
     unsafe {
-        enum SpecMetadataAction {
-            Skip,
-            Mirror,
-            ImportContainer,
-        }
-        let runtime_id = runtime_state(_py) as *const _ as usize;
-        let metadata = EXECUTION_STACK.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            let ctx = stack.last_mut()?;
-            if ctx.runtime_id != runtime_id
-                || ctx.module_bits != module_bits
-                || !ctx.spec_metadata_pending
-            {
-                return None;
-            }
-            ctx.spec_metadata_pending = false;
-            Some(match &ctx.metadata {
-                ExecutionMetadata::ScriptFile(_) => SpecMetadataAction::Skip,
-                ExecutionMetadata::Module { .. } => SpecMetadataAction::Mirror,
-                ExecutionMetadata::LoaderNamespace { .. } => SpecMetadataAction::Skip,
-                ExecutionMetadata::ImportContainer(_) => SpecMetadataAction::ImportContainer,
-            })
-        });
-        let Some(action) = metadata else {
-            return Ok(());
-        };
-        if matches!(&action, SpecMetadataAction::Skip) {
-            return Ok(());
-        }
-        if let SpecMetadataAction::ImportContainer = action {
-            if obj_from_bits(effective_val_bits).is_none() {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ImportError,
-                    "run_path import container has no module spec",
-                ));
-            }
-            let name_bits = NameId::Name.bits(_py);
-            if name_bits == 0 {
-                return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
-            }
-            let value_ptr = alloc_string(_py, NameId::DunderMain.as_c_str().to_bytes());
-            if value_ptr.is_null() {
-                return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
-            }
-            let value_bits = MoltObject::from_ptr(value_ptr).bits();
-            let result = crate::molt_set_attr_name_attached_body(
+        let dict_ptr = module_dict_ptr(_py, module)?;
+        set_module_dict_name(_py, dict_ptr, NameId::DunderLoader, loader)?;
+        set_module_dict_text(_py, dict_ptr, NameId::DunderFile, file)?;
+        if !crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+            set_module_dict_name(
                 _py,
-                effective_val_bits,
-                name_bits,
-                value_bits,
-            );
-            dec_ref_bits(_py, value_bits);
-            if !obj_from_bits(result).is_none() {
-                dec_ref_bits(_py, result);
-            }
-            if exception_pending(_py) {
-                return Err(MoltObject::none().bits());
-            }
+                dict_ptr,
+                NameId::DunderCached,
+                MoltObject::none().bits(),
+            )?;
         }
-        let dict_ptr = module_dict_ptr(_py, module_bits)?;
+        Ok(())
+    }
+}
+
+/// `run_path` of a directory or archive runs its module under `__main__`.
+fn rename_container_spec(_py: &PyToken<'_>, spec: u64) -> Result<(), u64> {
+    let name = NameId::Name.bits(_py);
+    let main = NameId::DunderMain.bits(_py);
+    if name == 0 || main == 0 {
+        return Err(MoltObject::none().bits());
+    }
+    let result = crate::molt_set_attr_name_attached_body(_py, spec, name, main);
+    if !obj_from_bits(result).is_none() {
+        dec_ref_bits(_py, result);
+    }
+    if exception_pending(_py) {
+        return Err(MoltObject::none().bits());
+    }
+    Ok(())
+}
+
+/// `runpy` reads `spec.loader` and `spec.cached` once before user statements.
+/// Before target 3.15 it stores both, also None.
+unsafe fn project_spec_loader(_py: &PyToken<'_>, dict_ptr: *mut u8, spec: u64) -> Result<(), u64> {
+    unsafe {
         for (spec_name, module_name) in [
             (NameId::Loader, NameId::DunderLoader),
             (NameId::Cached, NameId::DunderCached),
@@ -825,12 +709,8 @@ pub(super) unsafe fn after_module_metadata_set(
             if name_bits == 0 {
                 return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
             }
-            let value_bits = molt_getattr_builtin_attached_body(
-                _py,
-                effective_val_bits,
-                name_bits,
-                MoltObject::none().bits(),
-            );
+            let value_bits =
+                molt_getattr_builtin_attached_body(_py, spec, name_bits, MoltObject::none().bits());
             if exception_pending(_py) {
                 if !obj_from_bits(value_bits).is_none() {
                     dec_ref_bits(_py, value_bits);
@@ -1010,7 +890,6 @@ pub(crate) fn execute_compiled_module(
         }
         _ => None,
     };
-    let metadata_override_pending = MetadataOverridePending::for_execution(&metadata);
     EXECUTION_STACK.with(|stack| {
         stack.borrow_mut().push(ExecutionContext {
             runtime_id,
@@ -1022,8 +901,6 @@ pub(crate) fn execute_compiled_module(
             metadata,
             module_bits: 0,
             sys_modules_swap: None,
-            metadata_override_pending,
-            spec_metadata_pending: true,
         });
     });
 

@@ -64,6 +64,7 @@ from molt.cli.frontend_integration import (
 )
 from molt.cli.models import (
     _FrontendIntegrationState,
+    ModuleExecutionKind,
     ModuleSourceRole,
     _ExternalNativeModuleInitSpec,
     _ExternalPackageNativeArtifactPlan,
@@ -188,6 +189,7 @@ _MODULE_ENSURE_SYMBOL = "molt_module_ensure"
 def _build_module_registry(
     *,
     entry_module: str,
+    entry_execution_kind: ModuleExecutionKind,
     module_graph: Mapping[str, Path],
     logical_source_path_by_module: Mapping[str, str],
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
@@ -351,6 +353,7 @@ def _build_module_registry(
                 # no separate trampoline init on the registry lane.
                 init_symbol=compiled_symbols.module_init_symbol(entry_module),
                 origin=logical_source_path_by_module[entry_module],
+                runs_module=entry_module if entry_execution_kind == "module" else "",
                 globals=global_layouts.get(entry_module, ()),
                 fixed=not import_redirects.closed_writers("__main__"),
                 import_path_probe_observable=import_path_probe_observable(entry_module),
@@ -2027,6 +2030,7 @@ def _run_tir_materialization(
             logical_source_path_by_module=metadata.logical_source_path_by_module,
             namespace_portions_by_module=metadata.namespace_portions_by_module,
             module_source_role_by_module=metadata.module_source_role_by_module,
+            entry_execution_kind=metadata.module_execution_kind_by_module[entry_module],
             known_modules=frontend.known_modules,
             stdlib_allowlist=frontend.stdlib_allowlist,
             integration_state=frontend.integration_state,
@@ -2067,6 +2071,7 @@ def _prepare_backend_ir(
     logical_source_path_by_module: Mapping[str, str],
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
     module_source_role_by_module: Mapping[str, ModuleSourceRole],
+    entry_execution_kind: ModuleExecutionKind,
     known_modules: Collection[str],
     stdlib_allowlist: Collection[str],
     integration_state: _FrontendIntegrationState,
@@ -2100,6 +2105,7 @@ def _prepare_backend_ir(
     try:
         module_registry = _build_module_registry(
             entry_module=entry_module,
+            entry_execution_kind=entry_execution_kind,
             module_graph=module_graph,
             logical_source_path_by_module=logical_source_path_by_module,
             namespace_portions_by_module=namespace_portions_by_module,

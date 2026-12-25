@@ -225,7 +225,7 @@ pub(crate) fn molt_importlib_loader_basics_exec_module_attached_body(
     })
 }
 
-fn compiled_loader_singleton(py: &PyToken<'_>) -> u64 {
+pub(crate) fn compiled_loader_singleton(py: &PyToken<'_>) -> u64 {
     let state = types_state(py);
     init_atomic_bits(py, &state.compiled_loader_singleton, || {
         let class_bits = compiled_loader_derived_class(py, false);
@@ -349,6 +349,19 @@ pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
             return crate::builtins::platform::compiled_namespace_spec(py, fullname_bits, portions)
                 .unwrap_or_else(|error| error);
         }
+        compiled_module_spec(py, fullname_bits, &name, metadata)
+    })
+}
+
+/// The owned spec of the module that a registry row describes. The finder and
+/// the first statement of a compiled body give the same one.
+pub(crate) fn compiled_module_spec(
+    py: &PyToken<'_>,
+    fullname_bits: u64,
+    name: &str,
+    metadata: crate::builtins::module_table::CompiledModuleSpec,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
         if metadata.is_builtin {
             return super::builtin_module_spec(py, fullname_bits)
                 .unwrap_or_else(|| MoltObject::none().bits());
@@ -361,7 +374,7 @@ pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
         }
         let origin_bits = MoltObject::from_ptr(origin_ptr).bits();
         let loader =
-            if let Some(extension) = crate::builtins::module_table::compiled_extension(&name) {
+            if let Some(extension) = crate::builtins::module_table::compiled_extension(name) {
                 crate::builtins::exceptions::ExceptionValue::adopt(
                     py,
                     compiled_extension_loader(py, extension.requested_row()),
@@ -466,12 +479,6 @@ pub(crate) fn molt_importlib_path_finder_type_attached_body(_py: &crate::PyToken
 pub(crate) fn molt_importlib_loader_basics_type_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         crate::state::cache::retain_cached_result(py, loader_basics_class(py))
-    })
-}
-
-pub(crate) fn molt_importlib_compiled_loader_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py))
     })
 }
 
@@ -866,8 +873,10 @@ mod tests {
                 }),
                 vec![object]
             );
-            let loader = molt_importlib_compiled_loader_attached_body(py);
-            let again = molt_importlib_compiled_loader_attached_body(py);
+            let loader =
+                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
+            let again =
+                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
             assert_eq!(loader, again);
             assert_eq!(type_of_bits(py, loader), builtin);
             // Public importers inherit ordinary object representation, as in
@@ -1004,7 +1013,8 @@ mod tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let _sys = SysFixture::new(py);
-            let loader = molt_importlib_compiled_loader_attached_body(py);
+            let loader =
+                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
             let modules =
                 crate::builtins::platform::importlib_runtime_modules_bits(py).expect("sys.modules");
             let modules_ptr = obj_from_bits(modules).as_ptr().expect("modules dict");
@@ -1047,7 +1057,8 @@ mod tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let sys = SysFixture::new(py);
-            let loader = molt_importlib_compiled_loader_attached_body(py);
+            let loader =
+                crate::state::cache::retain_cached_result(py, compiled_loader_singleton(py));
             let target_name = text(py, b"compiled_loader_copy_target");
             let target = crate::molt_module_new_attached_body(py, target_name);
             assert!(!exception_pending(py));

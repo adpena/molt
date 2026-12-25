@@ -188,6 +188,7 @@ def test_module_registry_origins_are_the_reported_paths(
     registry = backend_ir._build_module_registry(
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         entry_module="app",
+        entry_execution_kind="script",
         module_graph={name: graph[name] for name in order},
         logical_source_path_by_module=logical,
         namespace_portions_by_module={},

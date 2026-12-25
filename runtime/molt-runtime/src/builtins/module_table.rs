@@ -313,9 +313,12 @@ impl ModuleRegistry {
     /// Canonical source/provider facts also describe non-executable rows.
     /// Body admission is a separate fact; aliases inherit their terminal owner.
     pub(crate) fn provider_spec(&self, name: &str) -> Option<CompiledModuleSpec> {
-        let id = self.execution_target_id(self.id_of(name)?);
+        Some(self.spec_at(self.execution_target_id(self.id_of(name)?)))
+    }
+
+    fn spec_at(&self, id: u32) -> CompiledModuleSpec {
         let row = self.row(id);
-        Some(CompiledModuleSpec {
+        CompiledModuleSpec {
             provider_name: self.name_of(id),
             is_stdlib_provider: row.module_flags.contains(RegistryFlag::StdlibProvider),
             has_body: row.module_flags.contains(RegistryFlag::HasBody),
@@ -325,7 +328,7 @@ impl ModuleRegistry {
             is_builtin: self.is_builtin(id),
             namespace_portions: (row.kind == RegistryKind::NamespaceParent)
                 .then(|| self.portions_of(id)),
-        })
+        }
     }
 
     fn parse(blob: *const u8, ready: *const ModuleReadyWord) -> Result<Self, RegistryInstallError> {
@@ -426,6 +429,12 @@ impl ModuleRegistry {
                 if !row.initializer.is_empty() {
                     return Err(RegistryInstallError::AliasInitializer(id));
                 }
+            } else if let Some(target) = row.alias_target
+                && (target >= count
+                    || row.kind != RegistryKind::Source
+                    || name != NameId::DunderMain.as_str())
+            {
+                return Err(RegistryInstallError::RunsModule(id));
             }
         }
         // Alias rows are generated, but the runtime still validates the full
@@ -489,6 +498,7 @@ enum RegistryInstallError {
     AliasMissing(u32),
     AliasRange(u32),
     AliasInitializer(u32),
+    RunsModule(u32),
     AliasCycle(u32),
     HashDisplacement(usize),
     HashSlot(usize),
@@ -547,6 +557,10 @@ impl std::fmt::Display for RegistryInstallError {
             Self::AliasInitializer(id) => {
                 write!(f, "module registry alias row {id} carries an init pointer")
             }
+            Self::RunsModule(id) => write!(
+                f,
+                "module registry row {id} names a module to run and is not the program entry, or the module is out of range"
+            ),
             Self::AliasCycle(id) => write!(
                 f,
                 "module registry alias chain from row {id} does not terminate"
@@ -2114,118 +2128,119 @@ pub(crate) fn set_spec_initializing(py: &PyToken<'_>, spec: u64, initializing: b
     dec_ref_bits(py, key);
 }
 
-/// Whether the module that now initializes `module` is a built-in one. Such a
-/// module has no location, so its prologue stores no `__file__`.
-pub(crate) fn initializes_builtin(py: &PyToken<'_>, module: u64) -> bool {
-    let Some((runtime, id, kind)) = CURRENT_INITIALIZER.with(Cell::get) else {
-        return false;
-    };
-    kind == InitializerKind::Import
-        && runtime == runtime_state(py) as *const _ as usize
-        && module_registry().is_some_and(|registry| registry.is_builtin(id))
-        && module_table(py).is_some_and(|table| {
-            table.initialization().slots[id as usize].load(Ordering::Acquire) == module
+/// The compiled body that publishes its namespace now. Its registry row is the
+/// one authority for the metadata of its module.
+pub(crate) struct InitializingBody {
+    registry: &'static ModuleRegistry,
+    id: u32,
+    kind: InitializerKind,
+}
+
+impl InitializingBody {
+    pub(crate) fn current(py: &PyToken<'_>) -> Option<Self> {
+        let (runtime, id, kind) = CURRENT_INITIALIZER.with(Cell::get)?;
+        (runtime == runtime_state(py) as *const _ as usize).then_some(())?;
+        Some(Self {
+            registry: module_registry()?,
+            id,
+            kind,
         })
-}
-
-/// The origin of a compiled module's spec is the `__file__` that its body has
-/// stored. A module without a file keeps the origin None.
-fn set_spec_origin(py: &PyToken<'_>, module: u64, spec: u64) -> Option<()> {
-    let namespace = obj_from_bits(module)
-        .as_ptr()
-        .map(|module| unsafe { crate::module_dict_bits(module) })?;
-    let file = crate::NameId::DunderFile.owned_bits(py)?;
-    let origin = unsafe { crate::dict_get_in_place(py, obj_from_bits(namespace).as_ptr()?, file) };
-    dec_ref_bits(py, file);
-    if let Some(origin) = origin.ok()? {
-        let origin = crate::builtins::exceptions::ExceptionValue::pin(py, origin);
-        let key = crate::NameId::Origin.owned_bits(py)?;
-        let _ = crate::builtins::attributes::mutate_attr_name(
-            py,
-            spec,
-            key,
-            crate::builtins::attr::DescriptorMutation::Set(origin.bits()),
-            molt_cpython_abi::hooks::AttributeMutation::Normal,
-        );
-        dec_ref_bits(py, key);
     }
-    (!exception_pending(py)).then_some(())
-}
 
-/// The compiler explicitly supplies the actual spec SSA value. Ordinary
-/// setattr cannot acquire this transaction role. Metadata assignment and its
-/// existing explicit-loader overrides remain owned by module_set_attr.
-pub(crate) fn molt_module_initialization_spec_attached_body(
-    _py: &crate::PyToken<'_>,
-    module: u64,
-    spec: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        if exception_pending(py) {
-            return none_bits();
-        }
-        let context = CURRENT_INITIALIZER
-            .with(Cell::get)
-            .filter(|(runtime, _, kind)| {
-                *runtime == runtime_state(py) as *const _ as usize
-                    && *kind == InitializerKind::Import
-            });
-        let ordinary = context.map(|(_, id, _)| id);
-        let table = ordinary.and_then(|_| module_table(py));
-        if let (Some(id), Some(table)) = (ordinary, table) {
-            let index = id as usize;
-            if table.initialization().states[index].load(Ordering::Acquire)
-                != ModuleLifecycleState::Initializing
-                || initializer_owner(table, index) != crate::concurrency::current_thread_id()
-                || table.initialization().slots[index].load(Ordering::Acquire) != module
-            {
-                return raise_exception::<_>(
-                    py,
-                    BuiltinExc::SystemError,
-                    "compiler spec has no matching initializer namespace",
-                );
-            }
-            if table.initialization().specs[index].load(Ordering::Acquire) != 0 {
-                return raise_exception::<_>(
-                    py,
-                    BuiltinExc::RuntimeError,
-                    "initializer spec was already admitted",
-                );
-            }
-            // An admission marker prevents callback reentry from capturing a
-            // different spec. The exact namespace still owns bootstrap waiting
-            // until metadata admission finishes; the marker retains no object.
-            table.initialization().specs[index].store(none_bits(), Ordering::Release);
-        }
-        let mut spec = crate::builtins::exceptions::ExceptionValue::pin(py, spec);
-        if initializes_builtin(py, module) {
-            // The compiled body makes the spec of a source module.
-            let Ok(name) = spec_name(py, spec.bits()) else {
-                return none_bits();
-            };
-            let Some(builtin) = crate::builtins::types::builtin_module_spec(py, name.bits()) else {
-                return none_bits();
-            };
-            spec = crate::builtins::exceptions::ExceptionValue::adopt(py, builtin);
-        } else if set_spec_origin(py, module, spec.bits()).is_none() {
-            return none_bits();
-        }
-        let Some(key) = crate::NameId::DunderSpec.owned_bits(py) else {
-            return none_bits();
-        };
-        crate::builtins::modules::molt_module_set_attr_attached_body(py, module, key, spec.bits());
+    /// CPython makes `__main__` with its builtins, before it knows the file.
+    /// An imported module gets its builtins last.
+    pub(crate) fn is_program_entry(&self) -> bool {
+        self.kind == InitializerKind::Import && self.registry.is_program_entry(self.id)
+    }
+
+    /// The spec that the finder of compiled modules gives for row `id`.
+    fn spec<'a, 'py>(
+        &self,
+        py: &'a PyToken<'py>,
+        id: u32,
+    ) -> Result<crate::builtins::exceptions::ExceptionValue<'a, 'py>, u64> {
+        let name = self.registry.name_of(id);
+        let key = crate::dynamic_attr_name_bits(py, name.as_bytes()).ok_or_else(none_bits)?;
+        let spec =
+            crate::builtins::types::compiled_module_spec(py, key, name, self.registry.spec_at(id));
         dec_ref_bits(py, key);
-        if let Some(id) = ordinary
-            && !exception_pending(py)
-        {
-            set_spec_initializing(py, spec.bits(), true);
-            if !exception_pending(py) {
-                table.unwrap().initialization().specs[id as usize]
-                    .store(spec.into_bits(), Ordering::Release);
-            }
+        if exception_pending(py) {
+            return Err(none_bits());
         }
-        none_bits()
-    })
+        Ok(crate::builtins::exceptions::ExceptionValue::adopt(py, spec))
+    }
+
+    /// What `_load_unlocked`, `runpy` or `python file.py` stores in a module
+    /// before its first statement runs. `namespace` is that module's.
+    pub(crate) fn publish_metadata(&self, py: &PyToken<'_>, namespace: u64) -> Result<(), u64> {
+        let runs = self.registry.row(self.id).alias_target;
+        if self.kind == InitializerKind::Execution {
+            return crate::builtins::modules::publish_execution_metadata(py, namespace, || {
+                self.spec(py, runs.unwrap_or(self.id))
+            });
+        }
+        let table = module_table(py).ok_or_else(none_bits)?;
+        let initialization = table.initialization();
+        let index = self.id as usize;
+        let module = initialization.slots[index].load(Ordering::Acquire);
+        if initialization.states[index].load(Ordering::Acquire)
+            != ModuleLifecycleState::Initializing
+            || initializer_owner(table, index) != crate::concurrency::current_thread_id()
+            || obj_from_bits(module).as_ptr().is_none_or(|module| unsafe {
+                crate::object_type_id(module) != crate::TYPE_ID_MODULE
+                    || crate::module_dict_bits(module) != namespace
+            })
+        {
+            return Err(raise_exception::<_>(
+                py,
+                BuiltinExc::SystemError,
+                "compiled body has no matching initializer namespace",
+            ));
+        }
+        let module = crate::builtins::exceptions::ExceptionValue::pin(py, module);
+        if self.is_program_entry() {
+            return match runs {
+                Some(id) => {
+                    let spec = self.spec(py, id)?;
+                    crate::builtins::platform::importlib_init_module_attrs_impl(
+                        py,
+                        spec.bits(),
+                        module.bits(),
+                        false,
+                    )
+                }
+                None => crate::builtins::modules::publish_script_metadata(
+                    py,
+                    module.bits(),
+                    self.registry.origin_of(self.id),
+                ),
+            };
+        }
+        if initialization.specs[index].load(Ordering::Acquire) != 0 {
+            return Err(raise_exception::<_>(
+                py,
+                BuiltinExc::RuntimeError,
+                "initializer spec was already admitted",
+            ));
+        }
+        // An admission marker prevents callback reentry from capturing a
+        // different spec. The exact namespace still owns bootstrap waiting
+        // until metadata admission finishes; the marker retains no object.
+        initialization.specs[index].store(none_bits(), Ordering::Release);
+        let spec = self.spec(py, self.id)?;
+        crate::builtins::platform::importlib_init_module_attrs_impl(
+            py,
+            spec.bits(),
+            module.bits(),
+            false,
+        )?;
+        set_spec_initializing(py, spec.bits(), true);
+        if exception_pending(py) {
+            return Err(none_bits());
+        }
+        initialization.specs[index].store(spec.into_bits(), Ordering::Release);
+        Ok(())
+    }
 }
 
 fn finish_initializing_spec(py: &PyToken<'_>, table: &'static ModuleTable, id: u32) {

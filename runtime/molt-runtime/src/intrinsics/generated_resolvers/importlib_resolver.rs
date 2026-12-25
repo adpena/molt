@@ -110,9 +110,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_loader_basics_type" => {
             Some(crate::molt_importlib_loader_basics_type as *const ())
         }
-        "molt_importlib_compiled_loader" => {
-            Some(crate::molt_importlib_compiled_loader as *const ())
-        }
         "molt_importlib_find_spec" => Some(crate::molt_importlib_find_spec as *const ()),
         "molt_importlib_reload" => Some(crate::molt_importlib_reload as *const ()),
         "molt_importlib_bootstrap_payload" => {

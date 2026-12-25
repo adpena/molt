@@ -1365,7 +1365,6 @@ pub enum RuntimeFn {
     ImportlibBootstrapPayload,
     ImportlibBuiltinImporterType,
     ImportlibCoerceModuleName,
-    ImportlibCompiledLoader,
     ImportlibCompiledLoaderCreateModule,
     ImportlibCompiledLoaderExecModule,
     ImportlibCompiledLoaderFindSpec,
@@ -1809,7 +1808,6 @@ pub enum RuntimeFn {
     ModuleImportFrom,
     ModuleImportStar,
     ModuleInit,
-    ModuleInitializationSpec,
     ModuleNew,
     ModuleRegistryInstall,
     ModuleRepr,
@@ -4222,7 +4220,6 @@ impl RuntimeFn {
         Self::ImportlibBootstrapPayload,
         Self::ImportlibBuiltinImporterType,
         Self::ImportlibCoerceModuleName,
-        Self::ImportlibCompiledLoader,
         Self::ImportlibCompiledLoaderCreateModule,
         Self::ImportlibCompiledLoaderExecModule,
         Self::ImportlibCompiledLoaderFindSpec,
@@ -4666,7 +4663,6 @@ impl RuntimeFn {
         Self::ModuleImportFrom,
         Self::ModuleImportStar,
         Self::ModuleInit,
-        Self::ModuleInitializationSpec,
         Self::ModuleNew,
         Self::ModuleRegistryInstall,
         Self::ModuleRepr,
@@ -5845,7 +5841,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2853;
+    pub const COUNT: usize = 2851;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -26392,23 +26388,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_importlib_compiled_loader",
-        linker_symbol: "molt_importlib_compiled_loader__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 0,
-        param_types: PARAMS_NONE,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFC453904E4A,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_importlib_compiled_loader_create_module",
         linker_symbol: "molt_importlib_compiled_loader_create_module__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -33670,23 +33649,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFE848382BB9,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_module_initialization_spec",
-        linker_symbol: "molt_module_initialization_spec__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 2,
-        param_types: PARAMS_WW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFEBF2DFC9FE,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53458,7 +53420,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "25ba137ab8708fe74f638a6bf97da6cde00ed810c34d02e04d3a31dc11d0687a";
+    "fb2706cd10f14978d5bd6a94d4c4cd5362f18fc89c85a21bbfd8d1819dcc1cfb";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

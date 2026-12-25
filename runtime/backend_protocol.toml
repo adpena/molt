@@ -732,7 +732,6 @@ fields = [
   { name = "filename", type = "str" },
   { name = "mode", type = "ProgramInitializerMode" },
   { name = "requires_app_bindings", type = "bool", doc = "This entry must publish its final host callable binding decisions." },
-  { name = "package_directory", type = "str?" },
   { name = "global_layout", type = "[str]" },
   { name = "import_hook", type = "ProgramImportHook" },
   { name = "frame_locals", type = "ProgramFrameLocals" },
@@ -752,7 +751,7 @@ variants = ["canonical", "observe_frame"]
 [[enum]]
 name = "ProgramInitializerMode"
 doc = "How the admitted module enters the program."
-variants = ["script", "script_unless_spawning", "imported", "main", "main_unless_spawning"]
+variants = ["imported", "main", "main_unless_spawning"]
 
 [[struct]]
 name = "ProgramFixedImport"

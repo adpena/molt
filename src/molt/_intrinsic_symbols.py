@@ -1082,7 +1082,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_importlib_frozen_importer_type": ("molt_importlib_frozen_importer_type", 0),
     "molt_importlib_path_finder_type": ("molt_importlib_path_finder_type", 0),
     "molt_importlib_loader_basics_type": ("molt_importlib_loader_basics_type", 0),
-    "molt_importlib_compiled_loader": ("molt_importlib_compiled_loader", 0),
     "molt_importlib_find_spec": ("molt_importlib_find_spec", 3),
     "molt_imp_acquire_lock": ("molt_imp_acquire_lock", 0),
     "molt_imp_release_lock": ("molt_imp_release_lock", 0),
@@ -1141,7 +1140,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_copyreg_remove_extension": ("molt_copyreg_remove_extension", 3),
     "molt_copyreg_clear_extension_cache": ("molt_copyreg_clear_extension_cache", 0),
     "molt_module_cache_set": ("molt_module_cache_set", 2),
-    "molt_module_initialization_spec": ("molt_module_initialization_spec", 2),
     "molt_exception_match_handler": ("molt_exception_match_handler", 2),
     "molt_exception_new_builtin_kw": ("molt_exception_new_builtin_kw", 4),
     "molt_exception_active": ("molt_exception_active", 0),
@@ -2409,7 +2407,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x1bd6e320e3892eae
-INTRINSIC_MANIFEST_FINGERPRINT = 0xc0c30f905ba38957
+INTRINSIC_MANIFEST_FINGERPRINT = 0x50f857108e053ec6
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

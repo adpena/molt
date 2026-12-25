@@ -575,14 +575,11 @@ def test_module_annotation_callables_follow_frame_and_import_metadata(
         for index, op in enumerate(ops)
         if op.kind == "MODULE_SET_ATTR"
     }
-    (spec_admission,) = [
-        index
-        for index, op in enumerate(ops)
-        if op.kind == "CALL" and op.args[0] == "molt_module_initialization_spec"
-    ]
-    assert enter < spec_admission < publication
-    assert ops[spec_admission].args[1] == gen.module_obj
-    assert "__spec__" not in metadata_stores
+    # The runtime gives the module its spec when the body publishes its namespace.
+    assert enter < publication
+    assert not {"__file__", "__package__", "__path__", "__spec__"} & set(
+        metadata_stores
+    )
     assert metadata_stores["__doc__"] > publication
     annotation_functions = [
         index

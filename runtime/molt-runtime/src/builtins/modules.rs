@@ -50,6 +50,7 @@ pub(crate) use type_protocol::publish_module_methods;
 
 pub(crate) use execution::{
     ExecutionMetadata, clear_module_execution_tls_storage, execute_compiled_module,
+    publish_execution_metadata, publish_script_metadata,
 };
 use execution::{copy_dict_entries, execution_sys_path_entries, module_dict_ptr};
 pub use type_attributes::*;
@@ -3319,22 +3320,7 @@ pub(crate) fn module_set_attr(
             }
             return Ok(());
         }
-        let (effective_val_bits, owned) =
-            match execution::module_metadata_store(_py, module_bits, attr_bits, attr) {
-                Ok(execution::MetadataStore::Body) => (val_bits, None),
-                Ok(execution::MetadataStore::Value { bits, owned }) => {
-                    (bits, owned.then_some(bits))
-                }
-                Ok(execution::MetadataStore::Absent) => return Ok(()),
-                Err(_) => return Err(()),
-            };
-        let stored = dict_set_in_place(_py, dict_ptr, attr_bits, effective_val_bits)
-            && execution::after_module_metadata_set(_py, module_bits, attr, effective_val_bits)
-                .is_ok();
-        if let Some(bits) = owned {
-            dec_ref_bits(_py, bits);
-        }
-        if !stored {
+        if !dict_set_in_place(_py, dict_ptr, attr_bits, val_bits) {
             return Err(());
         }
         super::module_table::lazy_import_policy(_py).assigned(
