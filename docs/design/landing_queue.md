@@ -518,13 +518,16 @@ under no status; an ignored case is reported. The gate selects its packages by
 name with `-p`, and the row's file is in one of them, so the same path in
 another crate answers nothing and a gate that names no package retires
 nothing. The row's file holds `fn name` on the base. At the head no Rust file
-of a selected package holds `fn name`, so a test that a `cfg`, a feature, a
-filter or a move to another file kept from running is still a loss. A
-`renamed to` row exempts only its own file, and that file must be in a
-selected package and hold the new name. The search is by name, on the safe
-side: a second function of the same name in those packages refuses the
-retirement, and a test that a macro writes cannot retire. It does not see a
-test whose source lies outside the selected packages.
+in the tree holds `fn name`, in any package, so a test that a `cfg`, a
+feature, a filter or a move kept from running is still a loss. A `renamed to`
+row that keeps the name exempts its own file, which must then hold the name
+exactly once; that file must be in a selected package and the new identity
+must pass. The search is by name, on the safe side: any other function of
+the same name in the tree refuses the retirement. It reads `fn`, white space,
+then the name, in `.rs` files. It does not see a test that the lane rewrote
+into a macro call, moved by `include!` into a file of another kind, or
+split by a comment between `fn` and the name; the owner's row is the control
+for those.
 Inline tests share a file with their code:
 the citing commit deletes the code and its tests together, and no other
 commit of the lane changes that file. The count rule below does not apply to

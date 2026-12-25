@@ -11139,20 +11139,23 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
     # does. The row names the file; the source and the paired run prove absence.
     _, work = origin_and_clone
     lib, other = "crates/a/src/lib.rs", "crates/b/src/lib.rs"
-    gone, old = "    #[test]\n    fn gone() {}\n", "    #[test]\n    fn old() {}\n"
-    body = "mod m {\n    #[test]\n    fn stable() {}\n" + gone + old + "}\n"
-    module = "crates/a/src/m.rs"
+    gone, old, kept = (
+        f"    #[test]\n    fn {name}() {{}}\n" for name in ("gone", "old", "kept")
+    )
+    body = "mod m {\n    #[test]\n    fn stable() {}\n" + gone + old + kept + "}\n"
+    module = "crates/shared/m.rs"
     files = {
         str(LEDGER_PATH): (
             f"## Open\n\n| HF-1 | feature | retired-test `{lib}::m::gone` "
             f"deleted with `{lib}`; retired-test `{lib}::m::old` renamed to "
-            f"`{other}::m::stable` with the same assertions. |\n"
+            f"`{other}::m::stable` with the same assertions; retired-test "
+            f"`{lib}::m::kept` renamed to `{lib}::n::kept` with the same assertions. |\n"
         ),
         module: "",
         "crates/a/Cargo.toml": '[package]\nname = "a"\n',
         "crates/b/Cargo.toml": '[package]\nname = "b"\n',
         lib: body,
-        other: body,
+        other: "mod m {\n    #[test]\n    fn stable() {}\n}\n",
     }
     for path, text in files.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
@@ -11225,9 +11228,23 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
     # A test that a cfg turned off is still in its file.
     gated = head(body.replace("fn gone", "#[cfg(any())]\n    fn gone"))
     assert retire(gated, stable) is admission.Outcome.REFUSED
-    # A module that moved with its test still holds it.
-    away = head("mod m;\n", moved=body.replace("fn gone", "#[cfg(any())]\n    fn gone"))
+    # A module that moved out of the crate with its test still holds it.
+    away = head(
+        '#[path = "../../shared/m.rs"]\nmod m;\n',
+        moved=body.replace("fn gone", "#[cfg(any())]\n    fn gone"),
+    )
     assert retire(away, stable) is admission.Outcome.REFUSED
+    # A rename keeps one definition; the old test left beside it is a loss.
+    there = stable + suite("n::kept", "ok")
+    renamed = head(body.replace(kept, "") + "mod n {\n" + kept + "}\n")
+    assert retire(renamed, there, lost="m::kept") is admission.Outcome.LANDED
+    doubled = head(
+        body.replace("fn kept", "#[cfg(any())]\n    fn kept")
+        + "mod n {\n"
+        + kept
+        + "}\n"
+    )
+    assert retire(doubled, there, lost="m::kept") is admission.Outcome.REFUSED
     # The citing commit must be the only change to the file.
     again = head(body.replace(gone, ""), body.replace(gone, "    // later\n"))
     assert retire(again, stable) is admission.Outcome.REFUSED

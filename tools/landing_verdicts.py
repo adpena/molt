@@ -19,6 +19,7 @@ from collections.abc import (
     Collection,
     Generator,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
@@ -361,32 +362,26 @@ def _rust_package(git: Git, commit: str, source: str) -> str | None:
     return None
 
 
-def _defines(git: Git, commit: str, source: str, leaf: str) -> bool:
-    """Whether ``source`` in ``commit`` holds ``fn <leaf>``. A Git error raises."""
-    if not git._run(["ls-tree", "--name-only", commit, "--", source]).stdout.strip():
-        return False
+def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
+    """How often ``source`` in ``commit`` holds ``fn <leaf>``. A Git error raises."""
+    if not git._run(["ls-tree", "-z", "--name-only", commit, "--", source]).stdout:
+        return 0
     text = git._run(["show", f"{commit}:{source}"]).stdout
-    return re.search(rf"\bfn\s+{re.escape(leaf)}\b", text) is not None
+    return len(re.findall(rf"\bfn\s+{re.escape(leaf)}\b", text))
 
 
-def _definers(git: Git, commit: str, leaf: str) -> list[str]:
-    """Every Rust file in ``commit`` that holds ``fn <leaf>``."""
+def _definers(git: Git, commit: str, leaf: str) -> Iterator[str]:
+    """Every Rust file in ``commit`` that holds ``fn <leaf>``, in any package."""
     found = git._run(
-        [
-            "grep",
-            "-l",
-            "-E",
-            f"fn[[:space:]]+{leaf}([^A-Za-z0-9_]|$)",
-            commit,
-            "--",
-            "*.rs",
-        ],
+        ["grep", "-z", "-l", "-w", "-F", "-e", leaf, commit, "--", "*.rs"],
         check=False,
     )
     if found.returncode not in (0, 1):
         raise RuntimeError(f"git grep failed in {commit}: {found.stderr.strip()}")
-    paths = (line.partition(":")[2] for line in found.stdout.splitlines())
-    return [path for path in paths if _defines(git, commit, path, leaf)]
+    for entry in found.stdout.split("\0"):
+        path = entry.partition(":")[2]
+        if path and _definitions(git, commit, path, leaf):
+            yield path
 
 
 def retired_rust_tests(
@@ -402,10 +397,11 @@ def retired_rust_tests(
     A libtest identity names no file, so the row does: its node is the source
     file, then the whole identity. Source and the paired run establish absence,
     where pytest has collection. The paired run reports the identity under no
-    status. The row's file held ``fn <leaf>`` on the base. At the head no Rust
-    file of a package the gate selects by name holds ``fn <leaf>``, so a test
-    that a ``cfg``, a feature, a filter or a move kept from running is still a
-    loss. The row and its citing commit then prove the rest, as for pytest.
+    status. The row's file is in a package the gate selects by name and held
+    ``fn <leaf>`` on the base. At the head no Rust file in the tree holds
+    ``fn <leaf>``, so a test that a ``cfg``, a feature, a filter or a move kept
+    from running is still a loss. The row and its citing commit then prove the
+    rest, as for pytest.
     """
     reported: set[str] = set()
     for unit in paired:
@@ -418,7 +414,11 @@ def retired_rust_tests(
     flags = gate.argv[: gate.argv.index("--")] if "--" in gate.argv else gate.argv
     packages = {
         value for flag, value in zip(flags, flags[1:]) if flag in ("-p", "--package")
-    } | {flag.partition("=")[2] for flag in flags if flag.startswith("--package=")}
+    } | {
+        flag.partition("=")[2] if flag.startswith("--") else flag[2:]
+        for flag in flags
+        if flag.startswith("--package=") or (flag[:2] == "-p" != flag[:3])
+    }
 
     def selected(commit: str, source: str) -> bool:
         return _rust_package(git, commit, source) in packages
@@ -444,7 +444,7 @@ def retired_rust_tests(
             reasons[identity] = (
                 RetirementRefusal.AMBIGUOUS if cases else RetirementRefusal.NO_ROW
             )
-        elif not _defines(git, base, cases[0].node.partition("::")[0], leaf):
+        elif not _definitions(git, base, cases[0].node.partition("::")[0], leaf):
             reasons[identity] = "the row's file did not define the test on the base"
         else:
             nodes[cases[0].node] = identity
@@ -459,21 +459,26 @@ def retired_rust_tests(
             reasons[identity] = RetirementRefusal.NO_REASON
             continue
         moved, _, successor = (proof.replacement or "").partition("::")
+        renamed = successor.rpartition("::")[2]
         if proof.replacement and not (
             successor in passed
             and moved.endswith(".rs")
             and selected(head, moved)
-            and _defines(git, head, moved, successor.rpartition("::")[2])
+            and _definitions(git, head, moved, renamed)
         ):
             reasons[identity] = RetirementRefusal.REPLACEMENT
             continue
-        kept = [
-            path
-            for path in _definers(git, head, leaf)
-            if selected(head, path)
-            and not (path == moved and successor.rpartition("::")[2] == leaf)
-        ]
-        reasons[identity] = f"{kept[0]} still defines the test" if kept else proof
+        # A rename that keeps the name leaves one definition, in its own file.
+        kept = next(
+            (
+                path
+                for path in _definers(git, head, leaf)
+                if (path, renamed) != (moved, leaf)
+                or _definitions(git, head, path, leaf) != 1
+            ),
+            None,
+        )
+        reasons[identity] = f"{kept} still defines the test" if kept else proof
     return reasons
 
 
