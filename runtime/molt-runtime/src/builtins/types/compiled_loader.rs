@@ -198,39 +198,57 @@ fn loader_basics_class(py: &PyToken<'_>) -> u64 {
     )
 }
 
-/// The body that the build compiled from the file of `loader`, when the code of
-/// `loader` is that file's. `get_filename` checks the name as in CPython.
-fn compiled_body_of_file(
-    py: &PyToken<'_>,
+/// What `exec_module` finds for a loader of file code.
+enum LoaderCode<'a, 'py> {
+    /// The code is a file that the build compiled as this module.
+    Compiled(&'static str),
+    /// The code is a file that the build did not compile.
+    UnseenFile(crate::builtins::exceptions::ExceptionValue<'a, 'py>),
+    /// The loader makes its code itself.
+    Own,
+}
+
+/// Whether `loader.key` is the method that `class` defines, read as CPython
+/// reads it: an attribute of the instance or of a subclass wins.
+fn is_method_of(py: &PyToken<'_>, loader: u64, class: *mut u8, key: u64) -> Result<bool, u64> {
+    use crate::builtins::exceptions::ExceptionValue;
+    let none = MoltObject::none().bits();
+    let method = crate::builtins::attributes::get_attr_name(py, loader, key).map_err(|()| none)?;
+    let method = ExceptionValue::adopt(py, method);
+    let defined = unsafe { crate::builtins::attr::class_attr_lookup_raw_mro(py, class, key) }
+        .map_err(|()| none)?;
+    Ok(obj_from_bits(method.bits())
+        .as_ptr()
+        .is_some_and(|ptr| unsafe {
+            object_type_id(ptr) == crate::TYPE_ID_BOUND_METHOD
+                && crate::bound_method_self_bits(ptr) == loader
+                && Some(crate::bound_method_func_bits(ptr)) == defined
+        }))
+}
+
+/// The code of `loader`. `get_filename` checks the name as in CPython.
+fn code_of_loader<'a, 'py>(
+    py: &'a PyToken<'py>,
     loader: u64,
     name: u64,
-) -> Result<Option<&'static str>, u64> {
+) -> Result<LoaderCode<'a, 'py>, u64> {
     use crate::builtins::exceptions::ExceptionValue;
     let none = MoltObject::none().bits();
     let source = crate::builtins::platform::external_global(py, crate::NameId::SourceFileLoader)?;
-    let class_of = |bits| obj_from_bits(bits).as_ptr();
-    let (Some(class), Some(source)) = (class_of(type_of_bits(py, loader)), class_of(source.bits()))
-    else {
-        return Ok(None);
+    let Some(source) = obj_from_bits(source.bits()).as_ptr() else {
+        return Ok(LoaderCode::Own);
     };
-    // A loader that makes its own code has no compiled body.
     for method in [
         crate::NameId::GetCode,
         crate::NameId::GetData,
         crate::NameId::SourceToCode,
     ] {
         let key = method.bits(py);
-        let read = |class| unsafe {
-            crate::builtins::attr::class_attr_lookup_raw_mro(py, class, key)
-                .map(|found| found.map(|bits| ExceptionValue::pin(py, bits)))
-                .map_err(|()| none)
-        };
         if key == 0 {
             return Err(none);
         }
-        let (own, pinned) = (read(class)?, read(source)?);
-        if own.map(|own| own.bits()) != pinned.map(|pinned| pinned.bits()) {
-            return Ok(None);
+        if !is_method_of(py, loader, source, key)? {
+            return Ok(LoaderCode::Own);
         }
     }
     let key = crate::NameId::GetFilename.bits(py);
@@ -245,11 +263,10 @@ fn compiled_body_of_file(
     }
     let path = ExceptionValue::adopt(py, path);
     let text = |bits| string_obj_to_owned(obj_from_bits(bits));
-    let (Some(path), Some(name)) = (text(path.bits()), text(name)) else {
-        return Ok(None);
-    };
-    Ok(crate::builtins::module_table::module_registry()
-        .and_then(|registry| registry.source_at(&path, &name)))
+    let body = text(path.bits()).zip(text(name)).and_then(|(path, name)| {
+        crate::builtins::module_table::module_registry()?.source_at(py, &path, &name)
+    });
+    Ok(body.map_or(LoaderCode::UnseenFile(path), LoaderCode::Compiled))
 }
 
 /// The one place where file code starts to run. CPython reads the source or the
@@ -270,19 +287,25 @@ pub(crate) fn molt_importlib_loader_basics_exec_module_attached_body(
             return none;
         };
         let name = crate::builtins::exceptions::ExceptionValue::adopt(py, name);
-        match compiled_body_of_file(py, loader, name.bits()) {
-            Ok(Some(body)) => {
+        let quoted = |bits| crate::object::ops_format::format_obj_bytes(py, obj_from_bits(bits));
+        let cause = match code_of_loader(py, loader, name.bits()) {
+            Ok(LoaderCode::Compiled(body)) => {
                 let run_name = string_obj_to_owned(obj_from_bits(name.bits())).unwrap_or_default();
                 return execute_body_in(py, body, &run_name, module);
             }
-            Ok(None) => {}
+            Ok(LoaderCode::UnseenFile(path)) => [
+                b"the build did not compile ".as_slice(),
+                &quoted(path.bits()),
+            ]
+            .concat(),
+            Ok(LoaderCode::Own) => b"its loader makes code that the build did not compile".to_vec(),
             Err(error) => return error,
-        }
-        let quoted = crate::object::ops_format::format_obj_bytes(py, obj_from_bits(name.bits()));
+        };
+        let module_name = quoted(name.bits());
         if exception_pending(py) {
             return none;
         }
-        let message = [b"No module named ".as_slice(), &quoted].concat();
+        let message = [b"No module named ".as_slice(), &module_name, b": ", &cause].concat();
         crate::builtins::exceptions::raise_module_not_found(py, &message, name.bits())
     })
 }

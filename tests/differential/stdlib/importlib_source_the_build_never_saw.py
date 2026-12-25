@@ -2,8 +2,9 @@
 """Purpose: a file that appears after the build is a module that does not exist.
 
 CPython runs such a file. Molt refuses it with ModuleNotFoundError, for source
-and for bytecode. Each file raises that same error itself, so the two agree on
-the class, the text and the `name` attribute.
+and for bytecode, and says that the build did not compile it. Each file raises
+that same error itself, so the two agree on the class, the text and the `name`
+attribute.
 """
 
 import importlib
@@ -21,15 +22,30 @@ if not os.path.isdir(base):
     base = os.getcwd()  # a WASI program sees no host temp directory
 root = os.path.join(base, f"late_source_{os.getpid()}")
 package = os.path.join(root, "late_package")
+
+
+def show(error):
+    text = str(error).replace(root, "ROOT")
+    print(type(error).__name__, text, getattr(error, "name", None))
+
+
 os.mkdir(root)
 os.mkdir(package)
 sys.dont_write_bytecode = True
 try:
+    direct = os.path.join(root, "late_direct.py")
+    unseen = "the build did not compile "
+    own = "its loader makes code that the build did not compile"
     texts = {}
-    for name in ("late_source", "late_bytecode", "late_package", "late_direct"):
-        texts[name] = (
-            f"raise ModuleNotFoundError(\"No module named '{name}'\", name='{name}')\n"
-        )
+    for name, cause in (
+        ("late_source", unseen + repr(os.path.join(root, "late_source.py"))),
+        ("late_bytecode", own),
+        ("late_package", unseen + repr(os.path.join(package, "__init__.py"))),
+        ("late_direct", unseen + repr(direct)),
+        ("late_own", own),
+    ):
+        message = f"No module named {name!r}: {cause}"
+        texts[name] = f"raise ModuleNotFoundError({message!r}, name={name!r})\n"
     with open(os.path.join(root, "late_source.py"), "w") as handle:
         handle.write(texts["late_source"])
     try:
@@ -41,7 +57,6 @@ try:
         handle.write(data)
     with open(os.path.join(package, "__init__.py"), "w") as handle:
         handle.write(texts["late_package"])
-    direct = os.path.join(root, "late_direct.py")
     with open(direct, "w") as handle:
         handle.write(texts["late_direct"])
 
@@ -52,7 +67,7 @@ try:
             try:
                 load(name)
             except Exception as error:
-                print(type(error).__name__, error, getattr(error, "name", None))
+                show(error)
             print(name in sys.modules)
 
     loader = external.SourceFileLoader("late_direct", direct)
@@ -61,7 +76,17 @@ try:
     try:
         loader.exec_module(module)
     except Exception as error:
-        print(type(error).__name__, error, getattr(error, "name", None))
+        show(error)
+
+    # An attribute of the instance wins over the method of the class.
+    loader = external.SourceFileLoader("late_own", direct)
+    loader.get_data = lambda path: texts["late_own"].encode()
+    spec = importlib.util.spec_from_file_location("late_own", direct, loader=loader)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        loader.exec_module(module)
+    except Exception as error:
+        show(error)
 finally:
     for folder in (package, root):
         for name in os.listdir(folder):

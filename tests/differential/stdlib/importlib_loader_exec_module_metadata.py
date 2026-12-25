@@ -38,6 +38,13 @@ plain_spec.loader.exec_module(bare)
 print("file loader, bare module", metadata(bare), bare.value)
 print("body module name", bare.__name__)
 
+# Another spelling of the path names the same file.
+respelled = os.path.join(package_dir, "..", os.path.basename(package_dir), "plain.py")
+respelled_spec = importlib.util.spec_from_file_location(PLAIN, respelled)
+again = types.ModuleType(PLAIN)
+respelled_spec.loader.exec_module(again)
+print("file loader, respelled path", again.value, ".." in respelled_spec.origin)
+
 # The import system's loader for the package, with __path__ but no __spec__.
 package_spec = importlib.util.find_spec("importlib_loader_exec_metadata_pkg")
 locations = [package_dir]

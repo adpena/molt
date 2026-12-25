@@ -285,18 +285,34 @@ impl ModuleRegistry {
 
     /// The module whose body the build compiled from the file `path`. `name`
     /// comes first: two rows can share a file (`__main__` and its module).
-    pub(crate) fn source_at(&self, path: &str, name: &str) -> Option<&'static str> {
-        let compiled = |id: u32| {
-            let row = self.row(id);
-            row.kind == RegistryKind::Source
-                && row.module_flags.contains(RegistryFlag::HasLocation)
-                && self.origin_of(id) == path
+    /// Another spelling of the path names the same file when both resolve to
+    /// one location. A program without `fs.read` compares the spelling only.
+    pub(crate) fn source_at(
+        &self,
+        py: &PyToken<'_>,
+        path: &str,
+        name: &str,
+    ) -> Option<&'static str> {
+        let find = |same_file: &dyn Fn(&str) -> bool| {
+            let compiled = |id: u32| {
+                let row = self.row(id);
+                row.kind == RegistryKind::Source
+                    && row.module_flags.contains(RegistryFlag::HasLocation)
+                    && same_file(self.origin_of(id))
+            };
+            self.id_of(name)
+                .map(|id| self.execution_target_id(id))
+                .filter(|&id| compiled(id))
+                .or_else(|| (0..self.count).find(|&id| compiled(id)))
+                .map(|id| self.name_of(id))
         };
-        self.id_of(name)
-            .map(|id| self.execution_target_id(id))
-            .filter(|&id| compiled(id))
-            .or_else(|| (0..self.count).find(|&id| compiled(id)))
-            .map(|id| self.name_of(id))
+        find(&|origin| origin == path).or_else(|| {
+            if !crate::has_capability(py, crate::CapabilityId::FsRead) {
+                return None;
+            }
+            let file = std::fs::canonicalize(path).ok()?;
+            find(&|origin| std::fs::canonicalize(origin).is_ok_and(|origin| origin == file))
+        })
     }
 
     fn execution_target_id(&self, mut id: u32) -> u32 {
