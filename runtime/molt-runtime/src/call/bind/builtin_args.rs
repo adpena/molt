@@ -534,6 +534,12 @@ unsafe fn bind_builtin_object_constructor(
         type_of_bits(py, receiver)
     };
     if args.pos.len() > 1 || !args.kw_names.is_empty() {
+        if matches!(call, ObjectConstructorCall::New)
+            && let Some(class) = obj_from_bits(receiver).as_ptr()
+            && unsafe { crate::builtins::types::refuse_object_new(py, class) }
+        {
+            return None;
+        }
         let allowed = match unsafe { object_constructor_extra_args_allowed(py, class, call) } {
             Ok(allowed) => allowed,
             Err(()) => return None,

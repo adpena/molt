@@ -205,7 +205,11 @@ pub(crate) unsafe fn compute(class: *mut u8) -> ClassLifecyclePlan {
             // The one formula, which a proven allocation site also compiles in.
             word |= molt_codegen_abi::object_lifecycle::plain_instance_plan(
                 words,
-                !class_storage::class_is_abstract(class),
+                !class_storage::class_is_abstract(class)
+                    && !class_storage::class_declares(
+                        class,
+                        class_storage::ClassDeclaration::DisallowInstantiation,
+                    ),
             );
         }
         ClassLifecyclePlan(word)

@@ -147,6 +147,7 @@ impl ClassSemanticPolicy {
             }
             if self.disallow_instantiation {
                 class_declare(class, ClassDeclaration::DisallowInstantiation);
+                super::lifecycle_plan::refresh(class);
             }
             if (!self.immutable || super::class_set_immutable(py, class))
                 && (self.basetype || super::class_set_not_base(py, class))
@@ -528,19 +529,46 @@ pub(crate) unsafe fn refuse_instantiation(py: &PyToken<'_>, class: *mut u8) -> b
         if !class_declares(class, ClassDeclaration::DisallowInstantiation) {
             return false;
         }
+        let name = uninstantiable_name(py, class);
+        crate::raise_exception::<u64>(
+            py,
+            crate::BuiltinExc::TypeError,
+            &format!("cannot create '{name}' instances"),
+        );
+        true
+    }
+}
+
+unsafe fn uninstantiable_name(py: &PyToken<'_>, class: *mut u8) -> String {
+    unsafe {
         let bits = MoltObject::from_ptr(class).bits();
-        let name = if class_declares(class, ClassDeclaration::StructSequence) {
+        if class_declares(class, ClassDeclaration::StructSequence) {
             crate::builtins::structseq::native_name(py, bits)
         } else {
             String::from_utf8_lossy(&crate::builtins::classes::class_fully_qualified_name(
                 py, bits,
             ))
             .into_owned()
-        };
+        }
+    }
+}
+
+/// Refuse `base.__new__(class)` for a type that has no `__new__`. CPython's
+/// `tp_new_wrapper` sees that before it reads the other arguments. Its text is
+/// the text of a call since 3.13 (gh-78465), and the unsafe-base text on 3.12.
+pub(crate) unsafe fn refuse_inherited_new(py: &PyToken<'_>, base: &str, class: *mut u8) -> bool {
+    unsafe {
+        if !class_declares(class, ClassDeclaration::DisallowInstantiation) {
+            return false;
+        }
+        if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+            return refuse_instantiation(py, class);
+        }
+        let name = uninstantiable_name(py, class);
         crate::raise_exception::<u64>(
             py,
             crate::BuiltinExc::TypeError,
-            &format!("cannot create '{name}' instances"),
+            &format!("{base}.__new__({name}) is not safe, use {name}.__new__()"),
         );
         true
     }

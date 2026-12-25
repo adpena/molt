@@ -776,27 +776,38 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
                 crate::object::gc::gc_publish_initialized(_py, ptr);
                 return bits;
             }
-            if crate::object::class_finish_definition(_py, cls_ptr).is_err() {
+            if refuse_object_new(_py, cls_ptr) {
                 return MoltObject::none().bits();
             }
-        }
-        let object_new_allocates = unsafe {
-            crate::object::class_instance_type_id(cls_ptr) == TYPE_ID_OBJECT
-                && crate::object::class_instance_shape_id(cls_ptr).allows_object_new()
-                && intrinsic_layout_owner(_py, cls_ptr).is_none()
-        };
-        if !object_new_allocates {
-            let name = crate::builtins::classes::class_tp_name_text(_py, cls_bits);
-            let msg = format!("object.__new__({name}) is not safe, use {name}.__new__()");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        unsafe {
             if reject_abstract_object_new(_py, cls_ptr) {
                 return MoltObject::none().bits();
             }
             alloc_instance_for_class(_py, cls_ptr)
         }
     })
+}
+
+/// Refuse a class that `object.__new__` cannot allocate. CPython's
+/// `tp_new_wrapper` decides this before `object_new` reads extra arguments.
+pub(crate) unsafe fn refuse_object_new(py: &crate::PyToken<'_>, class: *mut u8) -> bool {
+    unsafe {
+        if crate::object::class_finish_definition(py, class).is_err()
+            || crate::object::class_storage::refuse_inherited_new(py, "object", class)
+        {
+            return true;
+        }
+        if crate::object::class_instance_type_id(class) == TYPE_ID_OBJECT
+            && crate::object::class_instance_shape_id(class).allows_object_new()
+            && intrinsic_layout_owner(py, class).is_none()
+        {
+            return false;
+        }
+        let bits = MoltObject::from_ptr(class).bits();
+        let name = crate::builtins::classes::class_tp_name_text(py, bits);
+        let message = format!("object.__new__({name}) is not safe, use {name}.__new__()");
+        raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
+        true
+    }
 }
 
 /// Abstractness constrains object_new, not type_call or custom/native allocators.
@@ -895,7 +906,8 @@ pub(crate) fn molt_tuple_new_bound_attached_body(
             )
         } {
             let name = crate::builtins::structseq::native_name(_py, cls_bits);
-            if unsafe { crate::object::class_storage::refuse_instantiation(_py, cls_ptr) } {
+            if unsafe { crate::object::class_storage::refuse_inherited_new(_py, "tuple", cls_ptr) }
+            {
                 return MoltObject::none().bits();
             }
             return raise_exception(

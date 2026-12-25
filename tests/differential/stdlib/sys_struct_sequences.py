@@ -98,6 +98,11 @@ for name in (
         print("construct", name, "ok", len(made), type(made) is cls)
     except TypeError as exc:
         print("construct", name, "TypeError", exc)
+    for base, arguments in ((object, (cls,)), (object, (cls, 1)), (tuple, (cls, ()))):
+        try:
+            print("inherited new", name, type(base.__new__(*arguments)))
+        except TypeError as exc:
+            print("inherited new", name, base.__name__, len(arguments), exc)
 try:
     type(sys.float_info)((1, 2))
 except TypeError as exc:
