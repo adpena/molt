@@ -206,6 +206,7 @@ pub struct RegistryImage<'a> {
 pub struct AdmittedRegistryRow {
     pub initializer: RegistryInitializerWord,
     pub parent: Option<u32>,
+    /// The provider of an alias, or the module that `__main__` runs by name.
     pub alias_target: Option<u32>,
     pub kind: RegistryKind,
     pub module_flags: RegistryFlags,
