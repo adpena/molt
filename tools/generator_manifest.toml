@@ -855,6 +855,7 @@ audited_defaults = []
 tool = "tools/gen_stdlib_members.py"
 outputs = [
   "src/molt/_stdlib_members_generated.py",
+  "src/molt/_stdlib_reference_pins_generated.py",
   "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs",
   "runtime/molt-runtime/src/builtins/stdlib_roots_generated.rs",
 ]
