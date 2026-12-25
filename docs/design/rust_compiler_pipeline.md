@@ -1627,26 +1627,33 @@ step 3.
    `dataclasses` is imported: decorate one class before `typing` loads and
    one after.
 
-   **The release ships this library layer** (owner decisions: the
+   **The release ships this library layer.** The owner approved shipped scan
+   summaries (the
    [stdlib plan](../spec/areas/compat/plans/stdlib_lowering_plan.md), "Stdlib
-   summaries are a toolchain artifact"; higher priority, 2026-12-18; strong
-   facts by default and weak ones on demand, 2026-12-23). An installed Molt
-   must not compile the standard library on the user's machine for its first
-   program. The layer holds two products: the solved facts and the compiled
-   objects. Each object carries the facts that its compilation consulted.
-   The link checks them and compiles again only the bodies whose facts the
-   program breaks.
+   summaries are a toolchain artifact") and raised the priority of the
+   library work (2026-12-18). To ship the compiled objects too is the
+   integrator's design of 2026-12-23. No critic has read it. An installed
+   Molt must not compile the standard library on the user's machine for its
+   first program. Each object carries the facts that its compilation
+   consulted. The link checks them and compiles again only the bodies whose
+   facts the program breaks.
 
-   What exists, none of it on main. The facts half was built twice. In the
-   source layer of 2026-12-18 (design `d2462c7152`, code up to `9922fa7148`,
-   on `lane/reflected-demand`) a second application opened, parsed and scanned
-   no library file, and its library part took 1.1 to 1.6 ms (a unit
-   measurement, not the product). Its product switch (`bf46055b98`) refused
-   hello and did not land. The value-flow solver replaced it. A program delta
-   on that solver takes 1.3 to 2.5 ms. Read the source layer as donor text.
-   The objects half is not built: the second program still compiled for 50 s,
-   because its library bodies had other keys (`discovery_value_flow.md` on
-   the solver lane, "The trace").
+   No shipped layer is on main now. Main shipped stdlib source requests from
+   `5d3af87aa4` until `4f69625f3f` deleted them. The facts half was then built
+   twice, and neither landed. In the source layer of 2026-12-18 (design
+   `d2462c7152`, code up to `9922fa7148`, on `lane/reflected-demand`) a second
+   application opened, parsed and scanned no library file. Its library part
+   took 1.147 ms to map, validate and relocate, and 1.586 ms with selection
+   and demand (Darwin arm64, 149 forced occurrences, not the product). Its
+   product switch (`bf46055b98`) refused hello. The value-flow solver replaced
+   it: a program delta there takes 1.3 to 2.5 ms in memory, and the load of
+   the sealed state is not measured. Read the source layer as donor text.
+
+   The shipped objects half is not built. The local cache already reuses
+   library objects: a second program that imports `functools` compiled 0 of
+   12,875 library bodies. What remains is to ship the objects, so that a first
+   build compiles none ([discovery_value_flow.md](discovery_value_flow.md),
+   "The trace").
 
    The baseline before the switch, not a removable amount: these are whole
    phases on the path the switch deletes. Measured on main `1daaabffa3` (2026-12-24, ARM
@@ -1664,7 +1671,8 @@ step 3.
    `src/molt/cli/build_pipeline.py`, HF-1436), so its unchanged and edit times
    are not user times. In one run on main `edf1c4308e` (2026-12-23, ARM, run
    `690d6395`) an edit of a program that imports `datetime` took 14.0 to
-   14.6 s, and 47.6 s with `--verbose`. An edit of hello took 1.8 s.
+   14.6 s and an edit of hello took 1.8 s. With `--verbose` the `datetime`
+   edit took about 47 s on the same day.
 
 The schema for the crossings that remain until the switch lives in
 `runtime/backend_protocol.toml` (version

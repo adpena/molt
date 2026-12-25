@@ -302,18 +302,14 @@ per premise revision.
    Source request records address the captured bytes, parser, target, package role and premise.
    Relative source requests stay symbolic in the record. Graph completion resolves them against
    the current package and filesystem, so byte-identical source can reuse requests after relocation.
-   Release staging now builds the namespace syntax portion for each supported Python target from
-   the sealed stdlib sources. The installed compiler manifest binds the artifact's bytes. Each
-   row is selected by source digest, target, and package; its canonical AST digest and producer
-   identity must match before it can supply the syntax-only namespace summary. The proof still
-   refines those writes against binding facts for the importing program.
-   The same archive carries source requests for stdlib initializers under a closed premise
-   that allows package child bindings. It uses the same key and codec as the writable scan
-   cache, including the exact parser, target plan and namespace premise. The importing program
-   completes admitted requests against its own topology. A revised premise or a demanded body
-   can still require binding analysis.
-   On the five-import workload, the installed archive leaves 790 deferred stdlib scan requests.
-   Twelve already use the release activation premise. Holding other inputs fixed and clearing
+   From `5d3af87aa4` (2026-11-21) release staging built the namespace syntax portion and the
+   initializer source requests, and the installed compiler read them. `4f69625f3f` (2026-12-11)
+   deleted that producer and its readers when discovery moved to Rust. No release ships a stdlib
+   summary now. The replacement is the library layer in step 6 of the switch in
+   [rust_compiler_pipeline.md](../../../../design/rust_compiler_pipeline.md).
+   The measurement below is of the deleted archive. Its lesson holds.
+   On the five-import workload, the installed archive left 790 deferred stdlib scan requests.
+   Twelve already used the release activation premise. Holding other inputs fixed and clearing
    the opaque-activation set left 523 of the other 778 raw request projections identical.
    Changes include source demands and value summaries. Shipping a single
    concrete body result would therefore leave many requests to solve on the importing machine.
