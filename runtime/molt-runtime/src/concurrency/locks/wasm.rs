@@ -321,6 +321,8 @@ struct MoltBarrier {
     broken: Cell<bool>,
 }
 
+/// A stand-in for one thread: WASM has no Python threads, so each access uses the
+/// constant thread id 1 and one dictionary.
 #[cfg(target_arch = "wasm32")]
 struct MoltLocal {
     storage: RefCell<HashMap<u64, u64>>,

@@ -396,7 +396,7 @@ def _local_dict(
     _forget=_local_forget_dict,
 ):
     """The dictionary of this thread. The first use in a thread runs ``__init__``."""
-    data = _get_field(local, "_local__data")
+    data = _get_field(local, "_molt_local_data")
     found = _get(data.handle, False)
     if found is None:
         found = _get(data.handle, True)
@@ -411,7 +411,7 @@ def _local_dict(
 class _local:
     """Thread-local data"""
 
-    __slots__ = ("_local__data", "__weakref__")
+    __slots__ = ("_molt_local_data", "__weakref__")
 
     def __new__(
         cls,
@@ -427,7 +427,7 @@ class _local:
         data = _molt_data(args, kwargs)
         # The call of the class runs ``__init__`` for the thread that makes it.
         _molt_get(data.handle, True)
-        object.__setattr__(self, "_local__data", data)
+        object.__setattr__(self, "_molt_local_data", data)
         return self
 
     def __getattribute__(self, name, /, *, _dict=_local_dict, _get=_local_get_attr):

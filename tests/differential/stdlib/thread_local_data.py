@@ -106,3 +106,17 @@ def second():
 
 
 in_thread(second)
+
+
+# A private name of a class called `local` is `_local__data` after mangling.
+class local(_thread._local):
+    def __init__(self):
+        self.__data = {"private": 1}
+
+    def read(self):
+        return self.__data
+
+
+named = local()
+print(named.read(), vars(named))
+in_thread(lambda: print(named.read(), vars(named)))
