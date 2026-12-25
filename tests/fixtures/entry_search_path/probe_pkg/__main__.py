@@ -5,7 +5,8 @@ from probe_pkg.sibling import VALUE
 
 print(ping(), VALUE)
 print(ENTRY, __name__, __package__, __file__.rpartition("/")[2], __loader__ is None)
-print(__spec__.name, __spec__.parent, __spec__._initializing, __spec__.has_location)
+SPEC = (__spec__.name, __spec__.parent, __spec__.has_location)
+print(*SPEC, getattr(__spec__, "_initializing", "absent"))
 print("before-missing-helper")
 import helper  # noqa: E402 - distinguish the completed self-imports from failure.
 
