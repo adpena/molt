@@ -748,17 +748,14 @@ unsafe fn intrinsic_layout_owner(py: &PyToken<'_>, class: *mut u8) -> Option<u64
 pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let cls_obj = obj_from_bits(cls_bits);
-        let Some(cls_ptr) = cls_obj.as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "object.__new__ expects type");
+        let Some(cls_ptr) = cls_obj
+            .as_ptr()
+            .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
+        else {
+            let _ = unsafe { admit_object_new(_py, Some(cls_bits)) };
+            return MoltObject::none().bits();
         };
         unsafe {
-            if object_type_id(cls_ptr) != TYPE_ID_TYPE {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "object.__new__ expects type",
-                );
-            }
             // A sealed plain class that is not abstract allocates from its
             // lifecycle plan, which every admission below already decided.
             // This is also the miss path of a compiled planned allocation
@@ -776,7 +773,7 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
                 crate::object::gc::gc_publish_initialized(_py, ptr);
                 return bits;
             }
-            if refuse_object_new(_py, cls_ptr) {
+            if admit_object_new(_py, Some(cls_bits)).is_none() {
                 return MoltObject::none().bits();
             }
             if reject_abstract_object_new(_py, cls_ptr) {
@@ -787,26 +784,28 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
     })
 }
 
-/// Refuse a class that `object.__new__` cannot allocate. CPython's
+/// The class that `object.__new__` may allocate, or its TypeError. CPython's
 /// `tp_new_wrapper` decides this before `object_new` reads extra arguments.
-pub(crate) unsafe fn refuse_object_new(py: &crate::PyToken<'_>, class: *mut u8) -> bool {
+pub(crate) unsafe fn admit_object_new(
+    py: &crate::PyToken<'_>,
+    receiver: Option<u64>,
+) -> Option<*mut u8> {
     unsafe {
-        if crate::object::class_finish_definition(py, class).is_err()
-            || crate::object::class_storage::refuse_inherited_new(py, "object", class)
-        {
-            return true;
-        }
+        let (bits, class) = crate::builtins::type_ops::native_constructor_receiver(
+            py,
+            builtin_classes(py).object,
+            receiver,
+        )?;
+        crate::object::class_finish_definition(py, class).ok()?;
         if crate::object::class_instance_type_id(class) == TYPE_ID_OBJECT
             && crate::object::class_instance_shape_id(class).allows_object_new()
             && intrinsic_layout_owner(py, class).is_none()
         {
-            return false;
+            return Some(class);
         }
-        let bits = MoltObject::from_ptr(class).bits();
         let name = crate::builtins::classes::class_tp_name_text(py, bits);
         let message = format!("object.__new__({name}) is not safe, use {name}.__new__()");
-        raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
-        true
+        raise_exception(py, BuiltinExc::TypeError, &message)
     }
 }
 
@@ -886,36 +885,6 @@ pub(crate) fn molt_tuple_new_bound_attached_body(
     iterable_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let cls_obj = obj_from_bits(cls_bits);
-        let Some(cls_ptr) = cls_obj.as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "tuple.__new__ expects type");
-        };
-        unsafe {
-            if object_type_id(cls_ptr) != TYPE_ID_TYPE {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "tuple.__new__ expects type",
-                );
-            }
-        }
-        if unsafe {
-            crate::object::class_storage::class_declares(
-                cls_ptr,
-                crate::object::class_storage::ClassDeclaration::StructSequence,
-            )
-        } {
-            let name = crate::builtins::structseq::native_name(_py, cls_bits);
-            if unsafe { crate::object::class_storage::refuse_inherited_new(_py, "tuple", cls_ptr) }
-            {
-                return MoltObject::none().bits();
-            }
-            return raise_exception(
-                _py,
-                BuiltinExc::TypeError,
-                &format!("tuple.__new__({name}) is not safe, use {name}.__new__()"),
-            );
-        }
         let builtins = builtin_classes(_py);
         if cls_bits == builtins.tuple {
             if iterable_bits == missing_bits(_py) {

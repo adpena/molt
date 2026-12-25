@@ -42,6 +42,11 @@ pub(crate) fn native_constructor_receiver(
             &format!("{label}.__new__({name}): {name} is not a subtype of {label}"),
         );
     }
+    // `tp_new_wrapper` refuses an unsafe receiver before the constructor reads
+    // its own arguments, so the refusal belongs to this shared admission.
+    if unsafe { crate::object::class_storage::refuse_inherited_new(py, declaring, ptr) } {
+        return None;
+    }
     let builtins = builtin_classes(py);
     if declaring == builtins.int && class == builtins.bool {
         return raise_exception(

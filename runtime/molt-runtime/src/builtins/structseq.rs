@@ -449,13 +449,6 @@ pub(crate) extern "C" fn structseq_construct(
             return MoltObject::none().bits();
         };
         let label = native_name(py, class);
-        if spec.constructor == StructSequenceConstructor::Forbidden {
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                &format!("cannot create '{label}' instances"),
-            );
-        }
         let Some(bound) = args.named(py, &label, ["sequence", "dict"], 1) else {
             return MoltObject::none().bits();
         };

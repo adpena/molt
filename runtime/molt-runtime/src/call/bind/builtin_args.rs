@@ -511,35 +511,28 @@ unsafe fn bind_builtin_object_constructor(
     args: &CallArgumentView<'_>,
     call: ObjectConstructorCall,
 ) -> Option<Vec<u64>> {
+    let extra = args.pos.len() > 1 || !args.kw_names.is_empty();
     let name = match call {
         ObjectConstructorCall::New => "object.__new__",
         ObjectConstructorCall::Init => "object.__init__",
     };
-    let Some(&receiver) = args.pos.first() else {
+    let receiver = args.pos.first().copied();
+    // The allocation admits the class of a call without extra arguments.
+    if matches!(call, ObjectConstructorCall::New) && (extra || receiver.is_none()) {
+        unsafe { crate::builtins::types::admit_object_new(py, receiver) }?;
+    }
+    let Some(receiver) = receiver else {
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             &format!("{name} requires a receiver"),
         );
     };
-    let class = if matches!(call, ObjectConstructorCall::New) {
-        if !obj_from_bits(receiver)
-            .as_ptr()
-            .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
-        {
-            return raise_exception(py, BuiltinExc::TypeError, "object.__new__ expects type");
-        }
-        receiver
-    } else {
-        type_of_bits(py, receiver)
-    };
-    if args.pos.len() > 1 || !args.kw_names.is_empty() {
-        if matches!(call, ObjectConstructorCall::New)
-            && let Some(class) = obj_from_bits(receiver).as_ptr()
-            && unsafe { crate::builtins::types::refuse_object_new(py, class) }
-        {
-            return None;
-        }
+    if extra {
+        let class = match call {
+            ObjectConstructorCall::New => receiver,
+            ObjectConstructorCall::Init => type_of_bits(py, receiver),
+        };
         let allowed = match unsafe { object_constructor_extra_args_allowed(py, class, call) } {
             Ok(allowed) => allowed,
             Err(()) => return None,

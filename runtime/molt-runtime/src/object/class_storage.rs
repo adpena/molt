@@ -553,17 +553,27 @@ unsafe fn uninstantiable_name(py: &PyToken<'_>, class: *mut u8) -> String {
     }
 }
 
-/// Refuse `base.__new__(class)` for a type that has no `__new__`. CPython's
-/// `tp_new_wrapper` sees that before it reads the other arguments. Its text is
-/// the text of a call since 3.13 (gh-78465), and the unsafe-base text on 3.12.
-pub(crate) unsafe fn refuse_inherited_new(py: &PyToken<'_>, base: &str, class: *mut u8) -> bool {
+/// Refuse `declaring.__new__(class)` for a class that `declaring` cannot make:
+/// a type that has no `__new__`, or a structure sequence reached through its
+/// base. The text for the first is the text of a call since 3.13 (gh-78465),
+/// and the unsafe-base text on 3.12.
+pub(crate) unsafe fn refuse_inherited_new(
+    py: &PyToken<'_>,
+    declaring: u64,
+    class: *mut u8,
+) -> bool {
     unsafe {
-        if !class_declares(class, ClassDeclaration::DisallowInstantiation) {
-            return false;
-        }
-        if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        let refused = class_declares(class, ClassDeclaration::DisallowInstantiation);
+        if refused && crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
             return refuse_instantiation(py, class);
         }
+        if !refused
+            && (!class_declares(class, ClassDeclaration::StructSequence)
+                || declaring == MoltObject::from_ptr(class).bits())
+        {
+            return false;
+        }
+        let base = crate::builtins::classes::class_tp_name_text(py, declaring);
         let name = uninstantiable_name(py, class);
         crate::raise_exception::<u64>(
             py,
