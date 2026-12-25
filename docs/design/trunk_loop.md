@@ -31,6 +31,15 @@ bundle carries the commits the host lacks. The host's object store can already
 hold the controller from a previous run even when its canonical checkout is
 older. Such a run needs no bundle. For an edit, a resident first parent or
 qualified main ancestor provides a closer bundle prerequisite when available.
+On a Linux host the bundle import, both worktree registrations and each
+worktree removal hold one lock on the canonical checkout
+(`under_registry_lock`). `git worktree add` writes a null HEAD into the
+registry before the real one. A sibling that walks every ref in that window
+dies on "bad object" and reports its bundle prerequisites as not connected
+(2026-12-24: a candidate and its base replay prepared `molt-gate` one second
+apart, and the base was refused). The lock ends before the run starts.
+Provision's network fetch stays outside it: a stalled network must not hold
+the registry.
 Staging and
 worktree identities are retained in a local run record before launch. No source,
 toolchain, environment or seal is placed on bat00's exFAT volume. Existing

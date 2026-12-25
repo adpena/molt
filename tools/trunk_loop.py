@@ -1559,6 +1559,24 @@ def parse_description(raw: str, cells: list[str], toolchains: list[str] | None) 
     return result
 
 
+def under_registry_lock(host, script: str) -> str:
+    """``script`` run while holding the host checkout's worktree registry.
+
+    ``git worktree add`` writes a null HEAD into ``.git/worktrees/<id>`` before
+    the real one. A sibling that walks every ref in that window (``bundle
+    verify``, ``bundle unbundle``, ``fetch``) dies on "bad object" and reports
+    its prerequisites as not connected (2026-12-24: a candidate and its base
+    replay prepared one checkout one second apart, and the base was refused).
+    Every writer of the registry and every walk of all refs on a farm checkout
+    takes this lock. It ends with the subshell, before the run starts.
+
+    Only Linux hosts run concurrent runs on one checkout and ship ``flock``.
+    """
+    if host.os is not authorities().HostOS.LINUX:
+        return script
+    return f"(\nexec 9<{shlex.quote(host.checkout)}\nflock -x 9\n{script}\n)"
+
+
 def prepare_checkouts(
     host,
     transport,
@@ -1592,12 +1610,11 @@ def prepare_checkouts(
         ["git", "-C", host.checkout, "worktree", "add", "--detach", path, commit]
         for path, commit in ((checkout, subject), (control, controller))
     ]
-    # Both adds mutate one worktree registry. A sibling Git process
-    # can read commondir between creation and its first write.
     commands = [remote_argv(host, argv) for argv in (*imports, *adds)]
     if not host.is_windows:
         # Reserve stdout for the description even when an import prints ids.
-        commands = ["set -e", *[f"({command}) >&2" for command in commands]]
+        commands = [f"({command}) >&2" for command in commands]
+        commands = ["set -e", under_registry_lock(host, "\n".join(commands))]
     script = "\n".join([*commands, then])
     raw = transport.shell_command(script, timeout=180 * (len(imports) + 3))
     lines = raw.splitlines()
@@ -3440,7 +3457,7 @@ def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
             ' echo "$path is not this run\'s registered worktree at $head; retained" >&2; exit 3\n'
             "fi"
         )
-    return "\n".join(lines) + "\n"
+    return under_registry_lock(host, "\n".join(lines)) + "\n"
 
 
 def retire_terminal_runs(
