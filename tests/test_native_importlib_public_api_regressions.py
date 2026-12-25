@@ -414,8 +414,8 @@ show_error('hook-key-error', lambda: importlib.util.find_spec('_molt_hf297_hook_
 print('hook-error-calls', len(hook_error_calls), len(later_hook_calls))
 print('hook-error-uncached', 'molt://hook-error' not in sys.path_importer_cache)
 
-# Admission applies to the selected public spec, not just the provisional
-# callback result. The uncreated extension path must never be inspected.
+# The spec of the published module wins over the finder's, as in CPython. A
+# search reads no extension file, so it needs no capability; the load does.
 selected_name = '_molt_hf297_selected_extension'
 selected = types.ModuleType(selected_name)
 extension_path = '/__molt_hf297_uncreated_extension__.so'
@@ -489,7 +489,7 @@ print('selected-extension-cache', sys.modules[selected_name] is selected,
         "hook-key-error KeyError 'path-hook-body'",
         "hook-error-calls 1 0",
         "hook-error-uncached True",
-        "selected-extension PermissionError missing [fs.read] capabilities for 'importlib.spec.extension'",
+        "selected-extension no-error",
         "selected-extension-cache True True",
     ]
 

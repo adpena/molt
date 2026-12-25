@@ -722,6 +722,9 @@ def test_stdlib_test_support_layout_resolves_like_cpython() -> None:
     assert warnings_helper == stdlib_root / "test" / "support" / "warnings_helper.py"
 
 
+_PYTHON_CALL_KINDS = {"call_func", "call_keywords", "call_loaded_method"}
+
+
 def _frontend_main_ops_for_import_source(
     source: str, **kwargs: object
 ) -> list[dict[str, object]]:
@@ -7739,10 +7742,8 @@ def test_frontend_native_callable_export_uses_live_child_module_attr() -> None:
         op.get("kind") == "invoke_ffi" and op.get("native_callable_export")
         for op in ops
     )
-    assert any(
-        op.get("kind") in {"call_bind", "call_func", "call_indirect", "call_guarded"}
-        for op in ops
-    )
+    # The call in the source is the only call through a Python object.
+    [_] = [op for op in ops if op.get("kind") in _PYTHON_CALL_KINDS]
     assert all(
         not (
             op.get("kind") == "call"
@@ -7844,10 +7845,8 @@ def test_frontend_pact_ndimage_operation_closure_calls_published_callable(
     assert sum(keyword in (op.get("keyword_names") or ()) for op in ops) == int(
         keyword is not None
     )
-    assert any(
-        op.get("kind") in {"call_bind", "call_func", "call_indirect", "call_guarded"}
-        for op in ops
-    )
+    # The call in the source is the only call through a Python object.
+    [_] = [op for op in ops if op.get("kind") in _PYTHON_CALL_KINDS]
     assert all(
         not (
             op.get("kind") == "call"
