@@ -251,6 +251,13 @@ fn require_symbolic_body(function: &FunctionIR) -> Result<(), String> {
     Ok(())
 }
 
+/// A sealed body is immutable and lives across modules and requests, so it
+/// owns exactly the storage of its operations.
+fn seal(mut function: FunctionIR) -> Arc<FunctionIR> {
+    function.ops.shrink_to_fit();
+    Arc::new(function)
+}
+
 /// Decode and admit one body while the lease is read. The decoder can reuse
 /// its wire buffer for the next body once the typed function owns its data.
 struct AdmittedBody<R>(FunctionDigest, ShippedBody, PhantomData<R>);
@@ -282,7 +289,7 @@ impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBody<R> {
                 Ok(AdmittedBody(
                     digest,
                     ShippedBody {
-                        function: Arc::new(function),
+                        function: seal(function),
                         wire,
                         facts,
                         origin: BodyOrigin::ShippedWire,
@@ -658,7 +665,7 @@ impl AddressedProgram {
         let mut digests = Vec::with_capacity(functions.len());
         let mut shipped = HashMap::with_capacity_and_hasher(functions.len(), Default::default());
         let mut observations = Vec::with_capacity(functions.len());
-        for mut function in functions {
+        for function in functions {
             require_symbolic_body(&function)?;
             let execution = validate_function_transport_execution(&function)
                 .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
@@ -670,15 +677,11 @@ impl AddressedProgram {
                 digest,
                 execution.as_ref(),
             )?);
-            // Inserting location markers can double the emitter's buffer.
-            // The symbolic body is immutable once shared. Retire its spare
-            // capacity here, before it lives across modules and requests.
-            function.ops.shrink_to_fit();
             if shipped
                 .insert(
                     digest,
                     ShippedBody {
-                        function: Arc::new(function),
+                        function: seal(function),
                         wire: None,
                         facts: Some(facts),
                         origin: BodyOrigin::CompilerOwned,

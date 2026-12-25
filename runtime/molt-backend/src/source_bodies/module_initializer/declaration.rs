@@ -2,8 +2,8 @@
 
 use super::task::{TaskLayout, TaskLocals};
 use super::{
-    BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration,
-    ModuleCallableEntry, ModuleInitializerInput, Operand, located_operations,
+    BodyRefusal, CodeSite, Emitter, Lowered, ModuleCallableDeclaration,
+    ModuleCallableEntry, ModuleInitializerInput, Operand,
 };
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::exception_layout::BuiltinExc;
@@ -1099,9 +1099,10 @@ impl Emitter<'_> {
         self.used_global_slots.append(&mut emit.used_global_slots);
         self.used_module_imports
             .append(&mut emit.used_module_imports);
-        let mut locations = FrameLocations::from_body(&emit.ops);
-        let table = locations.code_table(i64::from(location.line));
-        let ops = located_operations(emit.ops, &mut locations);
+        let (ops, table) =
+            super::class::publish_locations(emit.ops, Vec::new(), |_, locations| {
+                locations.code_table(i64::from(location.line))
+            });
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
         let defaults = if has_default {
             let one = self.int(1);
