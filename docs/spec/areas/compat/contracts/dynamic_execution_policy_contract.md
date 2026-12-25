@@ -124,7 +124,15 @@ Future support can be considered only behind a capability-gated, opt-in path aft
 4. Targeted parity tests, determinism checks, and memory/regression evidence.
 5. Explicit user approval before implementation begins.
 
-Until these gates are satisfied, dynamic execution and unrestricted reflection remain policy-deferred.
+One case is supported by default. `eval` and `exec` run a source text only if the
+build compiled exactly that text for that call site. A text that is not valid
+Python raises `SyntaxError`, as in CPython. Any other text raises
+`NotImplementedError`. The build reports every `eval` and `exec` site and the
+texts it compiled for it. The build takes a text from a literal at the call, or
+computes it from a pinned library function and constant arguments, with no
+effects. It never evaluates user code.
+
+Until these gates are satisfied, all other dynamic execution and unrestricted reflection remain policy-deferred.
 
 ### Research candidates and developer diagnostics
 
