@@ -1118,7 +1118,7 @@ def test_prepare_checkouts_holds_the_worktree_registry_on_a_linux_host(
     hook.chmod(0o755)
 
     class Transport:
-        def shell_command(self, script, *, timeout=60):
+        def shell_command(self, script: str, *, timeout: int = 60) -> str:
             return run(["bash", "-c", script]).stdout
 
     monkeypatch.setattr(trunk_loop, "remote_argv", lambda _host, argv: shlex.join(argv))

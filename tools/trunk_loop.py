@@ -1563,7 +1563,7 @@ def parse_description(raw: str, cells: list[str], toolchains: list[str] | None) 
     return result
 
 
-def under_registry_lock(host, script: str) -> str:
+def under_registry_lock(host: cross_run.Host, script: str) -> str:
     """``script`` run while holding the host checkout's worktree registry.
 
     ``git worktree add`` writes a null HEAD into ``.git/worktrees/<id>`` before
