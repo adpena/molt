@@ -56,6 +56,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::abc::molt_abc_subclasscheck;
     pub(crate) use crate::builtins::abc::molt_abc_update_abstractmethods;
     pub(crate) use crate::builtins::ast_nodes::ast_init;
+    pub(crate) use crate::builtins::ast_nodes::ast_new;
     pub(crate) use crate::builtins::ast_nodes::ast_reduce;
     pub(crate) use crate::builtins::ast_nodes::ast_replace;
     pub(crate) use crate::builtins::ast_nodes::ast_repr;

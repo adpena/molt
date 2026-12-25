@@ -23,7 +23,7 @@ use crate::builtins::exceptions::exception_matches_kind;
 use crate::builtins::frames::suspended_frame_bits;
 use crate::builtins::methods::{
     asyncgen_method_bits, complex_method_bits, generator_method_bits, object_method_bits,
-    range_method_bits, type_method_bits,
+    range_method_bits,
 };
 use crate::*;
 

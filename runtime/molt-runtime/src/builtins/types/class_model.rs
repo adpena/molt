@@ -895,12 +895,8 @@ pub(crate) fn molt_tuple_new_bound_attached_body(
             )
         } {
             let name = crate::builtins::structseq::native_name(_py, cls_bits);
-            if unsafe { crate::builtins::structseq::disallows_instantiation(_py, cls_ptr) } {
-                return raise_exception(
-                    _py,
-                    BuiltinExc::TypeError,
-                    &format!("cannot create '{name}' instances"),
-                );
+            if unsafe { crate::object::class_storage::refuse_instantiation(_py, cls_ptr) } {
+                return MoltObject::none().bits();
             }
             return raise_exception(
                 _py,

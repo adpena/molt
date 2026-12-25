@@ -123,9 +123,10 @@ pub(crate) use common::{
     builtin_func_bits_with_signature, builtin_variadic_func_bits, configure_builtin_signature,
     init_native_callable,
 };
+#[cfg(test)]
+pub(crate) use core_types::type_method_bits;
 pub(crate) use core_types::{
-    memoryview_method_bits, object_method_bits, range_method_bits, type_delattr, type_method_bits,
-    type_setattr,
+    memoryview_method_bits, object_method_bits, range_method_bits, type_delattr, type_setattr,
 };
 pub(crate) use dispatch::{builtin_class_method_bits, publish_builtin_class_methods};
 pub(crate) use io::file_method_bits;

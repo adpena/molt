@@ -10,10 +10,12 @@ use super::{
     RuntimeClassMethodSpec as Method, call_with_kwargs, configure_runtime_class_methods,
     init_cached_runtime_class_configured, set_class_method, types_state,
 };
+use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
 use crate::builtins::methods::{alloc_builtin_function, builtin_variadic_func_bits};
-use crate::builtins::native_arguments::{NativeArguments, bind_named_slots};
+use crate::builtins::native_arguments::{NamedBinding, NativeArguments, bind_named_slots};
 use crate::builtins::type_ops::type_of_bits;
+use crate::object::ops_sys::runtime_target_minor;
 use crate::object::{
     ObjectShapeId as Shape,
     class_storage::ClassSlotPolicy,
@@ -141,6 +143,7 @@ impl Class {
             semantics: match self {
                 Self::Generic => ClassSemanticPolicy::heap(false, true),
                 Self::Alias | Self::NoDefault => ClassSemanticPolicy::static_type(false),
+                Self::Constant => ClassSemanticPolicy::heap(true, false).without_instances(),
                 _ => ClassSemanticPolicy::heap(true, false),
             },
             native_module: match self {
@@ -168,165 +171,273 @@ impl Class {
         )
     }
     fn configure(self, py: &PyToken<'_>, owner: u64, dict: *mut u8) -> bool {
-        use Kind::{
-            ClassMethodDescriptor as ClassMethod, MethodDescriptor as MethodKind,
-            WrapperDescriptor as Wrapper,
-        };
-        let methods =
-            |methods: &[Method<'_>]| configure_runtime_class_methods(py, owner, dict, methods);
-        let members = |fields: &[Member]| {
-            fields
-                .iter()
-                .all(|&field| install_member(py, owner, dict, field))
-        };
-        if self == Self::Generic {
-            let init = builtin_variadic_func_bits(
+        let minor = runtime_target_minor(py);
+        SURFACE
+            .iter()
+            .filter(|row| row.since <= minor && row.classes.contains(&self))
+            .all(|row| row.entry.install(py, owner, dict))
+    }
+}
+
+/// One entry of a class namespace.
+#[derive(Clone, Copy)]
+enum Entry {
+    /// A `PyMemberDef`.
+    Slot(Member),
+    /// A `PyGetSetDef` with no setter.
+    Computed(Member),
+    /// A `PyGetSetDef` with a setter.
+    Writable(Member),
+    Method(NameId, Kind, RuntimeCallableRef, u64),
+    /// A callable that reads its own argument tuple and keywords.
+    Variadic(NameId, Kind, RuntimeCallableRef),
+    Unhashable,
+}
+
+/// `entry` belongs to `classes` from CPython 3.`since` on. A later row replaces
+/// an earlier one of the same name.
+struct Row {
+    since: i64,
+    classes: &'static [Class],
+    entry: Entry,
+}
+const fn row(since: i64, classes: &'static [Class], entry: Entry) -> Row {
+    Row {
+        since,
+        classes,
+        entry,
+    }
+}
+const fn slot(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Entry {
+    Entry::Method(name, Kind::WrapperDescriptor, callable, arity)
+}
+const fn method(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Entry {
+    Entry::Method(name, Kind::MethodDescriptor, callable, arity)
+}
+
+const PARAMETERS: &[Class] = &[TypeVar, ParamSpec, TypeVarTuple];
+const SCALAR_PARAMETERS: &[Class] = &[TypeVar, ParamSpec];
+const COMPONENTS: &[Class] = &[Class::Args, Class::Kwargs];
+const NAMED: &[Class] = &[TypeVar, ParamSpec, TypeVarTuple, Class::Alias];
+
+/// The class surfaces of Objects/typevarobject.c, 3.12 to 3.15.
+const SURFACE: &[Row] = &[
+    row(
+        12,
+        &[
+            TypeVar,
+            ParamSpec,
+            TypeVarTuple,
+            Class::Args,
+            Class::Kwargs,
+            Class::Alias,
+            Class::NoDefault,
+        ],
+        Entry::Variadic(NameId::DunderNew, Kind::Constructor, fn_ref!(typing_new)),
+    ),
+    row(
+        12,
+        &[
+            TypeVar,
+            ParamSpec,
+            TypeVarTuple,
+            Class::Args,
+            Class::Kwargs,
+            Class::Alias,
+            Class::NoDefault,
+            Class::Constant,
+        ],
+        slot(NameId::DunderRepr, fn_ref!(typing_repr), 1),
+    ),
+    row(
+        12,
+        &[
+            TypeVar,
+            ParamSpec,
+            TypeVarTuple,
+            Class::Alias,
+            Class::NoDefault,
+        ],
+        method(NameId::DunderReduce, fn_ref!(typing_reduce), 1),
+    ),
+    row(
+        12,
+        &[TypeVar, ParamSpec, TypeVarTuple, Class::Args, Class::Kwargs],
+        method(NameId::DunderMroEntries, fn_ref!(typing_mro_entries), 2),
+    ),
+    row(12, NAMED, Entry::Slot(Member::Name)),
+    row(
+        12,
+        &[TypeVar, ParamSpec, Class::Alias],
+        slot(NameId::DunderOr, fn_ref!(typing_or), 2),
+    ),
+    row(
+        12,
+        &[TypeVar, ParamSpec, Class::Alias],
+        slot(NameId::DunderRor, fn_ref!(typing_ror), 2),
+    ),
+    // The parameters.
+    row(12, &[TypeVar], Entry::Computed(Member::Bound)),
+    row(12, &[ParamSpec], Entry::Slot(Member::Bound)),
+    row(12, SCALAR_PARAMETERS, Entry::Slot(Member::Covariant)),
+    row(12, SCALAR_PARAMETERS, Entry::Slot(Member::Contravariant)),
+    row(12, SCALAR_PARAMETERS, Entry::Slot(Member::InferVariance)),
+    row(15, &[TypeVarTuple], Entry::Slot(Member::Bound)),
+    row(15, &[TypeVarTuple], Entry::Slot(Member::Covariant)),
+    row(15, &[TypeVarTuple], Entry::Slot(Member::Contravariant)),
+    row(15, &[TypeVarTuple], Entry::Slot(Member::InferVariance)),
+    row(12, &[TypeVar], Entry::Computed(Member::Constraints)),
+    row(12, &[ParamSpec], Entry::Computed(Member::Args)),
+    row(12, &[ParamSpec], Entry::Computed(Member::Kwargs)),
+    row(13, PARAMETERS, Entry::Computed(Member::Default)),
+    row(14, &[TypeVar], Entry::Computed(Member::EvaluateBound)),
+    row(14, &[TypeVar], Entry::Computed(Member::EvaluateConstraints)),
+    row(14, PARAMETERS, Entry::Computed(Member::EvaluateDefault)),
+    row(
+        13,
+        PARAMETERS,
+        method(NameId::HasDefault, fn_ref!(typing_has_default), 1),
+    ),
+    row(
+        12,
+        PARAMETERS,
+        method(NameId::DunderTypingSubst, fn_ref!(typing_subst), 2),
+    ),
+    row(
+        12,
+        &[ParamSpec, TypeVarTuple],
+        method(NameId::DunderTypingPrepareSubst, fn_ref!(typing_prepare), 3),
+    ),
+    row(
+        13,
+        &[TypeVar],
+        method(NameId::DunderTypingPrepareSubst, fn_ref!(typing_prepare), 3),
+    ),
+    row(
+        12,
+        &[TypeVarTuple],
+        slot(NameId::DunderIter, fn_ref!(typing_iter), 1),
+    ),
+    // `P.args` and `P.kwargs`.
+    row(12, COMPONENTS, Entry::Slot(Member::Origin)),
+    row(
+        12,
+        COMPONENTS,
+        slot(NameId::DunderEq, fn_ref!(typing_eq), 2),
+    ),
+    row(
+        12,
+        COMPONENTS,
+        slot(NameId::DunderNe, fn_ref!(typing_ne), 2),
+    ),
+    row(
+        12,
+        COMPONENTS,
+        slot(NameId::DunderLt, fn_ref!(typing_order), 2),
+    ),
+    row(
+        12,
+        COMPONENTS,
+        slot(NameId::DunderLe, fn_ref!(typing_order), 2),
+    ),
+    row(
+        12,
+        COMPONENTS,
+        slot(NameId::DunderGt, fn_ref!(typing_order), 2),
+    ),
+    row(
+        12,
+        COMPONENTS,
+        slot(NameId::DunderGe, fn_ref!(typing_order), 2),
+    ),
+    row(12, COMPONENTS, Entry::Unhashable),
+    // The type alias.
+    row(12, &[Class::Alias], Entry::Computed(Member::TypeParams)),
+    row(12, &[Class::Alias], Entry::Computed(Member::Parameters)),
+    row(12, &[Class::Alias], Entry::Computed(Member::Value)),
+    row(12, &[Class::Alias], Entry::Computed(Member::Module)),
+    row(
+        12,
+        &[Class::Alias],
+        slot(NameId::DunderGetitem, fn_ref!(typing_alias_subscript), 2),
+    ),
+    row(
+        14,
+        &[Class::Alias],
+        slot(NameId::DunderIter, fn_ref!(typing_iter), 1),
+    ),
+    row(14, &[Class::Alias], Entry::Computed(Member::EvaluateValue)),
+    row(15, &[Class::Alias], Entry::Slot(Member::Qualname)),
+    row(15, &[Class::Alias], Entry::Writable(Member::Module)),
+    // The constant evaluator and `Generic`.
+    row(
+        14,
+        &[Class::Constant],
+        Entry::Variadic(
+            NameId::DunderCall,
+            Kind::WrapperDescriptor,
+            fn_ref!(typing_evaluate),
+        ),
+    ),
+    row(
+        12,
+        &[Class::Generic],
+        Entry::Variadic(
+            NameId::DunderInitSubclass,
+            Kind::ClassMethodDescriptor,
+            fn_ref!(typing_generic_init),
+        ),
+    ),
+    row(
+        12,
+        &[Class::Generic],
+        Entry::Method(
+            NameId::DunderClassGetitem,
+            Kind::ClassMethodDescriptor,
+            fn_ref!(typing_generic_getitem),
+            2,
+        ),
+    ),
+];
+
+impl Entry {
+    fn install(self, py: &PyToken<'_>, owner: u64, dict: *mut u8) -> bool {
+        let member =
+            |member, flavor, writable| install_member(py, owner, dict, member, flavor, writable);
+        match self {
+            Self::Slot(field) => member(field, NativeDescriptorFlavor::Member, false),
+            Self::Computed(field) => member(field, NativeDescriptorFlavor::GetSet, false),
+            Self::Writable(field) => member(field, NativeDescriptorFlavor::GetSet, true),
+            Self::Method(name, kind, callable, arity) => configure_runtime_class_methods(
                 py,
-                NativeCallableSpec::declared(ClassMethod, owner, NameId::DunderInitSubclass),
-                fn_ref!(typing_generic_init),
-            );
-            return set_class_method(py, dict, NameId::DunderInitSubclass, init)
-                && methods(&[Method::fixed(
-                    NameId::DunderClassGetitem,
-                    ClassMethod,
-                    fn_ref!(typing_generic_getitem),
-                    2,
-                )]);
-        }
-        let new = builtin_variadic_func_bits(
-            py,
-            NativeCallableSpec::constructor(owner),
-            fn_ref!(typing_new),
-        );
-        if !set_class_method(py, dict, NameId::DunderNew, new)
-            || !methods(&[Method::fixed(
-                NameId::DunderRepr,
-                Wrapper,
-                fn_ref!(typing_repr),
-                1,
-            )])
-        {
-            return false;
-        }
-        if self == Self::NoDefault {
-            return methods(&[Method::fixed(
-                NameId::DunderReduce,
-                MethodKind,
-                fn_ref!(typing_reduce),
-                1,
-            )]);
-        }
-        if self == Self::Constant {
-            let call = builtin_variadic_func_bits(
-                py,
-                NativeCallableSpec::declared(Wrapper, owner, NameId::DunderCall),
-                fn_ref!(typing_evaluate),
-            );
-            return set_class_method(py, dict, NameId::DunderCall, call);
-        }
-        if self != Self::Alias
-            && !methods(&[Method::fixed(
-                NameId::DunderMroEntries,
-                MethodKind,
-                fn_ref!(typing_mro_entries),
-                2,
-            )])
-        {
-            return false;
-        }
-        if matches!(self, Self::Args | Self::Kwargs) {
-            return members(&[Member::Origin])
-                && methods(&[
-                    Method::fixed(NameId::DunderEq, Wrapper, fn_ref!(typing_eq), 2),
-                    Method::fixed(NameId::DunderNe, Wrapper, fn_ref!(typing_ne), 2),
-                    Method::fixed(NameId::DunderLt, Wrapper, fn_ref!(typing_order), 2),
-                    Method::fixed(NameId::DunderLe, Wrapper, fn_ref!(typing_order), 2),
-                    Method::fixed(NameId::DunderGt, Wrapper, fn_ref!(typing_order), 2),
-                    Method::fixed(NameId::DunderGe, Wrapper, fn_ref!(typing_order), 2),
-                ])
-                && unsafe { dict_set_in_place(py, dict, NameId::DunderHash.bits(py), none()) };
-        }
-        if !members(&[Member::Name])
-            || !methods(&[Method::fixed(
-                NameId::DunderReduce,
-                MethodKind,
-                fn_ref!(typing_reduce),
-                1,
-            )])
-        {
-            return false;
-        }
-        if self != TypeVarTuple
-            && !methods(&[
-                Method::fixed(NameId::DunderOr, Wrapper, fn_ref!(typing_or), 2),
-                Method::fixed(NameId::DunderRor, Wrapper, fn_ref!(typing_ror), 2),
-            ])
-        {
-            return false;
-        }
-        if matches!(self, Self::Alias | TypeVarTuple)
-            && !methods(&[Method::fixed(
-                NameId::DunderIter,
-                Wrapper,
-                fn_ref!(typing_iter),
-                1,
-            )])
-        {
-            return false;
-        }
-        if self == Self::Alias {
-            return members(&[
-                Member::Module,
-                Member::Qualname,
-                Member::TypeParams,
-                Member::Parameters,
-                Member::Value,
-                Member::EvaluateValue,
-            ]) && methods(&[Method::fixed(
-                NameId::DunderGetitem,
-                Wrapper,
-                fn_ref!(typing_alias_subscript),
-                2,
-            )]);
-        }
-        members(&[
-            Member::Bound,
-            Member::Default,
-            Member::Covariant,
-            Member::Contravariant,
-            Member::InferVariance,
-            Member::EvaluateDefault,
-        ]) && methods(&[
-            Method::fixed(
-                NameId::HasDefault,
-                MethodKind,
-                fn_ref!(typing_has_default),
-                1,
+                owner,
+                dict,
+                &[Method::fixed(name, kind, callable, arity)],
             ),
-            Method::fixed(
-                NameId::DunderTypingSubst,
-                MethodKind,
-                fn_ref!(typing_subst),
-                2,
-            ),
-            Method::fixed(
-                NameId::DunderTypingPrepareSubst,
-                MethodKind,
-                fn_ref!(typing_prepare),
-                3,
-            ),
-        ]) && match self {
-            TypeVar => members(&[
-                Member::Constraints,
-                Member::EvaluateBound,
-                Member::EvaluateConstraints,
-            ]),
-            ParamSpec => members(&[Member::Args, Member::Kwargs]),
-            _ => true,
+            Self::Variadic(name, kind, callable) => {
+                let spec = if kind == Kind::Constructor {
+                    NativeCallableSpec::constructor(owner)
+                } else {
+                    NativeCallableSpec::declared(kind, owner, name)
+                };
+                let function = builtin_variadic_func_bits(py, spec, callable);
+                set_class_method(py, dict, name, function)
+            }
+            Self::Unhashable => unsafe {
+                dict_set_in_place(py, dict, NameId::DunderHash.bits(py), none())
+            },
         }
     }
 }
-fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: Member) -> bool {
+
+fn install_member(
+    py: &PyToken<'_>,
+    owner: u64,
+    dict: *mut u8,
+    member: Member,
+    flavor: NativeDescriptorFlavor,
+    writable: bool,
+) -> bool {
     let name = match member {
         Member::Name => NameId::DunderName,
         Member::Module => NameId::DunderModule,
@@ -354,7 +465,7 @@ fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: Member) -
     }
     let mut callbacks = [none(); 3];
     callbacks[0] = alloc_builtin_function(py, fn_ref!(typing_get), 2);
-    if member == Member::Module && !exception_pending(py) {
+    if writable && !exception_pending(py) {
         callbacks[1] = alloc_builtin_function(py, fn_ref!(typing_set), 3);
         if !exception_pending(py) {
             callbacks[2] = alloc_builtin_function(py, fn_ref!(typing_delete), 2);
@@ -365,15 +476,7 @@ fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: Member) -
         let descriptor = alloc_native_descriptor(
             py,
             NativeDescriptorSpec {
-                flavor: match member {
-                    Member::Name
-                    | Member::Qualname
-                    | Member::Covariant
-                    | Member::Contravariant
-                    | Member::InferVariance
-                    | Member::Origin => NativeDescriptorFlavor::Member,
-                    _ => NativeDescriptorFlavor::GetSet,
-                },
+                flavor,
                 operation: NativeDescriptorSelector::Typing(member),
                 owner,
                 name,
@@ -555,6 +658,13 @@ fn typing_call(py: &PyToken<'_>, name: NameId, args: &[u64], kwargs: u64) -> u64
     call_with_kwargs(py, f.bits(), args, kwargs)
 }
 fn type_check<'a>(py: &'a PyToken<'_>, value: u64, message: &str) -> Option<Owned<'a>> {
+    // CPython answers None itself: the import of typing gets here.
+    if value == none() {
+        return Some(Owned::retain(
+            py.core_token(),
+            builtin_classes(py).none_type,
+        ));
+    }
     let message = owned(py, text(py, message))?;
     owned(
         py,
@@ -588,6 +698,84 @@ fn check_name(py: &PyToken<'_>, label: &str, name: u64) -> bool {
     )
 }
 
+/// The constructor parameters in CPython's order, each with the first 3.x
+/// release that takes it.
+const CONSTRUCTOR: &[(i64, &[Class], NameId)] = &[
+    (12, NAMED, NameId::Name),
+    (12, SCALAR_PARAMETERS, NameId::Bound),
+    (12, SCALAR_PARAMETERS, NameId::Covariant),
+    (12, SCALAR_PARAMETERS, NameId::Contravariant),
+    (12, SCALAR_PARAMETERS, NameId::InferVariance),
+    (15, &[TypeVarTuple], NameId::Bound),
+    (15, &[TypeVarTuple], NameId::Covariant),
+    (15, &[TypeVarTuple], NameId::Contravariant),
+    (15, &[TypeVarTuple], NameId::InferVariance),
+    (13, PARAMETERS, NameId::Default),
+    (12, &[Class::Alias], NameId::Value),
+    (12, &[Class::Alias], NameId::TypeParams),
+    (15, &[Class::Alias], NameId::Qualname),
+];
+
+/// The arguments of one constructor call, by parameter name.
+struct Bound<'a> {
+    names: Vec<NameId>,
+    values: NamedBinding<'a, Vec<Option<u64>>>,
+}
+impl Bound<'_> {
+    fn get(&self, name: NameId) -> Option<u64> {
+        self.names
+            .iter()
+            .position(|&known| known == name)
+            .and_then(|index| self.values[index])
+    }
+}
+
+/// `positional` is the number of parameters that a position can fill. A
+/// `TypeVar` takes any number: those after the name are its constraints.
+fn bind_constructor<'a>(
+    py: &'a PyToken<'_>,
+    kind: Class,
+    call: &NativeArguments<'_, '_>,
+    label: &str,
+    positional: usize,
+) -> Option<Bound<'a>> {
+    let minor = runtime_target_minor(py);
+    let names: Vec<NameId> = CONSTRUCTOR
+        .iter()
+        .filter(|(since, classes, _)| *since <= minor && classes.contains(&kind))
+        .map(|&(_, _, name)| name)
+        .collect();
+    let bits: Vec<u64> = names.iter().map(|name| name.bits(py)).collect();
+    if bits.contains(&0) {
+        return None;
+    }
+    let mut values = call.values();
+    if kind == TypeVar {
+        values = &values[..values.len().min(positional)];
+    } else if values.len() > positional
+        && values.len() + call.keyword_view().names().len() <= names.len()
+    {
+        return type_error(
+            py,
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                function: Some(label),
+            }
+            .positional_count("exactly", positional, values.len()),
+        );
+    }
+    let slots = vec![None; names.len()];
+    let values = bind_named_slots(
+        py,
+        label,
+        values,
+        call.keyword_view(),
+        &bits,
+        positional,
+        slots,
+    )?;
+    Some(Bound { names, values })
+}
+
 fn parameter_new(
     py: &PyToken<'_>,
     kind: Class,
@@ -595,43 +783,20 @@ fn parameter_new(
     label: &str,
 ) -> Option<u64> {
     let args = call.values();
-    if kind != TypeVar && args.len() > 1 {
-        return type_error(
-            py,
-            &format!(
-                "{label}() takes exactly 1 positional argument ({} given)",
-                args.len()
-            ),
-        );
-    }
-    let names = [
-        NameId::Name,
-        NameId::Bound,
-        NameId::Covariant,
-        NameId::Contravariant,
-        NameId::InferVariance,
-        NameId::Default,
-    ]
-    .map(|n| n.bits(py));
-    if names.contains(&0) {
-        return None;
-    }
-    let fields = bind_named_slots(
-        py,
-        label,
-        &args[..args.len().min(1)],
-        call.keyword_view(),
-        &names,
-        1,
-        [None; 6],
-    )?;
-    let name = fields[0]?;
+    let fields = bind_constructor(py, kind, call, label, 1)?;
+    let name = fields.get(NameId::Name)?;
     if !check_name(py, label, name) {
         return None;
     }
     let mut variance = [0; 3];
-    for (dest, src) in variance.iter_mut().zip(&fields[2..5]) {
-        let flag = src.is_some_and(|v| is_truthy(py, obj_from_bits(v)));
+    for (dest, name) in variance.iter_mut().zip([
+        NameId::Covariant,
+        NameId::Contravariant,
+        NameId::InferVariance,
+    ]) {
+        let flag = fields
+            .get(name)
+            .is_some_and(|value| is_truthy(py, obj_from_bits(value)));
         if exception_pending(py) {
             return None;
         }
@@ -653,8 +818,14 @@ fn parameter_new(
             "Variance cannot be specified with infer_variance.",
         );
     }
-    let bound = fields[1].unwrap_or_else(none);
-    let checked = if kind == TypeVar && bound != none() {
+    let bound = fields.get(NameId::Bound).unwrap_or_else(none);
+    // Until 3.13, ParamSpec checks its bound too, None included.
+    let checks = match kind {
+        TypeVar => bound != none(),
+        ParamSpec => runtime_target_minor(py) < 13,
+        _ => false,
+    };
+    let checked = if checks {
         Some(type_check(py, bound, "Bound must be a type.")?)
     } else {
         None
@@ -673,7 +844,9 @@ fn parameter_new(
         Some(owned(py, tuple(py, constraints))?)
     };
     let module = owned(py, crate::builtins::frames::native_caller_module(py).ok()?)?;
-    let default_value = fields[5].unwrap_or_else(|| no_default(py));
+    let default_value = fields
+        .get(NameId::Default)
+        .unwrap_or_else(|| no_default(py));
     let instance = owned(
         py,
         publish(
@@ -705,50 +878,12 @@ fn parameter_new(
     (!exception_pending(py)).then(|| instance.into_bits())
 }
 
-fn alias_new(py: &PyToken<'_>, call: &NativeArguments<'_, '_>, label: &str) -> Option<u64> {
-    if call.values().len() > 2 {
-        return type_error(
-            py,
-            &format!(
-                "typealias() takes exactly 2 positional arguments ({} given)",
-                call.values().len()
-            ),
-        );
-    }
-    let names = [
-        NameId::Name,
-        NameId::Value,
-        NameId::TypeParams,
-        NameId::Qualname,
-    ]
-    .map(|n| n.bits(py));
-    if names.contains(&0) {
-        return None;
-    }
-    let fields = bind_named_slots(
-        py,
-        label,
-        call.values(),
-        call.keyword_view(),
-        &names,
-        2,
-        [None; 4],
-    )?;
-    let name = fields[0]?;
-    if !check_name(py, label, name) {
-        return None;
-    }
-    let empty;
-    let type_params = if let Some(value) = fields[2] {
-        value
-    } else {
-        empty = owned(py, tuple(py, &[]))?;
-        empty.bits()
+/// Each entry is a type parameter, and none without a default follows one that
+/// has it.
+fn check_type_params(py: &PyToken<'_>, params: *mut u8) -> bool {
+    let Some(params) = (unsafe { pin_tuple(py, params) }) else {
+        return false;
     };
-    let Some(ptr) = tuple_ptr(type_params) else {
-        return type_error(py, "type_params must be a tuple");
-    };
-    let params = unsafe { pin_tuple(py, ptr) }?;
     let mut seen_default = false;
     for &param in params.iter() {
         let Some(Instance::Parameter(p)) = instance(param) else {
@@ -760,7 +895,9 @@ fn alias_new(py: &PyToken<'_>, call: &NativeArguments<'_, '_>, label: &str) -> O
                 ),
             );
         };
-        let default = owned(py, parameter_field(py, p, Member::Default))?;
+        let Some(default) = owned(py, parameter_field(py, p, Member::Default)) else {
+            return false;
+        };
         if default.bits() != no_default(py) {
             seen_default = true;
         } else if seen_default {
@@ -773,7 +910,32 @@ fn alias_new(py: &PyToken<'_>, call: &NativeArguments<'_, '_>, label: &str) -> O
             );
         }
     }
-    let qualname = fields[3].filter(|v| *v != none()).unwrap_or(name);
+    true
+}
+
+fn alias_new(py: &PyToken<'_>, call: &NativeArguments<'_, '_>, label: &str) -> Option<u64> {
+    let fields = bind_constructor(py, Class::Alias, call, label, 2)?;
+    let name = fields.get(NameId::Name)?;
+    if !check_name(py, label, name) {
+        return None;
+    }
+    let empty;
+    let type_params = if let Some(value) = fields.get(NameId::TypeParams) {
+        value
+    } else {
+        empty = owned(py, tuple(py, &[]))?;
+        empty.bits()
+    };
+    let Some(ptr) = tuple_ptr(type_params) else {
+        return type_error(py, "type_params must be a tuple");
+    };
+    if runtime_target_minor(py) >= 14 && !check_type_params(py, ptr) {
+        return None;
+    }
+    let qualname = fields
+        .get(NameId::Qualname)
+        .filter(|v| *v != none())
+        .unwrap_or(name);
     if !is_string(qualname) {
         return type_error(py, "qualname must be a string");
     }
@@ -786,7 +948,7 @@ fn alias_new(py: &PyToken<'_>, call: &NativeArguments<'_, '_>, label: &str) -> O
             qualname,
             module: module.bits(),
             type_params,
-            value: fields[1]?,
+            value: fields.get(NameId::Value)?,
             evaluate_value: missing_bits(py),
         }),
     ))
@@ -821,8 +983,7 @@ fn construct(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<u64> {
             }
             Some(retain(py, no_default(py)))
         }
-        Class::Constant => type_error(py, "cannot create '_typing._ConstEvaluator' instances"),
-        Class::Generic => bad_receiver(py),
+        Class::Constant | Class::Generic => bad_receiver(py),
     }
 }
 pub(crate) extern "C" fn typing_new(context: u64, args: u64, kwargs: u64) -> u64 {
@@ -1105,7 +1266,10 @@ pub(crate) extern "C" fn typing_repr(context: u64, value: u64) -> u64 {
             Some(Instance::Parameter(p)) => {
                 let yes = MoltObject::from_bool(true).bits();
                 let name = unsafe { (*p).name };
-                if unsafe { (*p).infer_variance } == yes {
+                // A TypeVarTuple has a variance from 3.15 on.
+                let invariant = TypeVarTuple.matches(py, type_of_bits(py, value))
+                    && runtime_target_minor(py) < 15;
+                if invariant || unsafe { (*p).infer_variance } == yes {
                     return retain(py, name);
                 }
                 let prefix = if unsafe { (*p).covariant } == yes {
@@ -1348,13 +1512,21 @@ fn checked_union(py: &PyToken<'_>, args: &[u64]) -> Option<u64> {
     }
     result.map(Owned::into_bits)
 }
+/// The `|` of a type parameter. Before 3.14 its result is an object of
+/// `typing.Union`, not of the built-in union type.
+fn parameter_union(py: &PyToken<'_>, left: u64, right: u64) -> u64 {
+    if runtime_target_minor(py) < 14 {
+        return typing_call(py, NameId::PrivateMakeUnion, &[left, right], none());
+    }
+    checked_union(py, &[left, right]).unwrap_or_else(none)
+}
 pub(crate) extern "C" fn typing_or(context: u64, left: u64, right: u64) -> u64 {
     let py = unsafe { PyToken::from_attached_context(context) };
     crate::with_attached_entry_nopanic!(py, py, {
         if matches!(instance(left), Some(Instance::Alias(_))) {
             return crate::object::ops_arith::union_slot_result(py, left, right);
         }
-        checked_union(py, &[left, right]).unwrap_or_else(none)
+        parameter_union(py, left, right)
     })
 }
 pub(crate) extern "C" fn typing_ror(context: u64, value: u64, other: u64) -> u64 {
@@ -1363,7 +1535,7 @@ pub(crate) extern "C" fn typing_ror(context: u64, value: u64, other: u64) -> u64
         if matches!(instance(value), Some(Instance::Alias(_))) {
             return crate::object::ops_arith::union_slot_result(py, other, value);
         }
-        checked_union(py, &[other, value]).unwrap_or_else(none)
+        parameter_union(py, other, value)
     })
 }
 pub(crate) extern "C" fn typing_union_getitem(context: u64, _class: u64, key: u64) -> u64 {

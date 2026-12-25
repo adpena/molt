@@ -1502,6 +1502,8 @@ StaticType = 10
 BuiltinException = 11
 SemanticPolicySealed = 12
 StructSequence = 24
+DisallowInstantiation = 25
+AbstractSyntaxNode = 26
 
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
@@ -1750,7 +1752,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "5b8da7e0811053c6"
+fingerprint = "8d212906be2f83a9"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -15072,6 +15074,10 @@ path = "crate::builtins::types::typing::typing_union_mro_entries"
 [[runtime_callable]]
 name = "typing_specialize"
 path = "crate::builtins::types::typing::typing_specialize"
+
+[[runtime_callable]]
+name = "ast_new"
+path = "crate::builtins::ast_nodes::ast_new"
 
 [[runtime_callable]]
 name = "ast_init"

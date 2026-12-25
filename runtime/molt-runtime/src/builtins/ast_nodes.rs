@@ -15,7 +15,9 @@ use crate::builtins::types::{
     molt_generic_alias_new_attached_body, molt_type_new_attached_body, types_state,
 };
 use crate::builtins::warnings_ext::emit_deprecation_warning;
-use crate::object::class_storage::ClassSlotPolicy;
+use crate::object::class_storage::{
+    ClassDeclaration, ClassSlotPolicy, class_declare, class_declares,
+};
 use crate::object::ops_arith::union_slot_result;
 use crate::object::ops_format::{ReprGuard, string_obj_bytes};
 use crate::object::ops_sys::runtime_target_minor;
@@ -207,7 +209,21 @@ fn base_type(py: &PyToken<'_>) -> u64 {
                 )
             };
             let minor = runtime_target_minor(py);
+            let attribute = |name, callable, arity| {
+                Method::fixed(name, Kind::WrapperDescriptor, callable, arity)
+            };
             let mut methods = vec![
+                variadic(NameId::DunderNew, Kind::Constructor, fn_ref!(ast_new))
+                    .with_owner_context(),
+                // The type fills its own attribute slots with the generic
+                // functions, so its namespace names them.
+                attribute(
+                    NameId::DunderGetattribute,
+                    fn_ref!(molt_object_getattribute),
+                    2,
+                ),
+                attribute(NameId::DunderSetattr, fn_ref!(molt_object_setattr), 3),
+                attribute(NameId::DunderDelattr, fn_ref!(molt_object_delattr), 2),
                 variadic(
                     NameId::DunderInit,
                     Kind::WrapperDescriptor,
@@ -236,6 +252,7 @@ fn base_type(py: &PyToken<'_>) -> u64 {
             let Some(empty) = object(py, alloc_tuple(py, &[])) else {
                 return false;
             };
+            declare_abstract(owner);
             configure_runtime_class_methods(py, owner, dict, &methods)
                 && [
                     NameId::PrivateFields,
@@ -338,6 +355,9 @@ fn build_types<'a>(py: &'a PyToken<'_>) -> Option<Owned<'a>> {
             .base
             .map_or(base, |NodeId(id)| by_name[usize::from(id)]);
         let class = build_type(py, node, parent)?;
+        if node.is_abstract {
+            declare_abstract(class.bits());
+        }
         by_name[usize::from(node.id.0)] = class.bits();
         order.push(class);
     }
@@ -375,19 +395,17 @@ fn node_type(py: &PyToken<'_>, id: NodeId) -> Option<u64> {
     types.get(index + 1).copied()
 }
 
-fn is_abstract(py: &PyToken<'_>, class: u64) -> bool {
-    if class == types_state(py).ast_base.load(Ordering::Acquire) {
-        return true;
+/// Marks a type that the ASDL file only sums over. Its subclasses are concrete.
+fn declare_abstract(class: u64) {
+    if let Some(class) = obj_from_bits(class).as_ptr() {
+        unsafe { class_declare(class, ClassDeclaration::AbstractSyntaxNode) };
     }
-    let Some(ptr) = obj_from_bits(node_types(py)).as_ptr() else {
-        return false;
-    };
-    let Some(types) = (unsafe { pin_tuple(py, ptr) }) else {
-        return false;
-    };
-    schema::release(runtime_target_minor(py))
-        .zip(&types[1..])
-        .any(|(node, &known)| node.is_abstract && known == class)
+}
+
+fn is_abstract(class: u64) -> bool {
+    obj_from_bits(class)
+        .as_ptr()
+        .is_some_and(|class| unsafe { class_declares(class, ClassDeclaration::AbstractSyntaxNode) })
 }
 
 /// The one `Load()` that a missing `ctx` gets.
@@ -407,10 +425,15 @@ pub(crate) fn molt_ast_node_types_attached_body(py: &PyToken<'_>) -> u64 {
 }
 
 pub(crate) fn molt_ast_is_abstract_attached_body(py: &PyToken<'_>, cls: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(py, py, {
-        MoltObject::from_bool(is_abstract(py, cls)).bits()
-    })
+    crate::with_attached_entry_nopanic!(py, py, { MoltObject::from_bool(is_abstract(cls)).bits() })
 }
+
+// `PyType_GenericNew`: `__init__` reads the arguments.
+attached!(ast_new, py, (owner, args, kwargs), {
+    NativeArguments::read(py, "__new__", args, kwargs)
+        .and_then(|call| call.new_receiver(py, owner))
+        .map_or_else(none, |class| molt_object_new_bound_attached_body(py, class))
+});
 
 attached!(ast_init, py, (args, kwargs), {
     let _ = init(py, args, kwargs);
@@ -423,7 +446,7 @@ fn init(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<()> {
     let node = call.receiver(py)?;
     let class = type_of_bits(py, node);
     if minor >= 15
-        && is_abstract(py, class)
+        && is_abstract(class)
         && !emit_deprecation_warning(
             py,
             &format!(

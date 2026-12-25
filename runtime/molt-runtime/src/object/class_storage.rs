@@ -57,6 +57,12 @@ impl ClassSemanticPolicy {
         }
     }
 
+    /// `Py_TPFLAGS_DISALLOW_INSTANTIATION`: the type has no `__new__`.
+    pub(crate) const fn without_instances(mut self) -> Self {
+        self.disallow_instantiation = true;
+        self
+    }
+
     pub(crate) const fn static_type(basetype: bool) -> Self {
         Self {
             origin: ClassOrigin::Static,
@@ -139,6 +145,9 @@ impl ClassSemanticPolicy {
             if self.origin == ClassOrigin::Static {
                 class_declare(class, ClassDeclaration::StaticType);
             }
+            if self.disallow_instantiation {
+                class_declare(class, ClassDeclaration::DisallowInstantiation);
+            }
             if (!self.immutable || super::class_set_immutable(py, class))
                 && (self.basetype || super::class_set_not_base(py, class))
             {
@@ -163,8 +172,9 @@ impl ClassSemanticPolicy {
                 immutable: super::class_is_immutable(py, class),
                 basetype: !super::class_is_not_base(py, class),
                 abstract_type: class_is_abstract(class),
-                disallow_instantiation: crate::builtins::structseq::disallows_instantiation(
-                    py, class,
+                disallow_instantiation: class_declares(
+                    class,
+                    ClassDeclaration::DisallowInstantiation,
                 ),
             }
         }
@@ -509,6 +519,30 @@ pub(crate) unsafe fn class_declares(ptr: *mut u8, declaration: ClassDeclaration)
             && (*ClassScalarStorage::declarations(ptr)).load(super::AtomicOrdering::Acquire)
                 & declaration as u64
                 != 0
+    }
+}
+
+/// Raise the TypeError of a call to a type that has no `__new__`.
+pub(crate) unsafe fn refuse_instantiation(py: &PyToken<'_>, class: *mut u8) -> bool {
+    unsafe {
+        if !class_declares(class, ClassDeclaration::DisallowInstantiation) {
+            return false;
+        }
+        let bits = MoltObject::from_ptr(class).bits();
+        let name = if class_declares(class, ClassDeclaration::StructSequence) {
+            crate::builtins::structseq::native_name(py, bits)
+        } else {
+            String::from_utf8_lossy(&crate::builtins::classes::class_fully_qualified_name(
+                py, bits,
+            ))
+            .into_owned()
+        };
+        crate::raise_exception::<u64>(
+            py,
+            crate::BuiltinExc::TypeError,
+            &format!("cannot create '{name}' instances"),
+        );
+        true
     }
 }
 

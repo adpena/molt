@@ -50,6 +50,7 @@ pub const fn is_runtime_callable_key(word: u64) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RuntimeCallable {
     ast_init = 0xFFFFFF40447903EE,
+    ast_new = 0xFFFFFFF4620F4268,
     ast_reduce = 0xFFFFFF072DFD9CC7,
     ast_replace = 0xFFFFFFEA920DEC2E,
     ast_repr = 0xFFFFFFDCCCE19527,
@@ -3477,6 +3478,7 @@ pub struct RuntimeCallableRef {
 #[rustfmt::skip]
 const _: () = {
     assert!(RuntimeCallable::ast_init.key() == runtime_callable_key("ast_init"));
+    assert!(RuntimeCallable::ast_new.key() == runtime_callable_key("ast_new"));
     assert!(RuntimeCallable::ast_reduce.key() == runtime_callable_key("ast_reduce"));
     assert!(RuntimeCallable::ast_replace.key() == runtime_callable_key("ast_replace"));
     assert!(RuntimeCallable::ast_repr.key() == runtime_callable_key("ast_repr"));

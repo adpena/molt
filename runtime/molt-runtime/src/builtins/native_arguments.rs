@@ -49,7 +49,7 @@ impl<'a> NativeKeywords<'a> {
         }
     }
 
-    fn names(self) -> impl ExactSizeIterator<Item = u64> + 'a {
+    pub(crate) fn names(self) -> impl ExactSizeIterator<Item = u64> + 'a {
         self.names.iter().step_by(self.stride).copied()
     }
 
