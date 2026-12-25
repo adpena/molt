@@ -503,6 +503,7 @@ _OPCODE_FACT_SETS = (
     "refcount_balance_inc_opcodes",
     "refcount_balance_dec_opcodes",
     "lowered_state_machine_body_opcodes",
+    "resume_state_publisher_opcodes",
     "drop_insertion_return_deferral_barrier_opcodes",
     "generator_fusion_poll_required_yield_opcodes",
     "generator_fusion_poll_reject_opcodes",

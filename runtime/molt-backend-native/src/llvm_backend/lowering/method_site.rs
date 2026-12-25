@@ -197,10 +197,9 @@ impl<'ctx> LlvmBackend<'ctx> {
     pub(super) fn operator_item_miss_helper(&self) -> FunctionValue<'ctx> {
         let generic = self.runtime_import(RuntimeFn::GetitemMethod);
         let cold = self.runtime_import(RuntimeFn::ItemSiteMiss);
-        self.site_helper_placed(
+        self.shared_site_helper(
             crate::codegen_ssa::ProgramHelper::OperatorItemMiss.symbol(),
             7,
-            "noinline",
             |b, words| {
                 let &[thread, record, sequence, header, class, index] = words else {
                     unreachable!("the operator item miss helper's parameters")
@@ -297,12 +296,23 @@ impl<'ctx> LlvmBackend<'ctx> {
         params: usize,
         body: impl FnOnce(&mut LlvmFrameBuilder<'_, 'ctx>, &[IntValue<'ctx>]) -> IntValue<'ctx>,
     ) -> FunctionValue<'ctx> {
-        self.site_helper_placed(name, params, "alwaysinline", body)
+        self.site_helper_in_form(&self.site_body_symbol(name), params, "alwaysinline", body)
     }
 
-    /// [`Self::site_helper`] with the function attribute `placement`
-    /// (`alwaysinline`, or `noinline` for a cold body many sites share).
-    pub(super) fn site_helper_placed(
+    /// One `noinline` body `name` that many sites share. It is no part of a
+    /// caller's block, so it always has the inline form.
+    pub(super) fn shared_site_helper(
+        &self,
+        name: &str,
+        params: usize,
+        body: impl FnOnce(&mut LlvmFrameBuilder<'_, 'ctx>, &[IntValue<'ctx>]) -> IntValue<'ctx>,
+    ) -> FunctionValue<'ctx> {
+        self.in_form(true, || {
+            self.site_helper_in_form(name, params, "noinline", body)
+        })
+    }
+
+    fn site_helper_in_form(
         &self,
         name: &str,
         params: usize,
@@ -346,8 +356,8 @@ impl<'ctx> LlvmBackend<'ctx> {
             function,
             entry,
             admission,
-            retain: self.ensure_refcount_helper(RefcountOperation::Retain),
-            release: self.ensure_refcount_helper(RefcountOperation::Release),
+            retain: self.site_body_refcount(RefcountOperation::Retain, None),
+            release: self.site_body_refcount(RefcountOperation::Release, None),
             enter: self.runtime_import(RuntimeFn::FrameRecordEnter),
             exit: self.runtime_import(RuntimeFn::FrameRecordExit),
             attempts: Vec::new(),
