@@ -881,10 +881,28 @@ class HostUnreachable(RuntimeError):
     """SSH completed no round trip, so the remote command's outcome is unknown."""
 
 
+class HostSilent(HostUnreachable):
+    """No machine answered at the host's address. A refused or reset
+    connection, a refused key, a slow handshake and a lost connection each
+    come from a live machine."""
+
+
+# ssh(1) prints one of these lines itself, before any byte from the host. Any
+# other reason, including a local fault, is not silence.
+_SSH_NO_ANSWER = re.compile(
+    r"^ssh: (?:Could not resolve hostname |connect to host .*: (?:Operation timed out"
+    r"|Connection timed out|No route to host|Host is down|Network is unreachable))",
+    re.MULTILINE,
+)
+
+
 def refuse_lost_connection(host: str, result: subprocess.CompletedProcess) -> None:
     detail = wsl_text(result.stderr) + wsl_text(result.stdout)
     if result.returncode == SSH_TRANSPORT_FAILURE and "Killed by signal" not in detail:
-        raise HostUnreachable(f"{host}: {detail.strip()[-500:]}")
+        silent = _SSH_NO_ANSWER.search(wsl_text(result.stderr)) is not None
+        raise (HostSilent if silent else HostUnreachable)(
+            f"{host}: {detail.strip()[-500:]}"
+        )
 
 
 class SSHTransport(Transport):

@@ -14416,7 +14416,14 @@ def test_a_farm_share_goes_only_to_a_host_that_admits_it_whole(
     is cut to what one host admits, and each gate left out holds no verdict."""
     from dataclasses import replace
     from tools import trunk_landing
-    from tools.cross_run import ExecutionIdentity, FarmPurpose, HostOS
+    from tools.cross_run import (
+        ExecutionIdentity,
+        FarmPurpose,
+        Host,
+        HostOS,
+        HostUnreachable,
+        refuse_lost_connection,
+    )
     from tools.molt_dev_policy import SelectedGate
 
     tools = tmp_path / "tools"
@@ -14476,6 +14483,58 @@ profile = "portability"
         trunk_landing.place_run(
             tmp_path, FarmPurpose.PRECHECK, [x86, arm], config=config
         )
+
+    # 2026-12-25: the only x86_64 host left the network. Only two probes that
+    # reach no machine make a host silent. SSH also exits 255 for a live host.
+    def silent(
+        *gates: SelectedGate, **faults: Exception | tuple[Exception, ...]
+    ) -> tuple[str, ...]:
+        left = {n: list(f) for n, f in faults.items() if isinstance(f, tuple)}
+
+        def probe(h: Host) -> trunk_landing.FarmState:
+            fault = left[h.name].pop(0) if left.get(h.name) else faults.get(h.name)
+            if isinstance(fault, Exception):
+                raise fault
+            return states[h.name]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(trunk_landing, "farm_state", probe)
+            return trunk_landing.silent_hosts(
+                tmp_path,
+                FarmPurpose.PRECHECK,
+                gates,
+                config=config,
+                sleep=lambda _: None,
+            )
+
+    def ssh_fault(stderr: str) -> Exception:
+        with pytest.raises(HostUnreachable) as caught:
+            refuse_lost_connection(
+                "gate", subprocess.CompletedProcess(["ssh"], 255, "", stderr)
+            )
+        return caught.value
+
+    gone = ssh_fault("ssh: Could not resolve hostname h: not known\r\n")
+    assert silent(x86, gate=gone) == ("gate",)
+    down = ssh_fault("ssh: connect to host h port 22: Operation timed out\r\n")
+    assert silent(x86, gate=(gone, down)) == ("gate",)
+    for alive in (
+        "ssh: connect to host h port 22: Connection refused\r\n",
+        "ssh: connect to host h port 22: Connection reset by peer\r\n",
+        "ssh: connect to host h port 22: Can't assign requested address\r\n",
+        "u@h: Permission denied (publickey).\r\n",
+        "Host key verification failed.\r\n",
+        "Connection timed out during banner exchange\r\n",
+        "Read from remote host h: Connection reset by peer\r\n",
+        "Wsl/Service/E_UNEXPECTED",
+    ):
+        assert silent(x86, gate=ssh_fault(alive)) == ()
+    assert silent(x86) == ()
+    assert silent(x86, gate=(gone,)) == ()
+    assert silent(x86, gate=subprocess.TimeoutExpired("ssh", 1)) == ()
+    assert silent(x86, gate=RuntimeError("the probe failed")) == ()
+    assert silent(anywhere, gate=gone) == ()
+    assert silent(x86, arm, gate=gone) == ()
 
     farm = trunk_landing.farm_platform(tmp_path, FarmPurpose.PRECHECK)
     assert farm == (
@@ -14771,6 +14830,8 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     """A gate deferred to a cell no executor admits names its cell in the
     receipt and the report. It is no failure, and it is no pass either: it
     holds no verdict, so the run is undecided (2026-12-18 review, finding 1)."""
+    from dataclasses import replace
+
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import (
         Deferred,
@@ -14800,8 +14861,9 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     table, failed = keep_going_report(result)
     assert not failed
     assert "deferred | - | - | far-cell: echo far" in table
-    with pytest.raises(DriverError, match="unplaced"):
-        _receipt_for(
+
+    def receipt(result: PrecheckResult) -> dict:
+        return _receipt_for(
             result,
             base="b" * 40,
             tree="a" * 40,
@@ -14809,6 +14871,23 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
             controller=None,
             started_at="t",
         )
+
+    with pytest.raises(DriverError, match="unplaced"):
+        receipt(result)
+    # Silence of every host of the cell is the one deferral a landing may
+    # carry, and the receipt names it. It excuses no other deferral.
+    unanswered = replace(
+        deferred, missing=(Prerequisite(PrerequisiteKind.EXECUTION_HOST, "far"),)
+    )
+    named = replace(result, deferred=(unanswered,))
+    assert named.verdict is GateVerdict.PASSED
+    assert receipt(named)["deferred"] == [
+        "deferred: far-cell: echo far (unproven: no answer from far)"
+    ]
+    mixed = replace(result, deferred=(unanswered, deferred))
+    assert mixed.verdict is GateVerdict.REFUSED
+    with pytest.raises(DriverError, match="unplaced"):
+        receipt(mixed)
 
 
 def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
