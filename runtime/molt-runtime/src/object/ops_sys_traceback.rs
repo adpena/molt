@@ -1110,13 +1110,23 @@ pub(crate) fn traceback_format_exception_only_line(
             .unwrap_or_else(|| b"Exception".to_vec())
     };
     if !value.is_none() {
-        let message = if let Some(ptr) = value.as_ptr()
-            && exception_is_instance(py, value_bits)
-        {
-            crate::builtins::exceptions::format_exception_message_bytes(py, ptr)
-        } else {
-            format_obj_str_bytes(py, value)
-        };
+        // The text always exists: a `__str__` that raises anything gives
+        // CPython's placeholder, and the rest of the report is still made.
+        let mut message = Vec::new();
+        crate::builtins::exceptions::with_saved_raised_exception(py, || {
+            message = if let Some(ptr) = value.as_ptr()
+                && exception_is_instance(py, value_bits)
+            {
+                crate::builtins::exceptions::format_exception_message_bytes(py, ptr)
+            } else {
+                format_obj_str_bytes(py, value)
+            };
+            if exception_pending(py) {
+                clear_exception(py);
+                message = b"<exception str() failed>".to_vec();
+            }
+            true
+        });
         if !message.is_empty() {
             line.extend_from_slice(b": ");
             line.extend_from_slice(&message);
