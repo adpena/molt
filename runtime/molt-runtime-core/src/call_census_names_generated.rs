@@ -621,7 +621,7 @@ pub static CALL_CENSUS_NAMES: [&str; CALL_CENSUS_SLOTS] = [
     "molt_exception_pop",
     "molt_exception_stack_clear",
     "molt_raise",
-    "molt_exception_lost_stderr",
+    "molt_exception_display",
     "molt_exception_prepare_raise",
     "molt_unraisable_hook_args_is_exact",
     "molt_bridge_raise_exception",
@@ -4087,7 +4087,7 @@ pub mod id {
     pub const molt_exception_pop: usize = 614;
     pub const molt_exception_stack_clear: usize = 615;
     pub const molt_raise: usize = 616;
-    pub const molt_exception_lost_stderr: usize = 617;
+    pub const molt_exception_display: usize = 617;
     pub const molt_exception_prepare_raise: usize = 618;
     pub const molt_unraisable_hook_args_is_exact: usize = 619;
     pub const molt_bridge_raise_exception: usize = 620;
