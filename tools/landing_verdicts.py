@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
 import tempfile
 import time
 from contextlib import contextmanager
@@ -23,7 +24,7 @@ from collections.abc import (
 )
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from tools.landing_receipt import FailureChange
@@ -275,10 +276,20 @@ def absent_tests(
         else RetirementRefusal.NOT_COMPARED
         for name in missing_passes - absent
     }
+    outcomes.update(_row_proofs(git, base, head, absent))
+    return outcomes
+
+
+def _row_proofs(
+    git: Git, base: str, head: str, absent: Collection[str]
+) -> dict[str, Retirement | RetirementRefusal]:
+    """Prove each absent row node by its unchanged base row and the one
+    non-merge commit that cites the row and alone changes the node's file."""
+    outcomes: dict[str, Retirement | RetirementRefusal] = dict.fromkeys(
+        absent, RetirementRefusal.NO_ROW
+    )
     if not absent:
         return outcomes
-
-    outcomes.update(dict.fromkeys(absent, RetirementRefusal.NO_ROW))
     current = _owner_rulings(git, head)
     rulings: dict[str, list[RetiredTest]] = {}
     for key, row in _owner_rulings(git, base).items():
@@ -330,6 +341,100 @@ def absent_tests(
                         key, path, commit, case.replacement, case.mechanism
                     )
     return outcomes
+
+
+def _rust_package(git: Git, commit: str, source: str) -> str | None:
+    """The package of the nearest manifest above ``source`` in ``commit``."""
+    import tomllib
+
+    directory = PurePosixPath(source).parent
+    while directory.parts:
+        manifest = git._run(["show", f"{commit}:{directory}/Cargo.toml"], check=False)
+        if not manifest.returncode:
+            try:
+                package = tomllib.loads(manifest.stdout).get("package")
+            except tomllib.TOMLDecodeError:
+                return None
+            name = package.get("name") if isinstance(package, dict) else None
+            return name if isinstance(name, str) else None
+        directory = directory.parent
+    return None
+
+
+def retired_rust_tests(
+    git: Git,
+    base: str,
+    head: str,
+    gate: SelectedGate,
+    lost: Collection[str],
+    paired: Iterable[Unit],
+) -> dict[str, Retirement | str]:
+    """A proof or a reason for each pass a direct Cargo gate lost.
+
+    A libtest identity names no file, so the row does: its node is the source
+    file, then the whole identity. Three facts establish absence, where pytest
+    has collection. The paired run reports the identity under no status. The
+    file held ``fn <leaf>`` on the base and holds none at the head, so a test
+    that a ``cfg`` or a filter merely did not run is still a loss. The file's
+    package is one the gate selects, so the same path in another crate cannot
+    answer. The row and its citing commit then prove the rest, as for pytest.
+    """
+    reported: set[str] = set()
+    for unit in paired:
+        reported.update(unit.skipped_tests)
+        reported.update(
+            failure.observation.rust_test
+            for failure in unit.failures
+            if isinstance(failure.observation, CargoFailure)
+        )
+    flags = gate.argv[: gate.argv.index("--")] if "--" in gate.argv else gate.argv
+    packages = {
+        value for flag, value in zip(flags, flags[1:]) if flag in ("-p", "--package")
+    } | {flag.partition("=")[2] for flag in flags if flag.startswith("--package=")}
+    rows: dict[str, list[RetiredTest]] = {}
+    for _, cases in _owner_rulings(git, base).values():
+        for case in cases:
+            source, _, identity = case.node.partition("::")
+            if source.endswith(".rs"):
+                rows.setdefault(identity, []).append(case)
+    reasons: dict[str, Retirement | str] = {}
+    nodes: dict[str, str] = {}
+    for identity in sorted(lost):
+        if identity in reported:
+            reasons[identity] = "the candidate still reports the test"
+            continue
+        cases = [
+            case
+            for case in rows.get(identity, ())
+            if not packages
+            or _rust_package(git, base, case.node.partition("::")[0]) in packages
+        ]
+        if len(cases) != 1:
+            reasons[identity] = (
+                RetirementRefusal.AMBIGUOUS if cases else RetirementRefusal.NO_ROW
+            )
+            continue
+        source = cases[0].node.partition("::")[0]
+        defined = re.compile(rf"\bfn\s+{re.escape(identity.rpartition('::')[2])}\b")
+        before = git._run(["show", f"{base}:{source}"], check=False)
+        after = git._run(["show", f"{head}:{source}"], check=False)
+        if before.returncode or not defined.search(before.stdout):
+            reasons[identity] = "the row's file did not define the test on the base"
+        elif not after.returncode and defined.search(after.stdout):
+            reasons[identity] = "the row's file still defines the test"
+        else:
+            nodes[cases[0].node] = identity
+    passed = {test for unit in paired for test in unit.passed_tests}
+    for node, proof in _row_proofs(git, base, head, frozenset(nodes)).items():
+        if not isinstance(proof, Retirement):
+            reasons[nodes[node]] = proof
+        elif not (proof.replacement or proof.mechanism):
+            reasons[nodes[node]] = RetirementRefusal.NO_REASON
+        elif proof.replacement and proof.replacement.partition("::")[2] not in passed:
+            reasons[nodes[node]] = RetirementRefusal.REPLACEMENT
+        else:
+            reasons[nodes[node]] = proof
+    return reasons
 
 
 def needs_comparison(git: Git, base: str) -> bool:
@@ -1100,15 +1205,35 @@ def _compare_observations(
     }
     verdict = RedVerdict(base, tuple(failures.values()), tuple(failures))
     pairs = []
+    retired_rust: list[str] = []
     missing: set[str] = set()
     for prior in before:
         candidate_gate = paired_gates.get(prior.gate, prior.gate)
         paired = [u for u in after if u.gate == candidate_gate and u.cell == prior.cell]
         lost = prior.passed_tests.difference(*(u.passed_tests for u in paired))
         if lost and _cargo_test(prior.gate):
-            return Decision(
-                Outcome.REFUSED, "lost Rust passes: " + ", ".join(sorted(lost))
+            proofs = retired_rust_tests(git, base, head, prior.gate, lost, paired)
+            unproved = [
+                f"{name} ({proof})"
+                for name, proof in sorted(proofs.items())
+                if not isinstance(proof, Retirement)
+            ]
+            if unproved:
+                return Decision(
+                    Outcome.REFUSED, "lost Rust passes: " + ", ".join(unproved)
+                )
+            retired_rust.extend(
+                f"{name} on {prior.cell} under {proof.finding} at {proof.commit} "
+                + (
+                    f"renamed to {proof.replacement} with the same assertions"
+                    if proof.replacement
+                    else f"deleted with {proof.mechanism}"
+                )
+                for name, proof in sorted(proofs.items())
+                if isinstance(proof, Retirement)
             )
+            pairs.append((prior, paired, frozenset()))
+            continue
         if lost and not prior.gate.pytest:
             return Decision(Outcome.UNDECIDED, "previously passing programs missing")
         missing.update(lost)
@@ -1198,7 +1323,7 @@ def _compare_observations(
                     Outcome.UNDECIDED,
                     "missing same-command result on the original cell",
                 )
-    for message in accepted:
+    for message in (*accepted, *retired_rust):
         print(f"Accepted prior pass retirement: {message}")
     return decide(
         base=base,
@@ -1436,6 +1561,7 @@ def record_unit(
         except (OSError, ValueError):
             return
         called = sorted(test for test, status in cases.items() if status == "pass")
+        skipped = sorted(t for t, status in cases.items() if status == "ignored")
         for test, status in cases.items():
             if status == "fail":
                 failures.append((gate_key(gate), asdict(CargoFailure(test))))

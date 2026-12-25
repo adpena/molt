@@ -11058,8 +11058,11 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert check(fixed) is admission.Outcome.LANDED
 
 
-def test_cargo_comparison_requires_the_recorded_test_paths(tmp_path: Path) -> None:
+def test_cargo_comparison_requires_the_recorded_test_paths(
+    tmp_path: Path, origin_and_clone: tuple[Path, Path]
+) -> None:
     from tools import landing_verdicts as admission
+    from tools.finding_status import LEDGER_PATH
     from tools.molt_dev import Git
     from tools.molt_dev_policy import LandingMode
 
@@ -11131,6 +11134,92 @@ def test_cargo_comparison_requires_the_recorded_test_paths(tmp_path: Path) -> No
     assert not observe("partial", good + "running 1 test\n", 0)
     assert not observe("duplicate", good + good, 0)
     assert not observe("build", "compilation failed\n", 101)
+
+    # A deleted Rust test leaves by the retired-test row, as a pytest node
+    # does. The row names the file; the source and the paired run prove absence.
+    _, work = origin_and_clone
+    lib, other = "crates/a/src/lib.rs", "crates/b/src/lib.rs"
+    body = (
+        "mod m {\n    #[test]\n    fn stable() {}\n    #[test]\n    fn gone() {}\n}\n"
+    )
+    files = {
+        str(LEDGER_PATH): (
+            f"## Open\n\n| HF-1 | feature | retired-test `{lib}::m::gone` "
+            f"deleted with `{lib}`. |\n"
+        ),
+        "crates/a/Cargo.toml": '[package]\nname = "a"\n',
+        "crates/b/Cargo.toml": '[package]\nname = "b"\n',
+        lib: body,
+        other: body,
+    }
+    for path, text in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text, encoding="utf-8")
+    _git(work, "add", "--", *files)
+    _git(work, "commit", "-q", "-m", "base")
+    git = Git(work)
+    start = git.head_sha()
+
+    def head(text: str, *later: str) -> str:
+        _git(work, "checkout", "-q", "--detach", start)
+        for content, message in ((text, "delete\n\nRetires: HF-1"), *zip(later, later)):
+            (work / lib).write_text(content, encoding="utf-8")
+            _git(work, "commit", "-q", "-am", message)
+        return git.head_sha()
+
+    def retire(
+        commit: str, after: str, crate: str = "a", lost: str = "m::gone"
+    ) -> admission.Outcome:
+        selected = SelectedGate(("cargo", "test", "-p", crate, "--lib"), ("cargo",))
+        units = []
+        for label, stdout in (
+            (f"before-{commit[:8]}-{crate}-{len(after)}", stable + suite(lost, "ok")),
+            (f"after-{commit[:8]}-{crate}-{len(after)}", after),
+        ):
+            directory = tmp_path / label
+            directory.mkdir()
+            (directory / "gate-001.stdout.log").write_text(stdout, encoding="utf-8")
+            admission.record_unit(
+                selected,
+                1,
+                directory,
+                repo=tmp_path,
+                output=directory,
+                commit=label,
+                passed=True,
+                returncode=0,
+                pytest=False,
+                mode=LandingMode.PRESUBMIT,
+            )
+            units.append(tuple(admission.recorded_units(directory, label)))
+        return admission._compare_observations(
+            git, start, commit, {selected: selected}, units[0], units[1], ()
+        ).outcome
+
+    stable = suite("m::stable", "ok")
+    deleted = head(body.replace("    #[test]\n    fn gone() {}\n", ""))
+    assert retire(deleted, stable) is admission.Outcome.LANDED
+    # Reported under another status, the test is not absent.
+    assert (
+        retire(deleted, stable + suite("m::gone", "ignored"))
+        is admission.Outcome.REFUSED
+    )
+    # No row names this test; a new pass beside it answers nothing.
+    assert (
+        retire(deleted, stable + suite("m::new", "ok"), lost="m::other")
+        is admission.Outcome.REFUSED
+    )
+    # The same path in another crate is another test.
+    assert retire(deleted, stable, crate="b") is admission.Outcome.REFUSED
+    # A test that a cfg turned off is still in its file.
+    gated = head(body.replace("fn gone", "#[cfg(any())]\n    fn gone"))
+    assert retire(gated, stable) is admission.Outcome.REFUSED
+    # The citing commit must be the only change to the file.
+    again = head(
+        body.replace("    #[test]\n    fn gone() {}\n", ""),
+        body.replace("    #[test]\n    fn gone() {}\n", "    // later\n"),
+    )
+    assert retire(again, stable) is admission.Outcome.REFUSED
 
 
 def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> None:
