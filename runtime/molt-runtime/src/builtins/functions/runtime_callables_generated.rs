@@ -216,7 +216,11 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::exceptions::rendering::unicode_decode_str;
     pub(crate) use crate::builtins::exceptions::rendering::unicode_encode_str;
     pub(crate) use crate::builtins::exceptions::rendering::unicode_translate_str;
+    pub(crate) use crate::builtins::frames::locals_proxy::frame_locals_proxy_ior;
     pub(crate) use crate::builtins::frames::locals_proxy::frame_locals_proxy_new;
+    pub(crate) use crate::builtins::frames::locals_proxy::frame_locals_proxy_or;
+    pub(crate) use crate::builtins::frames::locals_proxy::frame_locals_proxy_reversed;
+    pub(crate) use crate::builtins::frames::locals_proxy::frame_locals_proxy_ror;
     pub(crate) use crate::builtins::frames::locals_proxy::molt_frame_clear;
     pub(crate) use crate::builtins::frames::locals_proxy::molt_frame_f_back_get;
     pub(crate) use crate::builtins::frames::locals_proxy::molt_frame_f_lasti_get;

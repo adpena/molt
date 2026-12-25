@@ -7,6 +7,9 @@
 //! or a module/class body's namespace mapping. `f_locals` reads it afresh on every
 //! access. Before PEP 667 an optimized frame reports its activation's one
 //! refreshed dict; from 3.13 a `FrameLocalsProxy` over the same payload.
+//! Every frame, a module's or a class body's too, also records its activation's
+//! payload as its location owner, and a program can make a proxy over that:
+//! such a payload has no code slots and shows only the frame's extra locals.
 //! Proxy reads project the frame's binding storage when called; proxy writes
 //! go to that same storage: a synchronous frame's homes (or its retired
 //! payload), a stateful activation's task payload, a cell's contents, or the
@@ -25,9 +28,9 @@ use crate::{
     PyToken, TYPE_ID_DICT, TYPE_ID_FRAME_BINDINGS, TYPE_ID_TUPLE, TYPE_ID_TYPE,
     alloc_dict_with_pairs, alloc_instance_for_class, alloc_list, alloc_string, alloc_tuple,
     dec_ref_bits, exception_pending, inc_ref_bits, molt_contains_attached_body,
-    molt_dict_get_attached_body, molt_eq_attached_body, molt_index_attached_body,
-    molt_iter_attached_body, molt_len_attached_body, molt_repr_from_obj_attached_body,
-    obj_from_bits, object_type_id, raise_exception, string_obj_to_owned,
+    molt_dict_get_attached_body, molt_eq_attached_body, molt_iter_attached_body,
+    molt_len_attached_body, molt_repr_from_obj_attached_body, obj_from_bits, object_type_id,
+    raise_exception, string_obj_to_owned,
 };
 
 enum FrameSource {
@@ -270,7 +273,8 @@ fn empty_dict(py: &PyToken<'_>) -> u64 {
     MoltObject::from_ptr(ptr).bits()
 }
 
-fn frame_locals_proxy(py: &PyToken<'_>, source: u64) -> u64 {
+/// A proxy over the bindings payload `payload` of one activation.
+fn frame_locals_proxy(py: &PyToken<'_>, payload: u64) -> u64 {
     let class_bits = crate::builtins::types::frame_locals_proxy_class(py);
     let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {
         return MoltObject::none().bits();
@@ -295,8 +299,8 @@ fn frame_locals_proxy(py: &PyToken<'_>, source: u64) -> u64 {
             "FrameLocalsProxy has no source field",
         );
     };
-    inc_ref_bits(py, source);
-    let previous = unsafe { slot.replace(source) };
+    inc_ref_bits(py, payload);
+    let previous = unsafe { slot.replace(payload) };
     if previous != 0 {
         dec_ref_bits(py, previous);
     }
@@ -346,7 +350,7 @@ pub(crate) fn molt_frame_f_locals_get_attached_body(
                 bits
             }
             FrameSource::Bindings(payload) => match frame_bindings_ptr(py, payload) {
-                Ok(ptr) if frame_bindings_pep667(ptr) => frame_locals_proxy(py, source),
+                Ok(ptr) if frame_bindings_pep667(ptr) => frame_locals_proxy(py, payload),
                 Ok(_) => frame_bindings_locals_dict(py, payload)
                     .unwrap_or_else(|()| MoltObject::none().bits()),
                 Err(()) => MoltObject::none().bits(),
@@ -376,7 +380,7 @@ pub(crate) extern "C" fn frame_locals_proxy_new(__context: u64, args: u64, kwarg
         };
         let slot = obj_from_bits(frame)
             .as_ptr()
-            .and_then(|ptr| unsafe { source_slot(ptr, ObjectShapeId::TypesFrame) });
+            .and_then(|ptr| unsafe { location_owner_slot(ptr) });
         let Some(slot) = slot else {
             let class = crate::type_of_bits(py, frame);
             let name = crate::builtins::classes::class_fully_qualified_name(py, class);
@@ -387,15 +391,11 @@ pub(crate) extern "C" fn frame_locals_proxy_new(__context: u64, args: u64, kwarg
             let message = "FrameLocalsProxy takes no keyword arguments";
             return raise_exception(py, BuiltinExc::TypeError, message);
         }
-        let source = unsafe { *slot };
-        match frame_source(source) {
-            FrameSource::Bindings(_) => frame_locals_proxy(py, source),
-            // A module or class body binds its namespace, not frame storage.
-            _ => raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                "FrameLocalsProxy needs the frame of a function in Molt",
-            ),
+        // A frame that was torn down has no activation: SystemError.
+        let payload = unsafe { *slot };
+        match frame_bindings_ptr(py, payload) {
+            Ok(_) => frame_locals_proxy(py, payload),
+            Err(()) => none,
         }
     })
 }
@@ -449,17 +449,28 @@ fn proxy_source(py: &PyToken<'_>, self_bits: u64) -> Result<u64, ()> {
         raise_exception::<u64>(py, BuiltinExc::TypeError, "expected a FrameLocalsProxy");
         return Err(());
     };
-    match frame_source(unsafe { *slot }) {
-        FrameSource::Bindings(payload) => Ok(payload),
-        FrameSource::Empty | FrameSource::UnmaterializedClass | FrameSource::Mapping(_) => {
-            raise_exception::<u64>(
-                py,
-                BuiltinExc::SystemError,
-                "FrameLocalsProxy is not bound to a frame",
-            );
-            Err(())
-        }
+    let payload = unsafe { *slot };
+    frame_bindings_ptr(py, payload)?;
+    Ok(payload)
+}
+
+fn is_proxy(bits: u64) -> bool {
+    obj_from_bits(bits)
+        .as_ptr()
+        .is_some_and(|ptr| object_shape_id(ptr) == ObjectShapeId::TypesFrameLocalsProxy)
+}
+
+/// The dict that a merge reads from `other`: the current bindings of another
+/// proxy, or a dict (or a subclass) itself. Owned. `Ok(None)`: neither.
+fn merge_source(py: &PyToken<'_>, other: u64) -> Result<Option<u64>, ()> {
+    if is_proxy(other) {
+        return proxy_snapshot(py, other).map(Some);
     }
+    if crate::object::ops::dict_backing_bits(py, other)?.is_none() {
+        return Ok(None);
+    }
+    inc_ref_bits(py, other);
+    Ok(Some(other))
 }
 
 /// A dict of the proxied frame's bindings as they are now. Owned.
@@ -482,39 +493,37 @@ fn with_snapshot(py: &PyToken<'_>, self_bits: u64, operation: impl FnOnce(u64) -
     result
 }
 
-/// Positional arguments of a vararg method, rejecting keyword arguments.
+/// The one or two positional arguments of `get`, `setdefault` and `pop`.
+/// `arity` is the text of a wrong count.
 fn positional_args(
     py: &PyToken<'_>,
     method: &str,
     args_bits: u64,
     kwargs_bits: u64,
-    range: std::ops::RangeInclusive<usize>,
-) -> Option<Vec<u64>> {
+    arity: impl FnOnce(usize) -> String,
+) -> Option<(u64, Option<u64>)> {
     let args = obj_from_bits(args_bits)
         .as_ptr()
         .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_TUPLE)
         .and_then(|ptr| unsafe {
             crate::object::seq_access::with_immutable_tuple_slice(ptr, |args| args.to_vec())
-        });
+        })
+        .unwrap_or_default();
     let keywords = obj_from_bits(kwargs_bits)
         .as_ptr()
         .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_DICT)
         .is_some_and(|ptr| unsafe { crate::dict_len(ptr) != 0 });
-    match args {
-        Some(args) if !keywords && range.contains(&args.len()) => Some(args),
-        _ => {
-            raise_exception::<u64>(
-                py,
-                BuiltinExc::TypeError,
-                &format!(
-                    "FrameLocalsProxy.{method}() takes {} to {} positional arguments",
-                    range.start(),
-                    range.end()
-                ),
-            );
-            None
+    let message = if keywords {
+        format!("FrameLocalsProxy.{method}() takes no keyword arguments")
+    } else {
+        match args[..] {
+            [key] => return Some((key, None)),
+            [key, default] => return Some((key, Some(default))),
+            _ => arity(args.len()),
         }
-    }
+    };
+    raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
+    None
 }
 
 pub(crate) fn molt_frame_locals_proxy_getitem_attached_body(
@@ -523,9 +532,20 @@ pub(crate) fn molt_frame_locals_proxy_getitem_attached_body(
     key_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        with_snapshot(py, self_bits, |snapshot| {
-            molt_index_attached_body(py, snapshot, key_bits)
-        })
+        match proxy_lookup(py, self_bits, key_bits) {
+            Err(()) => MoltObject::none().bits(),
+            Ok(Some(value)) => value,
+            Ok(None) => {
+                let repr_bits = molt_repr_from_obj_attached_body(py, key_bits);
+                if exception_pending(py) {
+                    return MoltObject::none().bits();
+                }
+                let repr = string_obj_to_owned(obj_from_bits(repr_bits)).unwrap_or_default();
+                dec_ref_bits(py, repr_bits);
+                let message = format!("local variable '{repr}' is not defined");
+                raise_exception(py, BuiltinExc::KeyError, &message)
+            }
+        }
     })
 }
 
@@ -570,15 +590,13 @@ pub(crate) fn molt_frame_locals_proxy_get_attached_body(
     kwargs_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(args) = positional_args(py, "get", args_bits, kwargs_bits, 1..=2) else {
+        let arity = |_| "get expected 1 or 2 arguments".to_string();
+        let Some((key, default)) = positional_args(py, "get", args_bits, kwargs_bits, arity) else {
             return MoltObject::none().bits();
         };
-        let default = args
-            .get(1)
-            .copied()
-            .unwrap_or_else(|| MoltObject::none().bits());
         with_snapshot(py, self_bits, |snapshot| {
-            molt_dict_get_attached_body(py, snapshot, args[0], default)
+            let default = default.unwrap_or_else(|| MoltObject::none().bits());
+            molt_dict_get_attached_body(py, snapshot, key, default)
         })
     })
 }
@@ -673,18 +691,22 @@ pub(crate) fn molt_frame_locals_proxy_repr_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        with_snapshot(py, self_bits, |snapshot| {
-            let repr_bits = molt_repr_from_obj_attached_body(py, snapshot);
+        let Some(proxy) = obj_from_bits(self_bits).as_ptr() else {
+            return MoltObject::none().bits();
+        };
+        let guard = crate::object::ops_format::ReprGuard::new(py, proxy);
+        if !guard.active() {
             if exception_pending(py) {
                 return MoltObject::none().bits();
             }
-            let repr = string_obj_to_owned(obj_from_bits(repr_bits)).unwrap_or_default();
-            dec_ref_bits(py, repr_bits);
-            let out = alloc_string(py, format!("FrameLocalsProxy({repr})").as_bytes());
-            if out.is_null() {
+            let recursive = alloc_string(py, b"{...}");
+            if recursive.is_null() {
                 return MoltObject::none().bits();
             }
-            MoltObject::from_ptr(out).bits()
+            return MoltObject::from_ptr(recursive).bits();
+        }
+        with_snapshot(py, self_bits, |snapshot| {
+            molt_repr_from_obj_attached_body(py, snapshot)
         })
     })
 }
@@ -695,9 +717,92 @@ pub(crate) fn molt_frame_locals_proxy_eq_attached_body(
     other_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        with_snapshot(py, self_bits, |snapshot| {
-            molt_eq_attached_body(py, snapshot, other_bits)
-        })
+        if is_proxy(other_bits) {
+            // Two proxies are equal when they show one frame, and a frame has
+            // one payload.
+            return match (proxy_source(py, self_bits), proxy_source(py, other_bits)) {
+                (Ok(left), Ok(right)) => MoltObject::from_bool(left == right).bits(),
+                _ => MoltObject::none().bits(),
+            };
+        }
+        match crate::object::ops::dict_backing_bits(py, other_bits) {
+            Err(()) => MoltObject::none().bits(),
+            Ok(None) => crate::builtins::methods::not_implemented_bits(py),
+            Ok(Some(_)) => with_snapshot(py, self_bits, |snapshot| {
+                molt_eq_attached_body(py, snapshot, other_bits)
+            }),
+        }
+    })
+}
+
+/// `left | right`, where one of the two is a proxy. The result is a dict.
+fn proxy_union(py: &PyToken<'_>, left: u64, right: u64) -> u64 {
+    let none = MoltObject::none().bits();
+    let right = match merge_source(py, right) {
+        Ok(Some(source)) => source,
+        Ok(None) => return crate::builtins::methods::not_implemented_bits(py),
+        Err(()) => return none,
+    };
+    let result = empty_dict(py);
+    let target = crate::DictUpdateTarget::Storage(result);
+    let merged = result != none
+        && if is_proxy(left) {
+            proxy_snapshot(py, left).is_ok_and(|snapshot| {
+                let done =
+                    unsafe { crate::object::ops_dict::dict_update_apply(py, target, snapshot) };
+                dec_ref_bits(py, snapshot);
+                done
+            })
+        } else {
+            unsafe { crate::object::ops_dict::dict_update_apply(py, target, left) }
+        }
+        && unsafe { crate::object::ops_dict::dict_update_apply(py, target, right) };
+    dec_ref_bits(py, right);
+    if merged {
+        return result;
+    }
+    dec_ref_bits(py, result);
+    none
+}
+
+pub(crate) extern "C" fn frame_locals_proxy_or(__context: u64, self_bits: u64, other: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, { proxy_union(py, self_bits, other) })
+}
+
+pub(crate) extern "C" fn frame_locals_proxy_ror(__context: u64, self_bits: u64, other: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, { proxy_union(py, other, self_bits) })
+}
+
+pub(crate) extern "C" fn frame_locals_proxy_ior(__context: u64, self_bits: u64, other: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        match proxy_merge(py, self_bits, other) {
+            Err(()) => MoltObject::none().bits(),
+            Ok(false) => crate::builtins::methods::not_implemented_bits(py),
+            Ok(true) => {
+                inc_ref_bits(py, self_bits);
+                self_bits
+            }
+        }
+    })
+}
+
+/// CPython returns the reversed list of the keys, not an iterator.
+pub(crate) extern "C" fn frame_locals_proxy_reversed(__context: u64, self_bits: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let keys = molt_frame_locals_proxy_keys_attached_body(py, self_bits);
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        crate::molt_list_reverse_attached_body(py, keys);
+        keys
     })
 }
 
@@ -751,18 +856,17 @@ pub(crate) fn molt_frame_locals_proxy_setdefault_attached_body(
     kwargs_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(args) = positional_args(py, "setdefault", args_bits, kwargs_bits, 1..=2) else {
+        let arity = |given| format!("setdefault expected 1 or 2 arguments, got {given}");
+        let Some((key, default)) = positional_args(py, "setdefault", args_bits, kwargs_bits, arity)
+        else {
             return MoltObject::none().bits();
         };
-        match proxy_lookup(py, self_bits, args[0]) {
+        match proxy_lookup(py, self_bits, key) {
             Err(()) => MoltObject::none().bits(),
             Ok(Some(value)) => value,
             Ok(None) => {
-                let default = args
-                    .get(1)
-                    .copied()
-                    .unwrap_or_else(|| MoltObject::none().bits());
-                if proxy_write(py, self_bits, args[0], Some(default)).is_err() {
+                let default = default.unwrap_or_else(|| MoltObject::none().bits());
+                if proxy_write(py, self_bits, key, Some(default)).is_err() {
                     return MoltObject::none().bits();
                 }
                 inc_ref_bits(py, default);
@@ -780,83 +884,86 @@ pub(crate) fn molt_frame_locals_proxy_pop_attached_body(
     kwargs_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(args) = positional_args(py, "pop", args_bits, kwargs_bits, 1..=2) else {
+        let arity = |given| {
+            let (bound, plural) = if given == 0 {
+                ("least 1", "")
+            } else {
+                ("most 2", "s")
+            };
+            format!("pop expected at {bound} argument{plural}, got {given}")
+        };
+        let Some((key, default)) = positional_args(py, "pop", args_bits, kwargs_bits, arity) else {
             return MoltObject::none().bits();
         };
-        match proxy_lookup(py, self_bits, args[0]) {
+        match proxy_lookup(py, self_bits, key) {
             Err(()) => MoltObject::none().bits(),
             Ok(Some(value)) => {
-                if proxy_write(py, self_bits, args[0], None).is_err() {
+                if proxy_write(py, self_bits, key, None).is_err() {
                     dec_ref_bits(py, value);
                     return MoltObject::none().bits();
                 }
                 value
             }
-            Ok(None) => match args.get(1) {
-                Some(&default) => {
+            Ok(None) => match default {
+                Some(default) => {
                     inc_ref_bits(py, default);
                     default
                 }
-                None => crate::builtins::exceptions::raise_key_error_with_key::<u64>(py, args[0]),
+                None => crate::builtins::exceptions::raise_key_error_with_key::<u64>(py, key),
             },
         }
     })
 }
 
-/// Writes every item of a dict or of another frame's proxy.
+/// Write every item of a dict or of another frame's proxy. `Ok(false)`:
+/// `other` is neither.
+fn proxy_merge(py: &PyToken<'_>, self_bits: u64, other: u64) -> Result<bool, ()> {
+    let Some(source) = merge_source(py, other)? else {
+        return Ok(false);
+    };
+    // A copy: a write can run a finalizer that changes the source mapping.
+    let copy = empty_dict(py);
+    let copied = copy != MoltObject::none().bits()
+        && unsafe {
+            crate::object::ops_dict::dict_update_apply(
+                py,
+                crate::DictUpdateTarget::Storage(copy),
+                source,
+            )
+        };
+    dec_ref_bits(py, source);
+    let pairs = copied
+        .then(|| unsafe {
+            crate::object::ops_dict::dict_snapshot(
+                py,
+                obj_from_bits(copy).as_ptr()?,
+                crate::object::ops_dict::DictSnapshotKind::Entries,
+            )
+        })
+        .flatten();
+    dec_ref_bits(py, copy);
+    let pairs = pairs.ok_or(())?;
+    for pair in pairs.as_chunks::<2>().0 {
+        // The first failure leaves its exception pending.
+        proxy_write(py, self_bits, pair[0], Some(pair[1]))?;
+    }
+    Ok(true)
+}
+
 pub(crate) fn molt_frame_locals_proxy_update_attached_body(
     _py: &crate::PyToken<'_>,
     self_bits: u64,
-    args_bits: u64,
-    kwargs_bits: u64,
+    other: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(args) = positional_args(py, "update", args_bits, kwargs_bits, 1..=1) else {
-            return MoltObject::none().bits();
-        };
-        let other = args[0];
-        let is_proxy = obj_from_bits(other).as_ptr().is_some_and(|ptr| unsafe {
-            source_slot(ptr, ObjectShapeId::TypesFrameLocalsProxy).is_some()
-        });
-        let source = if is_proxy {
-            match proxy_snapshot(py, other) {
-                Ok(snapshot) => snapshot,
-                Err(()) => return MoltObject::none().bits(),
-            }
-        } else if obj_from_bits(other)
-            .as_ptr()
-            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_DICT)
-        {
-            inc_ref_bits(py, other);
-            other
-        } else {
-            return raise_exception::<u64>(
+        match proxy_merge(py, self_bits, other) {
+            Ok(true) | Err(()) => MoltObject::none().bits(),
+            Ok(false) => raise_exception(
                 py,
                 BuiltinExc::TypeError,
                 "update() argument must be dict or another FrameLocalsProxy",
-            );
-        };
-        // Items are read before the first write: a write can run a finalizer
-        // that changes the source mapping.
-        let Some(pairs) = (unsafe {
-            crate::object::ops_dict::dict_snapshot(
-                py,
-                obj_from_bits(source).as_ptr().expect("dict source"),
-                crate::object::ops_dict::DictSnapshotKind::Entries,
-            )
-        }) else {
-            dec_ref_bits(py, source);
-            return MoltObject::none().bits();
-        };
-        for pair in pairs.as_chunks::<2>().0 {
-            // The first failure leaves its exception pending.
-            if proxy_write(py, self_bits, pair[0], Some(pair[1])).is_err() {
-                break;
-            }
+            ),
         }
-        drop(pairs);
-        dec_ref_bits(py, source);
-        MoltObject::none().bits()
     })
 }
 

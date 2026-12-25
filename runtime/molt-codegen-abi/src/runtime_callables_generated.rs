@@ -238,7 +238,11 @@ pub enum RuntimeCallable {
     float_truediv_slot = 0xFFFFFF386AC9B862,
     formatter_field_name_next = 0xFFFFFFEFDB7A54AE,
     formatter_parse_next = 0xFFFFFF0DE2ABC816,
+    frame_locals_proxy_ior = 0xFFFFFFEE98839111,
     frame_locals_proxy_new = 0xFFFFFFD45638A95B,
+    frame_locals_proxy_or = 0xFFFFFFA46A687167,
+    frame_locals_proxy_reversed = 0xFFFFFFA504D26EF8,
+    frame_locals_proxy_ror = 0xFFFFFF617EF1DE2D,
     frozendict_copy_method = 0xFFFFFF5BE32FA562,
     frozendict_fromkeys_method = 0xFFFFFFE4E2A99A15,
     frozendict_getnewargs_method = 0xFFFFFF17003818F7,
@@ -3661,7 +3665,11 @@ const _: () = {
     assert!(RuntimeCallable::float_truediv_slot.key() == runtime_callable_key("float_truediv_slot"));
     assert!(RuntimeCallable::formatter_field_name_next.key() == runtime_callable_key("formatter_field_name_next"));
     assert!(RuntimeCallable::formatter_parse_next.key() == runtime_callable_key("formatter_parse_next"));
+    assert!(RuntimeCallable::frame_locals_proxy_ior.key() == runtime_callable_key("frame_locals_proxy_ior"));
     assert!(RuntimeCallable::frame_locals_proxy_new.key() == runtime_callable_key("frame_locals_proxy_new"));
+    assert!(RuntimeCallable::frame_locals_proxy_or.key() == runtime_callable_key("frame_locals_proxy_or"));
+    assert!(RuntimeCallable::frame_locals_proxy_reversed.key() == runtime_callable_key("frame_locals_proxy_reversed"));
+    assert!(RuntimeCallable::frame_locals_proxy_ror.key() == runtime_callable_key("frame_locals_proxy_ror"));
     assert!(RuntimeCallable::frozendict_copy_method.key() == runtime_callable_key("frozendict_copy_method"));
     assert!(RuntimeCallable::frozendict_fromkeys_method.key() == runtime_callable_key("frozendict_fromkeys_method"));
     assert!(RuntimeCallable::frozendict_getnewargs_method.key() == runtime_callable_key("frozendict_getnewargs_method"));

@@ -1219,6 +1219,9 @@ fn code_of(py: &PyToken<'_>, ptr: *mut u8) -> Result<*mut u8, ()> {
 /// The payload's code slot named `key`, in localsplus order (a name that is
 /// both a local and a cell has one slot). `Ok(None)`: not a code slot.
 fn code_slot_of(py: &PyToken<'_>, ptr: *mut u8, key: u64) -> Result<Option<usize>, ()> {
+    if !has_code_slots(ptr) {
+        return Ok(None);
+    }
     // The caller holds the key; the code object holds the slot names.
     let Some(key) = CodeNameId::lookup(py, key) else {
         return Ok(None);
@@ -1235,6 +1238,13 @@ fn code_slot_of(py: &PyToken<'_>, ptr: *mut u8, key: u64) -> Result<Option<usize
         .names
         .iter()
         .position(|&name| CodeNameId::lookup(py, name) == Some(key)))
+}
+
+/// Whether the payload's activation keeps its bindings in code slots
+/// (`CO_OPTIMIZED`). A module or class body binds names in a namespace instead,
+/// and its payload has no homes.
+fn has_code_slots(ptr: *mut u8) -> bool {
+    state_of(ptr).optimized()
 }
 
 /// Every code slot of the observed frame in slot order, each bound value
@@ -1258,6 +1268,9 @@ pub(crate) fn frame_bindings_items<'a, 'py>(
             inc_ref_bits(py, extra);
             items.extra = extra;
         }
+    }
+    if !has_code_slots(ptr) {
+        return Ok(items);
     }
     if let Some(task) = frame_bindings_live_activation(ptr) {
         // Owned pairs, in the activation's layout order.

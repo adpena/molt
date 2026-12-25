@@ -11027,8 +11027,24 @@ name = "exception_new"
 path = "crate::builtins::types::native_constructors::exception_new"
 
 [[runtime_callable]]
+name = "frame_locals_proxy_ior"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_ior"
+
+[[runtime_callable]]
 name = "frame_locals_proxy_new"
 path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_new"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_or"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_or"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_reversed"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_reversed"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_ror"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_ror"
 
 [[runtime_callable]]
 name = "ordered_dict_clear"

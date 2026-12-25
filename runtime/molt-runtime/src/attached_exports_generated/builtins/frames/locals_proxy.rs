@@ -250,13 +250,12 @@ pub unsafe extern "C" fn molt_frame_locals_proxy_pop(
 pub unsafe extern "C" fn molt_frame_locals_proxy_update(
     __context: u64,
     self_bits: u64,
-    args_bits: u64,
-    kwargs_bits: u64,
+    other: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_frame_locals_proxy_update,
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_frame_locals_proxy_update_attached_body(_py, self_bits, args_bits, kwargs_bits)
+    molt_frame_locals_proxy_update_attached_body(_py, self_bits, other)
 }

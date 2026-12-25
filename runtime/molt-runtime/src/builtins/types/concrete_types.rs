@@ -458,12 +458,35 @@ pub(crate) fn frame_locals_proxy_class(_py: &PyToken<'_>) -> u64 {
             3,
             varargs,
         ),
-        RuntimeClassMethodSpec::with_signature(
+        RuntimeClassMethodSpec::fixed(
             crate::NameId::Update,
             NativeCallableKind::MethodDescriptor,
             fn_ref!(molt_frame_locals_proxy_update),
-            3,
-            varargs,
+            2,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderReversed,
+            NativeCallableKind::MethodDescriptor,
+            fn_ref!(frame_locals_proxy_reversed),
+            1,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderOr,
+            NativeCallableKind::WrapperDescriptor,
+            fn_ref!(frame_locals_proxy_or),
+            2,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderRor,
+            NativeCallableKind::WrapperDescriptor,
+            fn_ref!(frame_locals_proxy_ror),
+            2,
+        ),
+        RuntimeClassMethodSpec::fixed(
+            crate::NameId::DunderIor,
+            NativeCallableKind::WrapperDescriptor,
+            fn_ref!(frame_locals_proxy_ior),
+            2,
         ),
     ];
     init_cached_runtime_class_configured(
