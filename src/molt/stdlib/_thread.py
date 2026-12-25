@@ -376,8 +376,17 @@ class _LocalData:
         self.args = args
         self.kwargs = kwargs
 
-    def __del__(self, _drop=_local_drop) -> None:
-        _drop(self.handle)
+    def _drop(self, _local_drop_intrinsic=_local_drop) -> None:
+        handle = getattr(self, "handle", None)
+        if handle is None:
+            return
+        object.__setattr__(self, "handle", None)
+        _local_drop_intrinsic(handle)
+
+    def __del__(self) -> None:
+        if getattr(self, "handle", None) is None:
+            return
+        self._drop()
 
 
 def _local_dict(

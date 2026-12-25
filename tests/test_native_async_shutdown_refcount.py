@@ -20,6 +20,7 @@ _HANDLE_FINALIZERS = [
     ("_multiprocessing.py", "SemLock", "_handle", "_molt_semlock_drop"),
     ("_thread.py", "LockType", "_handle", "_lock_drop"),
     ("_thread.py", "RLock", "_handle", "_rlock_drop"),
+    ("_thread.py", "_LocalData", "handle", "_local_drop"),
 ]
 
 
@@ -108,6 +109,7 @@ _MIGRATED_FINALIZERS = {
     ("_multiprocessing.py", "SemLock"),
     ("_thread.py", "LockType"),
     ("_thread.py", "RLock"),
+    ("_thread.py", "_LocalData"),
 }
 
 
