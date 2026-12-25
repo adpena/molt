@@ -544,6 +544,14 @@ pub(super) unsafe fn initialize(
         }
         position
     } else {
+        // CPython asks for the position here, before a program can move the
+        // raw stream. A writer keeps only whether there is one.
+        let raw = unsafe { &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()) };
+        if let Some(state) = super::lifecycle::leaf_state(raw)
+            && let Some(MoltFileBackend::File(file)) = state.backend.lock().unwrap().as_mut()
+        {
+            let _ = super::buffer::file_seekable(state, file);
+        }
         None
     };
     unsafe {

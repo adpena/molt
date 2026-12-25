@@ -373,19 +373,26 @@ fn require_seekable(
     message: &str,
 ) -> Result<(), u64> {
     if let MoltFileBackend::File(file) = backend {
-        let error = host_file_seek(state, file, std::io::SeekFrom::Current(0)).err();
-        if let Some(error) = error {
-            if super::buffer::is_nonseekable(&error) {
-                return Err(raise_exception::<_>(
-                    py,
-                    BuiltinExc::UnsupportedOperation,
-                    message,
-                ));
-            }
-            return Err(super::buffer::seek_error(error).raise_errno(py, None));
-        }
+        return match super::buffer::file_seekable(state, file) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(raise_exception(
+                py,
+                BuiltinExc::UnsupportedOperation,
+                message,
+            )),
+            Err(error) => Err(super::buffer::seek_error(error).raise_errno(py, None)),
+        };
     }
     Ok(())
+}
+
+/// A `FileIO` whose first position request fails is not seekable, whatever the
+/// error was. A buffered stream leaves that answer to its raw stream.
+fn refuse_position(py: &PyToken<'_>, pointer: *mut u8, state: &MoltFileState) -> bool {
+    if unsafe { StreamClass::of_stream(py, pointer) } == Some(StreamClass::FileIO) {
+        let _ = state.seekable.set(false);
+    }
+    false
 }
 
 /// A stream that is attached and open, or CPython's error for `operation`.
@@ -530,22 +537,26 @@ unsafe fn binary_seek(
         file_offset(py, offset)?
     };
     // The conversion can close or detach the stream.
-    let step = |handle: &mut MoltFileHandle, _: &MoltFileState, backend: &mut MoltFileBackend| {
-        if !handle.write_buf.is_empty() {
-            unsafe { flush_write_buffer(py, handle, backend) }?;
-        }
-        let offset = if whence == 1 {
-            offset.saturating_sub(unread_bytes(handle) as i64)
-        } else {
-            offset
+    let step =
+        |handle: &mut MoltFileHandle, state: &MoltFileState, backend: &mut MoltFileBackend| {
+            if !handle.write_buf.is_empty() {
+                unsafe { flush_write_buffer(py, handle, backend) }?;
+            }
+            let offset = if whence == 1 {
+                offset.saturating_sub(unread_bytes(handle) as i64)
+            } else {
+                offset
+            };
+            if let Some(raw) = raw_object(py, handle) {
+                return Ok(Err((raw, offset)));
+            }
+            let position = unsafe { backend_seek(py, handle, backend, offset, whence) };
+            let position = position.inspect_err(|_| {
+                refuse_position(py, pointer, state);
+            })?;
+            clear_read_buffer(handle);
+            Ok(Ok(position as i64))
         };
-        if let Some(raw) = raw_object(py, handle) {
-            return Ok(Err((raw, offset)));
-        }
-        let position = unsafe { backend_seek(py, handle, backend, offset, whence) }?;
-        clear_read_buffer(handle);
-        Ok(Ok(position as i64))
-    };
     let position = match unsafe { with_backend(py, pointer, Seek, step) }? {
         Ok(position) => position,
         Err((raw, offset)) => {
@@ -1316,7 +1327,8 @@ pub(crate) fn molt_file_seekable_attached_body(_py: &crate::PyToken<'_>, handle_
             };
             let seekable = match backend {
                 MoltFileBackend::File(file) => {
-                    host_file_seek(&backend_state, file, std::io::SeekFrom::Current(0)).is_ok()
+                    let answer = super::buffer::file_seekable(&backend_state, file);
+                    answer.unwrap_or_else(|_| refuse_position(_py, ptr, &backend_state))
                 }
 
                 MoltFileBackend::Memory(_) | MoltFileBackend::Text(_) => true,

@@ -223,6 +223,39 @@ pub(super) unsafe fn backend_flush(
 /// Host file positions use errno-based offsets, including the owned CRT fd on
 /// Windows. Do not reinterpret a Win32 last-error value as a CRT errno.
 pub(super) fn host_file_seek(
+    state: &MoltFileState,
+    file: &mut std::fs::File,
+    from: std::io::SeekFrom,
+) -> std::io::Result<u64> {
+    let position = host_file_move(state, file, from);
+    note_seekable(state, position.as_ref().err());
+    position
+}
+
+/// Keep the first answer of the host about positions. An error other than
+/// ESPIPE says nothing about the file.
+fn note_seekable(state: &MoltFileState, error: Option<&std::io::Error>) {
+    if state.seekable.get().is_none() && error.is_none_or(is_nonseekable) {
+        let _ = state.seekable.set(error.is_none());
+    }
+}
+
+/// Whether the file has a position. Only the first call asks the host.
+pub(super) fn file_seekable(
+    state: &MoltFileState,
+    file: &mut std::fs::File,
+) -> std::io::Result<bool> {
+    if let Some(&answer) = state.seekable.get() {
+        return Ok(answer);
+    }
+    match host_file_seek(state, file, std::io::SeekFrom::Current(0)) {
+        Ok(_) => Ok(true),
+        Err(error) if is_nonseekable(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn host_file_move(
     _state: &MoltFileState,
     _file: &mut std::fs::File,
     from: std::io::SeekFrom,
@@ -290,9 +323,10 @@ fn host_file_lseek(
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        let _ = state;
         let position = unsafe { libc::lseek(file.as_raw_fd(), offset as libc::off_t, whence) };
-        u64::try_from(position).map_err(|_| seek_error(std::io::Error::last_os_error()))
+        let position = u64::try_from(position).map_err(|_| std::io::Error::last_os_error());
+        note_seekable(state, position.as_ref().err());
+        position.map_err(seek_error)
     }
     #[cfg(not(unix))]
     {

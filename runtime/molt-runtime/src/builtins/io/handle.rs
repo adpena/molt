@@ -81,6 +81,7 @@ pub(super) fn memory_state(backend: MoltFileBackend) -> Arc<MoltFileState> {
         #[cfg(windows)]
         crt_fd: Mutex::new(None),
         host_descriptor: false,
+        seekable: Default::default(),
     })
 }
 
@@ -255,6 +256,14 @@ pub(super) unsafe fn replace(py: &PyToken<'_>, pointer: *mut u8, mut fresh: Molt
         fresh.dict_bits = std::mem::take(&mut handle.dict_bits);
         std::mem::replace(handle, fresh)
     };
+    if let (StreamBacking::Owned(before), StreamBacking::Owned(state)) =
+        (&previous.backing, unsafe {
+            &(*file_handle_ptr(pointer)).backing
+        })
+        && let Some(&answer) = before.seekable.get()
+    {
+        let _ = state.seekable.set(answer);
+    }
     for bits in [previous.name_bits, previous.buffer_bits, previous.mem_bits] {
         if bits != 0 {
             dec_ref_bits(py, bits);
@@ -366,6 +375,11 @@ pub(super) unsafe fn file_handle_raw_bits(py: &PyToken<'_>, object: *mut u8) -> 
                 handle.mem_bits,
             )
         };
+        // CPython asks for the position when `open` puts a buffer above a raw
+        // stream. This one asks before a program can move the raw stream.
+        if let Some(MoltFileBackend::File(file)) = state.backend.lock().unwrap().as_mut() {
+            let _ = super::buffer::file_seekable(&state, file);
+        }
         let raw = alloc_file_handle_with_state(
             py,
             Some(state),

@@ -724,6 +724,7 @@ fn open_resource<'a>(
             #[cfg(windows)]
             crt_fd: Mutex::new(Some(crt_fd)),
             host_descriptor: of_caller && !closefd,
+            seekable: Default::default(),
         }),
         memory: None,
         writeback: None,
@@ -1061,6 +1062,7 @@ fn alloc_stdio_handle(
         #[cfg(windows)]
         crt_fd: Mutex::new(Some(effective_fd)),
         host_descriptor: borrows_host_fd,
+        seekable: Default::default(),
     });
     let builtins = builtin_classes(_py);
     let buffered_class_bits = if access.readable && access.writable {

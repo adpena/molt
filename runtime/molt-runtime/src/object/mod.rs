@@ -982,6 +982,10 @@ pub(crate) struct MoltFileState {
     /// a descriptor passed to `open(fd, closefd=False)`. Releasing the state
     /// leaves the descriptor open, as CPython's `FileIO` does.
     pub(crate) host_descriptor: bool,
+    /// Whether the file has a position. The first position request answers it,
+    /// and nothing clears it: a new stream has a new state, and a second
+    /// `FileIO.__init__` keeps the answer, as CPython's `seekable` field does.
+    pub(crate) seekable: std::sync::OnceLock<bool>,
 }
 
 impl Drop for MoltFileState {

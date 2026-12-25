@@ -465,6 +465,7 @@ fn buffered_close_observes_borrowed_backend_child_without_retiring_host_owner() 
                 #[cfg(windows)]
                 crt_fd: Mutex::new(Some(crt_fd)),
                 host_descriptor: false,
+                seekable: Default::default(),
             });
             // The enclosing test owns the backend, just as the WASI host
             // owns stdio. Neither Python handle may retire that resource.
@@ -737,6 +738,7 @@ fn text_tell_adopts_real_file_seek_error_without_treating_bad_fd_as_pipe() {
         let state = Arc::new(crate::object::MoltFileState {
             backend: Mutex::new(Some(crate::object::MoltFileBackend::File(file))),
             host_descriptor: false,
+            seekable: Default::default(),
         });
         let handle = super::alloc_file_handle_with_state(
             py,
@@ -2117,6 +2119,7 @@ fn host_descriptor_state_releases_without_closing_the_descriptor() {
     drop(MoltFileState {
         backend: Mutex::new(Some(MoltFileBackend::File(borrowed))),
         host_descriptor: true,
+        seekable: Default::default(),
     });
     assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0);
     owner
