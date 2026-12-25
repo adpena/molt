@@ -67,6 +67,20 @@ qualname = "bin"
 module = "builtins"
 bindings = ["builtins.bin"]
 
+[object.molt_codecs_lookup_error]
+kind = "builtin_function_or_method"
+name = "lookup_error"
+qualname = "lookup_error"
+module = "_codecs"
+bindings = ["_codecs.lookup_error"]
+
+[object.molt_codecs_register_error]
+kind = "builtin_function_or_method"
+name = "register_error"
+qualname = "register_error"
+module = "_codecs"
+bindings = ["_codecs.register_error"]
+
 [object.molt_codecs_utf_7_encode]
 kind = "builtin_function_or_method"
 name = "utf_7_encode"

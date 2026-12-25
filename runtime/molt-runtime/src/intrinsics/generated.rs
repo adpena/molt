@@ -2388,6 +2388,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_code_new),
     },
     IntrinsicSpec {
+        name: "molt_codecs_backslashreplace_errors",
+        symbol: "molt_codecs_backslashreplace_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_backslashreplace_errors),
+    },
+    IntrinsicSpec {
         name: "molt_codecs_bom_utf16_be",
         symbol: "molt_codecs_bom_utf16_be",
         arity: 0,
@@ -2468,6 +2476,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_encode),
     },
     IntrinsicSpec {
+        name: "molt_codecs_ignore_errors",
+        symbol: "molt_codecs_ignore_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_ignore_errors),
+    },
+    IntrinsicSpec {
         name: "molt_codecs_incremental_decoder_decode",
         symbol: "molt_codecs_incremental_decoder_decode",
         arity: 3,
@@ -2536,7 +2552,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         symbol: "molt_codecs_lookup_error",
         arity: 1,
         defaults: &[],
-        public: None,
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsLookupError),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_lookup_error),
     },
     IntrinsicSpec {
@@ -2556,6 +2572,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_make_identity_dict),
     },
     IntrinsicSpec {
+        name: "molt_codecs_namereplace_errors",
+        symbol: "molt_codecs_namereplace_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_namereplace_errors),
+    },
+    IntrinsicSpec {
         name: "molt_codecs_normalize_encoding",
         symbol: "molt_codecs_normalize_encoding",
         arity: 1,
@@ -2568,8 +2592,16 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         symbol: "molt_codecs_register_error",
         arity: 2,
         defaults: &[],
-        public: None,
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsRegisterError),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_register_error),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_replace_errors",
+        symbol: "molt_codecs_replace_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_replace_errors),
     },
     IntrinsicSpec {
         name: "molt_codecs_stream_reader_drop",
@@ -2602,6 +2634,30 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_stream_reader_readline),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_strict_errors",
+        symbol: "molt_codecs_strict_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_strict_errors),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_surrogateescape_errors",
+        symbol: "molt_codecs_surrogateescape_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_surrogateescape_errors),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_surrogatepass_errors",
+        symbol: "molt_codecs_surrogatepass_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_surrogatepass_errors),
     },
     IntrinsicSpec {
         name: "molt_codecs_utf_16_be_encode",
@@ -2666,6 +2722,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[IntrinsicDefaultValue::None],
         public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf8Encode),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_8_encode),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_xmlcharrefreplace_errors",
+        symbol: "molt_codecs_xmlcharrefreplace_errors",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_xmlcharrefreplace_errors),
     },
     IntrinsicSpec {
         name: "molt_codeop_compile",
@@ -18757,4 +18821,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x50f857108e053ec6;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xc27f27c1751a6915;

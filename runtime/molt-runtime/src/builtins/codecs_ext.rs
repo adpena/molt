@@ -15,9 +15,8 @@ use crate::BuiltinExc;
 // codec implementations share a single code path.
 //
 // Error handlers are stored as runtime-owned NaN-boxed callable bits, matching
-// CPython's interpreter-wide registry. We do *not* call them from intrinsics (Molt's
-// static analysis prevents dynamic callsite lowering); instead we store them
-// and surface them to the Python wrapper via `molt_codecs_lookup_error`.
+// CPython's interpreter-wide registry. The provider publishes the builtins
+// through the same registry as application-defined handlers.
 
 use crate::object::ops::DecodeTextError as OpsDecodeTextError;
 use crate::object::ops_encoding::{
@@ -50,6 +49,80 @@ fn next_stream_rdr_handle() -> i64 {
 // Error handler registry (runtime-owned, keyed by name)
 // ─────────────────────────────────────────────────────────────────────────────
 
+mod callback;
+
+pub(crate) fn molt_codecs_strict_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Strict)
+    })
+}
+
+pub(crate) fn molt_codecs_ignore_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Ignore)
+    })
+}
+
+pub(crate) fn molt_codecs_replace_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Replace)
+    })
+}
+
+pub(crate) fn molt_codecs_xmlcharrefreplace_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Xmlcharrefreplace)
+    })
+}
+
+pub(crate) fn molt_codecs_backslashreplace_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Backslashreplace)
+    })
+}
+
+pub(crate) fn molt_codecs_namereplace_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Namereplace)
+    })
+}
+
+pub(crate) fn molt_codecs_surrogateescape_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Surrogateescape)
+    })
+}
+
+pub(crate) fn molt_codecs_surrogatepass_errors_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        callback::apply(_py, exc_bits, callback::Handler::Surrogatepass)
+    })
+}
+
 /// Register a custom error handler. Returns None.
 pub(crate) fn molt_codecs_register_error_attached_body(
     _py: &crate::PyToken<'_>,
@@ -60,9 +133,12 @@ pub(crate) fn molt_codecs_register_error_attached_body(
         let name_obj = obj_from_bits(name_bits);
         let Some(name) = string_obj_to_owned(name_obj) else {
             let tn = type_name(_py, name_obj);
-            let msg = format!("register_error() argument 'name' must be str, not {tn}");
+            let msg = format!("register_error() argument 1 must be str, not {tn}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
+        if name.contains('\0') {
+            return raise_exception::<_>(_py, BuiltinExc::ValueError, "embedded null character");
+        }
         if !crate::builtins::callable::is_callable_impl(_py, handler_bits) {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "handler must be callable");
         }
@@ -91,22 +167,21 @@ pub(crate) fn molt_codecs_lookup_error_attached_body(
             let msg = format!("lookup_error() argument must be str, not {tn}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
-        let handler = runtime_state(_py)
+        if name.contains('\0') {
+            return raise_exception::<_>(_py, BuiltinExc::ValueError, "embedded null character");
+        }
+        // Acquire the caller's reference before a concurrent replacement can retire it.
+        if let Some(&bits) = runtime_state(_py)
             .codec_error_handlers
             .lock()
             .unwrap()
             .get(&name)
-            .copied();
-        match handler {
-            Some(bits) => {
-                inc_ref_bits(_py, bits);
-                bits
-            }
-            None => {
-                let msg = format!("unknown error handler name '{name}'");
-                raise_exception::<_>(_py, BuiltinExc::LookupError, &msg)
-            }
+        {
+            inc_ref_bits(_py, bits);
+            return bits;
         }
+        let msg = format!("unknown error handler name '{name:.400}'");
+        raise_exception::<_>(_py, BuiltinExc::LookupError, &msg)
     })
 }
 

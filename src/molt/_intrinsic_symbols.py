@@ -1539,6 +1539,14 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_codecs_lookup_error": ("molt_codecs_lookup_error", 1),
     "molt_codecs_normalize_encoding": ("molt_codecs_normalize_encoding", 1),
     "molt_codecs_register_error": ("molt_codecs_register_error", 2),
+    "molt_codecs_strict_errors": ("molt_codecs_strict_errors", 1),
+    "molt_codecs_ignore_errors": ("molt_codecs_ignore_errors", 1),
+    "molt_codecs_replace_errors": ("molt_codecs_replace_errors", 1),
+    "molt_codecs_xmlcharrefreplace_errors": ("molt_codecs_xmlcharrefreplace_errors", 1),
+    "molt_codecs_backslashreplace_errors": ("molt_codecs_backslashreplace_errors", 1),
+    "molt_codecs_namereplace_errors": ("molt_codecs_namereplace_errors", 1),
+    "molt_codecs_surrogateescape_errors": ("molt_codecs_surrogateescape_errors", 1),
+    "molt_codecs_surrogatepass_errors": ("molt_codecs_surrogatepass_errors", 1),
     "molt_codecs_stream_reader_drop": ("molt_codecs_stream_reader_drop", 1),
     "molt_codecs_stream_reader_new": ("molt_codecs_stream_reader_new", 3),
     "molt_codecs_stream_reader_read": ("molt_codecs_stream_reader_read", 2),
@@ -2407,7 +2415,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x1bd6e320e3892eae
-INTRINSIC_MANIFEST_FINGERPRINT = 0x50f857108e053ec6
+INTRINSIC_MANIFEST_FINGERPRINT = 0xc27f27c1751a6915
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

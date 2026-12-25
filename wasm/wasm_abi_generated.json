@@ -5416,6 +5416,10 @@
       "context": "Attached",
       "physical_symbol": "molt_code_slots_init__molt_context_b975588d9db84349"
     },
+    "molt_codecs_backslashreplace_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349"
+    },
     "molt_codecs_bom_utf16_be": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349"
@@ -5455,6 +5459,10 @@
     "molt_codecs_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_ignore_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_ignore_errors__molt_context_b975588d9db84349"
     },
     "molt_codecs_incremental_decoder_decode": {
       "context": "Attached",
@@ -5500,6 +5508,10 @@
       "context": "Attached",
       "physical_symbol": "molt_codecs_make_identity_dict__molt_context_b975588d9db84349"
     },
+    "molt_codecs_namereplace_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_namereplace_errors__molt_context_b975588d9db84349"
+    },
     "molt_codecs_normalize_encoding": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_normalize_encoding__molt_context_b975588d9db84349"
@@ -5507,6 +5519,10 @@
     "molt_codecs_register_error": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_register_error__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_replace_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_replace_errors__molt_context_b975588d9db84349"
     },
     "molt_codecs_stream_reader_drop": {
       "context": "Attached",
@@ -5523,6 +5539,18 @@
     "molt_codecs_stream_reader_readline": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_strict_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_strict_errors__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_surrogateescape_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_surrogatepass_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349"
     },
     "molt_codecs_utf_16_be_encode": {
       "context": "Attached",
@@ -5555,6 +5583,10 @@
     "molt_codecs_utf_8_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_xmlcharrefreplace_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349"
     },
     "molt_codeop_compile": {
       "context": "Attached",
@@ -18962,6 +18994,7 @@
     "code_new": "molt_code_new__molt_context_b975588d9db84349",
     "code_slot_set": "molt_code_slot_set__molt_context_b975588d9db84349",
     "code_slots_init": "molt_code_slots_init__molt_context_b975588d9db84349",
+    "codecs_backslashreplace_errors": "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349",
     "codecs_bom_utf16_be": "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349",
     "codecs_bom_utf16_le": "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349",
     "codecs_bom_utf32_be": "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349",
@@ -18972,6 +19005,7 @@
     "codecs_charmap_encode": "molt_codecs_charmap_encode__molt_context_b975588d9db84349",
     "codecs_decode": "molt_codecs_decode__molt_context_b975588d9db84349",
     "codecs_encode": "molt_codecs_encode__molt_context_b975588d9db84349",
+    "codecs_ignore_errors": "molt_codecs_ignore_errors__molt_context_b975588d9db84349",
     "codecs_incremental_decoder_decode": "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349",
     "codecs_incremental_decoder_drop": "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349",
     "codecs_incremental_decoder_new": "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349",
@@ -18983,12 +19017,17 @@
     "codecs_lookup_error": "molt_codecs_lookup_error__molt_context_b975588d9db84349",
     "codecs_lookup_name": "molt_codecs_lookup_name__molt_context_b975588d9db84349",
     "codecs_make_identity_dict": "molt_codecs_make_identity_dict__molt_context_b975588d9db84349",
+    "codecs_namereplace_errors": "molt_codecs_namereplace_errors__molt_context_b975588d9db84349",
     "codecs_normalize_encoding": "molt_codecs_normalize_encoding__molt_context_b975588d9db84349",
     "codecs_register_error": "molt_codecs_register_error__molt_context_b975588d9db84349",
+    "codecs_replace_errors": "molt_codecs_replace_errors__molt_context_b975588d9db84349",
     "codecs_stream_reader_drop": "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349",
     "codecs_stream_reader_new": "molt_codecs_stream_reader_new__molt_context_b975588d9db84349",
     "codecs_stream_reader_read": "molt_codecs_stream_reader_read__molt_context_b975588d9db84349",
     "codecs_stream_reader_readline": "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349",
+    "codecs_strict_errors": "molt_codecs_strict_errors__molt_context_b975588d9db84349",
+    "codecs_surrogateescape_errors": "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349",
+    "codecs_surrogatepass_errors": "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349",
     "codecs_utf_16_be_encode": "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349",
     "codecs_utf_16_encode": "molt_codecs_utf_16_encode__molt_context_b975588d9db84349",
     "codecs_utf_16_le_encode": "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349",
@@ -18997,6 +19036,7 @@
     "codecs_utf_32_le_encode": "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
     "codecs_utf_7_encode": "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
     "codecs_utf_8_encode": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
+    "codecs_xmlcharrefreplace_errors": "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349",
     "codeop_compile": "molt_codeop_compile__molt_context_b975588d9db84349",
     "codeop_compile_command": "molt_codeop_compile_command__molt_context_b975588d9db84349",
     "collections_abc_runtime_types": "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",
@@ -21690,6 +21730,7 @@
     "molt_code_replace__molt_context_b975588d9db84349": "molt_code_replace__molt_context_b975588d9db84349",
     "molt_code_slot_set__molt_context_b975588d9db84349": "molt_code_slot_set__molt_context_b975588d9db84349",
     "molt_code_slots_init__molt_context_b975588d9db84349": "molt_code_slots_init__molt_context_b975588d9db84349",
+    "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349": "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349",
     "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349": "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349",
     "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349": "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349",
     "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349": "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349",
@@ -21700,6 +21741,7 @@
     "molt_codecs_charmap_encode__molt_context_b975588d9db84349": "molt_codecs_charmap_encode__molt_context_b975588d9db84349",
     "molt_codecs_decode__molt_context_b975588d9db84349": "molt_codecs_decode__molt_context_b975588d9db84349",
     "molt_codecs_encode__molt_context_b975588d9db84349": "molt_codecs_encode__molt_context_b975588d9db84349",
+    "molt_codecs_ignore_errors__molt_context_b975588d9db84349": "molt_codecs_ignore_errors__molt_context_b975588d9db84349",
     "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349": "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349",
     "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349": "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349",
     "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349": "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349",
@@ -21711,12 +21753,17 @@
     "molt_codecs_lookup_error__molt_context_b975588d9db84349": "molt_codecs_lookup_error__molt_context_b975588d9db84349",
     "molt_codecs_lookup_name__molt_context_b975588d9db84349": "molt_codecs_lookup_name__molt_context_b975588d9db84349",
     "molt_codecs_make_identity_dict__molt_context_b975588d9db84349": "molt_codecs_make_identity_dict__molt_context_b975588d9db84349",
+    "molt_codecs_namereplace_errors__molt_context_b975588d9db84349": "molt_codecs_namereplace_errors__molt_context_b975588d9db84349",
     "molt_codecs_normalize_encoding__molt_context_b975588d9db84349": "molt_codecs_normalize_encoding__molt_context_b975588d9db84349",
     "molt_codecs_register_error__molt_context_b975588d9db84349": "molt_codecs_register_error__molt_context_b975588d9db84349",
+    "molt_codecs_replace_errors__molt_context_b975588d9db84349": "molt_codecs_replace_errors__molt_context_b975588d9db84349",
     "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349": "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349",
     "molt_codecs_stream_reader_new__molt_context_b975588d9db84349": "molt_codecs_stream_reader_new__molt_context_b975588d9db84349",
     "molt_codecs_stream_reader_read__molt_context_b975588d9db84349": "molt_codecs_stream_reader_read__molt_context_b975588d9db84349",
     "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349": "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349",
+    "molt_codecs_strict_errors__molt_context_b975588d9db84349": "molt_codecs_strict_errors__molt_context_b975588d9db84349",
+    "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349": "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349",
+    "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349": "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349",
     "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349": "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349",
     "molt_codecs_utf_16_encode__molt_context_b975588d9db84349": "molt_codecs_utf_16_encode__molt_context_b975588d9db84349",
     "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349": "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349",
@@ -21725,6 +21772,7 @@
     "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349": "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
     "molt_codecs_utf_7_encode__molt_context_b975588d9db84349": "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
     "molt_codecs_utf_8_encode__molt_context_b975588d9db84349": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
+    "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349": "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349",
     "molt_codeop_compile__molt_context_b975588d9db84349": "molt_codeop_compile__molt_context_b975588d9db84349",
     "molt_codeop_compile_command__molt_context_b975588d9db84349": "molt_codeop_compile_command__molt_context_b975588d9db84349",
     "molt_collections_abc_runtime_types__molt_context_b975588d9db84349": "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",

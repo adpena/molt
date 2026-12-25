@@ -793,6 +793,7 @@ pub enum RuntimeCallable {
     molt_code_new = 0xFFFFFFD276FEBE0F,
     molt_code_positions = 0xFFFFFFB75616AC15,
     molt_code_replace = 0xFFFFFF8DB9C74DFD,
+    molt_codecs_backslashreplace_errors = 0xFFFFFF90095E6BED,
     molt_codecs_bom_utf16_be = 0xFFFFFFAA64FBF817,
     molt_codecs_bom_utf16_le = 0xFFFFFF8D55BA1766,
     molt_codecs_bom_utf32_be = 0xFFFFFF2E0F578DD3,
@@ -803,6 +804,7 @@ pub enum RuntimeCallable {
     molt_codecs_charmap_encode = 0xFFFFFFD1EA733C87,
     molt_codecs_decode = 0xFFFFFF91B4C3DA65,
     molt_codecs_encode = 0xFFFFFF49B00063C8,
+    molt_codecs_ignore_errors = 0xFFFFFF740471DF31,
     molt_codecs_incremental_decoder_decode = 0xFFFFFF803D7C384D,
     molt_codecs_incremental_decoder_drop = 0xFFFFFFD4FFA9200F,
     molt_codecs_incremental_decoder_new = 0xFFFFFF341960127B,
@@ -814,12 +816,17 @@ pub enum RuntimeCallable {
     molt_codecs_lookup_error = 0xFFFFFFC883A626B1,
     molt_codecs_lookup_name = 0xFFFFFF527B6AB70C,
     molt_codecs_make_identity_dict = 0xFFFFFFDD97E34A60,
+    molt_codecs_namereplace_errors = 0xFFFFFFC3CF88E875,
     molt_codecs_normalize_encoding = 0xFFFFFF4FF7AFC1DA,
     molt_codecs_register_error = 0xFFFFFF46F58E3808,
+    molt_codecs_replace_errors = 0xFFFFFF63FF391E4B,
     molt_codecs_stream_reader_drop = 0xFFFFFFD63F29FBF1,
     molt_codecs_stream_reader_new = 0xFFFFFF3E820D99BF,
     molt_codecs_stream_reader_read = 0xFFFFFF1A923BE5E2,
     molt_codecs_stream_reader_readline = 0xFFFFFFD8A99BB9D0,
+    molt_codecs_strict_errors = 0xFFFFFFC9C5562B5C,
+    molt_codecs_surrogateescape_errors = 0xFFFFFF63621D86BF,
+    molt_codecs_surrogatepass_errors = 0xFFFFFF13AF172107,
     molt_codecs_utf_16_be_encode = 0xFFFFFFBD5261471E,
     molt_codecs_utf_16_encode = 0xFFFFFFD8CD70D898,
     molt_codecs_utf_16_le_encode = 0xFFFFFF34E339CD94,
@@ -828,6 +835,7 @@ pub enum RuntimeCallable {
     molt_codecs_utf_32_le_encode = 0xFFFFFF5B9C4FE06A,
     molt_codecs_utf_7_encode = 0xFFFFFF82DFFF95EB,
     molt_codecs_utf_8_encode = 0xFFFFFFE9BCEB5D9E,
+    molt_codecs_xmlcharrefreplace_errors = 0xFFFFFF3580595572,
     molt_codeop_compile = 0xFFFFFFB5DFACCB5F,
     molt_codeop_compile_command = 0xFFFFFF6A2A9BE23F,
     molt_collections_abc_runtime_types = 0xFFFFFFAC4D925DBB,
@@ -4187,6 +4195,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_code_new.key() == runtime_callable_key("molt_code_new"));
     assert!(RuntimeCallable::molt_code_positions.key() == runtime_callable_key("molt_code_positions"));
     assert!(RuntimeCallable::molt_code_replace.key() == runtime_callable_key("molt_code_replace"));
+    assert!(RuntimeCallable::molt_codecs_backslashreplace_errors.key() == runtime_callable_key("molt_codecs_backslashreplace_errors"));
     assert!(RuntimeCallable::molt_codecs_bom_utf16_be.key() == runtime_callable_key("molt_codecs_bom_utf16_be"));
     assert!(RuntimeCallable::molt_codecs_bom_utf16_le.key() == runtime_callable_key("molt_codecs_bom_utf16_le"));
     assert!(RuntimeCallable::molt_codecs_bom_utf32_be.key() == runtime_callable_key("molt_codecs_bom_utf32_be"));
@@ -4197,6 +4206,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_codecs_charmap_encode.key() == runtime_callable_key("molt_codecs_charmap_encode"));
     assert!(RuntimeCallable::molt_codecs_decode.key() == runtime_callable_key("molt_codecs_decode"));
     assert!(RuntimeCallable::molt_codecs_encode.key() == runtime_callable_key("molt_codecs_encode"));
+    assert!(RuntimeCallable::molt_codecs_ignore_errors.key() == runtime_callable_key("molt_codecs_ignore_errors"));
     assert!(RuntimeCallable::molt_codecs_incremental_decoder_decode.key() == runtime_callable_key("molt_codecs_incremental_decoder_decode"));
     assert!(RuntimeCallable::molt_codecs_incremental_decoder_drop.key() == runtime_callable_key("molt_codecs_incremental_decoder_drop"));
     assert!(RuntimeCallable::molt_codecs_incremental_decoder_new.key() == runtime_callable_key("molt_codecs_incremental_decoder_new"));
@@ -4208,12 +4218,17 @@ const _: () = {
     assert!(RuntimeCallable::molt_codecs_lookup_error.key() == runtime_callable_key("molt_codecs_lookup_error"));
     assert!(RuntimeCallable::molt_codecs_lookup_name.key() == runtime_callable_key("molt_codecs_lookup_name"));
     assert!(RuntimeCallable::molt_codecs_make_identity_dict.key() == runtime_callable_key("molt_codecs_make_identity_dict"));
+    assert!(RuntimeCallable::molt_codecs_namereplace_errors.key() == runtime_callable_key("molt_codecs_namereplace_errors"));
     assert!(RuntimeCallable::molt_codecs_normalize_encoding.key() == runtime_callable_key("molt_codecs_normalize_encoding"));
     assert!(RuntimeCallable::molt_codecs_register_error.key() == runtime_callable_key("molt_codecs_register_error"));
+    assert!(RuntimeCallable::molt_codecs_replace_errors.key() == runtime_callable_key("molt_codecs_replace_errors"));
     assert!(RuntimeCallable::molt_codecs_stream_reader_drop.key() == runtime_callable_key("molt_codecs_stream_reader_drop"));
     assert!(RuntimeCallable::molt_codecs_stream_reader_new.key() == runtime_callable_key("molt_codecs_stream_reader_new"));
     assert!(RuntimeCallable::molt_codecs_stream_reader_read.key() == runtime_callable_key("molt_codecs_stream_reader_read"));
     assert!(RuntimeCallable::molt_codecs_stream_reader_readline.key() == runtime_callable_key("molt_codecs_stream_reader_readline"));
+    assert!(RuntimeCallable::molt_codecs_strict_errors.key() == runtime_callable_key("molt_codecs_strict_errors"));
+    assert!(RuntimeCallable::molt_codecs_surrogateescape_errors.key() == runtime_callable_key("molt_codecs_surrogateescape_errors"));
+    assert!(RuntimeCallable::molt_codecs_surrogatepass_errors.key() == runtime_callable_key("molt_codecs_surrogatepass_errors"));
     assert!(RuntimeCallable::molt_codecs_utf_16_be_encode.key() == runtime_callable_key("molt_codecs_utf_16_be_encode"));
     assert!(RuntimeCallable::molt_codecs_utf_16_encode.key() == runtime_callable_key("molt_codecs_utf_16_encode"));
     assert!(RuntimeCallable::molt_codecs_utf_16_le_encode.key() == runtime_callable_key("molt_codecs_utf_16_le_encode"));
@@ -4222,6 +4237,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_codecs_utf_32_le_encode.key() == runtime_callable_key("molt_codecs_utf_32_le_encode"));
     assert!(RuntimeCallable::molt_codecs_utf_7_encode.key() == runtime_callable_key("molt_codecs_utf_7_encode"));
     assert!(RuntimeCallable::molt_codecs_utf_8_encode.key() == runtime_callable_key("molt_codecs_utf_8_encode"));
+    assert!(RuntimeCallable::molt_codecs_xmlcharrefreplace_errors.key() == runtime_callable_key("molt_codecs_xmlcharrefreplace_errors"));
     assert!(RuntimeCallable::molt_codeop_compile.key() == runtime_callable_key("molt_codeop_compile"));
     assert!(RuntimeCallable::molt_codeop_compile_command.key() == runtime_callable_key("molt_codeop_compile_command"));
     assert!(RuntimeCallable::molt_collections_abc_runtime_types.key() == runtime_callable_key("molt_collections_abc_runtime_types"));

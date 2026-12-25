@@ -49,6 +49,24 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
             Some(crate::molt_codecs_normalize_encoding as *const ())
         }
         "molt_codecs_register_error" => Some(crate::molt_codecs_register_error as *const ()),
+        "molt_codecs_strict_errors" => Some(crate::molt_codecs_strict_errors as *const ()),
+        "molt_codecs_ignore_errors" => Some(crate::molt_codecs_ignore_errors as *const ()),
+        "molt_codecs_replace_errors" => Some(crate::molt_codecs_replace_errors as *const ()),
+        "molt_codecs_xmlcharrefreplace_errors" => {
+            Some(crate::molt_codecs_xmlcharrefreplace_errors as *const ())
+        }
+        "molt_codecs_backslashreplace_errors" => {
+            Some(crate::molt_codecs_backslashreplace_errors as *const ())
+        }
+        "molt_codecs_namereplace_errors" => {
+            Some(crate::molt_codecs_namereplace_errors as *const ())
+        }
+        "molt_codecs_surrogateescape_errors" => {
+            Some(crate::molt_codecs_surrogateescape_errors as *const ())
+        }
+        "molt_codecs_surrogatepass_errors" => {
+            Some(crate::molt_codecs_surrogatepass_errors as *const ())
+        }
         "molt_codecs_stream_reader_drop" => {
             Some(crate::molt_codecs_stream_reader_drop as *const ())
         }

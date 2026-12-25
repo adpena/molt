@@ -3790,7 +3790,7 @@ unsafe fn syntax_error_reinit(
     Ok(())
 }
 
-fn unicode_error_kind_for_class(class_bits: u64) -> Option<UnicodeErrorConstructor> {
+pub(crate) fn unicode_error_kind_for_class(class_bits: u64) -> Option<UnicodeErrorConstructor> {
     let class_ptr = obj_from_bits(class_bits).as_ptr()?;
     let root = unsafe { crate::object::class_exception_layout_root(class_ptr) };
     UnicodeErrorConstructor::for_root(root)

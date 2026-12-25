@@ -1558,6 +1558,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_backslashreplace_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_bom_utf16_be",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -1605,6 +1610,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_codecs_encode",
         arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_ignore_errors",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -1663,6 +1673,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_namereplace_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_normalize_encoding",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -1670,6 +1685,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_codecs_register_error",
         arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_replace_errors",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -1689,6 +1709,21 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_codecs_stream_reader_readline",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_strict_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_surrogateescape_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_surrogatepass_errors",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -1730,6 +1765,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_codecs_utf_8_encode",
         arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_xmlcharrefreplace_errors",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -15838,6 +15878,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_code_slots_init__molt_context_b975588d9db84349",
         },
+        "molt_codecs_backslashreplace_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349",
+        },
         "molt_codecs_bom_utf16_be" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349",
@@ -15877,6 +15921,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_codecs_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_ignore_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_ignore_errors__molt_context_b975588d9db84349",
         },
         "molt_codecs_incremental_decoder_decode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -15922,6 +15970,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_make_identity_dict__molt_context_b975588d9db84349",
         },
+        "molt_codecs_namereplace_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_namereplace_errors__molt_context_b975588d9db84349",
+        },
         "molt_codecs_normalize_encoding" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_normalize_encoding__molt_context_b975588d9db84349",
@@ -15929,6 +15981,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_codecs_register_error" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_register_error__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_replace_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_replace_errors__molt_context_b975588d9db84349",
         },
         "molt_codecs_stream_reader_drop" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -15945,6 +16001,18 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_codecs_stream_reader_readline" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_strict_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_strict_errors__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_surrogateescape_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_surrogatepass_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349",
         },
         "molt_codecs_utf_16_be_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -15977,6 +16045,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_codecs_utf_8_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_xmlcharrefreplace_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349",
         },
         "molt_codeop_compile" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

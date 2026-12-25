@@ -55,9 +55,70 @@ impl EncodeError {
 }
 
 #[derive(Clone, Copy)]
-enum Endian {
+pub(crate) enum Endian {
     Little,
     Big,
+}
+
+// Python/codecs.c accepts a narrower set of labels here than normal codec lookup.
+// The callback consumes exactly one surrogate, without BOM processing.
+#[derive(Clone, Copy)]
+pub(crate) enum SurrogateEncoding {
+    Utf8,
+    Utf16(Endian),
+    Utf32(Endian),
+}
+impl SurrogateEncoding {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        if name == "cp65001" {
+            return Some(Self::Utf8);
+        }
+        let lower = name.to_ascii_lowercase();
+        let tail = lower.strip_prefix("utf")?;
+        let tail = tail.strip_prefix(['-', '_']).unwrap_or(tail);
+        if tail == "8" {
+            return Some(Self::Utf8);
+        }
+        let (size, suffix) = tail.split_at_checked(2)?;
+        let endian = match suffix {
+            "" => native_endian(),
+            "le" | "-le" | "_le" => Endian::Little,
+            "be" | "-be" | "_be" => Endian::Big,
+            _ => return None,
+        };
+        match size {
+            "16" => Some(Self::Utf16(endian)),
+            "32" => Some(Self::Utf32(endian)),
+            _ => None,
+        }
+    }
+    pub(crate) fn encode(self, out: &mut Vec<u8>, point: u32) -> Option<()> {
+        if !is_surrogate(point) {
+            return None;
+        }
+        match self {
+            Self::Utf8 => molt_obj_model::text_storage::push_code_point(out, point),
+            Self::Utf16(endian) => push_u16(out, point as u16, endian),
+            Self::Utf32(endian) => push_u32(out, point, endian),
+        }
+        Some(())
+    }
+    pub(crate) fn decode(self, bytes: &[u8]) -> Option<(u32, usize)> {
+        let (point, width) = match self {
+            Self::Utf8 => {
+                let [0xed, b @ 0xa0..=0xbf, c @ 0x80..=0xbf, ..] = bytes else {
+                    return None;
+                };
+                (
+                    0xd000 | (u32::from(*b & 0x3f) << 6) | u32::from(*c & 0x3f),
+                    3,
+                )
+            }
+            Self::Utf16(endian) => (u32::from(read_u16(bytes.get(..2)?, 0, endian)), 2),
+            Self::Utf32(endian) => (read_u32(bytes.get(..4)?, 0, endian), 4),
+        };
+        is_surrogate(point).then_some((point, width))
+    }
 }
 
 fn native_endian() -> Endian {

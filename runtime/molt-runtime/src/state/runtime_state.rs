@@ -615,22 +615,7 @@ impl RuntimeState {
             intrinsic_functions: crate::intrinsics::registry::IntrinsicFunctions::new(),
             exception_kind_slots: [const { AtomicU64::new(0) }; molt_obj_model::ExcKind::SLOTS],
             exceptions: ExceptionsRuntimeState::new(),
-            codec_error_handlers: Mutex::new({
-                let mut handlers = HashMap::new();
-                for name in [
-                    "strict",
-                    "ignore",
-                    "replace",
-                    "xmlcharrefreplace",
-                    "backslashreplace",
-                    "namereplace",
-                    "surrogateescape",
-                    "surrogatepass",
-                ] {
-                    handlers.insert(name.to_owned(), MoltObject::from_bool(true).bits());
-                }
-                handlers
-            }),
+            codec_error_handlers: Mutex::new(HashMap::new()),
             argv: Mutex::new(Vec::new()),
             sys_version_info: Mutex::new(None),
             hash_secret: OnceLock::new(),
