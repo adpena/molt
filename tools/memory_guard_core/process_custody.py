@@ -710,7 +710,8 @@ class ChildExecutionClock:
         self.exit_census_samples: Mapping[int, ProcessSample] | None = None
         self.exit_census_error: str | None = None
         # Set under ``reap_signal_lock`` when the guard SIGKILLs the reserved
-        # group; the exit census then drains survivors before the reap.
+        # group, or aborts its root alone; the exit census then drains
+        # survivors before the reap.
         self.group_killed = False
         self.reserved_group_kills = 0
         self.done = threading.Event()
@@ -1021,7 +1022,10 @@ def owned_root_group_signal(
             if diagnostic:
                 # The unreaped child reserves this PID even after exec or a
                 # disabled handler. Abort is a fatal timeout signal, not a
-                # harmless diagnostic request. Never send it to descendants.
+                # harmless diagnostic request. Never send it to descendants:
+                # the exit census kills them while the dead root still
+                # reserves their group, which no later signal can name.
+                clock.group_killed = True
                 actions.append(
                     replace(
                         _send_pid_signal_action(proc.pid, signal.SIGABRT),
