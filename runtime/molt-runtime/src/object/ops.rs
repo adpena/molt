@@ -53,6 +53,8 @@ pub(crate) use ascii_bytes::{
     simd_is_all_ascii_alpha, simd_is_all_ascii_digit, simd_is_all_ascii_printable,
     simd_is_all_ascii_text_whitespace, simd_is_all_ascii_whitespace,
 };
+#[cfg(test)]
+pub(crate) use dict_set_tables::names_with_separate_slots;
 pub(crate) use dict_set_tables::{
     DICT_STRING_BINDING_LIMIT, DetachedDictReferences, DictAllocationFailure, ExactStringLookup,
     checked_set_table_capacity, dict_bind_string_entries, dict_clear_deferred, dict_clear_in_place,
