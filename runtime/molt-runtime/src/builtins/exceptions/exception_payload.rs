@@ -471,8 +471,24 @@ pub(super) fn unicode_error_fields_from_args(
 }
 
 /// The instance that the `__new__` body `slot` makes, before any `__init__`.
-/// A member that the body does not fill keeps its empty value.
+/// A member that the body does not fill keeps its empty value. A failed query
+/// can leave an error on a complete object, so the instance ends here: the
+/// caller gets the instance or the error.
 pub(crate) fn alloc_exception_by_new(
+    py: &PyToken<'_>,
+    slot: molt_obj_model::ExceptionNewSlot,
+    class: u64,
+    args: u64,
+) -> *mut u8 {
+    let pointer = alloc_exception_by_slot(py, slot, class, args);
+    if !pointer.is_null() && exception_pending(py) {
+        dec_ref_bits(py, MoltObject::from_ptr(pointer).bits());
+        return std::ptr::null_mut();
+    }
+    pointer
+}
+
+fn alloc_exception_by_slot(
     py: &PyToken<'_>,
     slot: molt_obj_model::ExceptionNewSlot,
     class: u64,

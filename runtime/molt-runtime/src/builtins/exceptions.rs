@@ -85,7 +85,6 @@ mod exception_payload;
 pub(crate) mod memory_error;
 mod raised_state;
 mod unraisable;
-pub(crate) use exception_group::molt_exceptiongroup_init_attached_body;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub(crate) use exception_payload::raise_errno_with_class;
 #[cfg(molt_net)]
@@ -3816,22 +3815,15 @@ unsafe fn unicode_error_reinit(
     fields.write(_py, MoltObject::from_ptr(ptr).bits())
 }
 
-/// CPython's `OSError_init`: it does nothing when `__new__` filled the object.
-/// A file name and a character count that the call does not give stay.
+/// The fields that CPython's `OSError_init` writes. A file name and a
+/// character count that the call does not give stay.
 unsafe fn oserror_reinit(
     py: &PyToken<'_>,
     ptr: *mut u8,
     args_bits: u64,
-    keyword_names: &[u64],
 ) -> Result<(), &'static str> {
     let failed = "OSError initializer failed";
     let class_bits = unsafe { object_class_bits(ptr) };
-    if !init_reads_call(py, class_bits).map_err(|()| failed)? {
-        return Ok(());
-    }
-    if crate::call::class_init::reject_builtin_exception_keywords(py, class_bits, keyword_names) {
-        return Err(failed);
-    }
     let fields = unsafe { oserror_fields_from_args(py, class_bits, args_bits) };
     let mut updates = [(ExceptionTypedField::OSErrorErrno, fields.errno_bits); 6];
     updates[1] = (ExceptionTypedField::OSErrorStrError, fields.strerror_bits);
@@ -3878,7 +3870,7 @@ unsafe fn exception_reinitialize_from_args(
     };
     let none = MoltObject::none().bits();
     match layout {
-        ExceptionLayoutKind::OSError => unsafe { oserror_reinit(_py, ptr, args_bits, &[]) },
+        ExceptionLayoutKind::OSError => unsafe { oserror_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Syntax => unsafe { syntax_error_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Unicode => unsafe { unicode_error_reinit(_py, ptr, args_bits) },
         ExceptionLayoutKind::Import => {
@@ -4588,6 +4580,27 @@ pub(crate) fn molt_exception_new_from_class_attached_body(
     })
 }
 
+/// Whether `class` finds the `__init__` that its layout root declares. The
+/// `__init__` of another root is a foreign one: it fills no typed member.
+pub(crate) fn keeps_layout_init(py: &PyToken<'_>, class: *mut u8) -> Result<bool, ()> {
+    use crate::builtins::functions::CallableIdentity;
+    unsafe {
+        let init = crate::class_attr_lookup_raw_mro(py, class, crate::NameId::DunderInit.bits(py))?;
+        let Some(init) = init
+            .and_then(|init| obj_from_bits(init).as_ptr())
+            .filter(|&init| object_type_id(init) == crate::TYPE_ID_FUNCTION)
+        else {
+            return Ok(false);
+        };
+        let root = crate::object::class_exception_layout_root(class);
+        Ok(
+            CallableIdentity::of_function(init).is(fn_key!(molt_exception_init_owned))
+                && obj_from_bits(crate::function_execution_closure_bits(init)).as_int()
+                    == Some(i64::from(root as u8)),
+        )
+    }
+}
+
 /// Whether `__init__`, not `__new__`, reads the call of the exception `class`.
 /// Only for `OSError` can `__new__` read it. That is not so when `class` keeps
 /// `OSError.__new__` and has an `__init__` of its own (`oserror_use_init`).
@@ -4598,17 +4611,10 @@ pub(crate) fn init_reads_call(py: &PyToken<'_>, class: u64) -> Result<bool, ()> 
     {
         return Ok(true);
     }
-    unsafe {
-        if crate::object::class_storage::has_python_new(py, pointer)? {
-            return Ok(false);
-        }
-        let init =
-            crate::class_attr_lookup_raw_mro(py, pointer, crate::NameId::DunderInit.bits(py))?;
-        Ok(!crate::call::type_policy::callable_matches_runtime_symbol(
-            init,
-            fn_key!(molt_exception_init_owned),
-        ))
+    if unsafe { crate::object::class_storage::has_python_new(py, pointer) }? {
+        return Ok(false);
     }
+    Ok(!keeps_layout_init(py, pointer)?)
 }
 
 pub(crate) fn molt_exception_init_attached_body(
@@ -4640,7 +4646,14 @@ pub(crate) fn molt_exception_init_attached_body(
         if obj_from_bits(norm.bits()).is_none() {
             return MoltObject::none().bits();
         }
-        let _ = storage.initialize(py, storage.layout_root(py), norm.bits(), &[], &[]);
+        let _ = storage.initialize(
+            py,
+            self_bits,
+            storage.layout_root(py),
+            norm.bits(),
+            &[],
+            &[],
+        );
         MoltObject::none().bits()
     })
 }
@@ -4735,21 +4748,7 @@ pub(crate) fn molt_exception_init_owned_attached_body(
                 "malformed exception keywords",
             );
         }
-        let keyword_capable = matches!(
-            owner_root,
-            ExceptionLayoutRoot::AttributeError
-                | ExceptionLayoutRoot::NameError
-                | ExceptionLayoutRoot::ImportError
-        );
-        if !names.is_empty() && !keyword_capable {
-            let receiver_name = class_name_for_error(type_of_bits(py, self_bits));
-            return raise_exception::<u64>(
-                py,
-                BuiltinExc::TypeError,
-                &format!("{receiver_name}() takes no keyword arguments"),
-            );
-        }
-        let _ = storage.initialize(py, owner_root, args_bits, &names, &values);
+        let _ = storage.initialize(py, self_bits, owner_root, args_bits, &names, &values);
         MoltObject::none().bits()
     })
 }

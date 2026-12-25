@@ -518,6 +518,43 @@ print(error.__init__(3, "other"), members(error, ["errno", "strerror"]))
 print(BaseException.__init__(error, 9), members(error, ["errno", "strerror"]))
 
 
+# One rule reads the keywords of a builtin `__init__`: the initializer that the
+# call reaches decides, not the layout of the class.
+class ExitBase(SystemExit):
+    __init__ = BaseException.__init__
+
+
+class AttributeBase(AttributeError):
+    __init__ = BaseException.__init__
+
+
+class ErrorBase(OSError):
+    __init__ = BaseException.__init__
+
+
+class AttributeBoth(AttributeError):
+    def __new__(cls, *args, **kwargs):
+        return super().__new__(cls, *args)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+
+print(members(ExitBase(1), ["code"]), members(SystemExit(1), ["code"]))
+print(members(AttributeBase("m"), ["name"]))
+attempt("AttributeBase keyword", lambda: AttributeBase("m", name="n"))
+error = ErrorBase(2, "text")
+print(members(error, ["errno", "strerror"]), error)
+print(members(AttributeBoth("m", name="n"), ["name", "obj"]))
+attempt("AttributeBoth keyword", lambda: AttributeBoth("m", unknown=1))
+error = OSError(2, "text")
+print(error.__init__(3, "other", unknown=1), members(error, ["errno", "strerror"]))
+error = AttributeError("m", name="n")
+attempt("Base init keyword", lambda: BaseException.__init__(error, name="o"))
+print(members(error, ["name"]))
+attempt("Value init keyword", lambda: ValueError(1).__init__(2, unknown=1))
+
+
 # The best base gives the body, not the first builtin class of the MRO.
 class Middle(Exception):
     pass

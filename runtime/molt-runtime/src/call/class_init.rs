@@ -2,7 +2,6 @@ use crate::BuiltinExc;
 use crate::PyToken;
 use crate::builtins::exceptions::{
     exception_layout_kind_for_class, exception_typed_fields_replace_internal,
-    molt_exception_init_attached_body, molt_exceptiongroup_init_attached_body,
     record_memory_error_without_allocation,
 };
 use crate::builtins::native_arguments::{KeywordOnlyCall, NativeKeywords, bind_keyword_only};
@@ -209,40 +208,6 @@ pub(crate) fn apply_builtin_exception_keywords(
     false
 }
 
-unsafe fn initialize_builtin_exception_from_positional(
-    _py: &PyToken<'_>,
-    init_bits: u64,
-    inst_bits: u64,
-    pos: &[u64],
-) {
-    let args_ptr = alloc_tuple(_py, pos);
-    if args_ptr.is_null() {
-        return;
-    }
-    let args_bits = MoltObject::from_ptr(args_ptr).bits();
-    if unsafe {
-        callable_matches_runtime_symbol(Some(init_bits), fn_key!(molt_exception_init))
-            || callable_matches_runtime_symbol(Some(init_bits), fn_key!(molt_exception_init_owned))
-    } {
-        let _ = molt_exception_init_attached_body(_py, inst_bits, args_bits);
-    } else {
-        debug_assert!(unsafe {
-            callable_matches_runtime_symbol(Some(init_bits), fn_key!(molt_exceptiongroup_init))
-        });
-        let _ = molt_exceptiongroup_init_attached_body(_py, inst_bits, args_bits);
-    }
-}
-
-fn is_builtin_exception_init(init: Option<u64>) -> bool {
-    [
-        fn_key!(molt_exception_init),
-        fn_key!(molt_exception_init_owned),
-        fn_key!(molt_exceptiongroup_init),
-    ]
-    .into_iter()
-    .any(|body| unsafe { callable_matches_runtime_symbol(init, body) })
-}
-
 /// Construct an exception subclass through one canonical `__new__`/`__init__`
 /// transaction. Both vector/builder calls and fixed-arity runtime calls route
 /// here so the runtime-only `(self, args_tuple)` ABI of the builtin exception
@@ -276,15 +241,10 @@ pub(crate) unsafe fn construct_exception_from_args(
         let inst_bits = if default_new {
             // The builtin `__new__` and `__init__` are one step for a class
             // that keeps both. Another `__init__` finds what `__new__` stores.
-            let init = match class_attr_lookup_raw_mro(
-                _py,
-                class_ptr,
-                crate::NameId::DunderInit.bits(_py),
-            ) {
-                Ok(value) => value,
-                Err(()) => return MoltObject::none().bits(),
+            let Ok(builtin_init) = crate::builtins::exceptions::keeps_layout_init(_py, class_ptr)
+            else {
+                return MoltObject::none().bits();
             };
-            let builtin_init = is_builtin_exception_init(init);
             let args_ptr = alloc_tuple(_py, arguments.positional());
             if args_ptr.is_null() {
                 return MoltObject::none().bits();
@@ -308,11 +268,11 @@ pub(crate) unsafe fn construct_exception_from_args(
                 return MoltObject::none().bits();
             }
             let inst_bits = MoltObject::from_ptr(exc_ptr).bits();
-            if exception_pending(_py) {
-                dec_ref_bits(_py, inst_bits);
-                return MoltObject::none().bits();
-            }
             if builtin_init {
+                if exception_pending(_py) {
+                    dec_ref_bits(_py, inst_bits);
+                    return MoltObject::none().bits();
+                }
                 if let Err(error) = arguments.observe_constructor_keywords() {
                     dec_ref_bits(_py, inst_bits);
                     return error;
@@ -365,46 +325,12 @@ pub(crate) unsafe fn construct_exception_from_args(
                     return MoltObject::none().bits();
                 }
             };
-        let tuple_init = is_builtin_exception_init(Some(init_bits));
-        if tuple_init {
-            initialize_builtin_exception_from_positional(
-                _py,
-                init_bits,
-                inst_bits,
-                arguments.positional(),
-            );
-            if let Err(error) = arguments.observe_constructor_keywords() {
-                dec_ref_bits(_py, init_bits);
-                dec_ref_bits(_py, inst_bits);
-                return error;
-            }
-            let view = arguments.constructor_view();
-            let (kw_names, kw_values) = (view.kw_names, view.kw_values);
-            // OSError's initializer ignores a call that `__new__` read.
-            let failed = exception_pending(_py)
-                || match crate::builtins::exceptions::init_reads_call(_py, class_bits) {
-                    Ok(reads) => {
-                        reads
-                            && apply_builtin_exception_keywords(
-                                _py, class_bits, inst_bits, kw_names, kw_values,
-                            )
-                    }
-                    Err(()) => true,
-                };
-            dec_ref_bits(_py, init_bits);
-            if failed {
-                dec_ref_bits(_py, inst_bits);
-                return MoltObject::none().bits();
-            }
-        } else {
-            let init_result = match arguments.constructor_child(None, arguments.positional()) {
-                Ok(child) => crate::call::bind::call_bind_with_arguments(_py, init_bits, child),
-                Err(error) => error,
-            };
-            dec_ref_bits(_py, init_bits);
-            return resolve_construct_after_init(_py, inst_bits, init_result);
-        }
-        inst_bits
+        let init_result = match arguments.constructor_child(None, arguments.positional()) {
+            Ok(child) => crate::call::bind::call_bind_with_arguments(_py, init_bits, child),
+            Err(error) => error,
+        };
+        dec_ref_bits(_py, init_bits);
+        resolve_construct_after_init(_py, inst_bits, init_result)
     }
 }
 

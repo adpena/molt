@@ -98,6 +98,7 @@ impl ExceptionStorage {
     pub(crate) fn initialize(
         self,
         py: &PyToken<'_>,
+        receiver: u64,
         owner_root: ExceptionLayoutRoot,
         args: u64,
         names: &[u64],
@@ -126,18 +127,31 @@ impl ExceptionStorage {
                 "exception initializer requires compatible physical storage",
             );
         }
-        if matches!(
+        // The one rule for the call of a builtin `__init__`, for a constructor
+        // and for an explicit call. `OSError.__init__` ignores a call that
+        // `__new__` read. An initializer without keywords names the receiver.
+        // The C initializer of a typed native exception owns the same rule.
+        let stores_args = matches!(
             owner_root,
             ExceptionLayoutRoot::Base | ExceptionLayoutRoot::BaseExceptionGroup
-        ) {
+        );
+        if stores_args || matches!(self, Self::Managed(_)) {
+            let class = type_of_bits(py, receiver);
+            if owner_root == ExceptionLayoutRoot::OSError && !init_reads_call(py, class).ok()? {
+                return Some(());
+            }
+            if owner_root.kind().constructor_keyword_owner().is_none()
+                && crate::call::class_init::reject_builtin_exception_keywords(py, class, names)
+            {
+                return None;
+            }
+        }
+        if stores_args {
             return self.publish(py, ExceptionFieldSlot::Args, args);
         }
         match self {
             Self::Managed(ptr) => {
-                let os_error = owner_root == ExceptionLayoutRoot::OSError;
-                let initialized = if os_error {
-                    unsafe { oserror_reinit(py, ptr, args, names) }
-                } else if names.is_empty() {
+                let initialized = if names.is_empty() {
                     unsafe { exception_reinitialize_from_args(py, ptr, args) }
                 } else {
                     unsafe { exception_reinit_default_message(py, ptr, args, &[]) }
@@ -145,7 +159,7 @@ impl ExceptionStorage {
                 if let Err(message) = initialized {
                     return fail(py, BuiltinExc::SystemError, message);
                 }
-                if !names.is_empty() && !os_error {
+                if !names.is_empty() {
                     let owner = exception_class_bits(py, owner_root.owner_kind());
                     crate::call::class_init::apply_builtin_exception_keywords(
                         py,
