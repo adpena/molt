@@ -366,7 +366,8 @@ the comparison undecided.
 The comparator checks recorded passes, including pytest cases and
 differential programs. For direct `cargo test` gates the closed libtest summaries
 and case rows identify passes and failures by command, cell and test path.
-Removing or ignoring a passing case loses that pass. A failed case can
+Removing or ignoring a passing case loses that pass, unless a retired-test
+row proves the removal as described below. A failed case can
 remain red or pass. Timings and Cargo build output do not identify it.
 An incomplete binary or a duplicate path across binaries makes the
 comparison undecided. Target labels on stderr cannot order stdout rows.
@@ -508,6 +509,36 @@ row must already exist on the base and remain unchanged. The deleting
 commit must cite its finding with a Git trailer such as `Retires: HF-1166`.
 Collection establishes absence. A changed file alone, a related test,
 a self-granted ruling or an uncited deletion leaves the obligation open.
+A Rust test of a direct `cargo test` gate leaves by the same row and the same
+citing commit. A libtest identity names no file, so the row's node is the
+source file, then the whole identity:
+`runtime/x/src/a.rs::a::tests::name`. Source and the paired run establish
+absence in place of collection. The paired candidate run reports the identity
+under no status; an ignored case is reported. The gate selects its packages by
+name with `-p`, and the row's file is in one of them, so the same path in
+another crate answers nothing and a gate that names no package retires
+nothing. The row's file holds `fn name` on the base. At the head no file in
+the tree, of any kind and in any package, defines `fn name`, and no Rust file
+the change touched has the name as a word. So a test that a `cfg`, a feature,
+a filter, a move, an `include!` or a macro call kept from running is still a
+loss. A `renamed to` row that keeps the name exempts its own file, which must
+then define the name exactly once, written as plain `fn name`; that file must
+be in a selected package and the new identity must pass. The search is by
+name, on the safe side: any other function of the same name in the tree, or
+any other use of the name in a Rust file the change touched, refuses the
+retirement. It reads text and knows no Rust string, so four rewrites pass it,
+each open on HF-1505: a macro call in an included file that is not Rust; in a
+same-name rename, the original left as a macro call in the row's own file; a
+macro that builds the test's name from parts; and a string that holds `fn /*`
+before the definition, closed by a later string that holds `*/`. The owner's
+row for that exact test is the only control there.
+Inline tests share a file with their code:
+the citing commit deletes the code and its tests together, and no other
+commit of the lane changes that file. The count rule below does not apply to
+Rust: its file is the text before the first `::`, which for a libtest
+identity is a module. A deleted Rust test that is red on the base stays
+undecided. A gate that runs Cargo through a wrapper records no test names,
+so this proof does not see its tests (HF-1505).
 The receipt records the ruling, test path and deleting commit for a red test.
 A renamed or replaced passing case needs no row (owner, 2026-12-23). The
 rule is a count. A test file answers its lost passes when, on the same cell,
