@@ -830,6 +830,7 @@ def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
     """No host runs the file, and no later run compares a lost pass. A case
     deleted while the x86_64 host is off would leave main unseen."""
     from tools import landing_verdicts as verdicts
+    from tools import molt_dev_policy
     from tools.molt_dev import Git
     from tools.molt_dev_policy import SelectedGate
 
@@ -849,7 +850,7 @@ def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
     base = commit(both)
     replayed: list[str] = []
     monkeypatch.setattr(
-        verdicts,
+        molt_dev_policy,
         "uncovered_red_failures",
         lambda failures, _gates: replayed.extend(f.name for f in failures) or [],
     )

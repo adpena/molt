@@ -285,7 +285,8 @@ def absent_tests(
 def _keeps_tests(git: Git, base: str, head: str, path: str) -> bool:
     """Whether ``head`` still defines each test that ``path`` defines at ``base``.
 
-    It reads definitions, so it does not see a dropped parameter case."""
+    It reads definitions, so it does not see a dropped parameter case, a new
+    skip mark, or an inherited or imported test."""
 
     def defined(commit: str) -> set[str] | None:
         source = git._run(["show", f"{commit}:{path}"], check=False)
