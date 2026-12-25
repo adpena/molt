@@ -1,9 +1,10 @@
 //! Shared buffered-stream lifecycle and callback operation ownership.
 //! Exact native raw streams retain their direct backend path. Python values
 //! live only in the existing traced handle edges and scoped runtime owners.
+use super::lifecycle::{begin_initialization, enter, open_source, replace_underlying};
 use super::*;
 use crate::BuiltinExc;
-use crate::object::BufferedOperation;
+use crate::object::{BufferedOperation, StreamBacking, StreamLifecycle};
 use molt_runtime_core::OwnedRuntimeValue;
 use num_traits::ToPrimitive;
 
@@ -45,7 +46,7 @@ pub(super) unsafe fn is_writer(py: &PyToken<'_>, pointer: *mut u8) -> bool {
     (unsafe { buffered_class(py, pointer) }) == Some(builtin_classes(py).buffered_writer)
 }
 
-fn overrides(py: &PyToken<'_>, pointer: *mut u8, names: &[crate::NameId]) -> bool {
+pub(super) fn overrides(py: &PyToken<'_>, pointer: *mut u8, names: &[crate::NameId]) -> bool {
     unsafe {
         let Some(dictionary) = obj_from_bits(instance_dict_bits(pointer)).as_ptr() else {
             return false;
@@ -104,7 +105,10 @@ pub(super) unsafe fn prepare(
         let classes = builtin_classes(py);
         if handle.buffered_operation.is_some()
             || ![classes.buffered_reader, classes.buffered_writer].contains(&class)
-            || handle.attachment != crate::object::FileAttachment::Attached
+            || matches!(
+                handle.lifecycle,
+                StreamLifecycle::Uninitialized | StreamLifecycle::Detached
+            )
         {
             return Ok(());
         }
@@ -183,7 +187,7 @@ pub(super) fn closed(py: &PyToken<'_>, raw: u64) -> Result<bool, u64> {
                 let class = object_class_bits(pointer);
                 let classes = builtin_classes(py);
                 let handle = &*file_handle_ptr(pointer);
-                if handle.state.is_some()
+                if matches!(handle.backing, StreamBacking::Owned(_))
                     && [classes.file_io, classes.bytes_io].contains(&class)
                     && crate::object::class_is_immutable(py, obj_from_bits(class).as_ptr().unwrap())
                 {
@@ -309,7 +313,7 @@ pub(super) unsafe fn raw_owner<'a>(
         file_handle_require_attached(py, handle)?;
         (
             handle.buffer_bits,
-            handle.state.is_some(),
+            matches!(handle.backing, StreamBacking::Owned(_)),
             handle.buffered_operation.is_some(),
         )
     };
@@ -334,7 +338,8 @@ pub(super) unsafe fn checked_raw<'a>(
     message: &str,
 ) -> Result<OwnedRuntimeValue<'a>, u64> {
     let raw = unsafe { raw_owner(py, pointer) }?;
-    let is_closed = unsafe { (*file_handle_ptr(pointer)).closed } || closed(py, raw.bits())?;
+    let is_closed = unsafe { (*file_handle_ptr(pointer)).lifecycle } == StreamLifecycle::Closed
+        || closed(py, raw.bits())?;
     // CPython's buffered closed check permits consuming existing read-ahead
     // after the raw stream closes. Refilling still observes the raw failure.
     let buffered_read =
@@ -437,7 +442,6 @@ pub(super) unsafe fn initialize(
     size_bits: u64,
     readable: bool,
 ) -> u64 {
-    use crate::object::FileAttachment;
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
     let _raw = OwnedRuntimeValue::retain(py.core_token(), raw);
     let size = crate::builtins::numbers::index_ssize_from_obj(py, size_bits);
@@ -453,8 +457,8 @@ pub(super) unsafe fn initialize(
             Err(error) => return error,
         }
     }
-    unsafe {
-        (*file_handle_ptr(pointer)).attachment = FileAttachment::Uninitialized;
+    if let Err(error) = unsafe { begin_initialization(py, pointer) } {
+        return error;
     }
     let class = unsafe { object_class_bits(pointer) };
     let capability = if readable {
@@ -485,10 +489,8 @@ pub(super) unsafe fn initialize(
             return raise_exception(py, BuiltinExc::UnsupportedOperation, refusal);
         }
     }
-    inc_ref_bits(py, raw);
-    let old_raw = unsafe { std::mem::replace(&mut (*file_handle_ptr(pointer)).buffer_bits, raw) };
-    dec_ref_bits(py, old_raw);
     unsafe {
+        replace_underlying(py, pointer, raw);
         (*file_handle_ptr(pointer)).buffer_size = size;
     }
     if size <= 0 {
@@ -500,12 +502,6 @@ pub(super) unsafe fn initialize(
     }
     // One existing Vec owns buffered bytes in both raw dispatches. Callback
     // views borrow only while the local pending-buffer owner is alive.
-    unsafe {
-        (*file_handle_ptr(pointer)).write_buf = Vec::new();
-        (*file_handle_ptr(pointer)).write_start = 0;
-        (*file_handle_ptr(pointer)).read_buf = Vec::new();
-        (*file_handle_ptr(pointer)).read_pos = 0;
-    }
     let mut buffer = Vec::new();
     if (readable || callback) && buffer.try_reserve_exact(size as usize).is_err() {
         return raise_exception(
@@ -524,26 +520,22 @@ pub(super) unsafe fn initialize(
             ready: std::sync::Condvar::new(),
         })
     });
-    let (state, mem_bits, closefd, owns_fd) = if callback {
-        (None, 0, false, false)
+    let (closefd, owns_fd) = if callback {
+        (false, false)
     } else {
         let handle = unsafe { &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()) };
-        (
-            handle.state.clone(),
-            handle.mem_bits,
-            handle.closefd,
-            handle.owns_fd,
-        )
+        (handle.closefd, handle.owns_fd)
     };
-    inc_ref_bits(py, mem_bits);
-    let (old_mem, old_state) = unsafe {
+    unsafe {
         let handle = &mut *file_handle_ptr(pointer);
-        let old_mem = std::mem::replace(&mut handle.mem_bits, mem_bits);
-        let old_state = std::mem::replace(&mut handle.state, state);
+        handle.backing = if callback {
+            StreamBacking::None
+        } else {
+            StreamBacking::Child
+        };
         handle.buffered_operation = operation;
         handle.readable = readable;
         handle.writable = !readable;
-        handle.closed = false;
         handle.closefd = closefd;
         handle.owns_fd = owns_fd;
         handle.read_pos = 0;
@@ -553,10 +545,7 @@ pub(super) unsafe fn initialize(
             handle.write_buf = buffer;
         }
         handle.write_start = 0;
-        (old_mem, old_state)
-    };
-    dec_ref_bits(py, old_mem);
-    drop(old_state);
+    }
     let initial_position = if callback {
         // _buffered_init probes tell, including its integer conversion, and
         // deliberately clears unsupported/invalid position errors.
@@ -572,9 +561,8 @@ pub(super) unsafe fn initialize(
         // Exact native readers establish this fact once without Python lookup.
         // A nonseekable raw stream has no position cache.
         let state = unsafe {
-            (*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()))
-                .state
-                .clone()
+            super::lifecycle::leaf_state(&*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()))
+                .cloned()
         };
         let position = state.and_then(|state| {
             let mut backend = state.backend.lock().unwrap();
@@ -602,7 +590,11 @@ pub(super) unsafe fn initialize(
                 .or(handle.buffered_raw_position)
                 .or(Some(0));
         }
-        (*file_handle_ptr(pointer)).attachment = FileAttachment::Attached;
+        // It can also have left the stream open, closed or detached.
+        let handle = &mut *file_handle_ptr(pointer);
+        if handle.lifecycle == StreamLifecycle::Uninitialized {
+            enter(handle, StreamLifecycle::Open).release(py);
+        }
     }
     MoltObject::none().bits()
 }
@@ -621,9 +613,7 @@ pub(super) unsafe fn initialize_random(
     if exception_pending(py) {
         return Err(MoltObject::none().bits());
     }
-    unsafe {
-        (*file_handle_ptr(pointer)).attachment = crate::object::FileAttachment::Uninitialized;
-    }
+    unsafe { begin_initialization(py, pointer) }?;
     for capability in [
         Capability::Seekable,
         Capability::Readable,
@@ -633,6 +623,7 @@ pub(super) unsafe fn initialize_random(
             return Err(MoltObject::none().bits());
         }
     }
+    unsafe { replace_underlying(py, pointer, raw) };
     if size <= 0 {
         return Err(raise_exception(
             py,
@@ -640,8 +631,10 @@ pub(super) unsafe fn initialize_random(
             "buffer size must be strictly positive",
         ));
     }
-    let source = super::construct::open_source(py, raw)?;
-    unsafe { super::handle::bind_physical_stream(py, pointer, source, raw, size, None) }
+    unsafe {
+        let source = open_source(py, pointer, raw)?;
+        super::handle::bind_physical_stream(py, pointer, source, raw, size, None)
+    }
 }
 
 pub(super) fn off_t(py: &PyToken<'_>, value: u64) -> Option<i64> {
@@ -736,14 +729,10 @@ pub(super) unsafe fn close(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64
         }
     };
     let result = call(py, raw.bits(), crate::NameId::Close, None);
-    unsafe {
-        let handle = &mut *file_handle_ptr(pointer);
-        handle.read_buf = Vec::new();
-        handle.read_pos = 0;
-        handle.write_buf = Vec::new();
-        handle.write_start = 0;
-        handle.buffered_raw_position = None;
-        handle.closed = true;
+    // As in CPython, a raw `close` that detached this stream leaves it so.
+    let handle = unsafe { &mut *file_handle_ptr(pointer) };
+    if handle.lifecycle == StreamLifecycle::Open {
+        enter(handle, StreamLifecycle::Closed).release(py);
     }
     io_chain_close_error(py, flush_error);
     if exception_pending(py) {
@@ -781,9 +770,7 @@ pub(super) unsafe fn detach(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u6
     if let Err(error) = file_handle_require_attached(py, handle) {
         return error;
     }
-    handle.attachment = crate::object::FileAttachment::Detached;
-    handle.buffered_raw_position = None;
-    std::mem::replace(&mut handle.buffer_bits, MoltObject::none().bits())
+    enter(handle, StreamLifecycle::Detached).into_stream(py)
 }
 
 pub(super) unsafe fn query(

@@ -4,7 +4,6 @@ use crate::runtime_flags::{self, RuntimeFlag};
 use std::alloc::Layout;
 #[cfg(target_arch = "wasm32")]
 use std::cell::Cell;
-use std::io::Write;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -241,70 +240,6 @@ pub(crate) fn rc_transition_trace_enabled() -> bool {
             || debug_file_rc()
             || debug_rc_object()
     })
-}
-
-fn flush_file_handle_on_drop(_py: &PyToken<'_>, handle: &mut MoltFileHandle) {
-    if handle.write_buf.is_empty() {
-        return;
-    }
-    let Some(backend_state) = handle.state.as_ref().cloned() else {
-        return;
-    };
-    let Ok(mut guard) = backend_state.backend.lock() else {
-        handle.write_buf.clear();
-        return;
-    };
-    let Some(backend) = guard.as_mut() else {
-        handle.write_buf.clear();
-        return;
-    };
-    let bytes = std::mem::take(&mut handle.write_buf);
-    let bytes = &bytes[std::mem::replace(&mut handle.write_start, 0)..];
-    match backend {
-        MoltFileBackend::File(file) => {
-            let mut written = 0usize;
-            while written < bytes.len() {
-                match file.write(&bytes[written..]) {
-                    Ok(0) => break,
-                    Ok(n) => written += n,
-                    Err(_) => break,
-                }
-            }
-            let _ = file.flush();
-        }
-        MoltFileBackend::Memory(mem) => {
-            if handle.mem_bits == 0 || obj_from_bits(handle.mem_bits).is_none() {
-                return;
-            }
-            let Some(mem_ptr) = obj_from_bits(handle.mem_bits).as_ptr() else {
-                return;
-            };
-            if unsafe { object_type_id(mem_ptr) } != TYPE_ID_BYTEARRAY {
-                return;
-            }
-            if unsafe { layout::ByteArrayPayload::read(mem_ptr) }.is_null() {
-                return;
-            }
-            let Some(end) = mem.pos.checked_add(bytes.len()) else {
-                return;
-            };
-            let new_len = unsafe { bytearray_len(mem_ptr) }.max(end);
-            if unsafe { buffer_exports::bytearray_is_exported(mem_ptr) } {
-                return;
-            }
-            if unsafe {
-                buffer_exports::bytearray_try_mutate(mem_ptr, new_len, |data| {
-                    data.resize(new_len, 0);
-                    data[mem.pos..end].copy_from_slice(bytes);
-                })
-            }
-            .is_ok()
-            {
-                mem.pos = end;
-            }
-        }
-        MoltFileBackend::Text(_) => {}
-    }
 }
 
 fn debug_alloc_object_type() -> Option<u32> {
@@ -1085,11 +1020,28 @@ pub(crate) struct BufferedOperationOwner {
     pub(crate) pending: Option<usize>,
 }
 
+/// Where a stream object stands in its life. `io::lifecycle::enter` is the one
+/// writer.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileAttachment {
+pub(crate) enum StreamLifecycle {
+    /// No `__init__` has succeeded since the last one began.
     Uninitialized,
-    Attached,
+    Open,
+    /// `detach` gave the underlying stream away.
     Detached,
+    /// This stream itself closed. A stream above another one is closed too
+    /// when that one is; it does not record a second copy of the fact.
+    Closed,
+}
+
+/// Where the bytes of a stream are.
+pub(crate) enum StreamBacking {
+    /// Nowhere, or behind the Python methods of the raw stream.
+    None,
+    /// In this stream, the only owner of the resource.
+    Owned(Arc<MoltFileState>),
+    /// In the native stream that `buffer_bits` holds, which can change its own.
+    Child,
 }
 
 pub(crate) struct MoltFileHandle {
@@ -1098,14 +1050,13 @@ pub(crate) struct MoltFileHandle {
     pub(crate) buffered_raw_position: Option<i64>,
     // One Python dictionary owner shared by every native IO handle family.
     pub(crate) dict_bits: u64,
-    pub(crate) state: Option<Arc<MoltFileState>>,
+    pub(crate) backing: StreamBacking,
     pub(crate) readable: bool,
     pub(crate) writable: bool,
     pub(crate) text: bool,
     pub(crate) closefd: bool,
     pub(crate) owns_fd: bool,
-    pub(crate) closed: bool,
-    pub(crate) attachment: FileAttachment,
+    pub(crate) lifecycle: StreamLifecycle,
     pub(crate) line_buffering: bool,
     pub(crate) write_through: bool,
     pub(crate) buffer_size: i64,

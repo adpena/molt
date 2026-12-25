@@ -31,7 +31,9 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
         };
         owner
     };
-
+    if !crate::builtins::io::declares(_py, owner, name) {
+        return Ok(None);
+    }
 }, {
         crate::NameId::Read => {
             let neg_one = MoltObject::from_int(-1).bits();
@@ -117,7 +119,7 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             fn_ref!(molt_file_writelines),
             2,
         )),
-        crate::NameId::Flush [if ![builtin_classes(_py).file_io, builtin_classes(_py).string_io].contains(&owner) ] => Some(builtin_func_bits(
+        crate::NameId::Flush => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Flush),
             if owner == builtin_classes(_py).io_base { fn_ref!(io_base_flush) } else { fn_ref!(molt_file_flush) },
@@ -129,7 +131,7 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             if owner == builtin_classes(_py).io_base { fn_ref!(io_base_close) } else { fn_ref!(molt_file_close) },
             1,
         )),
-        crate::NameId::Detach [if owner != builtin_classes(_py).file && owner != builtin_classes(_py).file_io ] => Some(builtin_func_bits(
+        crate::NameId::Detach [if owner != builtin_classes(_py).file ] => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Detach),
             fn_ref!(molt_file_detach),

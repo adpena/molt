@@ -871,10 +871,8 @@ fn open_impl(
                     unsafe {
                         vfs_writeback_register(
                             _py,
-                            (*file_handle_ptr(ptr))
-                                .state
-                                .as_ref()
-                                .expect("new physical stream owns its state"),
+                            super::lifecycle::leaf_state(&*file_handle_ptr(ptr))
+                                .expect("a new physical stream has a resource"),
                             entry,
                         );
                     }

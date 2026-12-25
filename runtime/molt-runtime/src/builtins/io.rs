@@ -36,7 +36,7 @@ pub(crate) use raw_base::{
 #[path = "io/base_defaults.rs"]
 mod base_defaults;
 pub(crate) use base_defaults::{
-    base_default, buffered_base_readinto, buffered_base_readinto1, buffered_base_write,
+    base_default, buffered_base_readinto, buffered_base_readinto1, buffered_base_write, declares,
     io_base_check_readable, io_base_check_seekable, io_base_check_writable, io_base_fileno,
     io_base_isatty, io_base_iter, io_base_next, io_base_readline, io_base_readlines, io_base_seek,
     io_base_tell, io_base_truncate, io_base_unable, io_base_writelines, stream_base_read,
@@ -71,12 +71,14 @@ use buffer::{
 #[path = "io/handle.rs"]
 mod handle;
 use handle::{
-    VfsWritebackEntry, alloc_file_handle_with_state, file_handle_mode, file_handle_physical_state,
-    file_handle_raw_bits, resolve_file_handle_ptr, vfs_writeback_register, vfs_writeback_take,
+    VfsWritebackEntry, alloc_file_handle_with_state, file_handle_mode, file_handle_raw_bits,
+    vfs_writeback_register, vfs_writeback_take,
 };
-pub(crate) use handle::{
-    file_handle_close_detached, file_handle_close_ptr, file_handle_detached_message,
-    file_handle_is_closed, file_handle_require_attached,
+#[path = "io/lifecycle.rs"]
+mod lifecycle;
+use lifecycle::physical_state as file_handle_physical_state;
+pub(crate) use lifecycle::{
+    file_handle_is_closed, file_handle_require_attached, prepare_retirement, retire,
 };
 #[path = "io/text.rs"]
 mod text;

@@ -117,21 +117,6 @@ fn stream_receiver(py: &PyToken<'_>, bits: u64) -> Option<(*mut u8, u64)> {
         .or_else(|| raise_exception(py, BuiltinExc::TypeError, "expected a wrapper stream"))
 }
 
-/// The native handle of a wrapped stream that is attached and open.
-pub(super) fn open_source(py: &PyToken<'_>, source: u64) -> Result<*mut MoltFileHandle, u64> {
-    let pointer = resolve_file_handle_ptr(py, source)?;
-    let handle = unsafe { &*pointer };
-    file_handle_require_attached(py, handle)?;
-    if file_handle_is_closed(handle) {
-        return Err(raise_exception(
-            py,
-            BuiltinExc::ValueError,
-            "I/O operation on closed file.",
-        ));
-    }
-    Ok(pointer)
-}
-
 pub(crate) fn molt_buffered_init_attached_body(
     _py: &crate::PyToken<'_>,
     self_bits: u64,
@@ -189,30 +174,29 @@ pub(crate) fn molt_text_io_wrapper_init_attached_body(
     })
 }
 
-/// `TextIOWrapper.__init__`. The arguments convert before the stream loses its
-/// state; the stream is attached again only when every check has passed.
+/// `TextIOWrapper.__init__`, in the order of Modules/_io/textio.c. A failure
+/// before the codec lookup leaves the old buffer; a later one leaves the new.
 fn initialize_text(
     py: &PyToken<'_>,
     self_bits: u64,
     buffer: u64,
-    texts: [u64; 3],
+    [encoding, errors, newline]: [u64; 3],
     flags: [u64; 2],
 ) -> Result<(), u64> {
     let failed = || MoltObject::none().bits();
     let (pointer, _) = stream_receiver(py, self_bits).ok_or_else(failed)?;
     let _owner = OwnedRuntimeValue::retain(py.core_token(), self_bits);
     let _buffer = OwnedRuntimeValue::retain(py.core_token(), buffer);
-    let mut converted = [None, None, None];
-    for (slot, (bits, name)) in converted
-        .iter_mut()
-        .zip(texts.into_iter().zip(["encoding", "errors", "newline"]))
-    {
-        *slot = optional_text_argument(py, bits, "TextIOWrapper", name);
+    let text = |bits, name| {
+        let value = optional_text_argument(py, bits, "TextIOWrapper", name);
         if exception_pending(py) {
-            return Err(failed());
+            Err(failed())
+        } else {
+            Ok(value)
         }
-    }
-    let [encoding, errors, newline] = converted;
+    };
+    let encoding = text(encoding, "encoding")?;
+    let newline = text(newline, "newline")?;
     let mut switches = [false; 2];
     for (switch, bits) in switches.iter_mut().zip(flags) {
         *switch = is_truthy(py, obj_from_bits(bits));
@@ -221,25 +205,51 @@ fn initialize_text(
         }
     }
     let [line_buffering, write_through] = switches;
-    unsafe {
-        (*file_handle_ptr(pointer)).attachment = crate::object::FileAttachment::Uninitialized;
-    }
-    if !warn_default_text_encoding(py, encoding.as_deref())
-        || !validate_newline(py, newline.as_deref())
-    {
+    unsafe { lifecycle::begin_initialization(py, pointer) }?;
+    if !warn_default_text_encoding(py, encoding.as_deref()) {
         return Err(failed());
     }
-    let (encoding, encoding_original) = selected_text_encoding(py, encoding.as_deref())
-        .map_err(|message| raise_exception::<u64>(py, BuiltinExc::LookupError, &message))?;
-    let source = open_source(py, buffer)?;
+    let errors = text(errors, "errors")?.unwrap_or_else(|| "strict".to_owned());
+    if !validate_newline(py, newline.as_deref()) {
+        return Err(failed());
+    }
     unsafe {
-        if (*source).text {
-            return Err(raise_exception(
-                py,
-                BuiltinExc::ValueError,
-                "buffer must be binary",
-            ));
+        lifecycle::replace_underlying(py, pointer, 0);
+        let handle = &mut *file_handle_ptr(pointer);
+        handle.encoding = None;
+        handle.encoding_original = None;
+        handle.errors = None;
+    }
+    let (label, display) = selected_text_encoding(py, encoding.as_deref())
+        .map_err(|message| raise_exception::<u64>(py, BuiltinExc::LookupError, &message))?;
+    unsafe {
+        let handle = &mut *file_handle_ptr(pointer);
+        handle.encoding = Some(label.clone());
+        handle.encoding_original = Some(display.clone());
+        handle.errors = Some(errors.clone());
+        handle.line_buffering = line_buffering;
+        handle.write_through = write_through;
+        lifecycle::replace_underlying(py, pointer, buffer);
+    }
+    // The buffer states what the decoder, the encoder and `seek` can use.
+    let mut capabilities = [false; 3];
+    for (slot, name) in capabilities.iter_mut().zip([
+        crate::NameId::Readable,
+        crate::NameId::Writable,
+        crate::NameId::Seekable,
+    ]) {
+        let value = buffered::owned(py, buffered::call(py, buffer, name, None));
+        if exception_pending(py) {
+            return Err(failed());
         }
+        *slot = is_truthy(py, obj_from_bits(value.bits()));
+        if exception_pending(py) {
+            return Err(failed());
+        }
+    }
+    let [readable, writable, _] = capabilities;
+    unsafe {
+        let source = lifecycle::open_source(py, pointer, buffer)?;
         handle::bind_physical_stream(
             py,
             pointer,
@@ -247,9 +257,11 @@ fn initialize_text(
             buffer,
             (*source).buffer_size,
             Some(handle::TextLayer {
-                encoding,
-                encoding_original,
-                errors: errors.unwrap_or_else(|| "strict".to_owned()),
+                readable,
+                writable,
+                encoding: Some(label),
+                encoding_original: Some(display),
+                errors: Some(errors),
                 newline,
                 line_buffering,
                 write_through,

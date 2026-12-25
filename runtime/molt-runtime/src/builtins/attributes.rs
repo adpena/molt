@@ -862,10 +862,6 @@ unsafe fn attr_lookup_ptr_default_inner(
                 return Ok(None);
             }
             let handle = &*handle_ptr;
-            if handle.text && (name == crate::NameId::Readinto || name == crate::NameId::Readinto1)
-            {
-                return Ok(None);
-            }
             if !handle.text && name == crate::NameId::Reconfigure {
                 return Ok(None);
             }

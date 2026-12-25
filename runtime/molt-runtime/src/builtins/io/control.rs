@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::object::StreamLifecycle;
 use num_traits::ToPrimitive;
 
 pub(crate) extern "C" fn io_base_check_closed(__context: u64, object: u64) -> u64 {
@@ -185,7 +186,7 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
                     return raise_exception::<_>(
                         _py,
                         BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
+                        "underlying buffer has been detached",
                     );
                 }
                 let buffer_obj = obj_from_bits(buffer_bits);
@@ -211,10 +212,8 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
                         prepend_read_buffer(buffer_handle, &prefix);
                     }
                 }
-                handle.buffer_bits = MoltObject::none().bits();
-                handle.attachment = crate::object::FileAttachment::Detached;
-                handle.owns_fd = false;
-                return buffer_bits;
+                drop(guard);
+                return lifecycle::enter(handle, StreamLifecycle::Detached).into_stream(_py);
             }
             // Buffered read-ahead belongs to this wrapper. CPython detach drops
             // those unread bytes rather than rewinding/copying them into raw.
@@ -223,15 +222,12 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
             let Some(raw) = file_handle_raw_bits(_py, ptr) else {
                 return MoltObject::none().bits();
             };
-            let handle = &mut *handle_ptr;
-            let stored = std::mem::replace(&mut handle.buffer_bits, MoltObject::none().bits());
-            handle.attachment = crate::object::FileAttachment::Detached;
-            handle.owns_fd = false;
-            handle.read_buf.clear();
-            handle.read_pos = 0;
-            handle.pending_byte = None;
-            dec_ref_bits(_py, stored);
-            raw
+            // The stream now holds this raw object itself.
+            dec_ref_bits(_py, raw);
+            if exception_pending(_py) {
+                return MoltObject::none().bits();
+            }
+            lifecycle::enter(&mut *handle_ptr, StreamLifecycle::Detached).into_stream(_py)
         }
     })
 }
@@ -455,7 +451,10 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
             return buffered_reader::seek(_py, handle_bits, ptr, offset_bits, whence_bits);
         }
         if buffered::is_writer(_py, ptr)
-            && (*handle_ptr).attachment != crate::object::FileAttachment::Attached
+            && matches!(
+                (*handle_ptr).lifecycle,
+                StreamLifecycle::Uninitialized | StreamLifecycle::Detached
+            )
         {
             return buffered_writer::seek(_py, handle_bits, ptr, offset_bits, whence_bits);
         }
@@ -866,6 +865,9 @@ pub(crate) fn molt_file_fileno_attached_body(_py: &crate::PyToken<'_>, handle_bi
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
+            if let Some(answer) = lifecycle::text_delegate(_py, ptr, crate::NameId::Fileno) {
+                return answer;
+            }
             if let Err(error) = buffered::prepare(_py, ptr, &[crate::NameId::Fileno], false) {
                 return error;
             }
@@ -950,7 +952,10 @@ pub(crate) fn molt_file_truncate_attached_body(
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
             if buffered::is_reader(_py, ptr) {
-                return raise_exception(_py, BuiltinExc::UnsupportedOperation, "truncate");
+                return match buffered::checked_raw(_py, ptr, "truncate of closed file") {
+                    Ok(_) => raise_exception(_py, BuiltinExc::UnsupportedOperation, "truncate"),
+                    Err(error) => error,
+                };
             }
             if !obj_from_bits(size_bits).is_none()
                 && crate::builtins::numbers::index_i64_integral_bits(size_bits).is_none()
@@ -1082,6 +1087,9 @@ pub(crate) fn molt_file_readable_attached_body(_py: &crate::PyToken<'_>, handle_
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
+            if let Some(answer) = lifecycle::text_delegate(_py, ptr, crate::NameId::Readable) {
+                return answer;
+            }
             if buffered::is_reader(_py, ptr) {
                 return buffered::query(_py, handle_bits, ptr, crate::NameId::Readable);
             }
@@ -1119,6 +1127,9 @@ pub(crate) fn molt_file_writable_attached_body(_py: &crate::PyToken<'_>, handle_
             let handle_ptr = file_handle_ptr(ptr);
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
+            }
+            if let Some(answer) = lifecycle::text_delegate(_py, ptr, crate::NameId::Writable) {
+                return answer;
             }
             if buffered::is_reader(_py, ptr) {
                 return MoltObject::from_bool(false).bits();
@@ -1158,6 +1169,9 @@ pub(crate) fn molt_file_seekable_attached_body(_py: &crate::PyToken<'_>, handle_
             let handle_ptr = file_handle_ptr(ptr);
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
+            }
+            if let Some(answer) = lifecycle::text_delegate(_py, ptr, crate::NameId::Seekable) {
+                return answer;
             }
             if let Err(error) = buffered::prepare(_py, ptr, &[crate::NameId::Seekable], false) {
                 return error;
@@ -1215,6 +1229,9 @@ pub(crate) fn molt_file_isatty_attached_body(_py: &crate::PyToken<'_>, handle_bi
             let handle_ptr = file_handle_ptr(ptr);
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
+            }
+            if let Some(answer) = lifecycle::text_delegate(_py, ptr, crate::NameId::Isatty) {
+                return answer;
             }
             if let Err(error) = buffered::prepare(_py, ptr, &[crate::NameId::Isatty], false) {
                 return error;

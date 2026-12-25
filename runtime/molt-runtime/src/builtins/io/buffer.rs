@@ -45,25 +45,9 @@ pub(super) unsafe fn memory_backend_bytes(
     unsafe { memory_backend_bytes_from_bits(py, memory_backend_bits(handle)) }
 }
 
+/// The memory of the stream at the end of the chain.
 pub(super) unsafe fn memory_backend_bits(handle: &MoltFileHandle) -> u64 {
-    if handle.mem_bits != 0 {
-        return handle.mem_bits;
-    }
-    if handle.buffer_bits == 0 {
-        return 0;
-    }
-    let buffer_obj = obj_from_bits(handle.buffer_bits);
-    let Some(buffer_ptr) = buffer_obj.as_ptr() else {
-        return 0;
-    };
-    if unsafe { object_type_id(buffer_ptr) } != TYPE_ID_FILE_HANDLE {
-        return 0;
-    }
-    let buffer_handle_ptr = unsafe { file_handle_ptr(buffer_ptr) };
-    if buffer_handle_ptr.is_null() {
-        return 0;
-    }
-    unsafe { (*buffer_handle_ptr).mem_bits }
+    super::lifecycle::leaf(handle).mem_bits
 }
 
 /// Copy into an admitted destination which may alias a memory backend. Callers

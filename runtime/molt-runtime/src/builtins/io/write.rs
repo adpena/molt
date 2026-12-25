@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::object::StreamLifecycle;
 use molt_stdlib_text::codec_registry::{EncodingKind, normalize_encoding};
 use std::borrow::Cow;
 
@@ -530,6 +531,12 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
     MoltObject::none().bits()
 }
 
+/// Close the stream at the end of a chain, together with its resource.
+unsafe fn close_leaf(py: &PyToken<'_>, pointer: *mut u8) {
+    let handle = unsafe { &mut *file_handle_ptr(pointer) };
+    lifecycle::enter(handle, StreamLifecycle::Closed).release(py);
+}
+
 pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let handle_obj = obj_from_bits(handle_bits);
@@ -639,6 +646,11 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
                     let handle = &mut *file_handle_ptr(ptr);
                     clear_read_buffer(handle);
                     clear_write_buffer(handle);
+                    // A buffered stream frees its buffer, so it stays closed. A
+                    // text stream is closed exactly while its buffer is.
+                    if !handle.text && handle.lifecycle == StreamLifecycle::Open {
+                        lifecycle::enter(handle, StreamLifecycle::Closed).release(_py);
+                    }
                 }
                 return result;
             }
@@ -660,7 +672,7 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
                     ) {
                         Ok(data) => data,
                         Err(error) => {
-                            file_handle_close_ptr(ptr);
+                            close_leaf(_py, ptr);
                             return error;
                         }
                     };
@@ -674,7 +686,7 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
             };
             // Publication failure must not leave the resource open or retry
             // publication on a second close.
-            file_handle_close_ptr(ptr);
+            unsafe { close_leaf(_py, ptr) };
             if let Some((error, path)) = writeback_error {
                 return raise_vfs_error(_py, error, &path);
             }

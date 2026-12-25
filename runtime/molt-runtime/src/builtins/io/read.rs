@@ -890,7 +890,7 @@ pub(crate) fn molt_file_readlines_attached_body(
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
             if buffered::is_reader(_py, ptr) {
-                return base_defaults::readlines(_py, handle_bits, hint_bits);
+                return io_base_readlines(_py.attached_context(), handle_bits, hint_bits);
             }
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
@@ -1352,7 +1352,7 @@ pub(crate) fn molt_file_peek_attached_body(
                 handle.read_buf.resize(buf_size, 0);
                 let n = match backend_read_bytes(
                     _py,
-                    handle.mem_bits,
+                    memory_backend_bits(handle),
                     backend,
                     handle.read_buf.as_mut_ptr(),
                     handle.read_buf.len(),

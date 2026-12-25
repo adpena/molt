@@ -2005,7 +2005,8 @@ fn vfs_close_reports_quota_failure_and_retires_writeback_once() {
                     let (key, child) = unsafe {
                         let raw = &*crate::file_handle_ptr(ptr);
                         (
-                            std::sync::Arc::as_ptr(raw.state.as_ref().unwrap()) as usize,
+                            std::sync::Arc::as_ptr(super::lifecycle::leaf_state(raw).unwrap())
+                                as usize,
                             raw.buffer_bits,
                         )
                     };

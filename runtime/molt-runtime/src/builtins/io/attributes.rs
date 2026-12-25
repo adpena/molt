@@ -2,7 +2,6 @@
 //! Ordinary Python attributes live in the handle's instance dictionary; native
 //! getsets remain data descriptors even when that dictionary contains their name.
 use super::*;
-use crate::BuiltinExc;
 use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
@@ -11,6 +10,7 @@ use crate::object::layout::{
     native_descriptor_getter_bits, native_descriptor_name_bits, native_descriptor_operation,
     native_descriptor_owner_bits,
 };
+use crate::object::{StreamBacking, StreamLifecycle};
 use molt_codegen_abi::IoOperation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -254,6 +254,48 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
     }
 }
 
+/// Whether CPython's getter refuses this member in the state of the stream, and
+/// with what answer. `None` lets the getter read it. The buffered getters ask
+/// for an open stream. Those of `TextIOWrapper` differ from each other, and
+/// 3.14 changed `buffer`, `closed` and the delegated ones.
+fn refuse_member(
+    py: &PyToken<'_>,
+    handle: &MoltFileHandle,
+    operation: IoOperation,
+) -> Option<Option<u64>> {
+    let state = handle.lifecycle;
+    if !matches!(
+        state,
+        StreamLifecycle::Uninitialized | StreamLifecycle::Detached
+    ) {
+        return None;
+    }
+    let uninitialized = state == StreamLifecycle::Uninitialized;
+    let from_3_14 = || crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    let held = handle.buffer_bits != 0 && !obj_from_bits(handle.buffer_bits).is_none();
+    let refused = || {
+        lifecycle::raise_not_open(py, handle);
+        Some(None)
+    };
+    // StringIO shares the text flag. It has its own storage and is always open.
+    if !handle.text || matches!(handle.backing, StreamBacking::Owned(_)) {
+        return refused();
+    }
+    match operation {
+        IoOperation::Encoding | IoOperation::LineBuffering | IoOperation::WriteThrough => None,
+        // `mode` is an ordinary attribute that `open` stores.
+        IoOperation::Mode => None,
+        IoOperation::Errors if !uninitialized => None,
+        IoOperation::Closed if uninitialized && from_3_14() => {
+            Some(Some(MoltObject::from_bool(true).bits()))
+        }
+        IoOperation::Name if uninitialized && held && from_3_14() => None,
+        IoOperation::Buffer if held => None,
+        IoOperation::Buffer if !from_3_14() => Some(Some(MoltObject::none().bits())),
+        _ => refused(),
+    }
+}
+
 pub(super) unsafe fn io_member_value(
     py: &PyToken<'_>,
     object: *mut u8,
@@ -288,13 +330,8 @@ pub(super) unsafe fn io_member_value(
         if operation == IoOperation::Raw {
             return file_handle_raw_bits(py, object);
         }
-        if (*handle_ptr).attachment == crate::object::FileAttachment::Uninitialized {
-            raise_exception::<u64>(
-                py,
-                BuiltinExc::ValueError,
-                "I/O operation on uninitialized object",
-            );
-            return None;
+        if let Some(refused) = refuse_member(py, &*handle_ptr, operation) {
+            return refused;
         }
         if matches!(
             operation,
@@ -302,13 +339,6 @@ pub(super) unsafe fn io_member_value(
         ) {
             let underlying = {
                 let handle = &*handle_ptr;
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
                 let value = handle.buffer_bits;
                 if !(operation == IoOperation::Mode && handle.text)
                     && value != 0
@@ -344,23 +374,9 @@ pub(super) unsafe fn io_member_value(
         match operation {
             IoOperation::Dictionary | IoOperation::Raw => unreachable!(),
             IoOperation::Closed => {
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
                 Some(MoltObject::from_bool(file_handle_is_closed(handle)).bits())
             }
             IoOperation::Name => {
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
                 if handle.name_bits == 0 {
                     return None;
                 }
@@ -368,13 +384,6 @@ pub(super) unsafe fn io_member_value(
                 Some(handle.name_bits)
             }
             IoOperation::Mode => {
-                if (handle.attachment == crate::object::FileAttachment::Detached) && !handle.text {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
                 let value = alloc_string(py, file_handle_mode(handle).as_bytes());
                 (!value.is_null()).then(|| MoltObject::from_ptr(value).bits())
             }
@@ -408,34 +417,13 @@ pub(super) unsafe fn io_member_value(
                     return None;
                 }
                 let value = handle.buffer_bits;
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    // From 3.14 TextIOWrapper.buffer checks attachment like
-                    // every other operation; through 3.13 it reads None.
-                    if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-                        return raise_exception::<_>(
-                            py,
-                            BuiltinExc::ValueError,
-                            file_handle_detached_message(handle),
-                        );
-                    }
-                    return Some(MoltObject::none().bits());
-                }
                 if value == 0 {
                     return Some(MoltObject::none().bits());
                 }
                 inc_ref_bits(py, value);
                 Some(value)
             }
-            IoOperation::Closefd => {
-                if handle.attachment == crate::object::FileAttachment::Detached {
-                    return raise_exception::<_>(
-                        py,
-                        BuiltinExc::ValueError,
-                        file_handle_detached_message(handle),
-                    );
-                }
-                Some(MoltObject::from_bool(handle.closefd).bits())
-            }
+            IoOperation::Closefd => Some(MoltObject::from_bool(handle.closefd).bits()),
         }
     }
 }
