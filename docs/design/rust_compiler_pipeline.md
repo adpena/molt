@@ -1632,7 +1632,7 @@ step 3.
    [stdlib plan](../spec/areas/compat/plans/stdlib_lowering_plan.md), "Stdlib
    summaries are a toolchain artifact") and raised the priority of the
    library work (2026-12-18). To ship the compiled objects too is the
-   integrator's design of 2026-12-23. No critic has read it. An installed
+   integrator's design of 2026-12-23. It has no critic record. An installed
    Molt must not compile the standard library on the user's machine for its
    first program. Each object carries the facts that its compilation
    consulted. The link checks them and compiles again only the bodies whose

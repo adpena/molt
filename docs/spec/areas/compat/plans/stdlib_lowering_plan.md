@@ -302,8 +302,8 @@ per premise revision.
    Source request records address the captured bytes, parser, target, package role and premise.
    Relative source requests stay symbolic in the record. Graph completion resolves them against
    the current package and filesystem, so byte-identical source can reuse requests after relocation.
-   From `5d3af87aa4` (2026-11-21) release staging built the namespace syntax portion and the
-   initializer source requests, and the installed compiler read them. `4f69625f3f` (2026-12-11)
+   From `29de2336e3` (2026-11-21) release staging built the namespace syntax portion, and
+   `5d3af87aa4` added the initializer source requests. The installed compiler read both. `4f69625f3f` (2026-12-11)
    deleted that producer and its readers when discovery moved to Rust. No release ships a stdlib
    summary now. The replacement is the library layer in step 6 of the switch in
    [rust_compiler_pipeline.md](../../../../design/rust_compiler_pipeline.md).

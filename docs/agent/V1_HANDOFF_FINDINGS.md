@@ -2648,6 +2648,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-982 | HF-1437 | the two Python CLI reuse sites leave with the driver |
 | HF-982 | HF-1438 | a cache state becomes a fact that selects no partition |
 | HF-1034 | HF-1033 | the import of test_with needs the per-thread asynchronous exception slot |
+| HF-1035 | HF-1033 | a glue __enter__ without the native execution kind observes its own asynchronous exception |
 
 Verification has a decision boundary. Before dispatch, name the changed
 invariant, the defect an independent oracle would detect, and the result needed
