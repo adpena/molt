@@ -29,6 +29,15 @@ def show(error):
     print(type(error).__name__, text, getattr(error, "name", None))
 
 
+# Another spelling of a compiled file's path names the same file, so it runs.
+seen = importlib.util.find_spec("importlib_loader_exec_metadata_pkg.plain")
+folder, file = os.path.split(seen.origin)
+respelled = os.path.join(folder, "..", os.path.basename(folder), file)
+spec = importlib.util.spec_from_file_location(seen.name, respelled)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print("respelled", module.value, ".." in spec.origin)
+
 os.mkdir(root)
 os.mkdir(package)
 sys.dont_write_bytecode = True
