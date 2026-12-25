@@ -1,5 +1,6 @@
 # MOLT_META: stderr=exact backends=llvm,native platforms=posix
-"""An absent stderr dumps the uncaught value to fd 2. None suppresses display."""
+"""An absent stderr, or one that refuses the text, dumps the uncaught value to
+fd 2. None suppresses display."""
 import atexit
 import os
 import sys
@@ -29,8 +30,33 @@ def observe():
 atexit.register(observe)
 sys.stderr = None
 sys.excepthook(ValueError, ValueError("suppressed"), None)
+
+
+class Refusing:
+    def __init__(self, times):
+        self.times = times
+        self.text = ""
+
+    def write(self, text):
+        if self.times:
+            self.times -= 1
+            raise KeyboardInterrupt("refused")
+        self.text += text
+
+    def flush(self):
+        raise OSError("no flush")
+
+
+sys.stderr = Refusing(100)
+print("refused", sys.excepthook(KeyError, KeyError("refused"), None))
+sys.stderr = once = Refusing(1)
+sys.excepthook(KeyError, KeyError("second try"), None)
+print(repr(once.text))
+sys.stderr = object()
+sys.excepthook(KeyError, KeyError("no write"), None)
 del sys.stderr
 del sys.__stderr__
+
 
 class Broken(ValueError):
     def __repr__(self):

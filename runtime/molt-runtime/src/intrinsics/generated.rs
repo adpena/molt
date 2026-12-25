@@ -5708,6 +5708,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_exception_clear),
     },
     IntrinsicSpec {
+        name: "molt_exception_display",
+        symbol: "molt_exception_display",
+        arity: 3,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_exception_display),
+    },
+    IntrinsicSpec {
         name: "molt_exception_frame_origin",
         symbol: "molt_exception_frame_origin",
         arity: 1,
@@ -5730,14 +5738,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_exception_last_pending),
-    },
-    IntrinsicSpec {
-        name: "molt_exception_lost_stderr",
-        symbol: "molt_exception_lost_stderr",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_exception_lost_stderr),
     },
     IntrinsicSpec {
         name: "molt_exception_match_handler",
@@ -18845,4 +18845,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x3a2f56da1df747bc;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xb1982f999c25c3f3;

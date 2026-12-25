@@ -385,24 +385,28 @@ pub(crate) fn report_captured_unraisable(
     }
 }
 
+/// A `sys` attribute, or None where it is absent.
 pub(super) fn sys_attr_bits(_py: &PyToken<'_>, name: crate::NameId) -> u64 {
-    let Some(sys_bits) = crate::builtins::modules::interpreter_sys_module(_py) else {
-        return MoltObject::none().bits();
-    };
+    sys_attr(_py, name).unwrap_or_else(|| MoltObject::none().bits())
+}
+
+/// `PySys_GetOptionalAttr`: a failed read is an absent attribute.
+pub(super) fn sys_attr(_py: &PyToken<'_>, name: crate::NameId) -> Option<u64> {
+    let sys_bits = crate::builtins::modules::interpreter_sys_module(_py)?;
     inc_ref_bits(_py, sys_bits);
     let name = name.bits(_py);
     if name == 0 {
         dec_ref_bits(_py, sys_bits);
-        return MoltObject::none().bits();
+        return None;
     }
     let result = crate::lookup_attribute(_py, sys_bits, name);
     dec_ref_bits(_py, sys_bits);
     match result {
-        crate::AttributeLookup::Found(bits) => bits,
-        crate::AttributeLookup::Missing => MoltObject::none().bits(),
+        crate::AttributeLookup::Found(bits) => Some(bits),
+        crate::AttributeLookup::Missing => None,
         crate::AttributeLookup::Error => {
             discard_current_raised(_py);
-            MoltObject::none().bits()
+            None
         }
     }
 }

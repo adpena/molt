@@ -1370,6 +1370,7 @@ macro_rules! attached_symbol {
     ("molt_exception_clear") => { "molt_exception_clear__molt_context_b975588d9db84349" };
     ("molt_exception_context_set") => { "molt_exception_context_set__molt_context_b975588d9db84349" };
     ("molt_exception_current") => { "molt_exception_current__molt_context_b975588d9db84349" };
+    ("molt_exception_display") => { "molt_exception_display__molt_context_b975588d9db84349" };
     ("molt_exception_enter_handler") => { "molt_exception_enter_handler__molt_context_b975588d9db84349" };
     ("molt_exception_field_get") => { "molt_exception_field_get__molt_context_b975588d9db84349" };
     ("molt_exception_frame_origin") => { "molt_exception_frame_origin__molt_context_b975588d9db84349" };
@@ -1378,7 +1379,6 @@ macro_rules! attached_symbol {
     ("molt_exception_kind") => { "molt_exception_kind__molt_context_b975588d9db84349" };
     ("molt_exception_last") => { "molt_exception_last__molt_context_b975588d9db84349" };
     ("molt_exception_last_pending") => { "molt_exception_last_pending__molt_context_b975588d9db84349" };
-    ("molt_exception_lost_stderr") => { "molt_exception_lost_stderr__molt_context_b975588d9db84349" };
     ("molt_exception_match_builtin") => { "molt_exception_match_builtin__molt_context_b975588d9db84349" };
     ("molt_exception_match_handler") => { "molt_exception_match_handler__molt_context_b975588d9db84349" };
     ("molt_exception_member_delete") => { "molt_exception_member_delete__molt_context_b975588d9db84349" };
