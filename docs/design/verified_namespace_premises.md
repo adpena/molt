@@ -45,22 +45,66 @@ The runtime descriptor rule already on main demands reduction providers such as
 `copyreg` at reachable operations. Registering a method alone cannot justify a
 module root. This rule belongs to the ABI producer.
 
-### Reusing the standard library
+### Reusing the standard library across applications
 
-A prior ARM build of `import importlib` on the combined experimental tree took
-181 s. Held compilation used 95.9 s, backend preparation 46.0 s including a runtime
-rebuild, discovery 26.1 s and lowering 8.1 s. These are costs to investigate.
-The isolated changes above have their own measurement obligation.
+**Decision proposed for HF-908 and HF-981.** Solve a library fact once for
+the assumptions it actually reads. Compile a body only on first executable
+demand under a valid set of those answers. Each application still owns its
+import order, initialized objects, callbacks, bindings and link roots.
 
-First stop sending bodies with no executable demand to the held compiler. Count
-selected modules, demanded bodies, bodies actually compiled and emitted objects
-separately. Then reuse one standard-library solve across applications. Keep
-provider and target facts with the library and retain explicit dependencies on
-application writers, import order and callbacks. At application binding, reopen
-only affected facts. Reuse compiled objects only for unchanged bindings, ABI,
-layout, effects and toolchain. Reuse the separately keyed runtime product during
-backend preparation. A cold run and a second application must show which solves,
-compilations and runtime builds ceased. This reuse is still unimplemented.
+**Target.** The earlier ARM native build of `import importlib` on experimental
+tree `04cab6c868` took 181 s. These are whole phase measurements. They do
+not tell us how much time within each phase is removable. Build a second,
+different entry calling `importlib.import_module("json")` in a fresh client
+of the same product store. The warm targets below are acceptance criteria,
+not observations.
+
+Measured on main `1daaabffa3` (2026-12-24, ARM guest under load, dev profile,
+Cranelift, tools built, run `20261225T010750Z-e4f5f13f`): a tiny program
+reaches 388 modules and 1,133 standard-library units. Cold it takes 123.6 s:
+discovery 34.3, lowering 10.3, code generation 72.3, link 2.1. Unchanged it
+takes 51.0 s: discovery 29.5, lowering 9.9, code generation 4.5, link 1.9.
+After a one-line edit it takes 54.5 s, of which discovery and lowering are
+42. Code generation already reuses 1,133 of 1,133 units. Discovery and
+lowering have no early cutoff, so they are the cost of every edit.
+
+| Phase | First build | Work on the second application |
+| --- | ---: | --- |
+| Backend preparation | 46.0 s including runtime rebuild | 0 runtime or compiler build seconds on matching products. Charge only identity checks, lease acquisition and process setup. |
+| Discovery | 26.1 s | 0 repeat solves for unchanged library facts. Resolve the entry, new imports and invalidated dependencies. |
+| Lowering | 8.1 s | 0 repeated body lowering for admitted library fragments. Lower the changed entry and misses. |
+| Held compilation | 95.9 s | 0 code generation seconds for reusable library bodies, 0 bodies compiled without demand. Charge application code, newly reached or invalidated bodies and publication separately. |
+
+Compare against a cold build of the second entry too. Estimate the remaining
+phase totals from that entry's measured application work and admission cost.
+Subtracting 141.9 s from 181 s would assume the whole of both phases disappears.
+
+**Where to cut.** `SettledOutputs` currently indexes whole results by module
+roots within an operation. Extract the stable provider and scope answers below
+that key. Keep dependencies on positive and negative provider lookups, source
+generations, target, policy, writers and callback effects. Rebind operation-local
+IDs on admission. An application write or changed import answer reopens its
+dependent facts and affected cycle to a fixed point, including withdrawals.
+Unknown effects retain all possible demand. Run initializers in program order.
+Never share initialized process state.
+
+Carry settled symbolic declarations and references to `PreparedLinkSession`.
+Use the existing native partition manifest and object store before opening a
+body. Recheck linkage, ABI, layout, effects, toolchain and code placement.
+A retained declaration still contributes runtime dependencies. Reuse the
+runtime independently via `_ensure_stored_native_runtime` and its generation
+lease. On a miss record which identity input changed before altering the key.
+Build under the existing owner lock. Publish only complete generations and
+release the prior generation after its last reader. Keep existing store bounds.
+
+**Refusal and measurement.** Repeat with held-out `pathlib`. Compare fresh
+and reused provider answers, exports, runtime requirements, stdout and exit
+against fresh builds and CPython 3.15.2 where observable. Shadow and withdraw
+an import, change a callback writer and change a runtime feature. Require the
+affected misses and preserve unrelated hits. Report phase wall, peak tree RSS,
+modules, solve counts, demanded bodies, Cranelift IR bodies, machine-code hits
+and misses, and actual runtime builds separately. Require the reachability
+table to retain every required edge. A faster run alone proves no reuse.
 
 A design cost today is the operation-wide set of open demands. Losing the owner
 of one value there expands unrelated receivers and can restart the whole solve.
