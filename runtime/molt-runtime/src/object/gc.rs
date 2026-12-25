@@ -760,7 +760,6 @@ impl GcRuntimeState {
             self.long_lived_total
                 .store(survivors as u64, AtomicOrdering::Relaxed);
         }
-        self.schedule_if_due();
     }
 
     /// Embedded teardown: the next runtime starts from the policy of the
@@ -3776,7 +3775,8 @@ fn retired_native_count(scratch: &GcScratch) -> usize {
 /// Stop-the-world under the deterministic GIL.
 ///
 /// # Safety
-/// The GIL must be held (asserted). Reentrancy is prevented by `GC_RUNNING`.
+/// The GIL must be held (asserted). The runtime's `collecting` word refuses
+/// a second collection while one runs.
 pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> CollectStats {
     unsafe {
         crate::gil_assert();
