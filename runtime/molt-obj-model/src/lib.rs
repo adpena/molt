@@ -9,6 +9,7 @@ mod attribute_lookup;
 pub use attribute_lookup::AttributeLookup;
 
 pub mod byte_compare;
+pub mod byte_replace;
 /// The builtin exception layouts are ABI: codegen and the runtime read one table.
 pub use molt_codegen_abi::exception_layout;
 pub mod exception_render;

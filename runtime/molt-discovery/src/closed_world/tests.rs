@@ -57,9 +57,9 @@ pub(super) fn run_program_fixture_with_callback(
     activation_arguments: &[(crate::tree::NodeId, Box<str>)],
     callback: &super::premise::CallbackWritable,
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
-    use super::program::{ProgramModule, ProgramSource, discover_program};
+    use super::program::{ProgramModule, ProgramSource, SourceIdentity, discover_program};
     use super::scan::ModuleContext;
-    use super::transfer::{CodeRebinding, UnitPolicy};
+    use super::transfer::{CodeRebinding, UnitEntry, UnitPolicy};
     use std::sync::Arc;
 
     let target = TargetMinor::from_minor(12).unwrap();
@@ -87,7 +87,7 @@ pub(super) fn run_program_fixture_with_callback(
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
-        imported_as: None,
+        entry: UnitEntry::MODULE,
         native_class_preparation: false,
         activation_arguments,
         code_rebinding: CodeRebinding::Closed,
@@ -98,7 +98,7 @@ pub(super) fn run_program_fixture_with_callback(
         .zip(&revisions)
         .zip(&policies)
         .map(|((&(name, _), source), policy)| ProgramModule {
-            name,
+            identity: SourceIdentity::Module(name),
             source,
             context: ModuleContext {
                 module_name: Some(name),
@@ -446,7 +446,7 @@ fn program_source_closure_refuses_invalid_catalogs_and_roots() {
 #[test]
 fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
     use super::premise::CallbackWritable;
-    use super::transfer::{CodeRebinding, UnitPolicy, module_expression_identities};
+    use super::transfer::{CodeRebinding, UnitEntry, UnitPolicy, module_expression_identities};
     use crate::catalog_generated::OTHER_IDENTITY;
     use molt_python_identity::PythonIdentity;
     let code = concat!(
@@ -471,7 +471,7 @@ fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
         foreign_writes_builtins: false,
         target_minor: target.minor(),
         target_sys_platform: None,
-        imported_as: None,
+        entry: UnitEntry::MODULE,
         native_class_preparation: true,
         activation_arguments: &[],
         code_rebinding: CodeRebinding::Closed,
@@ -1260,7 +1260,7 @@ fn table_cost() {
 fn statement_imports_follow_static_truth_and_the_loader_package() {
     use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
     let cases: [(&str, CallbackWritable, &[&str]); 13] = [
         (
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
@@ -1395,7 +1395,7 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             foreign_writes_builtins: false,
             target_minor: minor,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1423,7 +1423,7 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
     use super::scan::{
         ExportUncertainty::*, ModuleContext, ScanUnit, SourceAllExports::*, scan_unit,
     };
-    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let bootstrap = include_str!("../../../../src/molt/stdlib/_frozen_importlib_external.py");
     let known = |names: &[&str]| Known(names.iter().copied().map(Box::<str>::from).collect());
@@ -1483,7 +1483,7 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
             foreign_writes_builtins: false,
             target_minor: 15,
             target_sys_platform: Some("darwin"),
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: true,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -1509,7 +1509,7 @@ fn module_export_projection_keeps_literal_order_and_rejects_exposure() {
 #[test]
 fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
     // The recorded Python module-init scan finds the source-owned
     // __import__ call in the frozen bootstrap at module scope.
@@ -1568,7 +1568,7 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: true,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -1602,7 +1602,7 @@ fn conditional_absolute_import_captures_literal_globals() {
         ImportGlobals, ImportGlobalsState, ImportRequestKind, MetadataValue, ModuleContext,
         ScanUnit, scan_unit,
     };
-    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let tree = tree_of(
         "def owner(receiver):\n    receiver.lookup('empty', {})\n    receiver.lookup('irrelevant', {'key': 1})\n    receiver.lookup('metadata', {'__package__': 'old', '__name__': None, '__spec__': None, '__path__': [], '__package__': 'new'})\n",
@@ -1624,7 +1624,7 @@ fn conditional_absolute_import_captures_literal_globals() {
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
-        imported_as: None,
+        entry: UnitEntry::MODULE,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1678,7 +1678,7 @@ fn conditional_absolute_import_captures_literal_globals() {
 fn relative_imports_preserve_the_spec_check_and_unknown_package() {
     use super::premise::CallbackWritable;
     use super::scan::{ImportError, ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let tree = tree_of("__spec__\ncallback()\nfrom . import x\n", 12);
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
@@ -1724,7 +1724,7 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1754,7 +1754,7 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
 #[test]
 fn a_dynamic_fromlist_retains_possible_import_return_modules() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let tree = tree_of("result = __import__('a.b', fromlist=external)\n", 12);
     let table = super::table::module_table(&tree, TargetMinor::from_minor(12).unwrap());
@@ -1768,7 +1768,7 @@ fn a_dynamic_fromlist_retains_possible_import_return_modules() {
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
-        imported_as: None,
+        entry: UnitEntry::MODULE,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1801,7 +1801,7 @@ fn a_dynamic_fromlist_retains_possible_import_return_modules() {
 #[test]
 fn formatted_imports_read_proven_activation_arguments() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let tree = tree_of("def load(leaf):\n    return __import__(f'x.{leaf}')\n", 12);
     let Node::Module { body } = tree.node(Tree::ROOT) else {
@@ -1831,7 +1831,7 @@ fn formatted_imports_read_proven_activation_arguments() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments,
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1853,7 +1853,7 @@ fn formatted_imports_read_proven_activation_arguments() {
 #[test]
 fn contextual_import_witnesses_keep_runtime_binding() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let callback = ANY_CALLBACK_WITHOUT_STORES.clone();
     let context = ModuleContext {
@@ -1898,7 +1898,7 @@ fn contextual_import_witnesses_keep_runtime_binding() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &arguments,
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -1929,7 +1929,7 @@ fn contextual_import_witnesses_keep_runtime_binding() {
 #[test]
 fn activation_partitions_follow_literal_tests() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{ModuleEvaluation, UnitPolicy};
+    use super::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy};
     let cases: [(&str, &[Option<&[&str]>]); 6] = [
         (
             "def f(p, q):\n    if p == 'a':\n        return q\n    return 0\n",
@@ -1961,7 +1961,7 @@ fn activation_partitions_follow_literal_tests() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: super::transfer::CodeRebinding::Closed,
@@ -2031,7 +2031,7 @@ fn joining_literal_tuples_keeps_the_common_element_summary() {
 #[test]
 fn tuple_alternatives_keep_positional_source_call_origins() {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let tree = tree_of(
         "\
@@ -2056,7 +2056,7 @@ def use(left, right, sink, alternate, index):
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
-        imported_as: None,
+        entry: UnitEntry::MODULE,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: CodeRebinding::Closed,
@@ -2120,7 +2120,7 @@ def use(left, right, sink, alternate, index):
 
 #[test]
 fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
-    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
     use crate::catalog_generated::OTHER_IDENTITY;
     use molt_python_identity::PythonIdentity;
 
@@ -2158,7 +2158,7 @@ fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -2208,7 +2208,7 @@ fn initializer_call_remains_exact_before_its_result_is_truth_tested() {
 /// Scan the first function of `source` with the closed default policy.
 fn scan_first_function(tree: &Tree) -> super::scan::UnitScan {
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
-    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
     let table = super::table::module_table(tree, TargetMinor::from_minor(12).unwrap());
     let policy = UnitPolicy {
@@ -2221,7 +2221,7 @@ fn scan_first_function(tree: &Tree) -> super::scan::UnitScan {
         foreign_writes_builtins: false,
         target_minor: 12,
         target_sys_platform: None,
-        imported_as: None,
+        entry: UnitEntry::MODULE,
         native_class_preparation: false,
         activation_arguments: &[],
         code_rebinding: CodeRebinding::Closed,

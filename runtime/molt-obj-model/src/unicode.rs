@@ -89,6 +89,59 @@ impl UnicodeData {
         .expect("generated default target has Unicode facts")
     }
 
+    /// The byte bounds of the words `str.split()` (or `str.rsplit()`, `from_right`)
+    /// returns for `hay`, in order, after at most `maxsplit` splits (all when
+    /// negative). This is the one `str` whitespace tokenization; fused consumers
+    /// read words through it rather than their own whitespace set.
+    pub fn whitespace_parts(
+        &self,
+        hay: &[u8],
+        maxsplit: i64,
+        from_right: bool,
+    ) -> Vec<(usize, usize)> {
+        let whitespace_step = |cursor| {
+            crate::text_storage::step(hay, cursor, from_right)
+                .map(|(next, code)| (next, self.is_space(code)))
+        };
+        let mut cursor = if from_right { hay.len() } else { 0 };
+        let mut parts = Vec::new();
+        let mut splits = 0i64;
+        loop {
+            while let Some((next, true)) = whitespace_step(cursor) {
+                cursor = next;
+            }
+            if if from_right {
+                cursor == 0
+            } else {
+                cursor == hay.len()
+            } {
+                break;
+            }
+            if maxsplit >= 0 && splits == maxsplit {
+                parts.push(if from_right {
+                    (0, cursor)
+                } else {
+                    (cursor, hay.len())
+                });
+                break;
+            }
+            let boundary = cursor;
+            while let Some((next, false)) = whitespace_step(cursor) {
+                cursor = next;
+            }
+            parts.push(if from_right {
+                (cursor, boundary)
+            } else {
+                (boundary, cursor)
+            });
+            splits += 1;
+        }
+        if from_right {
+            parts.reverse();
+        }
+        parts
+    }
+
     pub fn is_identifier(&self, bytes: &[u8]) -> bool {
         let mut codes = code_points(bytes);
         codes

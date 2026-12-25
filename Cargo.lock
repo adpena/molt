@@ -2927,6 +2927,7 @@ name = "molt-lang-obj-model"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "memchr",
  "molt-codegen-abi",
  "molt-text-storage",
  "proptest",

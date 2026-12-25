@@ -5,6 +5,11 @@
       "exception": "ValueError",
       "message": "cannot unmarshal code objects across Molt's AOT boundary",
       "contract": "docs/design/marshal.md"
+    },
+    "EvaluatedTextNotCompiled": {
+      "exception": "NotImplementedError",
+      "message": "MOLT_COMPAT_ERROR: {builtin}() is unsupported in compiled Molt binaries; dynamic code execution is outside the verified subset. {reason} Use static modules or pre-generated code paths instead.",
+      "contract": "docs/spec/areas/compat/contracts/dynamic_execution_policy_contract.md"
     }
   },
   "sources": [

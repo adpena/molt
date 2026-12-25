@@ -101,6 +101,7 @@ version = "0.1.0"
 name = "molt-lang-obj-model"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "molt-codegen-abi",
  "molt-text-storage",
 ]

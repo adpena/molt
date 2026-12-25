@@ -221,6 +221,20 @@ qualname = "compile"
 module = "builtins"
 bindings = ["builtins.compile"]
 
+[object.molt_eval_builtin]
+kind = "builtin_function_or_method"
+name = "eval"
+qualname = "eval"
+module = "builtins"
+bindings = ["builtins.eval"]
+
+[object.molt_exec_builtin]
+kind = "builtin_function_or_method"
+name = "exec"
+qualname = "exec"
+module = "builtins"
+bindings = ["builtins.exec"]
+
 [object.molt_del_attr_name]
 kind = "builtin_function_or_method"
 name = "delattr"

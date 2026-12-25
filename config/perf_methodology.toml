@@ -137,8 +137,11 @@ schema = "molt-perf-methodology-v1"
 # (HF-1306), which can change namespace premises and so compiled code.
 # v241 admits proven own-namespace deletes (HF-1189), so modules that pop
 # their own globals keep static cells.
-version = 249
-content_sha256 = "0a1d054d07bacccfc8afa2e48e42734fbfec48b5fa0ef4cc58ae9d9084dae4d6"
+# v250 compiles the texts that a pinned library function gives eval and exec
+# (HF-1408): a build does this work and a program holds these bodies, so build
+# samples and sizes can move, and programs that import functools now run.
+version = 250
+content_sha256 = "3e1d53e8a2377b962ce5fd799d031309079b4fcb547fb438c11878d7153ad1a9"
 
 [[methodology]]
 path = "tools/safe_run.py"

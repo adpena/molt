@@ -5,7 +5,7 @@ use crate::object::memoryview::{
     memoryview_adjust_format, memoryview_assign_slice, memoryview_is_index_key,
     memoryview_read_item_at, memoryview_slice, memoryview_write_item_at,
 };
-use crate::object::ops_string::wtf8_step;
+use molt_obj_model::text_storage::step as wtf8_step;
 
 #[cfg(test)]
 mod comparison_consumer_tests;

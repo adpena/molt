@@ -13,12 +13,7 @@ fn all_nonempty(bytes: &[u8], predicate: impl FnMut(u32) -> bool) -> bool {
 }
 
 pub(crate) fn is_identifier_bytes(py: &PyToken<'_>, bytes: &[u8]) -> bool {
-    let data = unicode_data(py);
-    let mut codes = code_points(bytes);
-    let Some(first) = codes.next() else {
-        return false;
-    };
-    data.is_identifier_start(first) && codes.all(|code| data.is_identifier_continue(code))
+    unicode_data(py).is_identifier(bytes)
 }
 
 fn isdigit(py: &PyToken<'_>, bytes: &[u8]) -> bool {
