@@ -7,6 +7,7 @@ type or a base has the flag.
 """
 
 import _io
+import builtins
 import codecs
 import collections
 import contextvars
@@ -14,6 +15,7 @@ import functools
 import io
 import itertools
 import operator
+import pickle
 import sys
 import types
 import typing
@@ -271,3 +273,288 @@ print(outcome(range.__new__), outcome(range.__new__, 1), outcome(range.__new__, 
 asend.close()
 athrow.close()
 wrapper.close()
+
+
+def attempt(label, call):
+    try:
+        value = repr(call())
+    except Exception as error:
+        value = f"{type(error).__name__}: {error}"
+    print(label, value, sep=" | ")
+
+
+# Wrong argument counts and keywords, both ways into the constructor.
+CALLS = [
+    ((), {}),
+    ((1,), {}),
+    ((1, 2, 3, 4, 5, 6, 7), {}),
+    ((), {"unknown": 1}),
+]
+for cls in [
+    bool,
+    range,
+    slice,
+    enumerate,
+    zip,
+    map,
+    filter,
+    reversed,
+    super,
+    classmethod,
+    staticmethod,
+    type(None),
+    type(...),
+    type(NotImplemented),
+    types.CellType,
+    types.MethodType,
+    types.MappingProxyType,
+    types.TracebackType,
+]:
+    for args, kwargs in CALLS:
+        print(
+            cls.__name__,
+            len(args),
+            outcome(lambda: cls(*args, **kwargs)),
+            outcome(lambda: cls.__new__(cls, *args, **kwargs)),
+            sep=" | ",
+        )
+
+
+# The types that only a later release has.
+Frozen = getattr(builtins, "frozendict", None)
+if Frozen is not None:
+    print(Frozen.__new__(Frozen, a=1), outcome(object.__new__, Frozen))
+    print(outcome(Frozen, 1), outcome(Frozen.__new__, dict))
+    print(type(Frozen.__new__(type("FrozenChild", (Frozen,), {}), a=1)).__name__)
+Sentinel = getattr(builtins, "sentinel", None)
+if Sentinel is not None:
+    print(repr(Sentinel("MARK")), outcome(object.__new__, Sentinel))
+    print(outcome(Sentinel), outcome(Sentinel, 1), outcome(Sentinel.__new__, int))
+
+
+# A user subclass is made by the nearest `__new__` that is native.
+class IntChild(int):
+    pass
+
+
+class IntMaker(int):
+    def __new__(cls, *args):
+        return super().__new__(cls, 7)
+
+
+class DictChild(dict):
+    pass
+
+
+class PropertyChild(property):
+    pass
+
+
+for cls in [Plain, Slotted, IntChild, IntMaker, DictChild, PropertyChild]:
+    print(cls.__name__, outcome(object.__new__, cls), outcome(cls), sep=" | ")
+print(int.__new__(IntChild, 3), int.__new__(IntMaker, 3), IntMaker(3))
+print(outcome(int.__new__, DictChild), outcome(dict.__new__, IntMaker), sep=" | ")
+print(outcome(object.__new__, Plain, 1), outcome(Plain, 1), sep=" | ")
+
+
+# `super.__new__` reads no argument and runs no initializer.
+class Middle(Plain):
+    def method(self):
+        return "middle"
+
+
+middle = Middle()
+unbound = super.__new__(super, 1, 2, 3, unknown=4)
+print(unbound.__thisclass__, unbound.__self__, unbound.__self_class__)
+print(repr(unbound))
+attempt("super attribute", lambda: unbound.method)
+print(unbound.__init__(Middle, middle), unbound.__thisclass__ is Middle)
+print(unbound.method() is middle, unbound.__self__ is middle)
+attempt("super init 3", lambda: unbound.__init__(1, 2, 3))
+attempt("super init keyword", lambda: unbound.__init__(Middle, unknown=1))
+attempt("super init type", lambda: unbound.__init__(1, 2))
+attempt("super init object", lambda: unbound.__init__(Middle, plain))
+attempt("super new", lambda: super.__new__(int))
+
+
+# Each builtin exception has the `__new__` that CPython gives it.
+class ErrorChild(OSError):
+    pass
+
+
+class ErrorMaker(OSError):
+    def __new__(cls, *args):
+        return super().__new__(cls, *args)
+
+
+class ErrorStarter(OSError):
+    def __init__(self, *args, **kwargs):
+        self.options = kwargs
+
+
+class ValueChild(ValueError):
+    pass
+
+
+class GroupChild(ExceptionGroup):
+    pass
+
+
+for cls in [
+    Exception,
+    ValueError,
+    OSError,
+    FileNotFoundError,
+    BlockingIOError,
+    MemoryError,
+    BaseExceptionGroup,
+    ExceptionGroup,
+    StopIteration,
+    SystemExit,
+    ImportError,
+    AttributeError,
+    NameError,
+    KeyError,
+    SyntaxError,
+    UnicodeDecodeError,
+    ErrorChild,
+    ErrorMaker,
+    ErrorStarter,
+    ValueChild,
+    GroupChild,
+]:
+    print(
+        cls.__name__,
+        "__new__" in cls.__dict__,
+        outcome(BaseException.__new__, cls),
+        outcome(Exception.__new__, cls),
+        outcome(OSError.__new__, cls),
+        outcome(cls.__new__, cls),
+        sep=" | ",
+    )
+print(OSError.__new__(OSError, 2, "text").errno, OSError(2, "text"))
+print(type(OSError.__new__(OSError, 2, "text")).__name__)
+attempt("OSError keyword", lambda: OSError(2, unknown=1))
+attempt("OSError new keyword", lambda: OSError.__new__(OSError, unknown=1))
+attempt("OSError child keyword", lambda: ErrorChild(unknown=1))
+starter = ErrorStarter(2, "text", unknown=1)
+print(starter.args, starter.errno, starter.options)
+attempt("ValueError keyword", lambda: ValueError(unknown=1))
+print(repr(ValueError.__new__(ValueError, 1, unknown=2)))
+attempt("BaseException new", lambda: BaseException.__new__())
+attempt("BaseException new 1", lambda: BaseException.__new__(1))
+attempt("BaseException new int", lambda: BaseException.__new__(int))
+attempt("group new", lambda: BaseExceptionGroup.__new__(BaseExceptionGroup))
+attempt("group", lambda: BaseExceptionGroup.__new__(BaseExceptionGroup, "g", [ValueError()]))
+
+
+# `object.__new__` makes the stream wrappers; their `__init__` opens them.
+def layers(raw):
+    return [
+        (io.BufferedReader, raw),
+        (io.BufferedWriter, raw),
+        (io.BufferedRandom, raw),
+        (io.TextIOWrapper, raw),
+    ]
+
+
+for cls, raw in layers(io.BytesIO(b"first")):
+    stream = object.__new__(cls)
+    print(cls.__name__, "__new__" in cls.__dict__, type(stream) is cls)
+    attempt("  flush", stream.flush)
+    attempt("  closed", lambda: stream.closed)
+    attempt("  read", lambda: stream.read())
+    attempt("  no argument", stream.__init__)
+    attempt("  start", lambda: stream.__init__(raw))
+    attempt("  again", lambda: stream.__init__(io.BytesIO(b"second")))
+    attempt("  use", lambda: stream.read())
+    attempt("  mode", lambda: stream.mode)
+    attempt("  detach", lambda: type(stream.detach()).__name__)
+    attempt("  detached", lambda: stream.closed)
+attempt("buffer size", lambda: io.BufferedReader(io.BytesIO(), 0))
+attempt("text keyword", lambda: io.TextIOWrapper(io.BytesIO(), unknown=1))
+attempt("text newline", lambda: io.TextIOWrapper(io.BytesIO(), newline="x"))
+
+
+class TextChild(io.TextIOWrapper):
+    pass
+
+
+child = object.__new__(TextChild)
+child.name_of_mine = 1
+child.__init__(io.BytesIO(b"line\n"), encoding="utf-8")
+print(child.read(), child.name_of_mine, type(child).__name__)
+
+
+# The OrderedDict family is static.
+for cls in [collections.OrderedDict, type(ordered.keys()), type(iter(ordered))]:
+    try:
+        cls.extra = 1
+    except TypeError as error:
+        print(error)
+    print(cls.__flags__ & (1 << 9) != 0, cls.__module__, cls.__qualname__)
+copied = pickle.loads(pickle.dumps(ordered))
+print(type(copied) is collections.OrderedDict, copied == ordered)
+print([part for part in ordered.__reduce__()[:4]])
+
+
+# A FrameLocalsProxy, from 3.13, of a function, a class body and the module.
+class Body:
+    inside = 1
+    frame = sys._getframe()
+
+
+def activation(first, second=2):
+    third = 3
+    return sys._getframe()
+
+
+def proxies(Proxy):
+    held = activation(1)
+    frames = [held, Body.frame, sys._getframe(1)]
+    for owner in frames:
+        proxy = Proxy(owner)
+        other = Proxy(owner)
+        print(owner.f_code.co_name, proxy, len(proxy), list(proxy))
+        attempt("  missing", lambda: proxy["absent"])
+        proxy["added"] = 10
+        print(other["added"], other.get("added"), other.get("absent", 5))
+        print(proxy == other, proxy != other, proxy == dict(proxy), proxy == 1)
+        print(proxy == Proxy(activation(1)), "added" in owner.f_locals)
+        print(proxy | {"more": 1}, {"less": 1} | proxy, list(reversed(proxy)))
+        print(type(reversed(proxy)).__name__, type(proxy | {}).__name__)
+        proxy |= {"joined": 11}
+        proxy.update(collections.OrderedDict(last=12))
+        print(type(proxy).__name__, proxy.pop("joined"), proxy.pop("joined", None))
+        print(proxy.setdefault("last", 0), proxy.setdefault("fresh"))
+        proxy["itself"] = proxy
+        print(proxy)
+        for name in ["itself", "fresh", "last", "added"]:
+            del proxy[name]
+        print(proxy, proxy.keys(), proxy.values(), proxy.items(), proxy.copy())
+        attempt("  delete", lambda: proxy.__delitem__("absent"))
+        attempt("  pop", lambda: proxy.pop("absent"))
+        attempt("  pop 0", lambda: proxy.pop())
+        attempt("  pop 3", lambda: proxy.pop(1, 2, 3))
+        attempt("  get 0", lambda: proxy.get())
+        attempt("  get keyword", lambda: proxy.get(key=1))
+        attempt("  setdefault 0", lambda: proxy.setdefault())
+        attempt("  update 0", lambda: proxy.update())
+        attempt("  update 1", lambda: proxy.update(1))
+        attempt("  union", lambda: proxy | 1)
+        attempt("  hash", lambda: hash(proxy))
+    proxy = Proxy(held)
+    proxy["first"] = 100
+    print(held.f_locals["first"], proxy)
+    attempt("delete local", lambda: proxy.__delitem__("first"))
+    attempt("pop local", lambda: proxy.pop("first"))
+    attempt("no frame", lambda: Proxy())
+    attempt("two", lambda: Proxy(held, held))
+    attempt("not a frame", lambda: Proxy(1))
+    attempt("keyword", lambda: Proxy(held, unknown=1))
+    attempt("only keyword", lambda: Proxy(frame=held))
+    print(outcome(object.__new__, Proxy), outcome(Proxy.__new__, dict, held))
+
+
+if sys.version_info >= (3, 13):
+    proxies(type(activation(1).f_locals))
