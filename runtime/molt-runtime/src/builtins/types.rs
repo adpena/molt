@@ -46,6 +46,8 @@ mod pinned_members;
 #[cfg(test)]
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
+pub(crate) mod typing;
+pub use typing::{molt_typing_idfunc, molt_typing_types};
 pub(crate) mod wrappers;
 
 pub use class_construction::*;
@@ -125,6 +127,20 @@ define_types_runtime_state! {
     mappingproxy_class,
     simplenamespace_class,
     sentinel_class,
+    ast_base,
+    ast_load,
+    ast_node_types,
+    typing_typevar,
+    typing_paramspec,
+    typing_typevartuple,
+    typing_args,
+    typing_kwargs,
+    typing_alias,
+    typing_generic,
+    typing_no_default_type,
+    typing_no_default,
+    typing_constevaluator,
+
     stat_result_class,
     capsule_class,
     cell_class,
@@ -151,7 +167,7 @@ define_types_runtime_state! {
     pinned_functions,
 }
 
-fn types_state(_py: &PyToken<'_>) -> &'static TypesRuntimeState {
+pub(crate) fn types_state(_py: &PyToken<'_>) -> &'static TypesRuntimeState {
     &runtime_state(_py).types
 }
 
@@ -333,7 +349,9 @@ pub(crate) fn init_cached_runtime_class_with_base(
         {
             return runtime_class_init_failed(_py, class_bits, name);
         }
-        if let Some(module) = native_module {
+        let static_module = native_module
+            .filter(|_| semantics.origin() == crate::object::class_storage::ClassOrigin::Static);
+        if let Some(module) = native_module.filter(|_| static_module.is_none()) {
             let key = crate::NameId::DunderModule.owned_bits(_py);
             let value = crate::dynamic_attr_name_bits(_py, module.as_bytes());
             let (Some(key), Some(value)) = (key, value) else {
@@ -358,7 +376,7 @@ pub(crate) fn init_cached_runtime_class_with_base(
             }
         }
         if unsafe { crate::object::class_finish_definition(_py, class_ptr) }.is_err()
-            || !unsafe { semantics.apply(_py, class_ptr) }
+            || !unsafe { semantics.apply_with_static_module(_py, class_ptr, static_module) }
         {
             return runtime_class_init_failed(_py, class_bits, name);
         }

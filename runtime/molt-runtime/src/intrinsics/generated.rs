@@ -324,6 +324,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_get_docstring),
     },
     IntrinsicSpec {
+        name: "molt_ast_is_abstract",
+        symbol: "molt_ast_is_abstract",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_is_abstract),
+    },
+    IntrinsicSpec {
         name: "molt_ast_iter_child_nodes",
         symbol: "molt_ast_iter_child_nodes",
         arity: 1,
@@ -338,6 +346,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_iter_fields),
+    },
+    IntrinsicSpec {
+        name: "molt_ast_node_types",
+        symbol: "molt_ast_node_types",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_node_types),
     },
     IntrinsicSpec {
         name: "molt_ast_parse",
@@ -17492,12 +17508,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_typing_get_origin),
     },
     IntrinsicSpec {
-        name: "molt_typing_private_payload",
-        symbol: "molt_typing_private_payload",
+        name: "molt_typing_idfunc",
+        symbol: "molt_typing_idfunc",
         arity: 1,
         defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_typing_private_payload),
+        public: Some(super::public_objects_generated::PublicObjectId::TypingIdfunc),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_typing_idfunc),
     },
     IntrinsicSpec {
         name: "molt_typing_type_param",
@@ -17506,6 +17522,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_typing_type_param),
+    },
+    IntrinsicSpec {
+        name: "molt_typing_types",
+        symbol: "molt_typing_types",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_typing_types),
     },
     IntrinsicSpec {
         name: "molt_unicodedata_bidirectional",
@@ -18773,4 +18797,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xe9265697424bd5f4;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xeb8c735bf2971b3a;

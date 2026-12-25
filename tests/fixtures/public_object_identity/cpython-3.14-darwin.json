@@ -16769,6 +16769,12 @@
           "__name__": "Union",
           "__qualname__": "Union",
           "kind": "type"
+        },
+        "_idfunc": {
+          "__module__": "_typing",
+          "__name__": "_idfunc",
+          "__qualname__": "_idfunc",
+          "kind": "builtin_function_or_method"
         }
       }
     },

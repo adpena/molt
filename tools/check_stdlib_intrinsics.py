@@ -856,6 +856,39 @@ def _import_line(tree: ast.Module, module: str) -> int | None:
     return None
 
 
+def _called_at_start(tree: ast.Module) -> tuple[ast.Module, set[str]]:
+    """What the calls of a module's initializer import.
+
+    Return the bodies of the module's own functions that it calls, and each
+    module that it loads through a literal ``__import__``.
+    """
+    functions: dict[str, ast.FunctionDef] = {}
+    pending: list[ast.AST] = []
+    for statement in tree.body:
+        if isinstance(statement, ast.FunctionDef):
+            functions[statement.name] = statement
+            pending.extend(statement.decorator_list)
+        elif not isinstance(statement, ast.AsyncFunctionDef):
+            pending.append(statement)
+    body: list[ast.stmt] = []
+    loaded: set[str] = set()
+    while pending:
+        node = pending.pop()
+        # A nested definition runs only when a call names it.
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            function = functions.pop(node.func.id, None)
+            if function is not None:
+                body.extend(function.body)
+                pending.extend(function.body)
+            elif node.func.id == "__import__" and node.args:
+                name = node.args[0]
+                if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                    loaded.add(name.value)
+    return ast.Module(body, []), loaded
+
+
 def _import_site(path: Path, line: int | None) -> str:
     # A resolved import call has no statement line.
     shown = _display_path(path)
@@ -891,16 +924,19 @@ def _provider_cycles(
         if module not in edges:
             source = tree(module)
             loaded: set[str] = set()
-            for name in (
-                ()
-                if source is None
-                else module_init_import_candidates(
-                    source,
-                    module_name=module,
-                    is_package=paths[module].name == "__init__.py",
-                    target_python=target,
-                )
-            ):
+            names: set[str] = set()
+            if source is not None:
+                called, names = _called_at_start(source)
+                for scope in (source, called):
+                    names.update(
+                        module_init_import_candidates(
+                            scope,
+                            module_name=module,
+                            is_package=paths[module].name == "__init__.py",
+                            target_python=target,
+                        )
+                    )
+            for name in names:
                 while name:
                     loaded.add(name)
                     name = name.rpartition(".")[0]

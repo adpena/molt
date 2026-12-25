@@ -2692,6 +2692,16 @@ bindings = ["posix._path_splitroot_ex"]
 min_python_minor = 13
 producer = "compiled"
 
+[object.molt_typing_idfunc]
+kind = "builtin_function_or_method"
+name = "_idfunc"
+qualname = "_idfunc"
+module = "_typing"
+bindings = ["_typing._idfunc"]
+
+[object.molt_typing_idfunc.call]
+posonly = ["x"]
+
 [object.molt_imp_find_frozen]
 kind = "builtin_function_or_method"
 name = "find_frozen"

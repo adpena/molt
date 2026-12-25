@@ -216,10 +216,13 @@ pub enum ObjectShapeId {
     CollectionsDefaultDict = 124,
     CollectionsOrderedDict = 125,
     CollectionsOrderedDictIterator = 126,
+    TypesTypingParameter = 127,
+    TypesTypingAlias = 128,
+    TypesTypingSingle = 129,
 }
 
 impl ObjectShapeId {
-    pub const MAX_ID: u16 = 126;
+    pub const MAX_ID: u16 = 129;
 
     #[inline(always)]
     pub const fn from_u16(value: u16) -> Option<Self> {
@@ -300,6 +303,9 @@ impl ObjectShapeId {
             124 => Self::CollectionsDefaultDict,
             125 => Self::CollectionsOrderedDict,
             126 => Self::CollectionsOrderedDictIterator,
+            127 => Self::TypesTypingParameter,
+            128 => Self::TypesTypingAlias,
+            129 => Self::TypesTypingSingle,
             _ => return None,
         })
     }
@@ -384,6 +390,9 @@ impl ObjectShapeId {
             Self::CollectionsDefaultDict => true,
             Self::CollectionsOrderedDict => true,
             Self::CollectionsOrderedDictIterator => false,
+            Self::TypesTypingParameter => true,
+            Self::TypesTypingAlias => true,
+            Self::TypesTypingSingle => true,
         }
     }
 
@@ -508,6 +517,9 @@ pub const fn object_shape_lifecycle_family(shape: ObjectShapeId) -> ObjectShapeL
         ObjectShapeId::CollectionsDefaultDict => ObjectShapeLifecycleFamily::DictSubclass,
         ObjectShapeId::CollectionsOrderedDict => ObjectShapeLifecycleFamily::DictSubclass,
         ObjectShapeId::CollectionsOrderedDictIterator => ObjectShapeLifecycleFamily::Collections,
+        ObjectShapeId::TypesTypingParameter => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesTypingAlias => ObjectShapeLifecycleFamily::Types,
+        ObjectShapeId::TypesTypingSingle => ObjectShapeLifecycleFamily::Types,
     }
 }
 
@@ -590,6 +602,9 @@ pub const fn object_shape_resource_slot(shape: ObjectShapeId) -> ObjectShapeReso
         ObjectShapeId::CollectionsDefaultDict => ObjectShapeResourceSlot::None,
         ObjectShapeId::CollectionsOrderedDict => ObjectShapeResourceSlot::None,
         ObjectShapeId::CollectionsOrderedDictIterator => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTypingParameter => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTypingAlias => ObjectShapeResourceSlot::None,
+        ObjectShapeId::TypesTypingSingle => ObjectShapeResourceSlot::None,
     }
 }
 

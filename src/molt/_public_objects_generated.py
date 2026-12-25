@@ -1199,6 +1199,9 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_path_splitroot_ex",
         "posix",
     ),
+    "molt_typing_idfunc": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "_idfunc", "_idfunc", "_typing"
+    ),
     "molt_imp_find_frozen": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "find_frozen",
@@ -1551,6 +1554,7 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_env_unsetenv": PublicCallSignature(("name",), (), (), (), (), None, None),
     "molt_os_exit": PublicCallSignature((), ("status",), (), (), (), None, None),
     "molt_path_normpath": PublicCallSignature((), ("path",), (), (), (), None, None),
+    "molt_typing_idfunc": PublicCallSignature(("x",), (), (), (), (), None, None),
     "molt_imp_find_frozen": PublicCallSignature(
         ("name",), (), (), ("withdata",), ("False",), None, None
     ),

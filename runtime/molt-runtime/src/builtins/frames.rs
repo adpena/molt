@@ -701,7 +701,24 @@ pub(crate) fn frame_stack_active_code_is_optimized() -> bool {
         })
 }
 
-pub(crate) fn sentinel_caller(py: &PyToken<'_>) -> (Option<*mut u8>, u64) {
+pub(crate) fn native_caller_module(py: &PyToken<'_>) -> Result<u64, ()> {
+    use crate::object::function_metadata::FunctionMetadataField;
+    let (function, globals) = native_caller(py);
+    if let Some(function) = function {
+        let module = unsafe {
+            crate::call::function::function_metadata_bits(
+                py,
+                function,
+                FunctionMetadataField::Module,
+            )
+        };
+        inc_ref_bits(py, module);
+        return Ok(module);
+    }
+    crate::builtins::frames::globals_module_name(py, globals)
+}
+
+fn native_caller(py: &PyToken<'_>) -> (Option<*mut u8>, u64) {
     records::innermost_first()
         .find(|record| record.python_visible(py))
         .map_or((None, 0), |record| {

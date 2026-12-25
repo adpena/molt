@@ -80,6 +80,18 @@ impl ClassSemanticPolicy {
     /// Apply only to the unpublished constructor's class, never a subclass or
     /// a type selected from mutable metadata. Static module storage is sealed here.
     pub(crate) unsafe fn apply(self, py: &PyToken<'_>, class: *mut u8) -> bool {
+        unsafe { self.apply_with_static_module(py, class, None) }
+    }
+
+    /// A static type's module can coexist with an instance __module__
+    /// descriptor. In that case the class factory supplies the declaration
+    /// directly, without ever replacing the descriptor in its namespace.
+    pub(crate) unsafe fn apply_with_static_module(
+        self,
+        py: &PyToken<'_>,
+        class: *mut u8,
+        module: Option<&str>,
+    ) -> bool {
         unsafe {
             if class.is_null() || crate::object_type_id(class) != crate::TYPE_ID_TYPE {
                 return false;
@@ -107,7 +119,14 @@ impl ClassSemanticPolicy {
                     }
                 }
             }
-            let retired_module = if self.origin == ClassOrigin::Static {
+            let retired_module = if let Some(module) = module {
+                assert_eq!(self.origin, ClassOrigin::Static);
+                let Some(bits) = crate::dynamic_attr_name_bits(py, module.as_bytes()) else {
+                    return false;
+                };
+                ClassReferenceSlot::NativeModule.initialize_owned(class, bits);
+                None
+            } else if self.origin == ClassOrigin::Static {
                 match class_capture_native_module(py, class, true) {
                     Ok(retired) => retired,
                     Err(()) => return false,

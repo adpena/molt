@@ -89,7 +89,7 @@ pub use path_finder::{
     molt_importlib_path_finder_get_spec, molt_importlib_path_finder_invalidate_caches,
     molt_importlib_zip_path_hook,
 };
-pub use payloads::{molt_importlib_metadata_types_payload, molt_typing_private_payload};
+pub use payloads::molt_importlib_metadata_types_payload;
 pub use reload_bootstrap::{
     molt_imp_acquire_lock, molt_imp_find_frozen, molt_imp_lock_held,
     molt_imp_override_multi_interp_extensions_check, molt_imp_pyc_magic_number_token,

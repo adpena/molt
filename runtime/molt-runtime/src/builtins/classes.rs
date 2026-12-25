@@ -1148,6 +1148,15 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             (proxy_type, crate::NameId::DunderHash, None),
             (callable_proxy_type, crate::NameId::DunderHash, None),
             (generic_alias, crate::NameId::DunderModule, Some("types")),
+            (
+                union_type,
+                crate::NameId::DunderModule,
+                Some(if runtime_target_minor(_py) >= 14 {
+                    crate::NameId::Typing.as_str()
+                } else {
+                    "types"
+                }),
+            ),
         ];
         for &(bits, name, value) in overrides {
             set_class_attr_text(_py, bits, name, value)?;

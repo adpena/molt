@@ -216,6 +216,8 @@ def test_runtime_boundary_is_enforced_for_both_source_roots(
         ("import between", False, "provider-cycles"),
         ("from pair import value", True, None),
         ("def late():\n    import pair", False, None),
+        ("def load():\n    import pair\nload()", False, "provider-cycles"),
+        ("def load():\n    __import__('pair')\nload()", False, "provider-cycles"),
         ("value = 1", True, "stale-provider-cycles"),
     ],
 )

@@ -181,8 +181,10 @@ pub enum RuntimeFn {
     ArrayTypecode,
     AsciiFromObj,
     AstGetDocstring,
+    AstIsAbstract,
     AstIterChildNodes,
     AstIterFields,
+    AstNodeTypes,
     AstParse,
     AstWalk,
     AsyncSleep,
@@ -2806,8 +2808,9 @@ pub enum RuntimeFn {
     TypingCast,
     TypingGetArgs,
     TypingGetOrigin,
-    TypingPrivatePayload,
+    TypingIdfunc,
     TypingTypeParam,
+    TypingTypes,
     UnicodedataBidirectional,
     UnicodedataCategory,
     UnicodedataCombining,
@@ -3039,8 +3042,10 @@ impl RuntimeFn {
         Self::ArrayTypecode,
         Self::AsciiFromObj,
         Self::AstGetDocstring,
+        Self::AstIsAbstract,
         Self::AstIterChildNodes,
         Self::AstIterFields,
+        Self::AstNodeTypes,
         Self::AstParse,
         Self::AstWalk,
         Self::AsyncSleep,
@@ -5664,8 +5669,9 @@ impl RuntimeFn {
         Self::TypingCast,
         Self::TypingGetArgs,
         Self::TypingGetOrigin,
-        Self::TypingPrivatePayload,
+        Self::TypingIdfunc,
         Self::TypingTypeParam,
+        Self::TypingTypes,
         Self::UnicodedataBidirectional,
         Self::UnicodedataCategory,
         Self::UnicodedataCombining,
@@ -5847,7 +5853,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2854;
+    pub const COUNT: usize = 2857;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -6827,6 +6833,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_ast_is_abstract",
+        linker_symbol: "molt_ast_is_abstract__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF6F28077F0B,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_ast_iter_child_nodes",
         linker_symbol: "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -6852,6 +6875,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFCA22E6D488,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_ast_node_types",
+        linker_symbol: "molt_ast_node_types__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFBEE7A0A834,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -50294,14 +50334,14 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_typing_private_payload",
-        linker_symbol: "molt_typing_private_payload__molt_context_b975588d9db84349",
+        symbol: "molt_typing_idfunc",
+        linker_symbol: "molt_typing_idfunc__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
         params: 1,
         param_types: PARAMS_W,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF9F3E5E95B7,
+            key: 0xFFFFFFAF45D7831F,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -50319,6 +50359,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF7B25654271,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_typing_types",
+        linker_symbol: "molt_typing_types__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFCD2BBF6F91,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53474,7 +53531,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "28ff8eba02e4bc6c6ea8a817c03942e6f9936eb1cce8c7d3016d17651b0905b6";
+    "68b3cd80d283d62d5c7b0595528a9394729dc86406b58a89d19117f5342b68ef";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

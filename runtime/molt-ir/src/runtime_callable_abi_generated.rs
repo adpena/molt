@@ -228,6 +228,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_ast_is_abstract",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_ast_iter_child_nodes",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -235,6 +240,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_ast_iter_fields",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_ast_node_types",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -11298,13 +11308,18 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_typing_private_payload",
+        symbol: "molt_typing_idfunc",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_typing_type_param",
         arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_typing_types",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -13728,6 +13743,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_get_docstring__molt_context_b975588d9db84349",
         },
+        "molt_ast_is_abstract" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_ast_is_abstract__molt_context_b975588d9db84349",
+        },
         "molt_ast_iter_child_nodes" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
@@ -13735,6 +13754,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_ast_iter_fields" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_iter_fields__molt_context_b975588d9db84349",
+        },
+        "molt_ast_node_types" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_ast_node_types__molt_context_b975588d9db84349",
         },
         "molt_ast_parse" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -27072,13 +27095,17 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_typing_get_origin__molt_context_b975588d9db84349",
         },
-        "molt_typing_private_payload" => RuntimeExecutionAbi {
+        "molt_typing_idfunc" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_typing_private_payload__molt_context_b975588d9db84349",
+            physical_symbol: "molt_typing_idfunc__molt_context_b975588d9db84349",
         },
         "molt_typing_type_param" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_typing_type_param__molt_context_b975588d9db84349",
+        },
+        "molt_typing_types" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_typing_types__molt_context_b975588d9db84349",
         },
         "molt_unicodedata_bidirectional" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

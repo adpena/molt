@@ -833,6 +833,11 @@ unsafe fn attr_lookup_ptr_default_inner(
             && let Some(name) = crate::NameId::from_bits(_py, attr_bits)
         {
             match name {
+                crate::NameId::DunderName | crate::NameId::DunderQualname
+                    if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) =>
+                {
+                    return crate::NameId::Union.owned_bits(_py).ok_or(()).map(Some);
+                }
                 crate::NameId::DunderOrigin => {
                     let bits = builtin_classes(_py).union_type;
                     inc_ref_bits(_py, bits);

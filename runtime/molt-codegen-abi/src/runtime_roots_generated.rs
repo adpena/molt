@@ -22,7 +22,8 @@ pub enum RuntimeRoot {
     Select = 11,
     Socketserver = 12,
     Sys = 13,
-    Zipimport = 14,
+    Typing = 14,
+    Zipimport = 15,
 }
 
 /// One step the runtime takes when the body of a pinned module completes.
@@ -53,7 +54,7 @@ impl CompletionStep {
 }
 
 impl RuntimeRoot {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
     pub const ALL: [RuntimeRoot; Self::COUNT] = [
         RuntimeRoot::PrivateFrozenImportlib,
         RuntimeRoot::PrivateFrozenImportlibExternal,
@@ -69,6 +70,7 @@ impl RuntimeRoot {
         RuntimeRoot::Select,
         RuntimeRoot::Socketserver,
         RuntimeRoot::Sys,
+        RuntimeRoot::Typing,
         RuntimeRoot::Zipimport,
     ];
 
@@ -89,6 +91,7 @@ impl RuntimeRoot {
             RuntimeRoot::Select => "select",
             RuntimeRoot::Socketserver => "socketserver",
             RuntimeRoot::Sys => "sys",
+            RuntimeRoot::Typing => "typing",
             RuntimeRoot::Zipimport => "zipimport",
         }
     }
@@ -144,6 +147,7 @@ impl RuntimeRoot {
                 "molt_importlib_import_transaction",
                 "the completion of _frozen_importlib",
             ],
+            RuntimeRoot::Typing => &["molt_typing_types"],
             RuntimeRoot::Zipimport => &[
                 "molt_importlib_import_transaction",
                 "molt_importlib_zip_path_hook",
@@ -199,7 +203,7 @@ impl RuntimeRoot {
 
 /// Stamped into the module registry header; install refuses a runtime
 /// whose loader dependencies differ.
-pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x1bd6e320e3892eae;
+pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xb8fcc556e6db543b;
 impl crate::RuntimeCallable {
     pub const MOLT_OBJECT_REDUCE_MEMBER: crate::NameId = crate::NameId::DunderReduce;
     pub const MOLT_OBJECT_REDUCE_EX_MEMBER: crate::NameId = crate::NameId::DunderReduceEx;
@@ -455,6 +459,7 @@ impl crate::RuntimeCallable {
             Self::molt_select_devpoll => &[RuntimeRoot::Select],
             Self::molt_select_epoll => &[RuntimeRoot::Select],
             Self::molt_select_poll => &[RuntimeRoot::Select],
+            Self::molt_typing_types => &[RuntimeRoot::Typing],
             Self::molt_urllib_request_open => &[RuntimeRoot::Socketserver],
             _ => &[],
         }

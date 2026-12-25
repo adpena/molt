@@ -37,6 +37,7 @@ pub(crate) enum NativeDescriptorSelector {
     Io(IoOperation),
     Partial(PartialMember),
     Sentinel(SentinelMember),
+    Typing(molt_codegen_abi::TypingMember),
     Context(ContextProperty),
 }
 
@@ -53,6 +54,7 @@ impl NativeDescriptorSelector {
             Self::Numeric(field) => (Family::Numeric, field as u32),
             Self::Io(field) => (Family::Io, field as u32),
             Self::Partial(field) => (Family::Partial, field as u32),
+            Self::Typing(field) => (Family::Typing, field as u32),
             Self::Sentinel(field) => (Family::Sentinel, field as u32),
             Self::Context(field) => (Family::Context, field as u32),
         };
@@ -73,6 +75,7 @@ impl NativeDescriptorSelector {
             Family::Numeric => Self::Numeric(NumericMember::from_abi(code)?),
             Family::Io => Self::Io(IoOperation::from_abi(code)?),
             Family::Partial => Self::Partial(PartialMember::from_abi(code)?),
+            Family::Typing => Self::Typing(molt_codegen_abi::TypingMember::from_abi(code)?),
             Family::Sentinel => Self::Sentinel(SentinelMember::from_abi(code)?),
             Family::Context => Self::Context(ContextProperty::from_abi(code)?),
         })

@@ -494,6 +494,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/abc.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/array_mod.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/ast.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/ast_nodes.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/atexit.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/mutation.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/wrapper_attrs.rs",
@@ -604,6 +605,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/keyword_metadata.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/module_spec.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/native_descriptors.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/typing.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/wrappers.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/warnings_ext.rs",
@@ -987,6 +989,21 @@ check_command = "tools/gen_stdlib_module_union.py --check"
 # network mode and fails closed on a receipt mismatch.
 idempotent = true
 sync_test = "tests/tools/test_gen_stdlib_module_union_memory_guard.py"
+closed_domains = []
+discovery_only = false
+
+[[generator]]
+tool = "tools/gen_ast_schema.py"
+outputs = [
+  "runtime/molt-runtime/src/builtins/ast_schema_generated.rs",
+  "src/molt/stdlib/_ast.py",
+]
+source = "config/cpython_stdlib_snapshot.json (receipted CPython Parser/Python.asdl at config/cpython_regrtest_sources.toml revisions) + src/molt/target_python.py + tools/gen_stdlib_module_union.py + tools/generator_io.py"
+check_mode = true
+toolchains = ["rustfmt"]
+check_command = "tools/gen_ast_schema.py --check"
+idempotent = true
+sync_test_reason = "generators.py check compares the bytes; tests/differential/stdlib/_ast_node_types.py compares each type with CPython"
 closed_domains = []
 discovery_only = false
 

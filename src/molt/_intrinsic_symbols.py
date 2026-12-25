@@ -1293,7 +1293,10 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_memoryview_toreadonly": ("molt_memoryview_toreadonly", 1),
     "molt_generic_alias_new": ("molt_generic_alias_new", 2),
     "molt_typing_type_param": ("molt_typing_type_param", 2),
-    "molt_typing_private_payload": ("molt_typing_private_payload", 1),
+    "molt_typing_types": ("molt_typing_types", 0),
+    "molt_ast_node_types": ("molt_ast_node_types", 0),
+    "molt_ast_is_abstract": ("molt_ast_is_abstract", 1),
+    "molt_typing_idfunc": ("molt_typing_idfunc", 1),
     "molt_importlib_metadata_types_payload": ("molt_importlib_metadata_types_payload", 4),
     "molt_sys_set_version_info": ("molt_sys_set_version_info", 5),
     "molt_sys_version_info": ("molt_sys_version_info", 0),
@@ -2382,7 +2385,7 @@ INTRINSICS_WITH_ARGUMENT_BINDERS = frozenset({
 
 
 # The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).
-RUNTIME_ROOTS: tuple[str, ...] = ("_frozen_importlib", "_frozen_importlib_external", "_imp", "_thread", "_warnings", "_weakref", "asyncio.futures", "copyreg", "datetime", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "zipimport")
+RUNTIME_ROOTS: tuple[str, ...] = ("_frozen_importlib", "_frozen_importlib_external", "_imp", "_thread", "_warnings", "_weakref", "asyncio.futures", "copyreg", "datetime", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "typing", "zipimport")
 # The roots each declaring runtime entry's Rust body imports.
 INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_await_iterator_poll": ("asyncio.futures",),
@@ -2406,10 +2409,11 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_select_devpoll": ("select",),
     "molt_select_epoll": ("select",),
     "molt_select_poll": ("select",),
+    "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0x1bd6e320e3892eae
-INTRINSIC_MANIFEST_FINGERPRINT = 0xe9265697424bd5f4
+RUNTIME_ROOTS_FINGERPRINT = 0xb8fcc556e6db543b
+INTRINSIC_MANIFEST_FINGERPRINT = 0xeb8c735bf2971b3a
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

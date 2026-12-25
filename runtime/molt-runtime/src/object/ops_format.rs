@@ -557,6 +557,34 @@ fn typing_qualified_name(py: &PyToken<'_>, bits: u64) -> Result<Option<FormatOut
     rendered
 }
 
+/// Constant evaluators use the same type spelling as GenericAlias. A tuple
+/// here represents multiple constraints, including the empty tuple.
+pub(crate) fn format_typing_constant(py: &PyToken<'_>, bits: u64) -> u64 {
+    let Some(ptr) = obj_from_bits(bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TUPLE })
+    else {
+        return format_typing_argument(py, bits, true).into_bits(py);
+    };
+    let mut out = FormatBuffer::new();
+    out.push('(');
+    unsafe {
+        let _ = crate::object::seq_access::with_immutable_tuple_slice(ptr, |items| {
+            for (i, &item) in items.iter().enumerate() {
+                if i != 0 {
+                    out.push_str(", ");
+                }
+                out.push_output(py, format_typing_argument(py, item, true));
+                if exception_pending(py) {
+                    break;
+                }
+            }
+        });
+    }
+    out.push(')');
+    FormatOutput::from(out).into_bits(py)
+}
+
 fn format_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     unsafe {
         let origin_bits = generic_alias_origin_bits(ptr);
