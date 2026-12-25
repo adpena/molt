@@ -2515,6 +2515,24 @@ mod tests {
                 true,
             ),
             ("ref = object().__reduce__", false),
+            // A name with a known part can exclude the object methods, and
+            // a method has no member outside the `__x__` names.
+            (
+                "def f(x, name): return getattr(x, 'do_' + name)()\nf(object(), input())",
+                false,
+            ),
+            (
+                "def f(x, name): return getattr(x, f'__{name}')()\nf(object(), input())",
+                true,
+            ),
+            (
+                "def f(x, name): return getattr(x, name).run()\nf(object(), input())",
+                false,
+            ),
+            (
+                "def f(x, name): return getattr(x, name).__call__()\nf(object(), input())",
+                true,
+            ),
             ("object().__reduce_ex__(2)", true),
             (
                 "def f(obj): return obj.__reduce__()

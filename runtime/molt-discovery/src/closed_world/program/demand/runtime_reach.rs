@@ -170,12 +170,17 @@ impl SourceDemands {
     /// Select a member of a runtime entry; `None` is an unproved name. A
     /// pinned function has its name, module and docstring. Any other member
     /// of it needs its body. A member of an object method carries the method.
+    /// Functions and methods define only `__x__` members. Any other member is
+    /// a value that the program stored, and a store carries its own value.
     pub(super) fn select_runtime(
         &mut self,
         entry: molt_codegen_abi::RuntimeCallable,
         name: Option<Symbol>,
         target: Value,
     ) {
+        if name.is_some_and(|name| !crate::namespace_summary::is_dunder(self.names.get(name))) {
+            return;
+        }
         if matches!(
             name,
             Some(

@@ -1290,21 +1290,20 @@ impl<'a> Evaluator<'a> {
         Some(with_only_origin(results, result, source))
     }
 
-    /// `_can_select_builtin_environment`: whether a computed `getattr`
-    /// name may spell `__builtins__` or `f_builtins` (a string expression's
-    /// spelling, `python_string_spelling`, may rule both out).
-    pub(super) fn can_select_builtin_environment(&self, operand: NodeId) -> bool {
+    /// The names that a computed `getattr` name at `operand` may spell. A
+    /// string expression's spelling (`python_string_spelling`) may rule a
+    /// name out; any other expression admits every name.
+    fn computed_names(&self, operand: NodeId) -> impl Fn(&str) -> bool + use<> {
         use crate::namespace_summary::{NameArg, Spelling, string_spelling};
-        const FIELDS: [&str; 2] = [crate::module_names::MODULE_BUILTINS, "f_builtins"];
-        if !matches!(
-            self.tree.node(operand),
-            Node::JoinedStr { .. } | Node::BinOp { .. } | Node::Constant { .. }
-        ) {
-            return true;
-        }
-        match string_spelling(self.tree, NameArg::Expr(operand)) {
-            Spelling::Exact(name) => FIELDS.contains(&&*name),
-            Spelling::Bound(bound) => FIELDS.iter().any(|field| bound.admits(field)),
+        let spelling = match self.tree.node(operand) {
+            Node::JoinedStr { .. } | Node::BinOp { .. } | Node::Constant { .. } => {
+                string_spelling(self.tree, NameArg::Expr(operand))
+            }
+            _ => Spelling::Unknown,
+        };
+        move |name| match &spelling {
+            Spelling::Exact(exact) => **exact == *name,
+            Spelling::Bound(bound) => bound.admits(name),
             Spelling::OneOf(_) | Spelling::Unknown => true,
         }
     }
@@ -1373,7 +1372,9 @@ impl<'a> Evaluator<'a> {
                     protocol: ElementProtocol::ReflectedBuiltins,
                     key: None,
                 };
-                if !owners.is_empty() && self.can_select_builtin_environment(args[1]) {
+                let admits = self.computed_names(args[1]);
+                let environment = [crate::module_names::MODULE_BUILTINS, "f_builtins"];
+                if !owners.is_empty() && environment.into_iter().any(&admits) {
                     record_element(&mut self.elements, read, owners);
                 }
                 self.runtime_values.extend(
@@ -1381,10 +1382,15 @@ impl<'a> Evaluator<'a> {
                         .iter()
                         .copied()
                         .chain(importer_members(results, arguments[0].result))
+                        .filter(|(name, _)| admits(name.as_str()))
                         .map(|(_, entry)| (selected, RuntimeValue::Entry(entry))),
                 );
-                self.runtime_namespace(results, selected, arguments[0].result);
-                self.runtime_values.insert((selected, RuntimeValue::Getter));
+                if admits(molt_codegen_abi::NameId::DunderDict.as_str()) {
+                    self.runtime_namespace(results, selected, arguments[0].result);
+                }
+                if admits(molt_codegen_abi::NameId::DunderGetattribute.as_str()) {
+                    self.runtime_values.insert((selected, RuntimeValue::Getter));
+                }
                 let mut result = with_only_origin(results, results.unknown, selected);
                 if let Some(default) = arguments.get(2) {
                     result = results.join(&[result, default.result]);
