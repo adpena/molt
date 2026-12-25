@@ -5475,12 +5475,9 @@ impl CpythonRuntimeState {
         bits: u64,
         canonical_view: bool,
     ) {
+        let class = crate::obj_from_bits(bits).as_ptr().expect("bound class");
         let semantic_flags = unsafe {
-            crate::object::class_storage::ClassSemanticPolicy::of(
-                py,
-                crate::obj_from_bits(bits).as_ptr().expect("bound class"),
-            )
-            .cpython_flags()
+            crate::object::class_storage::ClassSemanticPolicy::of(py, class).cpython_flags()
         };
         unsafe {
             use molt_cpython_abi::abi_types::Py_TPFLAGS_HEAPTYPE;
@@ -5492,6 +5489,8 @@ impl CpythonRuntimeState {
             );
             (*ty).tp_flags = ((*ty).tp_flags & !molt_cpython_abi::hooks::TYPE_SEMANTIC_FLAGS_MASK)
                 | semantic_flags;
+            // Version-gated and unconditional static types share one publication boundary.
+            crate::object::class_storage::class_install_pattern_flags(class, (*ty).tp_flags);
         }
         unsafe { self.bind_static(py, pointer, bits, canonical_view) };
     }
@@ -6070,13 +6069,6 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
         ] {
             unsafe {
                 runtime.bind_static_class(_py, type_object, class_bits, true);
-                // Import the canonical type's flags once at bootstrap.
-                if let Some(class) = crate::obj_from_bits(class_bits).as_ptr() {
-                    crate::object::class_storage::class_install_pattern_flags(
-                        class,
-                        (*type_object.cast::<molt_cpython_abi::abi_types::PyTypeObject>()).tp_flags,
-                    );
-                }
             }
         }
         if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
