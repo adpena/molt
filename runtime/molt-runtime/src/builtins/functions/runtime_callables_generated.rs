@@ -577,10 +577,6 @@ pub(crate) mod targets {
     pub(crate) use crate::dict_setdefault_method;
     pub(crate) use crate::dict_update_method;
     pub(crate) use crate::dict_values_method;
-    pub(crate) use crate::intrinsics::registry::molt_intrinsic_resolve;
-    pub(crate) use crate::intrinsics::registry::molt_load_intrinsic_runtime;
-    pub(crate) use crate::intrinsics::registry::molt_require_intrinsic_runtime;
-    pub(crate) use crate::intrinsics::registry::molt_runtime_active_runtime;
     pub(crate) use crate::itertools_class::molt_itertools_reduce;
     pub(crate) use crate::itertools_class::molt_itertools_setstate;
     pub(crate) use crate::molt_anext_default_poll;

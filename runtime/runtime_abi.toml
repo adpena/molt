@@ -12649,10 +12649,6 @@ name = "molt_int_to_bytes"
 name = "molt_int_trunc_method"
 
 [[runtime_callable]]
-name = "molt_intrinsic_resolve"
-path = "crate::intrinsics::registry::molt_intrinsic_resolve"
-
-[[runtime_callable]]
 name = "molt_io_member_get"
 
 [[runtime_callable]]
@@ -14563,10 +14559,6 @@ name = "molt_itertools_setstate"
 path = "crate::itertools_class::molt_itertools_setstate"
 
 [[runtime_callable]]
-name = "molt_load_intrinsic_runtime"
-path = "crate::intrinsics::registry::molt_load_intrinsic_runtime"
-
-[[runtime_callable]]
 name = "molt_native_descriptor_delete"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_delete"
 
@@ -14589,14 +14581,6 @@ path = "crate::builtins::types::native_descriptors::molt_native_descriptor_repr"
 [[runtime_callable]]
 name = "molt_native_descriptor_set"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_set"
-
-[[runtime_callable]]
-name = "molt_require_intrinsic_runtime"
-path = "crate::intrinsics::registry::molt_require_intrinsic_runtime"
-
-[[runtime_callable]]
-name = "molt_runtime_active_runtime"
-path = "crate::intrinsics::registry::molt_runtime_active_runtime"
 
 [[runtime_callable]]
 name = "molt_types_capsule_new"

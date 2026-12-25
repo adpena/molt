@@ -1996,7 +1996,6 @@ macro_rules! attached_symbol {
     ("molt_int_to_bytes") => { "molt_int_to_bytes__molt_context_b975588d9db84349" };
     ("molt_int_trunc_method") => { "molt_int_trunc_method__molt_context_b975588d9db84349" };
     ("molt_intern_static_name") => { "molt_intern_static_name__molt_context_b975588d9db84349" };
-    ("molt_intrinsic_resolve") => { "molt_intrinsic_resolve__molt_context_b975588d9db84349" };
     ("molt_invert") => { "molt_invert__molt_context_b975588d9db84349" };
     ("molt_invoke_ffi_ic") => { "molt_invoke_ffi_ic__molt_context_b975588d9db84349" };
     ("molt_io_class") => { "molt_io_class__molt_context_b975588d9db84349" };

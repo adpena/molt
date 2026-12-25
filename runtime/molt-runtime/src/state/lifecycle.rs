@@ -577,6 +577,7 @@ fn clear_runtime_callback_roots(
     changed |= modules.drain(state);
     changed |= modules_clear_runtime_state(py, state);
     changed |= crate::object::builders::clear_class_builder(py, state);
+    changed |= state.intrinsic_functions.clear(py);
     changed |= crate::object::gc::gc_clear_api_roots(py);
     changed |= platform_clear_runtime_state(py, state);
     changed |= io_clear_runtime_state(py, state);

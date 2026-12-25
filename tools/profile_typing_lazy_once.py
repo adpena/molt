@@ -64,7 +64,7 @@ def typing_source_inputs(source_root: Path) -> dict[str, str]:
     paths = {
         "typing": source_root / "src/molt/stdlib/typing.py",
         "collections_abc": source_root / "src/molt/stdlib/_collections_abc.py",
-        "resolver": _REPO_ROOT / "src/molt/stdlib/_intrinsics.py",
+        "resolver": _REPO_ROOT / "src/_intrinsics.py",
         "registry": _REPO_ROOT / "tests/stdlib_intrinsic_registry.py",
         "loader": Path(__file__).resolve(),
     }

@@ -20590,10 +20590,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_intern_static_name__molt_context_b975588d9db84349",
         },
-        "molt_intrinsic_resolve" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_intrinsic_resolve__molt_context_b975588d9db84349",
-        },
         "molt_invert" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_invert__molt_context_b975588d9db84349",
