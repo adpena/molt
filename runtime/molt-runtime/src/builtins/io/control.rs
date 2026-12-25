@@ -443,6 +443,17 @@ fn file_offset(py: &PyToken<'_>, value: u64) -> Result<i64, u64> {
     })
 }
 
+/// The position or the size that a `FileIO` gives to the system. It looks at
+/// its descriptor before the conversion, and not after it: the system refuses
+/// the call when the conversion closed the stream.
+unsafe fn descriptor_offset(py: &PyToken<'_>, pointer: *mut u8, value: u64) -> Result<i64, u64> {
+    let offset = file_offset(py, value)?;
+    if unsafe { (*file_handle_ptr(pointer)).lifecycle } == StreamLifecycle::Open {
+        return Ok(offset);
+    }
+    Err(PathIoError::canonical(libc::EBADF, "Bad file descriptor").raise_errno(py, None))
+}
+
 /// The raw stream of a buffered one that has it as an object. A stream that
 /// `open` made reads and writes the file itself until a program asks for `raw`.
 fn raw_object<'a>(
@@ -534,7 +545,7 @@ unsafe fn binary_seek(
         buffered::off_t(py, offset).ok_or_else(|| MoltObject::none().bits())?
     } else {
         unsafe { require_usable(py, pointer, Seek) }?;
-        file_offset(py, offset)?
+        unsafe { descriptor_offset(py, pointer, offset) }?
     };
     // The conversion can close or detach the stream.
     let step =
@@ -1108,7 +1119,7 @@ unsafe fn binary_truncate(
     let given = if obj_from_bits(size).is_none() {
         None
     } else {
-        Some(file_offset(py, size)?)
+        Some(unsafe { descriptor_offset(py, pointer, size) }?)
     };
     let step = |handle: &mut MoltFileHandle, state: &_, backend: &mut MoltFileBackend| {
         let size = match given {

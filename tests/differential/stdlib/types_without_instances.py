@@ -1061,6 +1061,31 @@ with tempfile.TemporaryDirectory() as directory:
         stream = make(descriptor)
         attempt("pipe seek", lambda: stream.seek(0))
         stream.close()
+    # The first position request says whether a file has positions.
+    stream = io.FileIO("file")
+    attempt("first seek", lambda: stream.seek(-1))
+    print(stream.seekable(), stream.seek(1), stream.seekable())
+    reader = io.BufferedReader(stream)
+    attempt("no position", lambda: reader.seek(0))
+    reader.close()
+    print(stream.closed, stream.__init__("file"), stream.seekable(), stream.close())
+    stream = io.FileIO("file")
+    print(stream.seekable())
+    attempt("second seek", lambda: stream.seek(-1))
+    print(stream.seekable(), stream.close())
+    for make in [
+        lambda: open("made", "wb"),
+        lambda: io.BufferedWriter(io.FileIO("made", "w")),
+        lambda: open("made", "r+b"),
+    ]:
+        stream = make()
+        attempt("raw seek", lambda: stream.raw.seek(-1))
+        print(stream.seekable(), stream.seek(1), stream.close())
+    # The size or the position closes the stream.
+    for name in ["truncate", "seek"]:
+        stream = io.FileIO("file", "r+")
+        attempt(f"closing {name}", lambda: getattr(stream, name)(ClosingSize(stream)))
+        print(stream.closed, content("file"))
     stream = io.FileIO("made")
     attempt("write of a reader", lambda: stream.write(b"x"))
     stream.close()
