@@ -129,7 +129,9 @@ def gate_key(facts: Mapping[str, Any], inputs: Sequence[tuple[str, str]]) -> str
         ).encode()
     )
     for path, oid in inputs:
-        digest.update(f"{path}\0{oid}\n".encode())
+        # Git gives a byte name as lone surrogates, and a test may name such a
+        # path, so the key encodes every string the graph can hold.
+        digest.update(f"{path}\0{oid}\n".encode("utf-8", "surrogatepass"))
     return digest.hexdigest()
 
 
