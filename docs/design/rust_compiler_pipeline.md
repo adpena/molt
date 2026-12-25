@@ -1661,8 +1661,8 @@ step 3.
    lowering cost almost as much unchanged as cold.
    That run recorded build phases. A diagnostics request or `--verbose`
    leaves the resident route that users get (`defer_link_policy` in
-   `src/molt/cli/build_pipeline.py`), so its unchanged and edit times are not
-   user times. In one run on main `edf1c4308e` (2026-12-23, ARM, run
+   `src/molt/cli/build_pipeline.py`, HF-1436), so its unchanged and edit times
+   are not user times. In one run on main `edf1c4308e` (2026-12-23, ARM, run
    `690d6395`) an edit of a program that imports `datetime` took 14.0 to
    14.6 s, and 47.6 s with `--verbose`. An edit of hello took 1.8 s.
 
