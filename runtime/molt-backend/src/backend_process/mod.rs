@@ -1,4 +1,5 @@
 mod cli_args;
+mod client;
 mod config;
 #[cfg(molt_backend_daemon)]
 mod daemon;

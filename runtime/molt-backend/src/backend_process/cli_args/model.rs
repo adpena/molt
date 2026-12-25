@@ -15,7 +15,8 @@ pub(crate) enum BackendCommand<'a> {
     /// `--features`: print the backends compiled into this binary.
     Features,
     /// `--stdio`: serve protocol requests on stdin and stdout, one JSON line
-    /// each, until stdin closes (the daemon protocol's second carrier).
+    /// each, until stdin closes (the daemon protocol's second carrier). A
+    /// client keeps stdin open until it has its answer.
     Stdio,
     /// One typed input with independent program selectors and a shared host policy.
     Corpus,
