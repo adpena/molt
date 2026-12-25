@@ -145,6 +145,7 @@ pub(crate) fn declares(py: &PyToken<'_>, owner: u64, name: NameId) -> bool {
         NameId::Fileno => !(BYTES | STRING),
         NameId::Isatty => !STRING,
         NameId::Getvalue => BYTES | STRING,
+        NameId::DunderRepr => !(BYTES | STRING),
         _ => return true,
     };
     declaring & class != 0

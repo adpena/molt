@@ -332,6 +332,7 @@ pub enum RuntimeCallable {
     io_base_truncate = 0xFFFFFFBCABEEE529,
     io_base_unable = 0xFFFFFF503D38C128,
     io_base_writelines = 0xFFFFFF5CF4076046,
+    io_stream_repr = 0xFFFFFF2D4983BE06,
     key_error_str = 0xFFFFFF0763F47D72,
     list_contains_slot = 0xFFFFFF086021E4EA,
     list_delitem_slot = 0xFFFFFF6AB5CCBD83,
@@ -3759,6 +3760,7 @@ const _: () = {
     assert!(RuntimeCallable::io_base_truncate.key() == runtime_callable_key("io_base_truncate"));
     assert!(RuntimeCallable::io_base_unable.key() == runtime_callable_key("io_base_unable"));
     assert!(RuntimeCallable::io_base_writelines.key() == runtime_callable_key("io_base_writelines"));
+    assert!(RuntimeCallable::io_stream_repr.key() == runtime_callable_key("io_stream_repr"));
     assert!(RuntimeCallable::key_error_str.key() == runtime_callable_key("key_error_str"));
     assert!(RuntimeCallable::list_contains_slot.key() == runtime_callable_key("list_contains_slot"));
     assert!(RuntimeCallable::list_delitem_slot.key() == runtime_callable_key("list_delitem_slot"));

@@ -1536,12 +1536,9 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             if type_id == TYPE_ID_ELLIPSIS {
                 return "Ellipsis".into();
             }
-            if type_id == TYPE_ID_EXCEPTION {
+            if type_id == TYPE_ID_EXCEPTION || type_id == TYPE_ID_FILE_HANDLE {
                 return try_format_special_method(_py, ptr, crate::NameId::DunderRepr)
                     .unwrap_or_else(|| format_default_object_repr(_py, ptr));
-            }
-            if type_id == TYPE_ID_FILE_HANDLE {
-                return "<file_handle>".into();
             }
             if type_id == TYPE_ID_FUNCTION {
                 if let Some(text) =

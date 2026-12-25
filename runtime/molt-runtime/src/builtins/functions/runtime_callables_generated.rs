@@ -287,6 +287,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::io::io_base_truncate;
     pub(crate) use crate::builtins::io::io_base_unable;
     pub(crate) use crate::builtins::io::io_base_writelines;
+    pub(crate) use crate::builtins::io::io_stream_repr;
     pub(crate) use crate::builtins::io::newline_decoder_decode;
     pub(crate) use crate::builtins::io::newline_decoder_getstate;
     pub(crate) use crate::builtins::io::newline_decoder_init;

@@ -155,6 +155,9 @@ pub use {
     control::molt_file_tell, control::molt_file_truncate, control::molt_file_writable,
 };
 
+#[path = "io/repr.rs"]
+mod repr;
+pub(crate) use repr::io_stream_repr;
 #[path = "io/attributes.rs"]
 mod attributes;
 pub(crate) use attributes::io_publish_members;

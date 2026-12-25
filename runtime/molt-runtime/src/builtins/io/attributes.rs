@@ -397,7 +397,7 @@ pub(super) unsafe fn io_member_value(
                 Some(handle.name_bits)
             }
             IoOperation::Mode => {
-                let value = alloc_string(py, file_handle_mode(handle).as_bytes());
+                let value = alloc_string(py, file_handle_mode(py, handle).as_bytes());
                 (!value.is_null()).then(|| MoltObject::from_ptr(value).bits())
             }
             IoOperation::Encoding | IoOperation::Errors => {

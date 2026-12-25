@@ -812,78 +812,80 @@ fn file_tell(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
 }
 
 pub(crate) fn molt_file_fileno_attached_body(_py: &crate::PyToken<'_>, handle_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let handle_obj = obj_from_bits(handle_bits);
-        let Some(ptr) = handle_obj.as_ptr() else {
+    crate::with_attached_entry_nopanic!(_py, _py, { file_fileno(_py, handle_bits) })
+}
+
+pub(super) fn file_fileno(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
+    let handle_obj = obj_from_bits(handle_bits);
+    let Some(ptr) = handle_obj.as_ptr() else {
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, "expected file handle");
+    };
+    unsafe {
+        if object_type_id(ptr) != TYPE_ID_FILE_HANDLE {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "expected file handle");
+        }
+        let handle_ptr = file_handle_ptr(ptr);
+        if handle_ptr.is_null() {
+            return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
+        }
+        if let Some(answer) = lifecycle::text_delegate(_py, ptr, crate::NameId::Fileno) {
+            return answer;
+        }
+        if let Err(error) = buffered::prepare(_py, ptr, &[crate::NameId::Fileno], false) {
+            return error;
+        }
+        if buffered::is_writer(_py, ptr)
+            || (buffered::is_reader(_py, ptr) && buffered::applies(ptr))
+        {
+            return buffered::query(_py, handle_bits, ptr, crate::NameId::Fileno);
+        }
+        let handle = &mut *handle_ptr;
+        if let Err(bits) = file_handle_require_attached(_py, handle) {
+            return bits;
+        }
+        if file_handle_is_closed(handle) {
+            return closed::refuse(_py, ptr, crate::NameId::Fileno);
+        }
+        let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
+            Ok(state) => state,
+            Err(error) => return error,
+        });
+        let guard = backend_state.backend.lock().unwrap();
+        let Some(backend) = guard.as_ref() else {
+            drop(guard);
+            return closed::refuse(_py, ptr, crate::NameId::Fileno);
         };
-        unsafe {
-            if object_type_id(ptr) != TYPE_ID_FILE_HANDLE {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "expected file handle");
+        match backend {
+            #[cfg(unix)]
+            MoltFileBackend::File(file) => {
+                use std::os::fd::AsRawFd;
+                MoltObject::from_int(file.as_raw_fd() as i64).bits()
             }
-            let handle_ptr = file_handle_ptr(ptr);
-            if handle_ptr.is_null() {
-                return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
-            }
-            if let Some(answer) = lifecycle::text_delegate(_py, ptr, crate::NameId::Fileno) {
-                return answer;
-            }
-            if let Err(error) = buffered::prepare(_py, ptr, &[crate::NameId::Fileno], false) {
-                return error;
-            }
-            if buffered::is_writer(_py, ptr)
-                || (buffered::is_reader(_py, ptr) && buffered::applies(ptr))
-            {
-                return buffered::query(_py, handle_bits, ptr, crate::NameId::Fileno);
-            }
-            let handle = &mut *handle_ptr;
-            if let Err(bits) = file_handle_require_attached(_py, handle) {
-                return bits;
-            }
-            if file_handle_is_closed(handle) {
-                return closed::refuse(_py, ptr, crate::NameId::Fileno);
-            }
-            let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
-                Ok(state) => state,
-                Err(error) => return error,
-            });
-            let guard = backend_state.backend.lock().unwrap();
-            let Some(backend) = guard.as_ref() else {
-                drop(guard);
-                return closed::refuse(_py, ptr, crate::NameId::Fileno);
-            };
-            match backend {
-                #[cfg(unix)]
-                MoltFileBackend::File(file) => {
-                    use std::os::fd::AsRawFd;
-                    MoltObject::from_int(file.as_raw_fd() as i64).bits()
-                }
-                #[cfg(windows)]
-                MoltFileBackend::File(_) => {
-                    let fd_guard = backend_state.crt_fd.lock().unwrap();
-                    if let Some(fd) = *fd_guard {
-                        MoltObject::from_int(fd).bits()
-                    } else {
-                        raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "fileno")
-                    }
-                }
-                #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
-                MoltFileBackend::File(file) => {
-                    use std::os::wasi::io::AsRawFd;
-                    MoltObject::from_int(i64::from(file.as_raw_fd())).bits()
-                }
-                #[cfg(not(any(unix, windows, all(target_arch = "wasm32", target_os = "wasi"))))]
-                MoltFileBackend::File(_) => raise_exception::<_>(
-                    _py,
-                    BuiltinExc::OSError,
-                    "fileno is unsupported on this platform",
-                ),
-                MoltFileBackend::Memory(_) | MoltFileBackend::Text(_) => {
+            #[cfg(windows)]
+            MoltFileBackend::File(_) => {
+                let fd_guard = backend_state.crt_fd.lock().unwrap();
+                if let Some(fd) = *fd_guard {
+                    MoltObject::from_int(fd).bits()
+                } else {
                     raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "fileno")
                 }
             }
+            #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+            MoltFileBackend::File(file) => {
+                use std::os::wasi::io::AsRawFd;
+                MoltObject::from_int(i64::from(file.as_raw_fd())).bits()
+            }
+            #[cfg(not(any(unix, windows, all(target_arch = "wasm32", target_os = "wasi"))))]
+            MoltFileBackend::File(_) => raise_exception::<_>(
+                _py,
+                BuiltinExc::OSError,
+                "fileno is unsupported on this platform",
+            ),
+            MoltFileBackend::Memory(_) | MoltFileBackend::Text(_) => {
+                raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "fileno")
+            }
         }
-    })
+    }
 }
 
 pub(crate) fn molt_file_truncate_attached_body(

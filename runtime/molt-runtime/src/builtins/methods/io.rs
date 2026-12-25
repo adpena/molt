@@ -256,6 +256,12 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             fn_ref!(molt_file_getbuffer),
             1,
         )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, owner, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(io_stream_repr),
+            1,
+        )),
         // `_IOBase` alone declares these; `base_default` answers for it.
         crate::NameId::PrivateCheckSeekable => None,
         crate::NameId::PrivateCheckReadable => None,

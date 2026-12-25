@@ -295,7 +295,7 @@ pub(super) unsafe fn bind_physical_stream(
     Ok(())
 }
 
-pub(super) fn file_handle_mode(handle: &MoltFileHandle) -> &str {
+pub(super) fn file_handle_mode<'a>(py: &PyToken<'_>, handle: &'a MoltFileHandle) -> &'a str {
     if handle.text {
         return &handle.mode;
     }
@@ -304,7 +304,12 @@ pub(super) fn file_handle_mode(handle: &MoltFileHandle) -> &str {
     } else if handle.mode.contains('a') {
         if handle.readable { "ab+" } else { "ab" }
     } else if handle.writable && handle.readable {
-        "rb+"
+        // From 3.15 a stream remembers that it truncated its file.
+        if handle.mode.contains('w') && crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+            "wb+"
+        } else {
+            "rb+"
+        }
     } else if handle.writable {
         "wb"
     } else {
@@ -342,7 +347,7 @@ pub(super) unsafe fn file_handle_raw_bits(py: &PyToken<'_>, object: *mut u8) -> 
                 handle.writable,
                 handle.closefd,
                 handle.name_bits,
-                file_handle_mode(handle).to_owned(),
+                file_handle_mode(py, handle).to_owned(),
                 handle.mem_bits,
             )
         };

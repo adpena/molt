@@ -11819,6 +11819,10 @@ name = "io_base_flush"
 path = "crate::builtins::io::io_base_flush"
 
 [[runtime_callable]]
+name = "io_stream_repr"
+path = "crate::builtins::io::io_stream_repr"
+
+[[runtime_callable]]
 name = "list_contains_slot"
 path = "crate::object::ops_list::list_contains_slot"
 
