@@ -675,13 +675,10 @@ pub enum RuntimeFn {
     ContextvarsGet,
     ContextvarsGetitem,
     ContextvarsItems,
-    ContextvarsItemsNew,
     ContextvarsIterNext,
     ContextvarsIterSelf,
     ContextvarsKeys,
-    ContextvarsKeysNew,
     ContextvarsLen,
-    ContextvarsMissingNew,
     ContextvarsMissingRepr,
     ContextvarsNe,
     ContextvarsNew,
@@ -693,7 +690,6 @@ pub enum RuntimeFn {
     ContextvarsTokenRepr,
     ContextvarsTypes,
     ContextvarsValues,
-    ContextvarsValuesNew,
     ContextvarsVarGet,
     ContextvarsVarHash,
     ContextvarsVarNew,
@@ -1830,7 +1826,6 @@ pub enum RuntimeFn {
     NativeCallableReduce,
     NativeDescriptorDelete,
     NativeDescriptorGet,
-    NativeDescriptorNew,
     NativeDescriptorReduce,
     NativeDescriptorRepr,
     NativeDescriptorSet,
@@ -2789,7 +2784,6 @@ pub enum RuntimeFn {
     TypeNew,
     TypeOf,
     TypesBootstrap,
-    TypesCapsuleNew,
     TypesCellContentsDelete,
     TypesCellContentsGet,
     TypesCellContentsSet,
@@ -3536,13 +3530,10 @@ impl RuntimeFn {
         Self::ContextvarsGet,
         Self::ContextvarsGetitem,
         Self::ContextvarsItems,
-        Self::ContextvarsItemsNew,
         Self::ContextvarsIterNext,
         Self::ContextvarsIterSelf,
         Self::ContextvarsKeys,
-        Self::ContextvarsKeysNew,
         Self::ContextvarsLen,
-        Self::ContextvarsMissingNew,
         Self::ContextvarsMissingRepr,
         Self::ContextvarsNe,
         Self::ContextvarsNew,
@@ -3554,7 +3545,6 @@ impl RuntimeFn {
         Self::ContextvarsTokenRepr,
         Self::ContextvarsTypes,
         Self::ContextvarsValues,
-        Self::ContextvarsValuesNew,
         Self::ContextvarsVarGet,
         Self::ContextvarsVarHash,
         Self::ContextvarsVarNew,
@@ -4691,7 +4681,6 @@ impl RuntimeFn {
         Self::NativeCallableReduce,
         Self::NativeDescriptorDelete,
         Self::NativeDescriptorGet,
-        Self::NativeDescriptorNew,
         Self::NativeDescriptorReduce,
         Self::NativeDescriptorRepr,
         Self::NativeDescriptorSet,
@@ -5650,7 +5639,6 @@ impl RuntimeFn {
         Self::TypeNew,
         Self::TypeOf,
         Self::TypesBootstrap,
-        Self::TypesCapsuleNew,
         Self::TypesCellContentsDelete,
         Self::TypesCellContentsGet,
         Self::TypesCellContentsSet,
@@ -5853,7 +5841,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2857;
+    pub const COUNT: usize = 2851;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -15000,23 +14988,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_contextvars_items_new",
-        linker_symbol: "molt_contextvars_items_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFC494636E1D,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_contextvars_iter_next",
         linker_symbol: "molt_contextvars_iter_next__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -15068,23 +15039,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_contextvars_keys_new",
-        linker_symbol: "molt_contextvars_keys_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFD527154785,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_contextvars_len",
         linker_symbol: "molt_contextvars_len__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -15093,23 +15047,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF9B95EDA353,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_contextvars_missing_new",
-        linker_symbol: "molt_contextvars_missing_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF3C76C22256,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -15297,23 +15234,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFCE42A58F70,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_contextvars_values_new",
-        linker_symbol: "molt_contextvars_values_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF4EDF970187,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -34029,23 +33949,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_native_descriptor_new",
-        linker_symbol: "molt_native_descriptor_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 2,
-        param_types: PARAMS_WW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFF57FE77A97,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_native_descriptor_reduce",
         linker_symbol: "molt_native_descriptor_reduce__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -50011,23 +49914,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_types_capsule_new",
-        linker_symbol: "molt_types_capsule_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFA9EBA99369,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_types_cell_contents_delete",
         linker_symbol: "molt_types_cell_contents_delete__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -53531,7 +53417,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "68b3cd80d283d62d5c7b0595528a9394729dc86406b58a89d19117f5342b68ef";
+    "91351efbd8306ba8661672d5a4ec0e4030a22453d33c7ab61b6cf0922edfb4d6";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

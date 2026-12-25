@@ -38,13 +38,7 @@ crate::builtins::methods::native_method_table!(type_method_bits, publish_type_me
             fn_ref!(molt_type_call),
             1,
         )),
-        crate::NameId::DunderNew => Some(builtin_func_bits_with_bind_kind(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).type_obj).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_type_new),
-            5,
-            BIND_KIND_TYPE_NEW_INIT,
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).type_obj),
         crate::NameId::DunderInit => Some(builtin_func_bits_with_bind_kind(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -147,12 +141,7 @@ crate::builtins::methods::native_method_table!(object_method_bits, publish_objec
             fn_ref!(molt_object_getattribute),
             2,
         )),
-        crate::NameId::DunderNew => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).object).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_object_new_bound),
-            1,
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).object),
         crate::NameId::DunderInit => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).object, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -215,12 +204,7 @@ crate::builtins::methods::native_method_table!(object_method_bits, publish_objec
 
 crate::builtins::methods::native_method_table!(memoryview_method_bits, publish_memoryview_methods, _py, name, [],
     comparison: crate::object::ops_compare::builtin_families::BuiltinComparison::MemoryView => [memoryview_richcompare_eq, memoryview_richcompare_ne, memoryview_richcompare_lt, memoryview_richcompare_le, memoryview_richcompare_gt, memoryview_richcompare_ge], {}, {
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).memoryview)
-                .with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(memoryview_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).memoryview),
         crate::NameId::DunderIter => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).memoryview, crate::NameId::DunderIter)

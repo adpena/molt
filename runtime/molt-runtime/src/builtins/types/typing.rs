@@ -1551,12 +1551,6 @@ pub(crate) extern "C" fn typing_union_getitem(context: u64, _class: u64, key: u6
         }
     })
 }
-pub(crate) extern "C" fn typing_union_new(context: u64, _args: u64, _kwargs: u64) -> u64 {
-    let py = unsafe { PyToken::from_attached_context(context) };
-    crate::with_attached_entry_nopanic!(py, py, {
-        type_error(py, "cannot create 'typing.Union' instances")
-    })
-}
 pub(crate) extern "C" fn typing_union_mro_entries(context: u64, value: u64, _bases: u64) -> u64 {
     let py = unsafe { PyToken::from_attached_context(context) };
     crate::with_attached_entry_nopanic!(py, py, {

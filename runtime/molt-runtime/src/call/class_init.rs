@@ -47,20 +47,6 @@ pub(crate) unsafe fn alloc_published_instance_for_class_with_total_size(
 }
 
 pub(crate) unsafe fn alloc_instance_for_class(_py: &PyToken<'_>, class_ptr: *mut u8) -> u64 {
-    // A plain class allocation cannot initialize a native-only payload.
-    let class_bits = MoltObject::from_ptr(class_ptr).bits();
-    if crate::builtins::classes::builtin_classes_if_initialized(_py).is_some_and(|classes| {
-        classes.is_poll_adapter_class(class_bits)
-            || classes.is_weak_proxy_class(class_bits)
-            || class_bits == classes.encoding_map
-    }) {
-        let name = crate::builtins::classes::class_tp_name_text(_py, class_bits);
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            &format!("cannot create '{name}' instances"),
-        );
-    }
     unsafe { alloc_native_instance_for_class(_py, class_ptr) }
 }
 

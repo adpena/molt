@@ -45,66 +45,6 @@ pub unsafe extern "C" fn molt_contextvars_token_new(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_contextvars_token_new_attached_body(_py, class, _args, _kwargs)
 }
-#[unsafe(export_name = "molt_contextvars_missing_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_contextvars_missing_new(
-    __context: u64,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_contextvars_missing_new,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_contextvars_missing_new_attached_body(_py, class, _args, _kwargs)
-}
-#[unsafe(export_name = "molt_contextvars_keys_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_contextvars_keys_new(
-    __context: u64,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_contextvars_keys_new,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_contextvars_keys_new_attached_body(_py, class, _args, _kwargs)
-}
-#[unsafe(export_name = "molt_contextvars_values_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_contextvars_values_new(
-    __context: u64,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_contextvars_values_new,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_contextvars_values_new_attached_body(_py, class, _args, _kwargs)
-}
-#[unsafe(export_name = "molt_contextvars_items_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_contextvars_items_new(
-    __context: u64,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_contextvars_items_new,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_contextvars_items_new_attached_body(_py, class, _args, _kwargs)
-}
 #[unsafe(export_name = "molt_contextvars_var_new__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_contextvars_var_new(

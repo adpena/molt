@@ -399,7 +399,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
         "OrderedDict",
         builtin_classes(py).dict,
         RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(true, true),
+            semantics: ClassSemanticPolicy::static_type(true),
             native_module: Some("collections"),
             layout_size: (std::mem::size_of::<OrderedDict>()
                 + std::mem::size_of::<molt_codegen_abi::DictSubclassTail>())
@@ -446,7 +446,7 @@ fn view_class(py: &PyToken<'_>, kind: DictionaryViewKind) -> u64 {
         name,
         base,
         RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(true, false),
+            semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<DictionaryViewPayload>() as i64,
             instance_shape: None,
@@ -485,6 +485,7 @@ fn iterator_class(py: &PyToken<'_>) -> u64 {
     };
     let mut layout =
         heap_layout::<OrderedDictIterator>(ObjectShapeId::CollectionsOrderedDictIterator, false);
+    layout.semantics = ClassSemanticPolicy::static_type(false);
     layout.native_module = None;
     init_cached_runtime_class_configured(
         py,

@@ -305,8 +305,8 @@ fn cached_types_enforce_native_and_python_namespace_policies() {
 fn class_semantics_distinguish_static_heap_and_mutable_bank_types() {
     use crate::object::class_storage::{ClassOrigin, ClassSemanticPolicy};
     use molt_cpython_abi::abi_types::{
-        Py_TPFLAGS_BASETYPE, Py_TPFLAGS_HEAPTYPE, Py_TPFLAGS_IMMUTABLETYPE, PyHeapTypeObject,
-        PyTypeObject,
+        Py_TPFLAGS_BASETYPE, Py_TPFLAGS_DISALLOW_INSTANTIATION, Py_TPFLAGS_HEAPTYPE,
+        Py_TPFLAGS_IMMUTABLETYPE, PyHeapTypeObject, PyTypeObject,
     };
     let _transaction = RuntimeTestTransaction::new();
     assert!(crate::cpython_abi_hooks::register_cpython_hooks());
@@ -329,7 +329,14 @@ fn class_semantics_distinguish_static_heap_and_mutable_bank_types() {
             ),
             (method_class(py), ClassSemanticPolicy::static_type(false)),
             (cell_class(py), ClassSemanticPolicy::static_type(false)),
-            (capsule_class(py), ClassSemanticPolicy::static_type(false)),
+            (
+                capsule_class(py),
+                ClassSemanticPolicy::static_type(false).without_instances(),
+            ),
+            (
+                bank.generator,
+                ClassSemanticPolicy::static_type(false).without_instances(),
+            ),
             (
                 frame_locals_proxy_class(py),
                 ClassSemanticPolicy::static_type(false),
@@ -367,7 +374,10 @@ fn class_semantics_distinguish_static_heap_and_mutable_bank_types() {
                 assert_eq!(molt_cpython_abi::api::typeobj::PyType_Ready(view), 0);
                 assert_eq!(
                     (*view).tp_flags
-                        & (Py_TPFLAGS_HEAPTYPE | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_BASETYPE),
+                        & (Py_TPFLAGS_HEAPTYPE
+                            | Py_TPFLAGS_IMMUTABLETYPE
+                            | Py_TPFLAGS_BASETYPE
+                            | Py_TPFLAGS_DISALLOW_INSTANTIATION),
                     expected.cpython_flags()
                 );
                 if expected.origin() == ClassOrigin::Heap {

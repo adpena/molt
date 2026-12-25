@@ -142,11 +142,6 @@ fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name
         return runtime_class_init_failed(py, class, descriptor_type_name(flavor));
     }
 
-    let new = crate::builtins::methods::builtin_variadic_func_bits(
-        py,
-        NativeCallableSpec::constructor(class),
-        fn_ref!(molt_native_descriptor_new),
-    );
     let get = crate::builtins::methods::builtin_variadic_func_bits(
         py,
         NativeCallableSpec::declared(
@@ -194,7 +189,7 @@ fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name
         fn_ref!(molt_native_descriptor_reduce),
         1,
     );
-    if [new, get, set, delete, repr, reduce]
+    if [get, set, delete, repr, reduce]
         .into_iter()
         .any(|bits| bits == 0 || exception_pending(py))
     {
@@ -210,7 +205,6 @@ fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name
     }
     let module = MoltObject::from_ptr(module_ptr).bits();
     let complete = set_class_method(py, dict, NameId::DunderModule, module)
-        && set_class_method(py, dict, NameId::DunderNew, new)
         && set_class_method(py, dict, NameId::DunderGet, get)
         && set_class_method(py, dict, NameId::DunderSet, set)
         && set_class_method(py, dict, NameId::DunderDelete, delete)
@@ -1062,7 +1056,6 @@ pub(crate) unsafe fn native_descriptor_reduce(py: &PyToken<'_>, descriptor: u64)
 
 #[derive(Clone, Copy)]
 enum NativeDescriptorOperation {
-    New,
     Get,
     Set,
     Delete,
@@ -1075,7 +1068,6 @@ fn native_descriptor_method(
     kwargs_bits: u64,
 ) -> u64 {
     let method = match operation {
-        NativeDescriptorOperation::New => NameId::DunderNew,
         NativeDescriptorOperation::Get => NameId::DunderGet,
         NativeDescriptorOperation::Set => NameId::DunderSet,
         NativeDescriptorOperation::Delete => NameId::DunderDelete,
@@ -1094,16 +1086,6 @@ fn native_descriptor_method(
             &format!("descriptor '{method}' needs an argument"),
         );
     };
-    if matches!(operation, NativeDescriptorOperation::New) {
-        return raise_exception::<_>(
-            py,
-            BuiltinExc::TypeError,
-            &format!(
-                "cannot create '{}' instances",
-                class_name_for_error(receiver)
-            ),
-        );
-    }
     if !keywords.is_empty() {
         return raise_exception::<_>(
             py,
@@ -1118,7 +1100,6 @@ fn native_descriptor_method(
         NativeDescriptorOperation::Get => (1, 2),
         NativeDescriptorOperation::Set => (2, 2),
         NativeDescriptorOperation::Delete => (1, 1),
-        NativeDescriptorOperation::New => unreachable!(),
     };
     if args.len() < min || args.len() > max {
         let expected = if min == max {
@@ -1155,19 +1136,8 @@ fn native_descriptor_method(
                 let _ = native_descriptor_mutate(py, receiver, args[0], None);
                 MoltObject::none().bits()
             }
-            NativeDescriptorOperation::New => unreachable!(),
         }
     }
-}
-
-pub(crate) fn molt_native_descriptor_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    args: u64,
-    kwargs: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        native_descriptor_method(py, NativeDescriptorOperation::New, args, kwargs)
-    })
 }
 
 pub(crate) fn molt_native_descriptor_get_attached_body(
@@ -1945,21 +1915,10 @@ mod tests {
                 assert!(unsafe { crate::object::class_is_not_base(py, ptr) });
                 assert!(unsafe { crate::object::class_is_immutable(py, ptr) });
 
-                let args_ptr = alloc_tuple(py, &[class]);
-                let kwargs_ptr = alloc_dict_with_pairs(py, &[]);
-                assert!(!args_ptr.is_null());
-                assert!(!kwargs_ptr.is_null());
-                let result = native_descriptor_method(
-                    py,
-                    NativeDescriptorOperation::New,
-                    MoltObject::from_ptr(args_ptr).bits(),
-                    MoltObject::from_ptr(kwargs_ptr).bits(),
-                );
-                dec_ref_bits(py, result);
+                let result = unsafe { crate::call_callable0(py, class) };
+                assert!(obj_from_bits(result).is_none());
                 assert!(exception_pending(py));
                 clear_exception(py);
-                dec_ref_bits(py, MoltObject::from_ptr(args_ptr).bits());
-                dec_ref_bits(py, MoltObject::from_ptr(kwargs_ptr).bits());
             }
         });
     }

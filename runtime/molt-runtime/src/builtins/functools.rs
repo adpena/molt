@@ -336,7 +336,7 @@ fn cmpkey_class(_py: &PyToken<'_>) -> u64 {
         &functools.cmpkey_class,
         crate::NameId::CmpKey.as_str(),
         crate::builtins::types::RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(true, false),
+            semantics: ClassSemanticPolicy::heap(true, false).without_instances(),
             native_module: Some(crate::NameId::PublicFunctools.as_str()),
             layout_size: FunctoolsCmpKeyPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::FunctoolsCmpKey),

@@ -205,12 +205,7 @@ crate::builtins::methods::native_method_table!(exception_method_bits, publish_ex
 
 }, {
         crate::NameId::DunderInit => exception_method_bits_for_owner(_py, builtin_classes(_py).base_exception, crate::NameId::DunderInit)?,
-        crate::NameId::DunderNew => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).base_exception).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_exception_new_bound),
-            2,
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).base_exception),
         crate::NameId::AddNote => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).base_exception, crate::NameId::AddNote),
@@ -323,12 +318,7 @@ crate::builtins::methods::native_method_table!(exception_group_method_bits, publ
 
 }, {
         crate::NameId::DunderInit => exception_method_bits_for_owner(_py, builtin_classes(_py).base_exception_group, crate::NameId::DunderInit)?,
-        crate::NameId::DunderNew => Some(builtin_func_bits(
-            _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).base_exception_group).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(molt_exception_new_bound),
-            2,
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).base_exception_group),
         crate::NameId::Subgroup => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).base_exception_group, crate::NameId::Subgroup),

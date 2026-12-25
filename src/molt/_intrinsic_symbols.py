@@ -1271,7 +1271,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_property_set": ("molt_property_set", 2),
     "molt_property_delete": ("molt_property_delete", 2),
     "molt_property_set_name": ("molt_property_set_name", 2),
-    "molt_native_descriptor_new": ("molt_native_descriptor_new", 2),
     "molt_native_descriptor_get": ("molt_native_descriptor_get", 2),
     "molt_native_descriptor_set": ("molt_native_descriptor_set", 2),
     "molt_native_descriptor_delete": ("molt_native_descriptor_delete", 2),
@@ -2294,10 +2293,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_contextvars_copy_current": ("molt_contextvars_copy_current", 0),
     "molt_contextvars_new": ("molt_contextvars_new", 3),
     "molt_contextvars_token_new": ("molt_contextvars_token_new", 3),
-    "molt_contextvars_missing_new": ("molt_contextvars_missing_new", 3),
-    "molt_contextvars_keys_new": ("molt_contextvars_keys_new", 3),
-    "molt_contextvars_values_new": ("molt_contextvars_values_new", 3),
-    "molt_contextvars_items_new": ("molt_contextvars_items_new", 3),
     "molt_contextvars_var_new": ("molt_contextvars_var_new", 3),
     "molt_contextvars_var_get": ("molt_contextvars_var_get", 3),
     "molt_contextvars_var_set": ("molt_contextvars_var_set", 2),
@@ -2413,7 +2408,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xb8fcc556e6db543b
-INTRINSIC_MANIFEST_FINGERPRINT = 0xeb8c735bf2971b3a
+INTRINSIC_MANIFEST_FINGERPRINT = 0xe763520f62b2a6d1
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

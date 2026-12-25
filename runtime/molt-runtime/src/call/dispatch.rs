@@ -50,6 +50,9 @@ unsafe fn call_type_via_bind(_py: &PyToken<'_>, call_bits: u64, args: &[u64]) ->
                     ),
                     InitArgPolicy::RejectConstructorArgs
                 ) {
+                    if crate::object::class_storage::refuse_instantiation(_py, call_ptr) {
+                        return MoltObject::none().bits();
+                    }
                     let class_name = class_name_for_error(call_bits);
                     let msg = format!("{class_name}() takes no arguments");
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);

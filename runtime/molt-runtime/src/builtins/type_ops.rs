@@ -47,14 +47,6 @@ pub(crate) fn native_constructor_receiver(
     if unsafe { crate::object::class_storage::refuse_inherited_new(py, declaring, ptr) } {
         return None;
     }
-    let builtins = builtin_classes(py);
-    if declaring == builtins.int && class == builtins.bool {
-        return raise_exception(
-            py,
-            BuiltinExc::TypeError,
-            "int.__new__(bool) is not safe, use bool.__new__()",
-        );
-    }
     Some((class, ptr))
 }
 

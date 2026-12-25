@@ -1233,36 +1233,6 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         generic_alias,
         reference_type,
     ];
-    for &bits in &all_classes {
-        use crate::object::class_storage::ClassSemanticPolicy;
-        let basetype = basetypes.contains(&bits);
-        let semantics = if let Some((_, policy)) =
-            exception_policies.iter().find(|(class, _)| *class == bits)
-        {
-            *policy
-        } else if immutable_heap.contains(&bits) {
-            if unsafe {
-                crate::object::class_storage::class_capture_native_module(
-                    _py,
-                    obj_from_bits(bits).as_ptr().unwrap(),
-                    false,
-                )
-            }
-            .is_err()
-            {
-                release_failed_builtin_classes(_py, &all_classes);
-                return None;
-            }
-            ClassSemanticPolicy::heap(true, basetype)
-        } else {
-            ClassSemanticPolicy::static_type(basetype)
-        };
-        if !unsafe { semantics.apply(_py, obj_from_bits(bits).as_ptr().unwrap()) } {
-            release_failed_builtin_classes(_py, &all_classes);
-            return None;
-        }
-    }
-
     let builtins = BuiltinClasses {
         anchor_lifecycle: BuiltinClassAnchorLifecycle::published(),
         object,
@@ -1357,6 +1327,39 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         proxy_type,
         callable_proxy_type,
     };
+    for &bits in &all_classes {
+        use crate::object::class_storage::ClassSemanticPolicy;
+        let basetype = basetypes.contains(&bits);
+        let semantics = if let Some((_, policy)) =
+            exception_policies.iter().find(|(class, _)| *class == bits)
+        {
+            *policy
+        } else if immutable_heap.contains(&bits) {
+            if unsafe {
+                crate::object::class_storage::class_capture_native_module(
+                    _py,
+                    obj_from_bits(bits).as_ptr().unwrap(),
+                    false,
+                )
+            }
+            .is_err()
+            {
+                release_failed_builtin_classes(_py, &all_classes);
+                return None;
+            }
+            ClassSemanticPolicy::heap(true, basetype)
+        } else {
+            ClassSemanticPolicy::static_type(basetype)
+        };
+        let declares_new =
+            crate::builtins::types::native_constructors::declares_constructor(&builtins, bits);
+        if !unsafe {
+            semantics.apply_builtin(_py, obj_from_bits(bits).as_ptr().unwrap(), declares_new)
+        } {
+            release_failed_builtin_classes(_py, &all_classes);
+            return None;
+        }
+    }
     builtins.assert_anchor_family_live("publication");
     Some(builtins)
 }

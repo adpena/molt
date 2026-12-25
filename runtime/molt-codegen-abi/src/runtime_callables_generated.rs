@@ -88,6 +88,7 @@ pub enum RuntimeCallable {
     bytes_richcompare_lt = 0xFFFFFF1591AC2D05,
     bytes_richcompare_ne = 0xFFFFFF4EF49EC672,
     bytes_rmod_slot = 0xFFFFFF7DBDF71E33,
+    code_new = 0xFFFFFF4EBD231628,
     complex_abs_slot = 0xFFFFFFDC3A60A246,
     complex_add_slot = 0xFFFFFF919F381961,
     complex_bool_slot = 0xFFFFFF4433896A2D,
@@ -203,6 +204,7 @@ pub enum RuntimeCallable {
     dict_update_method = 0xFFFFFF13272F07F5,
     dict_values_length = 0xFFFFFF0532438DB7,
     dict_values_method = 0xFFFFFF72211391D5,
+    exact_new = 0xFFFFFF0C8E64AE1F,
     exception_group_repr = 0xFFFFFFFEF600D47B,
     exception_repr = 0xFFFFFFC905195EB6,
     exception_str = 0xFFFFFF479792F7C4,
@@ -237,6 +239,7 @@ pub enum RuntimeCallable {
     float_truediv_slot = 0xFFFFFF386AC9B862,
     formatter_field_name_next = 0xFFFFFFEFDB7A54AE,
     formatter_parse_next = 0xFFFFFF0DE2ABC816,
+    frame_locals_proxy_new = 0xFFFFFFD45638A95B,
     frozendict_copy_method = 0xFFFFFF5BE32FA562,
     frozendict_fromkeys_method = 0xFFFFFFE4E2A99A15,
     frozendict_getnewargs_method = 0xFFFFFF17003818F7,
@@ -935,13 +938,10 @@ pub enum RuntimeCallable {
     molt_contextvars_get = 0xFFFFFF647D8E7E6E,
     molt_contextvars_getitem = 0xFFFFFF3B6008A7FA,
     molt_contextvars_items = 0xFFFFFF26B4EDDF31,
-    molt_contextvars_items_new = 0xFFFFFFC494636E1D,
     molt_contextvars_iter_next = 0xFFFFFF13AE535B5D,
     molt_contextvars_iter_self = 0xFFFFFF62F073E139,
     molt_contextvars_keys = 0xFFFFFF08C9AB50FF,
-    molt_contextvars_keys_new = 0xFFFFFFD527154785,
     molt_contextvars_len = 0xFFFFFF9B95EDA353,
-    molt_contextvars_missing_new = 0xFFFFFF3C76C22256,
     molt_contextvars_missing_repr = 0xFFFFFF9AE270422B,
     molt_contextvars_ne = 0xFFFFFFAF1E21C54D,
     molt_contextvars_new = 0xFFFFFF2D2EBFCE50,
@@ -953,7 +953,6 @@ pub enum RuntimeCallable {
     molt_contextvars_token_repr = 0xFFFFFFE97A40CB94,
     molt_contextvars_types = 0xFFFFFF204DD3C4A6,
     molt_contextvars_values = 0xFFFFFFCE42A58F70,
-    molt_contextvars_values_new = 0xFFFFFF4EDF970187,
     molt_contextvars_var_get = 0xFFFFFFF6EB993B30,
     molt_contextvars_var_hash = 0xFFFFFF58EE18ACB3,
     molt_contextvars_var_new = 0xFFFFFF1F2F7766B1,
@@ -2035,7 +2034,6 @@ pub enum RuntimeCallable {
     molt_native_callable_reduce = 0xFFFFFF2009A24BAF,
     molt_native_descriptor_delete = 0xFFFFFF50EEE09B9C,
     molt_native_descriptor_get = 0xFFFFFF9A14DF95F1,
-    molt_native_descriptor_new = 0xFFFFFFF57FE77A97,
     molt_native_descriptor_reduce = 0xFFFFFF2DEDAE251D,
     molt_native_descriptor_repr = 0xFFFFFF4EBC03C306,
     molt_native_descriptor_set = 0xFFFFFFBD37FF6B79,
@@ -2997,7 +2995,6 @@ pub enum RuntimeCallable {
     molt_type_prepare = 0xFFFFFF6FFDE34FD1,
     molt_type_subclasscheck = 0xFFFFFFDF63AC3D4B,
     molt_types_bootstrap = 0xFFFFFF362E8BF5CE,
-    molt_types_capsule_new = 0xFFFFFFA9EBA99369,
     molt_types_cell_contents_delete = 0xFFFFFF3BFB31FF2D,
     molt_types_cell_contents_get = 0xFFFFFF34494D99AE,
     molt_types_cell_contents_set = 0xFFFFFF50DA4C95C4,
@@ -3324,6 +3321,7 @@ pub enum RuntimeCallable {
     syntax_str = 0xFFFFFF49D87DC5F3,
     text_base_readline = 0xFFFFFF5074C6AAD1,
     text_base_write = 0xFFFFFF6D3B4AD2F9,
+    traceback_new = 0xFFFFFF609B008E29,
     tuple_contains_slot = 0xFFFFFF987E89366D,
     tuple_getitem_slot = 0xFFFFFF3B7F10D3C2,
     tuple_iter_slot = 0xFFFFFFDA6EC78E85,
@@ -3369,7 +3367,6 @@ pub enum RuntimeCallable {
     typing_subst = 0xFFFFFF8DBCB56D3B,
     typing_union_getitem = 0xFFFFFF6F6A6735DB,
     typing_union_mro_entries = 0xFFFFFFDD05D615AE,
-    typing_union_new = 0xFFFFFF8E1723EBE7,
     unicode_decode_str = 0xFFFFFFA9AE2E3342,
     unicode_encode_str = 0xFFFFFF47D550E616,
     unicode_translate_str = 0xFFFFFF89D53FCFBD,
@@ -3516,6 +3513,7 @@ const _: () = {
     assert!(RuntimeCallable::bytes_richcompare_lt.key() == runtime_callable_key("bytes_richcompare_lt"));
     assert!(RuntimeCallable::bytes_richcompare_ne.key() == runtime_callable_key("bytes_richcompare_ne"));
     assert!(RuntimeCallable::bytes_rmod_slot.key() == runtime_callable_key("bytes_rmod_slot"));
+    assert!(RuntimeCallable::code_new.key() == runtime_callable_key("code_new"));
     assert!(RuntimeCallable::complex_abs_slot.key() == runtime_callable_key("complex_abs_slot"));
     assert!(RuntimeCallable::complex_add_slot.key() == runtime_callable_key("complex_add_slot"));
     assert!(RuntimeCallable::complex_bool_slot.key() == runtime_callable_key("complex_bool_slot"));
@@ -3631,6 +3629,7 @@ const _: () = {
     assert!(RuntimeCallable::dict_update_method.key() == runtime_callable_key("dict_update_method"));
     assert!(RuntimeCallable::dict_values_length.key() == runtime_callable_key("dict_values_length"));
     assert!(RuntimeCallable::dict_values_method.key() == runtime_callable_key("dict_values_method"));
+    assert!(RuntimeCallable::exact_new.key() == runtime_callable_key("exact_new"));
     assert!(RuntimeCallable::exception_group_repr.key() == runtime_callable_key("exception_group_repr"));
     assert!(RuntimeCallable::exception_repr.key() == runtime_callable_key("exception_repr"));
     assert!(RuntimeCallable::exception_str.key() == runtime_callable_key("exception_str"));
@@ -3665,6 +3664,7 @@ const _: () = {
     assert!(RuntimeCallable::float_truediv_slot.key() == runtime_callable_key("float_truediv_slot"));
     assert!(RuntimeCallable::formatter_field_name_next.key() == runtime_callable_key("formatter_field_name_next"));
     assert!(RuntimeCallable::formatter_parse_next.key() == runtime_callable_key("formatter_parse_next"));
+    assert!(RuntimeCallable::frame_locals_proxy_new.key() == runtime_callable_key("frame_locals_proxy_new"));
     assert!(RuntimeCallable::frozendict_copy_method.key() == runtime_callable_key("frozendict_copy_method"));
     assert!(RuntimeCallable::frozendict_fromkeys_method.key() == runtime_callable_key("frozendict_fromkeys_method"));
     assert!(RuntimeCallable::frozendict_getnewargs_method.key() == runtime_callable_key("frozendict_getnewargs_method"));
@@ -4363,13 +4363,10 @@ const _: () = {
     assert!(RuntimeCallable::molt_contextvars_get.key() == runtime_callable_key("molt_contextvars_get"));
     assert!(RuntimeCallable::molt_contextvars_getitem.key() == runtime_callable_key("molt_contextvars_getitem"));
     assert!(RuntimeCallable::molt_contextvars_items.key() == runtime_callable_key("molt_contextvars_items"));
-    assert!(RuntimeCallable::molt_contextvars_items_new.key() == runtime_callable_key("molt_contextvars_items_new"));
     assert!(RuntimeCallable::molt_contextvars_iter_next.key() == runtime_callable_key("molt_contextvars_iter_next"));
     assert!(RuntimeCallable::molt_contextvars_iter_self.key() == runtime_callable_key("molt_contextvars_iter_self"));
     assert!(RuntimeCallable::molt_contextvars_keys.key() == runtime_callable_key("molt_contextvars_keys"));
-    assert!(RuntimeCallable::molt_contextvars_keys_new.key() == runtime_callable_key("molt_contextvars_keys_new"));
     assert!(RuntimeCallable::molt_contextvars_len.key() == runtime_callable_key("molt_contextvars_len"));
-    assert!(RuntimeCallable::molt_contextvars_missing_new.key() == runtime_callable_key("molt_contextvars_missing_new"));
     assert!(RuntimeCallable::molt_contextvars_missing_repr.key() == runtime_callable_key("molt_contextvars_missing_repr"));
     assert!(RuntimeCallable::molt_contextvars_ne.key() == runtime_callable_key("molt_contextvars_ne"));
     assert!(RuntimeCallable::molt_contextvars_new.key() == runtime_callable_key("molt_contextvars_new"));
@@ -4381,7 +4378,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_contextvars_token_repr.key() == runtime_callable_key("molt_contextvars_token_repr"));
     assert!(RuntimeCallable::molt_contextvars_types.key() == runtime_callable_key("molt_contextvars_types"));
     assert!(RuntimeCallable::molt_contextvars_values.key() == runtime_callable_key("molt_contextvars_values"));
-    assert!(RuntimeCallable::molt_contextvars_values_new.key() == runtime_callable_key("molt_contextvars_values_new"));
     assert!(RuntimeCallable::molt_contextvars_var_get.key() == runtime_callable_key("molt_contextvars_var_get"));
     assert!(RuntimeCallable::molt_contextvars_var_hash.key() == runtime_callable_key("molt_contextvars_var_hash"));
     assert!(RuntimeCallable::molt_contextvars_var_new.key() == runtime_callable_key("molt_contextvars_var_new"));
@@ -5463,7 +5459,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_native_callable_reduce.key() == runtime_callable_key("molt_native_callable_reduce"));
     assert!(RuntimeCallable::molt_native_descriptor_delete.key() == runtime_callable_key("molt_native_descriptor_delete"));
     assert!(RuntimeCallable::molt_native_descriptor_get.key() == runtime_callable_key("molt_native_descriptor_get"));
-    assert!(RuntimeCallable::molt_native_descriptor_new.key() == runtime_callable_key("molt_native_descriptor_new"));
     assert!(RuntimeCallable::molt_native_descriptor_reduce.key() == runtime_callable_key("molt_native_descriptor_reduce"));
     assert!(RuntimeCallable::molt_native_descriptor_repr.key() == runtime_callable_key("molt_native_descriptor_repr"));
     assert!(RuntimeCallable::molt_native_descriptor_set.key() == runtime_callable_key("molt_native_descriptor_set"));
@@ -6425,7 +6420,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_type_prepare.key() == runtime_callable_key("molt_type_prepare"));
     assert!(RuntimeCallable::molt_type_subclasscheck.key() == runtime_callable_key("molt_type_subclasscheck"));
     assert!(RuntimeCallable::molt_types_bootstrap.key() == runtime_callable_key("molt_types_bootstrap"));
-    assert!(RuntimeCallable::molt_types_capsule_new.key() == runtime_callable_key("molt_types_capsule_new"));
     assert!(RuntimeCallable::molt_types_cell_contents_delete.key() == runtime_callable_key("molt_types_cell_contents_delete"));
     assert!(RuntimeCallable::molt_types_cell_contents_get.key() == runtime_callable_key("molt_types_cell_contents_get"));
     assert!(RuntimeCallable::molt_types_cell_contents_set.key() == runtime_callable_key("molt_types_cell_contents_set"));
@@ -6752,6 +6746,7 @@ const _: () = {
     assert!(RuntimeCallable::syntax_str.key() == runtime_callable_key("syntax_str"));
     assert!(RuntimeCallable::text_base_readline.key() == runtime_callable_key("text_base_readline"));
     assert!(RuntimeCallable::text_base_write.key() == runtime_callable_key("text_base_write"));
+    assert!(RuntimeCallable::traceback_new.key() == runtime_callable_key("traceback_new"));
     assert!(RuntimeCallable::tuple_contains_slot.key() == runtime_callable_key("tuple_contains_slot"));
     assert!(RuntimeCallable::tuple_getitem_slot.key() == runtime_callable_key("tuple_getitem_slot"));
     assert!(RuntimeCallable::tuple_iter_slot.key() == runtime_callable_key("tuple_iter_slot"));
@@ -6797,7 +6792,6 @@ const _: () = {
     assert!(RuntimeCallable::typing_subst.key() == runtime_callable_key("typing_subst"));
     assert!(RuntimeCallable::typing_union_getitem.key() == runtime_callable_key("typing_union_getitem"));
     assert!(RuntimeCallable::typing_union_mro_entries.key() == runtime_callable_key("typing_union_mro_entries"));
-    assert!(RuntimeCallable::typing_union_new.key() == runtime_callable_key("typing_union_new"));
     assert!(RuntimeCallable::unicode_decode_str.key() == runtime_callable_key("unicode_decode_str"));
     assert!(RuntimeCallable::unicode_encode_str.key() == runtime_callable_key("unicode_encode_str"));
     assert!(RuntimeCallable::unicode_translate_str.key() == runtime_callable_key("unicode_translate_str"));

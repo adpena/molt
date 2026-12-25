@@ -2210,12 +2210,6 @@ runtime_name = "molt_types_simplenamespace_init"
 callable_arity = 3
 
 [[import]]
-name = "types_capsule_new"
-type = 2
-runtime_name = "molt_types_capsule_new"
-callable_arity = 1
-
-[[import]]
 name = "types_cell_new"
 type = 4
 runtime_name = "molt_types_cell_new"
@@ -9579,30 +9573,6 @@ callable_arity = 3
 type = 4
 
 [[import]]
-name = "contextvars_missing_new"
-runtime_name = "molt_contextvars_missing_new"
-callable_arity = 3
-type = 4
-
-[[import]]
-name = "contextvars_keys_new"
-runtime_name = "molt_contextvars_keys_new"
-callable_arity = 3
-type = 4
-
-[[import]]
-name = "contextvars_values_new"
-runtime_name = "molt_contextvars_values_new"
-callable_arity = 3
-type = 4
-
-[[import]]
-name = "contextvars_items_new"
-runtime_name = "molt_contextvars_items_new"
-callable_arity = 3
-type = 4
-
-[[import]]
 name = "contextvars_var_new"
 runtime_name = "molt_contextvars_var_new"
 callable_arity = 3
@@ -10839,6 +10809,10 @@ steps = [
 # Imported callable bodies with loader dependencies. Their existing imports
 # supply the executable entry and signature.
 [[runtime_callable]]
+name = "code_new"
+path = "crate::builtins::types::native_constructors::code_new"
+
+[[runtime_callable]]
 name = "defaultdict_copy"
 path = "crate::builtins::collections::default_dict::defaultdict_copy"
 
@@ -11051,6 +11025,14 @@ name = "deque_setitem"
 path = "crate::builtins::collections::deque::deque_setitem"
 
 [[runtime_callable]]
+name = "exact_new"
+path = "crate::builtins::types::native_constructors::exact_new"
+
+[[runtime_callable]]
+name = "frame_locals_proxy_new"
+path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_new"
+
+[[runtime_callable]]
 name = "ordered_dict_clear"
 path = "crate::builtins::collections::ordered_dict::ordered_dict_clear"
 
@@ -11161,6 +11143,10 @@ path = "crate::builtins::collections::ordered_dict::ordered_dict_view_iter"
 [[runtime_callable]]
 name = "ordered_dict_view_reversed"
 path = "crate::builtins::collections::ordered_dict::ordered_dict_view_reversed"
+
+[[runtime_callable]]
+name = "traceback_new"
+path = "crate::builtins::types::native_constructors::traceback_new"
 
 [[runtime_callable]]
 name = "tuplegetter_delete"
@@ -12264,9 +12250,6 @@ name = "molt_contextvars_getitem"
 name = "molt_contextvars_items"
 
 [[runtime_callable]]
-name = "molt_contextvars_items_new"
-
-[[runtime_callable]]
 name = "molt_contextvars_iter_next"
 
 [[runtime_callable]]
@@ -12276,13 +12259,7 @@ name = "molt_contextvars_iter_self"
 name = "molt_contextvars_keys"
 
 [[runtime_callable]]
-name = "molt_contextvars_keys_new"
-
-[[runtime_callable]]
 name = "molt_contextvars_len"
-
-[[runtime_callable]]
-name = "molt_contextvars_missing_new"
 
 [[runtime_callable]]
 name = "molt_contextvars_missing_repr"
@@ -12313,9 +12290,6 @@ name = "molt_contextvars_token_repr"
 
 [[runtime_callable]]
 name = "molt_contextvars_values"
-
-[[runtime_callable]]
-name = "molt_contextvars_values_new"
 
 [[runtime_callable]]
 name = "molt_contextvars_var_get"
@@ -14597,10 +14571,6 @@ name = "molt_native_descriptor_get"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_get"
 
 [[runtime_callable]]
-name = "molt_native_descriptor_new"
-path = "crate::builtins::types::native_descriptors::molt_native_descriptor_new"
-
-[[runtime_callable]]
 name = "molt_native_descriptor_reduce"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_reduce"
 
@@ -14611,10 +14581,6 @@ path = "crate::builtins::types::native_descriptors::molt_native_descriptor_repr"
 [[runtime_callable]]
 name = "molt_native_descriptor_set"
 path = "crate::builtins::types::native_descriptors::molt_native_descriptor_set"
-
-[[runtime_callable]]
-name = "molt_types_capsule_new"
-path = "crate::builtins::types::concrete_types::molt_types_capsule_new"
 
 [[runtime_callable]]
 name = "molt_types_cell_contents_delete"
@@ -15062,10 +15028,6 @@ path = "crate::builtins::types::typing::typing_generic_init"
 [[runtime_callable]]
 name = "typing_union_getitem"
 path = "crate::builtins::types::typing::typing_union_getitem"
-
-[[runtime_callable]]
-name = "typing_union_new"
-path = "crate::builtins::types::typing::typing_union_new"
 
 [[runtime_callable]]
 name = "typing_union_mro_entries"

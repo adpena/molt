@@ -355,6 +355,51 @@ pub(crate) fn molt_frame_f_locals_get_attached_body(
     })
 }
 
+/// CPython `framelocalsproxy_new`.
+pub(crate) extern "C" fn frame_locals_proxy_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        use crate::builtins::native_arguments::NativeArguments;
+        let none = MoltObject::none().bits();
+        let Some(call) = NativeArguments::read(py, "FrameLocalsProxy", args, kwargs) else {
+            return none;
+        };
+        let owner = crate::builtins::types::frame_locals_proxy_class(py);
+        if owner == 0 || call.new_receiver(py, owner).is_none() {
+            return none;
+        }
+        let &[frame] = call.values() else {
+            let given = call.values().len();
+            let message = format!("FrameLocalsProxy expected 1 argument, got {given}");
+            return raise_exception(py, BuiltinExc::TypeError, &message);
+        };
+        let slot = obj_from_bits(frame)
+            .as_ptr()
+            .and_then(|ptr| unsafe { source_slot(ptr, ObjectShapeId::TypesFrame) });
+        let Some(slot) = slot else {
+            let class = crate::type_of_bits(py, frame);
+            let name = crate::builtins::classes::class_fully_qualified_name(py, class);
+            let message = format!("expect frame, not {}", String::from_utf8_lossy(&name));
+            return raise_exception(py, BuiltinExc::TypeError, &message);
+        };
+        if !call.keyword_view().is_empty() {
+            let message = "FrameLocalsProxy takes no keyword arguments";
+            return raise_exception(py, BuiltinExc::TypeError, message);
+        }
+        let source = unsafe { *slot };
+        match frame_source(source) {
+            FrameSource::Bindings(_) => frame_locals_proxy(py, source),
+            // A module or class body binds its namespace, not frame storage.
+            _ => raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                "FrameLocalsProxy needs the frame of a function in Molt",
+            ),
+        }
+    })
+}
+
 /// `frame.clear()` (CPython `frame_clear`), through the owner `f_locals`
 /// reads. An executing frame raises `RuntimeError`; a stateful frame follows
 /// the target's generator rules; a finished optimized frame releases what its

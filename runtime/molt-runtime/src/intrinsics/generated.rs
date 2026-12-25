@@ -3420,14 +3420,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_items),
     },
     IntrinsicSpec {
-        name: "molt_contextvars_items_new",
-        symbol: "molt_contextvars_items_new",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_items_new),
-    },
-    IntrinsicSpec {
         name: "molt_contextvars_iter_next",
         symbol: "molt_contextvars_iter_next",
         arity: 1,
@@ -3452,28 +3444,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_keys),
     },
     IntrinsicSpec {
-        name: "molt_contextvars_keys_new",
-        symbol: "molt_contextvars_keys_new",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_keys_new),
-    },
-    IntrinsicSpec {
         name: "molt_contextvars_len",
         symbol: "molt_contextvars_len",
         arity: 1,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_len),
-    },
-    IntrinsicSpec {
-        name: "molt_contextvars_missing_new",
-        symbol: "molt_contextvars_missing_new",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_missing_new),
     },
     IntrinsicSpec {
         name: "molt_contextvars_missing_repr",
@@ -3562,14 +3538,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_values),
-    },
-    IntrinsicSpec {
-        name: "molt_contextvars_values_new",
-        symbol: "molt_contextvars_values_new",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_contextvars_values_new),
     },
     IntrinsicSpec {
         name: "molt_contextvars_var_get",
@@ -10802,14 +10770,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_native_descriptor_get),
-    },
-    IntrinsicSpec {
-        name: "molt_native_descriptor_new",
-        symbol: "molt_native_descriptor_new",
-        arity: 2,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_native_descriptor_new),
     },
     IntrinsicSpec {
         name: "molt_native_descriptor_reduce",
@@ -18797,4 +18757,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xeb8c735bf2971b3a;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xe763520f62b2a6d1;

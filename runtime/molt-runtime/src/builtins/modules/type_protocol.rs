@@ -11,11 +11,7 @@ crate::builtins::methods::native_method_table!(module_method_bits, publish_modul
 
 
 }, {
-        crate::NameId::DunderNew => Some(builtin_variadic_func_bits(
-                py,
-            NativeCallableSpec::constructor(builtin_classes(py).module).with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(molt_module_type_new),
-            )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(py, builtin_classes(py).module),
         crate::NameId::DunderInit => Some(builtin_variadic_func_bits(
                 py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).module, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),

@@ -63,10 +63,7 @@ crate::builtins::methods::native_method_table!(string_method_bits, publish_strin
             fn_ref!(string_mod_slot), 2,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).str).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(str_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).str),
         crate::NameId::DunderAdd => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).str, crate::NameId::DunderAdd).with_text_signature("($self, value, /)"),
@@ -509,10 +506,7 @@ crate::builtins::methods::native_method_table!(bytes_method_bits, publish_bytes_
             fn_ref!(bytes_bytes), 1,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).bytes).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(bytes_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).bytes),
         crate::NameId::Fromhex => Some(builtin_func_bits(
             _py, NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).bytes, crate::NameId::Fromhex).with_text_signature("($type, string, /)"),
             fn_ref!(molt_bytes_fromhex), 2,
@@ -916,10 +910,7 @@ crate::builtins::methods::native_method_table!(bytearray_method_bits, publish_by
             fn_ref!(bytearray_imul_slot), 2,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).bytearray).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(bytearray_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).bytearray),
         crate::NameId::DunderInit => Some(crate::builtins::methods::builtin_variadic_func_bits(
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).bytearray, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
             fn_ref!(bytearray_init),

@@ -35,22 +35,7 @@ super::native_method_table!(builtin_special_method_bits, publish_special_methods
         py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, class_bits, crate::NameId::DunderGet),
         fn_ref!(molt_function_descriptor_get), 3, &[none],
     )),
-    crate::NameId::DunderNew => {
-        let spec = NativeCallableSpec::constructor(class_bits);
-        if class_bits == builtins.union_type && crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-            Some(crate::builtins::methods::builtin_variadic_func_bits(py, spec, fn_ref!(typing_union_new)))
-        } else if class_bits == builtins.generic_alias {
-            Some(builtin_func_bits(py, spec, fn_ref!(molt_generic_alias_type_new), 3))
-        } else if class_bits == builtins.function {
-            Some(crate::builtins::methods::builtin_variadic_func_bits(
-                py,
-                spec.with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(function_new),
-            ))
-        } else if class_bits == builtins.reference_type {
-            Some(crate::builtins::methods::builtin_variadic_func_bits(py, spec, fn_ref!(weakref_new_method)))
-        } else { io_constructor_bits(py, class_bits, true) }
-    },
+    crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(py, class_bits),
     crate::NameId::DunderInit => io_constructor_bits(py, class_bits, false),
 });
 
@@ -122,6 +107,11 @@ fn builtin_buffer_method_bits(py: &PyToken<'_>, class: u64, release: bool) -> Op
     }
 }
 
+/// `__new__` of a native IO class.
+pub(crate) fn io_new_bits(py: &PyToken<'_>, class: u64) -> u64 {
+    io_constructor_bits(py, class, true).expect("a declared IO constructor has a body")
+}
+
 // IO phases enter the ordinary type-call binder. BufferedWriter allocation
 // accepts construction arguments without converting them; its initializer owns
 // the declared raw/size contract and all user callbacks.
@@ -130,7 +120,7 @@ fn io_constructor_bits(py: &PyToken<'_>, class: u64, is_new: bool) -> Option<u64
     let none = MoltObject::none().bits();
     let receiver: &[u8] = if is_new { b"cls" } else { b"self" };
     let spec = if is_new {
-        NativeCallableSpec::constructor(class)
+        NativeCallableSpec::constructor(class).with_text_signature("($type, *args, **kwargs)")
     } else {
         NativeCallableSpec::declared(
             NativeCallableKind::WrapperDescriptor,

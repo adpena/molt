@@ -10,11 +10,7 @@ crate::builtins::methods::native_method_table!(staticmethod_method_bits, publish
 
 
 }, {
-        crate::NameId::DunderNew => Some(builtin_variadic_func_bits(
-                _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).staticmethod).with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(molt_staticmethod_type_new),
-            )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).staticmethod),
         crate::NameId::DunderInit => Some(builtin_variadic_func_bits(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).staticmethod, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -36,11 +32,7 @@ crate::builtins::methods::native_method_table!(classmethod_method_bits, publish_
 
 
 }, {
-        crate::NameId::DunderNew => Some(builtin_variadic_func_bits(
-                _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).classmethod).with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(molt_classmethod_type_new),
-            )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).classmethod),
         crate::NameId::DunderInit => Some(builtin_variadic_func_bits(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).classmethod, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),
@@ -57,11 +49,7 @@ crate::builtins::methods::native_method_table!(property_method_bits, publish_pro
 
 
 }, {
-        crate::NameId::DunderNew => Some(builtin_variadic_func_bits(
-                _py,
-            NativeCallableSpec::constructor(builtin_classes(_py).property).with_text_signature("($type, *args, **kwargs)"),
-                fn_ref!(molt_property_type_new),
-            )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).property),
         crate::NameId::DunderInit => Some(builtin_variadic_func_bits(
                 _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).property, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"),

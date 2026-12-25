@@ -185,14 +185,6 @@ pub unsafe extern "C" fn molt_types_mappingproxy_delitem(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_types_mappingproxy_delitem_attached_body(_py, _self_bits, _key_bits)
 }
-#[unsafe(export_name = "molt_types_capsule_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_types_capsule_new(__context: u64, _cls_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_types_capsule_new);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_types_capsule_new_attached_body(_py, _cls_bits)
-}
 #[unsafe(export_name = "molt_types_cell_new__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_types_cell_new(

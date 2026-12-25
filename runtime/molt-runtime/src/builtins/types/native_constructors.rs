@@ -3,6 +3,9 @@
 //! heap subtypes. Explicit descriptors run only their named constructor phase.
 
 use crate::BuiltinExc;
+use crate::builtins::classes::BuiltinClasses;
+use crate::builtins::functions::RuntimeCallableRef;
+use crate::builtins::functions::native_callable::NativeCallableSpec;
 use crate::builtins::native_arguments::NativeArguments as Arguments;
 use crate::object::native_instance::NativePayload;
 use crate::*;
@@ -34,6 +37,220 @@ pub(crate) fn owns_constructor_descriptors(py: &PyToken<'_>, class: u64) -> bool
         b.string_io,
     ]
     .contains(&class)
+}
+
+/// How a class of the builtin family makes its `__new__`.
+enum Constructor {
+    /// The body reads its receiver and its arguments itself.
+    Variadic(RuntimeCallableRef),
+    /// The binder checks a fixed number of arguments.
+    Fixed(RuntimeCallableRef, u64),
+    Type,
+    Io,
+    /// `type.__call__` owns the one construction body of the exact class.
+    Exact,
+}
+
+macro_rules! builtin_constructors {
+    ($($field:ident => $constructor:expr,)*) => {
+        /// The one declaration of `__new__` for the builtin family. The method
+        /// tables publish it, and the class seal reads it: a static type that
+        /// is not declared here has no `__new__`, as a NULL `tp_new` in CPython.
+        fn constructor(classes: &BuiltinClasses, class: u64) -> Option<Constructor> {
+            use Constructor::{Exact, Fixed, Io, Type, Variadic};
+            $(if class == classes.$field {
+                return Some($constructor);
+            })*
+            None
+        }
+    };
+}
+
+builtin_constructors! {
+    object => Fixed(fn_ref!(molt_object_new_bound), 1),
+    type_obj => Type,
+    none_type => Exact,
+    not_implemented_type => Exact,
+    ellipsis_type => Exact,
+    base_exception => Fixed(fn_ref!(molt_exception_new_bound), 2),
+    base_exception_group => Fixed(fn_ref!(molt_exception_new_bound), 2),
+    int => Variadic(fn_ref!(int_new)),
+    float => Variadic(fn_ref!(float_new)),
+    complex => Variadic(fn_ref!(complex_new)),
+    bool => Exact,
+    str => Variadic(fn_ref!(str_new)),
+    bytes => Variadic(fn_ref!(bytes_new)),
+    bytearray => Variadic(fn_ref!(bytearray_new)),
+    list => Variadic(fn_ref!(list_new)),
+    tuple => Variadic(fn_ref!(tuple_new)),
+    dict => Variadic(fn_ref!(dict_new)),
+    set => Variadic(fn_ref!(set_new)),
+    frozenset => Variadic(fn_ref!(frozenset_new)),
+    frozendict => Variadic(fn_ref!(frozendict_new)),
+    range => Exact,
+    slice => Exact,
+    memoryview => Variadic(fn_ref!(memoryview_new)),
+    file_io => Io,
+    buffered_reader => Io,
+    buffered_writer => Io,
+    buffered_random => Io,
+    text_io_wrapper => Io,
+    bytes_io => Io,
+    string_io => Io,
+    function => Variadic(fn_ref!(function_new)),
+    enumerate => Exact,
+    reversed => Exact,
+    zip => Exact,
+    map => Exact,
+    filter => Exact,
+    code => Variadic(fn_ref!(code_new)),
+    traceback => Variadic(fn_ref!(traceback_new)),
+    module => Variadic(fn_ref!(molt_module_type_new)),
+    super_type => Exact,
+    classmethod => Variadic(fn_ref!(molt_classmethod_type_new)),
+    staticmethod => Variadic(fn_ref!(molt_staticmethod_type_new)),
+    property => Variadic(fn_ref!(molt_property_type_new)),
+    generic_alias => Fixed(fn_ref!(molt_generic_alias_type_new), 3),
+    reference_type => Variadic(fn_ref!(weakref_new_method)),
+}
+
+/// Whether `class` of the builtin family has its own `__new__`.
+pub(crate) fn declares_constructor(classes: &BuiltinClasses, class: u64) -> bool {
+    constructor(classes, class).is_some()
+}
+
+/// The published `__new__` of a class of the builtin family. Borrowed.
+pub(crate) fn constructor_bits(py: &PyToken<'_>, class: u64) -> Option<u64> {
+    use crate::builtins::methods;
+    let constructor = constructor(builtin_classes(py), class)?;
+    let spec =
+        NativeCallableSpec::constructor(class).with_text_signature("($type, *args, **kwargs)");
+    Some(match constructor {
+        Constructor::Variadic(body) => methods::builtin_variadic_func_bits(py, spec, body),
+        Constructor::Fixed(body, arity) => methods::builtin_func_bits(py, spec, body, arity),
+        Constructor::Type => methods::builtin_func_bits_with_bind_kind(
+            py,
+            spec,
+            fn_ref!(molt_type_new),
+            5,
+            BIND_KIND_TYPE_NEW_INIT,
+        ),
+        Constructor::Io => methods::io_new_bits(py, class),
+        Constructor::Exact => {
+            methods::builtin_owner_context_func_bits(py, spec, fn_ref!(exact_new))
+        }
+    })
+}
+
+/// `X.__new__` of a class whose arguments `type.__call__` reads itself. The
+/// exact class takes that one body. Its payload has no room for the fields of
+/// a subclass, so a subclass is refused.
+pub(crate) extern "C" fn exact_new(__context: u64, declaring: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let Some(call) = Arguments::read(py, "constructor", args, kwargs) else {
+            return MoltObject::none().bits();
+        };
+        let Some((class, ptr)) = crate::builtins::type_ops::native_constructor_receiver(
+            py,
+            declaring,
+            call.positional.first().copied(),
+        ) else {
+            return MoltObject::none().bits();
+        };
+        if class != declaring {
+            let base = crate::builtins::classes::class_tp_name_text(py, declaring);
+            let name = crate::builtins::classes::class_tp_name_text(py, class);
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &format!("cannot create '{name}' instances: Molt cannot extend '{base}'"),
+            );
+        }
+        unsafe { crate::call::bind::call_exact_builtin_class(py, ptr, call.values(), kwargs) }
+    })
+}
+
+/// Compiled code has no bytecode, so there is nothing to make a code object of.
+pub(crate) extern "C" fn code_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let Some(call) = Arguments::read(py, "code", args, kwargs) else {
+            return MoltObject::none().bits();
+        };
+        if call.new_receiver(py, builtin_classes(py).code).is_none() {
+            return MoltObject::none().bits();
+        }
+        raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            "code() cannot make a code object: compiled code has no CPython bytecode; dynamic execution is unsupported (spec 0216)",
+        )
+    })
+}
+
+pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let none = MoltObject::none().bits();
+        let Some(call) = Arguments::read(py, "TracebackType", args, kwargs) else {
+            return none;
+        };
+        let classes = builtin_classes(py);
+        if call.new_receiver(py, classes.traceback).is_none() {
+            return none;
+        }
+        let Some(bound) = call.named(
+            py,
+            "TracebackType",
+            ["tb_next", "tb_frame", "tb_lasti", "tb_lineno"],
+            4,
+        ) else {
+            return none;
+        };
+        let [next, frame, lasti, line] = bound.map(|value| value.expect("required argument"));
+        // Argument Clinic converts in declaration order; `tb_new_impl` then
+        // checks `tb_next`.
+        if type_of_bits(py, frame) != classes.frame {
+            let given = if obj_from_bits(frame).is_none() {
+                "None".into()
+            } else {
+                type_name(py, obj_from_bits(frame))
+            };
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &format!("TracebackType() argument 'tb_frame' must be frame, not {given}"),
+            );
+        }
+        let Some(lasti) = crate::builtins::numbers::index_c_int_from_obj(py, lasti) else {
+            return none;
+        };
+        let Some(line) = crate::builtins::numbers::index_c_int_from_obj(py, line) else {
+            return none;
+        };
+        if !obj_from_bits(next).is_none() && type_of_bits(py, next) != classes.traceback {
+            let given = type_name(py, obj_from_bits(next));
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                &format!("expected traceback object or None, got '{given}'"),
+            );
+        }
+        unsafe {
+            crate::builtins::frames::alloc_traceback_obj(
+                py,
+                frame,
+                i64::from(line),
+                next,
+                i64::from(lasti),
+            )
+        }
+        .unwrap_or(none)
+    })
 }
 
 unsafe fn owner(py: &PyToken<'_>, call: &Arguments<'_, '_>, base: u64) -> Option<(u64, *mut u8)> {

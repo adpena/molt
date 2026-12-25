@@ -352,12 +352,19 @@ pub(crate) fn frame_class_ready(_py: &PyToken<'_>) -> bool {
     descriptor != 0
 }
 
-/// PEP 667's view of an optimized frame's bindings (3.13 onward). Instances
-/// exist only as `frame.f_locals`; each holds its frame's binding source.
+/// PEP 667's view of an optimized frame's bindings (3.13 onward). Each
+/// instance holds its frame's binding source.
 pub(crate) fn frame_locals_proxy_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
     let varargs = RuntimeMethodSignature::new(SELF_RUNTIME_ARGUMENT_NAMES, true, true);
     let methods = [
+        RuntimeClassMethodSpec::with_signature(
+            crate::NameId::DunderNew,
+            NativeCallableKind::Constructor,
+            fn_ref!(frame_locals_proxy_new),
+            2,
+            RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true),
+        ),
         RuntimeClassMethodSpec::fixed(
             crate::NameId::DunderGetitem,
             NativeCallableKind::WrapperDescriptor,
@@ -611,12 +618,6 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
 
 pub(crate) fn capsule_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
-    let methods = [RuntimeClassMethodSpec::fixed(
-        crate::NameId::DunderNew,
-        NativeCallableKind::Constructor,
-        fn_ref!(molt_types_capsule_new),
-        1,
-    )];
     init_cached_runtime_class(
         _py,
         &state.capsule_class,
@@ -628,7 +629,7 @@ pub(crate) fn capsule_class(_py: &PyToken<'_>) -> u64 {
             instance_shape: None,
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
-        &methods,
+        &[],
     )
 }
 
@@ -1199,19 +1200,6 @@ mappingproxy_comparison!(mappingproxy_lt, crate::molt_lt_attached_body);
 mappingproxy_comparison!(mappingproxy_le, crate::molt_le_attached_body);
 mappingproxy_comparison!(mappingproxy_gt, crate::molt_gt_attached_body);
 mappingproxy_comparison!(mappingproxy_ge, crate::molt_ge_attached_body);
-
-pub(crate) fn molt_types_capsule_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    _cls_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "cannot create 'capsule' instances",
-        )
-    })
-}
 
 pub(crate) fn molt_types_cell_new_attached_body(
     _py: &crate::PyToken<'_>,

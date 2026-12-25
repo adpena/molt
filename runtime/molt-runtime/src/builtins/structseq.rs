@@ -1019,7 +1019,7 @@ pub(crate) fn molt_structseq_type_attached_body(
             }
         }
         if spec.constructor != StructSequenceConstructor::Forbidden {
-            let function = crate::builtins::methods::builtin_variadic_func_bits(
+            let function = crate::builtins::methods::builtin_owner_context_func_bits(
                 py,
                 NativeCallableSpec::constructor(bits)
                     .with_text_signature("($type, sequence, dict={}, /)"),
@@ -1027,14 +1027,6 @@ pub(crate) fn molt_structseq_type_attached_body(
             );
             if function == 0 || exception_pending(py) {
                 return MoltObject::none().bits();
-            }
-            unsafe {
-                crate::function_set_closure_bits(
-                    py,
-                    obj_from_bits(function).as_ptr().unwrap(),
-                    bits,
-                    crate::FunctionCallAbi::OpaqueContextFirst,
-                );
             }
         }
         for (name, address) in [

@@ -217,6 +217,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::exceptions::rendering::unicode_decode_str;
     pub(crate) use crate::builtins::exceptions::rendering::unicode_encode_str;
     pub(crate) use crate::builtins::exceptions::rendering::unicode_translate_str;
+    pub(crate) use crate::builtins::frames::locals_proxy::frame_locals_proxy_new;
     pub(crate) use crate::builtins::frames::locals_proxy::molt_frame_clear;
     pub(crate) use crate::builtins::frames::locals_proxy::molt_frame_f_back_get;
     pub(crate) use crate::builtins::frames::locals_proxy::molt_frame_f_lasti_get;
@@ -428,7 +429,6 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_reversed;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_ror;
     pub(crate) use crate::builtins::types::concrete_types::mappingproxy_str;
-    pub(crate) use crate::builtins::types::concrete_types::molt_types_capsule_new;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_delete;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_get;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_cell_contents_set;
@@ -473,9 +473,11 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::native_constructors::bytearray_init;
     pub(crate) use crate::builtins::types::native_constructors::bytearray_new;
     pub(crate) use crate::builtins::types::native_constructors::bytes_new;
+    pub(crate) use crate::builtins::types::native_constructors::code_new;
     pub(crate) use crate::builtins::types::native_constructors::complex_new;
     pub(crate) use crate::builtins::types::native_constructors::dict_init;
     pub(crate) use crate::builtins::types::native_constructors::dict_new;
+    pub(crate) use crate::builtins::types::native_constructors::exact_new;
     pub(crate) use crate::builtins::types::native_constructors::float_new;
     pub(crate) use crate::builtins::types::native_constructors::frozendict_new;
     pub(crate) use crate::builtins::types::native_constructors::frozenset_new;
@@ -487,10 +489,10 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::native_constructors::set_init;
     pub(crate) use crate::builtins::types::native_constructors::set_new;
     pub(crate) use crate::builtins::types::native_constructors::str_new;
+    pub(crate) use crate::builtins::types::native_constructors::traceback_new;
     pub(crate) use crate::builtins::types::native_constructors::tuple_new;
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_delete;
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_get;
-    pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_new;
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_reduce;
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_repr;
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_set;
@@ -527,7 +529,6 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::typing::typing_subst;
     pub(crate) use crate::builtins::types::typing::typing_union_getitem;
     pub(crate) use crate::builtins::types::typing::typing_union_mro_entries;
-    pub(crate) use crate::builtins::types::typing::typing_union_new;
     pub(crate) use crate::builtins::weakproxy::weakproxy_abs;
     pub(crate) use crate::builtins::weakproxy::weakproxy_add;
     pub(crate) use crate::builtins::weakproxy::weakproxy_and;
@@ -769,13 +770,10 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_contextvars_get;
     pub(crate) use crate::molt_contextvars_getitem;
     pub(crate) use crate::molt_contextvars_items;
-    pub(crate) use crate::molt_contextvars_items_new;
     pub(crate) use crate::molt_contextvars_iter_next;
     pub(crate) use crate::molt_contextvars_iter_self;
     pub(crate) use crate::molt_contextvars_keys;
-    pub(crate) use crate::molt_contextvars_keys_new;
     pub(crate) use crate::molt_contextvars_len;
-    pub(crate) use crate::molt_contextvars_missing_new;
     pub(crate) use crate::molt_contextvars_missing_repr;
     pub(crate) use crate::molt_contextvars_ne;
     pub(crate) use crate::molt_contextvars_new;
@@ -786,7 +784,6 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_contextvars_token_new;
     pub(crate) use crate::molt_contextvars_token_repr;
     pub(crate) use crate::molt_contextvars_values;
-    pub(crate) use crate::molt_contextvars_values_new;
     pub(crate) use crate::molt_contextvars_var_get;
     pub(crate) use crate::molt_contextvars_var_hash;
     pub(crate) use crate::molt_contextvars_var_new;
@@ -1844,13 +1841,10 @@ macro_rules! attached_word_targets {
         ContextvarsGet(a0, a1, a2) -> u64 = "molt_contextvars_get__molt_context_b975588d9db84349",
         ContextvarsGetitem(a0, a1) -> u64 = "molt_contextvars_getitem__molt_context_b975588d9db84349",
         ContextvarsItems(a0) -> u64 = "molt_contextvars_items__molt_context_b975588d9db84349",
-        ContextvarsItemsNew(a0, a1, a2) -> u64 = "molt_contextvars_items_new__molt_context_b975588d9db84349",
         ContextvarsIterNext(a0) -> u64 = "molt_contextvars_iter_next__molt_context_b975588d9db84349",
         ContextvarsIterSelf(a0) -> u64 = "molt_contextvars_iter_self__molt_context_b975588d9db84349",
         ContextvarsKeys(a0) -> u64 = "molt_contextvars_keys__molt_context_b975588d9db84349",
-        ContextvarsKeysNew(a0, a1, a2) -> u64 = "molt_contextvars_keys_new__molt_context_b975588d9db84349",
         ContextvarsLen(a0) -> u64 = "molt_contextvars_len__molt_context_b975588d9db84349",
-        ContextvarsMissingNew(a0, a1, a2) -> u64 = "molt_contextvars_missing_new__molt_context_b975588d9db84349",
         ContextvarsMissingRepr(a0) -> u64 = "molt_contextvars_missing_repr__molt_context_b975588d9db84349",
         ContextvarsNe(a0, a1) -> u64 = "molt_contextvars_ne__molt_context_b975588d9db84349",
         ContextvarsNew(a0, a1, a2) -> u64 = "molt_contextvars_new__molt_context_b975588d9db84349",
@@ -1862,7 +1856,6 @@ macro_rules! attached_word_targets {
         ContextvarsTokenRepr(a0) -> u64 = "molt_contextvars_token_repr__molt_context_b975588d9db84349",
         ContextvarsTypes(a0) -> u64 = "molt_contextvars_types__molt_context_b975588d9db84349",
         ContextvarsValues(a0) -> u64 = "molt_contextvars_values__molt_context_b975588d9db84349",
-        ContextvarsValuesNew(a0, a1, a2) -> u64 = "molt_contextvars_values_new__molt_context_b975588d9db84349",
         ContextvarsVarGet(a0, a1, a2) -> u64 = "molt_contextvars_var_get__molt_context_b975588d9db84349",
         ContextvarsVarHash(a0) -> u64 = "molt_contextvars_var_hash__molt_context_b975588d9db84349",
         ContextvarsVarNew(a0, a1, a2) -> u64 = "molt_contextvars_var_new__molt_context_b975588d9db84349",
@@ -3346,7 +3339,6 @@ macro_rules! attached_word_targets {
         NativeCallableReduce(a0) -> u64 = "molt_native_callable_reduce__molt_context_b975588d9db84349",
         NativeDescriptorDelete(a0, a1) -> u64 = "molt_native_descriptor_delete__molt_context_b975588d9db84349",
         NativeDescriptorGet(a0, a1) -> u64 = "molt_native_descriptor_get__molt_context_b975588d9db84349",
-        NativeDescriptorNew(a0, a1) -> u64 = "molt_native_descriptor_new__molt_context_b975588d9db84349",
         NativeDescriptorReduce(a0) -> u64 = "molt_native_descriptor_reduce__molt_context_b975588d9db84349",
         NativeDescriptorRepr(a0) -> u64 = "molt_native_descriptor_repr__molt_context_b975588d9db84349",
         NativeDescriptorSet(a0, a1) -> u64 = "molt_native_descriptor_set__molt_context_b975588d9db84349",
@@ -4529,7 +4521,6 @@ macro_rules! attached_word_targets {
         TypeInit(a0, a1, a2, a3, a4) -> u64 = "molt_type_init__molt_context_b975588d9db84349",
         TypeNew(a0, a1, a2, a3, a4) -> u64 = "molt_type_new__molt_context_b975588d9db84349",
         TypesBootstrap() -> u64 = "molt_types_bootstrap__molt_context_b975588d9db84349",
-        TypesCapsuleNew(a0) -> u64 = "molt_types_capsule_new__molt_context_b975588d9db84349",
         TypesCellContentsDelete(a0, a1) -> u64 = "molt_types_cell_contents_delete__molt_context_b975588d9db84349",
         TypesCellContentsGet(a0, a1) -> u64 = "molt_types_cell_contents_get__molt_context_b975588d9db84349",
         TypesCellContentsSet(a0, a1, a2) -> u64 = "molt_types_cell_contents_set__molt_context_b975588d9db84349",

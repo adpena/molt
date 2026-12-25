@@ -983,7 +983,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | U. GPU device boundary | delivery | - | GPU work reaches a device through Molt-owned substitutes instead of upstream packages over `webgpu.h`, the buffer protocol and the C-API | HF-613, HF-614, HF-615, HF-650, HF-867, HF-1168 |
 | V. Object reduction and serialization protocol | semantics | - | Pickle and copy restate CPython's reduce protocol privately (two pickle VMs, the encoder's own default reduce, globals written outside save_global, copy arms that return the original object) instead of consuming one object-model `__reduce_ex__` | HF-570, HF-643, HF-644, HF-645, HF-649, HF-952, HF-1537 |
 | W. Startup and build-time initialization | engine | empty/startup | Every start reruns runtime setup and every module body; nothing evaluates deterministic initialization at build time or emits its objects as static data | HF-673, HF-737, HF-747, HF-750, HF-856, HF-869, HF-984, HF-997 |
-| X. Object model compilation | engine | isinstance/per_op, type_dispatch/per_op, getattr_miss/per_op, memo_get/per_op, memo_set/per_op, plain_construction/per_op, new_and_update/per_op, reduce_ex/per_op, descriptor_property/per_op, struct_point/per_op | Compile methods, attributes, type tests, fixed layouts and construction on proven types; a lookup miss creates no exception | HF-680, HF-681, HF-685, HF-815, HF-907, HF-927, HF-1082, HF-1109, HF-1221, HF-1227, HF-1171, HF-1188, HF-1192, HF-1194, HF-1199, HF-1387, HF-1476, HF-1489 |
+| X. Object model compilation | engine | isinstance/per_op, type_dispatch/per_op, getattr_miss/per_op, memo_get/per_op, memo_set/per_op, plain_construction/per_op, new_and_update/per_op, reduce_ex/per_op, descriptor_property/per_op, struct_point/per_op | Compile methods, attributes, type tests, fixed layouts and construction on proven types; a lookup miss creates no exception | HF-680, HF-681, HF-685, HF-815, HF-907, HF-927, HF-1082, HF-1109, HF-1221, HF-1227, HF-1171, HF-1188, HF-1192, HF-1194, HF-1199, HF-1387, HF-1476, HF-1489, HF-1544 |
 | Y. Calls and frames | engine | recursion/per_op, dynamic_call/per_op, raise_user/per_op, raise_runtime/per_op, generator_chain/per_op, exception_heavy/per_op | Native register or stack-array calls, lazy frames, static locations, exception propagation and inlining | HF-261, HF-561, HF-669, HF-670, HF-683, HF-817, HF-824, HF-842, HF-871, HF-880, HF-928, HF-1021, HF-1025, HF-1067, HF-1223, HF-1226, HF-1299, HF-1301, HF-1193, HF-1196 |
 | Z. Memory and allocation | engine | tuple_unpack/per_op, loop/per_op, gc_pressure/per_op, stdlib_deque/per_op | Inline refcounts, eliminate scalar reference counting and short-lived allocations, and use typed suspension slots | HF-205, HF-229, HF-682, HF-808, HF-816, HF-915, HF-983, HF-1020, HF-1023, HF-1062, HF-1065, HF-1300, HF-1302, HF-1303, HF-1304, HF-1197, HF-1440, HF-1441 |
 
@@ -1894,6 +1894,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1541 | release_blocking |
 | HF-1542 | release_blocking |
 | HF-1534 | release_blocking |
+| HF-1544 | post_1_0 |
 
 | Row | v0.1 class |
 |---|---|
@@ -2484,10 +2485,10 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1481 | v0_1_blocking |
 | HF-1485 | tier2 |
 | HF-1491 | post_v0_1 |
-| HF-1494 | post_v0_1 |
-| HF-1495 | post_v0_1 |
 | HF-1492 | post_v0_1 |
 | HF-1493 | post_v0_1 |
+| HF-1494 | post_v0_1 |
+| HF-1495 | post_v0_1 |
 | HF-1496 | post_v0_1 |
 | HF-1498 | post_v0_1 |
 | HF-1499 | tier2 |
@@ -2514,19 +2515,20 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1526 | post_v0_1 |
 | HF-1527 | tier2 |
 | HF-1529 | post_v0_1 |
-| HF-1535 | tier2 |
-| HF-1540 | tier2 |
-| HF-1536 | post_v0_1 |
-| HF-1537 | post_v0_1 |
-| HF-1538 | post_v0_1 |
-| HF-1539 | post_v0_1 |
-| HF-1541 | tier2 |
-| HF-1542 | tier2 |
 | HF-1530 | post_v0_1 |
 | HF-1531 | post_v0_1 |
 | HF-1532 | post_v0_1 |
 | HF-1533 | post_v0_1 |
 | HF-1534 | v0_1_blocking |
+| HF-1535 | tier2 |
+| HF-1536 | post_v0_1 |
+| HF-1537 | post_v0_1 |
+| HF-1538 | post_v0_1 |
+| HF-1539 | post_v0_1 |
+| HF-1540 | tier2 |
+| HF-1541 | tier2 |
+| HF-1542 | tier2 |
+| HF-1544 | post_v0_1 |
 | V1-01 | post_v0_1 |
 | V1-02 | tier2 |
 | V1-03 | post_v0_1 |
@@ -2839,6 +2841,7 @@ none is accepted as release debt or as a reason to weaken the declared matrix.
 | HF-1423 | The native deque state, its box of items and the key order of OrderedDict are plain fields without a lock. They rely on the attached runtime token, as list does, and are not safe without a GIL. | 2026-12-23, fresh review of lane/collections-provider-main b34ad3045b, read. | Give these types the lock rule that the free-threading design gives to list and dict. |
 | HF-1494 | A native method can need a Python module that the program does not link. On 3.14 and later, types.UnionType['x'] calls typing._type_check, and only the entry behind _typing names typing as a root. In a program that does not import typing, the call raises ImportError; CPython gives ForwardRef('x'). | 2026-12-24, read by a fresh reviewer and by w2; not run. runtime/molt-runtime/src/builtins/types/typing.rs, checked_union; the base had no __class_getitem__ on this class, so it refused each key, UnionType[int] too. The other callers of typing need an object that only _typing makes. In the pinned Lib only annotationlib.py:346 and :349 subscript this class. CPython 3.14.10 and 3.15.2 give ForwardRef('x') and int for the keys 'x' and int; 3.12.16 and 3.13.18 refuse each key. | Decide where the root attaches. The candidate is the read that can give the class object together with a subscript, as reached_by does for the importer entries, so that no other program links typing. The other candidate is a native ForwardRef. Then run a program without an import of typing on native and WASM. |
 | HF-1495 | Two facts about the native type parameters. The lazy cells of a type parameter and a type alias use plain reads and one exchange. They rely on the attached runtime token and are not safe without a GIL. The four evaluate_* fields and the lazy path that reads them have no producer yet, so no program proves them. | 2026-12-24, fresh review of lane/native-typing-ast-2 5198996f2f, read: runtime/molt-runtime/src/builtins/types/typing.rs, Evaluation. The compiler lowering of PEP 695 syntax is the producer; HF-1322 names it. One text also differs: TypeVar('X', name='Q') on 3.12 and 3.13 gives CPython's 'invalid keyword argument for typevar()', and Molt names the argument and its position, as 3.14 does. | Give the cells the lock rule of the free-threading design, together with HF-1423. Prove the lazy path with tests/differential/basic/pep695_type_params_syntax.py when HF-1322 lands its producer. |
+| HF-1544 | A builtin type that has no `__new__` did not carry CPython's no-instances flag. `object.__new__(cls)` on generator, dict_keys and the other types of that kind gave a Molt text, or made no difference between 3.12 and 3.13. Four helper types of `_contextvars`, the capsule, the member and getset descriptors and `typing.Union` each had a `__new__` that only refused, with their own copies of the text. CPython derives the flag in `type_ready_set_new`: static type, base `object`, NULL `tp_new`. Still open: a subclass of enumerate, reversed, zip, map, filter or super cannot be constructed, because the payload has no room for the fields of a subclass. | The class seal now derives the flag (`ClassSemanticPolicy::seal`). One table in `native_constructors.rs` declares the `__new__` of the builtin family. The method tables publish from it and the seal reads it. Bool, range, slice, enumerate, reversed, zip, map, filter, super, the three singletons, code, traceback and FrameLocalsProxy get the `__new__` that CPython has. The refusing `__new__` copies are deleted. `tests/differential/stdlib/types_without_instances.py` compares flag, own `__new__` and texts for every type that the program can reach. It has not run yet. | Run the program on 3.12, 3.13, 3.14 and 3.15 against CPython, native and WASM. Then give the six iterator and super payloads an owner class with subclass fields. |
 | HF-1383 | An unsupported construct in reached source is refused only after the full solve, not when the module is parsed. | 2026-12-21, farm run 1f9669db, 3.15.2, Linux ARM64: `lazy import` (PEP 810) at `Lib/_colorize.py:7` stops unicode_surrogate_handling after 330.5 s, codecs_error_handlers_basic after 315.5 s and re_parity after 319.4 s. The parser has the fact when it reads the module. | Owner: integrator, discovery. Report the refusal when the module enters the graph. PEP 810 slice 1 removes this instance and not the cause. Close it when a program that reaches an unsupported construct fails within the parse time of its reached source. |
 | HF-1382 | A freestanding WASM program traps before its first statement. Runtime start makes four host reads, and `tools/wasm_stub_wasi.py` replaces each import with a bare `unreachable`. | 2026-12-22, `tests/fixtures/freestanding_hello.py`, 3.15.2, dev, Linux ARM64. Farm run 77c68369: hosted exits 0, freestanding traps. Farm run 272f3954 answers one import at a time, and the trap moves: `random_get` (std `RandomState`, from the `REPR_SET` thread-local in `order_destructor_thread_locals`), `environ_sizes_get` (`runtime_flags::enabled`), `clock_time_get` (the audit event for the hash-secret read of the environment), `args_sizes_get` (`sys_populate_argv_executable`). With all four answered the program exits 0. `tests/test_wasm_freestanding.py` never runs a module. HF-639 holds the stub history. | Owner: integrator; it waits behind `_io` and `_sre`. Runtime start must not need a host source that it never uses. Do not answer `random_get` with a constant: hash seeds would silently become predictable. A stub that is reached must name the import it replaced. Maps with trusted keys (addresses, ids) need no seed; `molt-obj-model/src/address_hash.rs` has that hasher. Close it when a check runs a freestanding module and compares its result with the hosted one. |
 | HF-1381 | Error text drops the module from a native class's name. CPython prints the class's `tp_name`, such as `weakref.ProxyType` or `_io.BytesIO`; Molt prints `ProxyType`. | 2026-12-22, farm run 46bc1e33, CPython 3.15.2, native and WASM: `hash(proxy)` says `unhashable type: 'ProxyType'`. `class_name_for_error` returns the short name and has about 170 uses in `molt-runtime`. `class_c_name_bits` (`object/class_storage.rs`) already owns the full name, but only the C-API and the native callables read it. | Owner: W2 provider lane. Route every use that prints a `tp_name` through `class_tp_name` and every `%T` use through `class_fully_qualified_name`; the `_weakref` slice adds the first and does this for the hash sites. Close it when no error text reads the short name and one differential covers attribute, call, operand and hash errors on native classes. |

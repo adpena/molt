@@ -242,6 +242,9 @@ pub(super) unsafe fn call_type_with_arguments(
             return crate::builtins::types::class_model::type_of_owned(_py, pos_args[0]);
         }
         if builtin_fast {
+            if crate::object::class_storage::refuse_instantiation(_py, call_ptr) {
+                return MoltObject::none().bits();
+            }
             if class_bits == builtins.super_type {
                 return crate::builtins::types::descriptor_objects::super_call(
                     _py,
@@ -406,6 +409,20 @@ pub(super) unsafe fn call_type_with_arguments(
             &arguments,
             initializer_code,
         )
+    }
+}
+
+/// Call a class whose construction `type.__call__` reads itself, for its
+/// published `__new__`. `kwargs` is the call's own dictionary.
+pub(crate) unsafe fn call_exact_builtin_class(
+    py: &PyToken<'_>,
+    class: *mut u8,
+    values: &[u64],
+    kwargs: u64,
+) -> u64 {
+    match CallArguments::capi(py, None, values, kwargs) {
+        Ok(arguments) => unsafe { call_type_with_arguments(py, class, arguments, None) },
+        Err(error) => error,
     }
 }
 

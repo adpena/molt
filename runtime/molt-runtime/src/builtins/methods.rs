@@ -120,15 +120,15 @@ pub(crate) use common::{
     alloc_builtin_function, alloc_builtin_function_with_defaults,
     alloc_builtin_function_with_signature, alloc_python_function, alloc_variadic_function,
     builtin_func_bits, builtin_func_bits_with_bind_kind, builtin_func_bits_with_defaults_tuple,
-    builtin_func_bits_with_signature, builtin_variadic_func_bits, configure_builtin_signature,
-    init_native_callable,
+    builtin_func_bits_with_signature, builtin_owner_context_func_bits, builtin_variadic_func_bits,
+    configure_builtin_signature, init_native_callable,
 };
 #[cfg(test)]
 pub(crate) use core_types::type_method_bits;
 pub(crate) use core_types::{
     memoryview_method_bits, object_method_bits, range_method_bits, type_delattr, type_setattr,
 };
-pub(crate) use dispatch::{builtin_class_method_bits, publish_builtin_class_methods};
+pub(crate) use dispatch::{builtin_class_method_bits, io_new_bits, publish_builtin_class_methods};
 pub(crate) use io::file_method_bits;
 pub(crate) use numeric::{complex_method_bits, float_method_bits, int_method_bits};
 pub(crate) use sequence::{

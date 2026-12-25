@@ -371,19 +371,12 @@ pub(crate) fn token_class(py: &PyToken<'_>) -> u64 {
 fn missing(py: &PyToken<'_>) -> u64 {
     let state = &runtime_state(py).types;
     crate::object::init_atomic_bits(py, &state.context_missing, || {
-        let methods = [
-            variadic(
-                crate::NameId::DunderNew,
-                Kind::Constructor,
-                fn_ref!(molt_contextvars_missing_new),
-            ),
-            Method::fixed(
-                crate::NameId::DunderRepr,
-                Kind::WrapperDescriptor,
-                fn_ref!(molt_contextvars_missing_repr),
-                1,
-            ),
-        ];
+        let methods = [Method::fixed(
+            crate::NameId::DunderRepr,
+            Kind::WrapperDescriptor,
+            fn_ref!(molt_contextvars_missing_repr),
+            1,
+        )];
         // CPython's tp_name "Token.MISSING": module "Token", name "MISSING".
         let cls = class(
             py,
@@ -404,25 +397,12 @@ fn missing(py: &PyToken<'_>) -> u64 {
 }
 fn iterator_class(py: &PyToken<'_>, mode: ContextIteratorKind) -> u64 {
     let state = &runtime_state(py).types;
-    let (slot, name, new) = match mode {
-        ContextIteratorKind::Keys => (
-            &state.context_keys_iterator_class,
-            "keys",
-            fn_ref!(molt_contextvars_keys_new),
-        ),
-        ContextIteratorKind::Values => (
-            &state.context_values_iterator_class,
-            "values",
-            fn_ref!(molt_contextvars_values_new),
-        ),
-        ContextIteratorKind::Items => (
-            &state.context_items_iterator_class,
-            "items",
-            fn_ref!(molt_contextvars_items_new),
-        ),
+    let (slot, name) = match mode {
+        ContextIteratorKind::Keys => (&state.context_keys_iterator_class, "keys"),
+        ContextIteratorKind::Values => (&state.context_values_iterator_class, "values"),
+        ContextIteratorKind::Items => (&state.context_items_iterator_class, "items"),
     };
     let methods = [
-        variadic(crate::NameId::DunderNew, Kind::Constructor, new),
         Method::fixed(
             crate::NameId::DunderIter,
             Kind::WrapperDescriptor,
@@ -598,46 +578,6 @@ pub(crate) fn molt_contextvars_new_attached_body(
         new_context(py).unwrap_or_else(none)
     })
 }
-/// How CPython refuses to construct a `_contextvars` helper type.
-#[derive(Clone, Copy)]
-enum Refusal {
-    /// `Token`'s own `tp_new`.
-    Token,
-    /// No `tp_new`: `Py_TPFLAGS_DISALLOW_INSTANTIATION` from 3.13, and
-    /// `object.__new__`'s safety check before it.
-    Disallowed,
-}
-
-fn unconstructible(
-    py: &PyToken<'_>,
-    declaring: u64,
-    receiver: u64,
-    label: &str,
-    refusal: Refusal,
-) -> u64 {
-    if declaring == 0
-        || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(receiver))
-            .is_none()
-    {
-        return none();
-    }
-    match refusal {
-        Refusal::Token => raise_exception::<u64>(
-            py,
-            BuiltinExc::RuntimeError,
-            "Tokens can only be created by ContextVars",
-        ),
-        Refusal::Disallowed => {
-            let message = if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
-                format!("cannot create '{label}' instances")
-            } else {
-                format!("object.__new__({label}) is not safe, use {label}.__new__()")
-            };
-            raise_exception::<u64>(py, BuiltinExc::TypeError, &message)
-        }
-    }
-}
-
 pub(crate) fn molt_contextvars_token_new_attached_body(
     _py: &crate::PyToken<'_>,
     class: u64,
@@ -645,73 +585,17 @@ pub(crate) fn molt_contextvars_token_new_attached_body(
     _kwargs: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        unconstructible(py, token_class(py), class, "Token", Refusal::Token)
-    })
-}
-
-pub(crate) fn molt_contextvars_missing_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let _ = missing(py);
-        let declaring = runtime_state(py)
-            .types
-            .context_missing_class
-            .load(std::sync::atomic::Ordering::Acquire);
-        unconstructible(py, declaring, class, "Token.MISSING", Refusal::Disallowed)
-    })
-}
-
-pub(crate) fn molt_contextvars_keys_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        unconstructible(
+        let declaring = token_class(py);
+        if declaring == 0
+            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
+                .is_none()
+        {
+            return none();
+        }
+        raise_exception::<u64>(
             py,
-            iterator_class(py, ContextIteratorKind::Keys),
-            class,
-            "keys",
-            Refusal::Disallowed,
-        )
-    })
-}
-
-pub(crate) fn molt_contextvars_values_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        unconstructible(
-            py,
-            iterator_class(py, ContextIteratorKind::Values),
-            class,
-            "values",
-            Refusal::Disallowed,
-        )
-    })
-}
-
-pub(crate) fn molt_contextvars_items_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    class: u64,
-    _args: u64,
-    _kwargs: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        unconstructible(
-            py,
-            iterator_class(py, ContextIteratorKind::Items),
-            class,
-            "items",
-            Refusal::Disallowed,
+            BuiltinExc::RuntimeError,
+            "Tokens can only be created by ContextVars",
         )
     })
 }
