@@ -328,6 +328,23 @@ unsafe fn drain(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> Result<Option<i
     Ok(None)
 }
 
+/// Write the pending data. A stream that also reads then gives its unread data
+/// back, so that the raw stream stands at the position of this one.
+unsafe fn flush_and_rewind(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+    raw: u64,
+) -> Result<Option<i32>, u64> {
+    let blocked = unsafe { drain(py, pointer, raw) }?;
+    if blocked.is_some() || !unsafe { (*file_handle_ptr(pointer)).readable } {
+        return Ok(blocked);
+    }
+    let unread = unsafe { unread_bytes(&*file_handle_ptr(pointer)) };
+    let rewound = buffered::raw_seek(py, raw, -(unread as i64), 1);
+    clear_read_buffer(unsafe { &mut *file_handle_ptr(pointer) });
+    rewound.map(|_| None)
+}
+
 pub(super) unsafe fn write(
     py: &PyToken<'_>,
     _bits: u64,
@@ -425,7 +442,7 @@ pub(super) unsafe fn flush(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64
         Ok(raw) => raw,
         Err(error) => return error,
     };
-    match unsafe { drain(py, pointer, raw.bits()) } {
+    match unsafe { flush_and_rewind(py, pointer, raw.bits()) } {
         Ok(None) => MoltObject::none().bits(),
         Ok(Some(errno)) => blocking(py, errno, 0),
         Err(error) => error,
@@ -463,6 +480,10 @@ pub(super) unsafe fn tell(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64 
                 .pending
         })
         .unwrap_or(end - start);
+    let unread = unsafe { unread_bytes(&*file_handle_ptr(pointer)) };
+    if unread != 0 {
+        return int_bits_from_i64(py, position.saturating_sub(unread as i64).max(0));
+    }
     match position.checked_add(count as i64) {
         Some(position) => int_bits_from_i64(py, position),
         None => raise_exception(
@@ -471,6 +492,18 @@ pub(super) unsafe fn tell(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64 
             "buffered position exceeds file offset range",
         ),
     }
+}
+
+/// Where the file below a stream stands, without a call of the raw stream.
+unsafe fn raw_position(py: &PyToken<'_>, pointer: *mut u8) -> Result<i64, u64> {
+    let state = Arc::clone(file_handle_physical_state(py, unsafe {
+        &*file_handle_ptr(pointer)
+    })?);
+    let mut backend = state.backend.lock().unwrap();
+    let Some(backend) = backend.as_mut() else {
+        return Err(unsafe { closed::refuse(py, pointer, crate::NameId::Seek) });
+    };
+    unsafe { backend_tell(py, &state, backend) }.map(|position| position as i64)
 }
 
 pub(super) unsafe fn seek(
@@ -509,6 +542,18 @@ pub(super) unsafe fn seek(
     let Some(offset) = off_t(py, offset) else {
         return MoltObject::none().bits();
     };
+    // Inside the read buffer the raw stream keeps its position, and no lock is
+    // necessary. Unread data means that no written data waits.
+    if matches!(whence, 0 | 1) && unsafe { unread_bytes(&*file_handle_ptr(pointer)) } != 0 {
+        let position = match unsafe { raw_position(py, pointer) } {
+            Ok(position) => position,
+            Err(error) => return error,
+        };
+        let handle = unsafe { &mut *file_handle_ptr(pointer) };
+        if let Some(position) = buffered::seek_in_buffer(handle, position, offset, whence) {
+            return int_bits_from_i64(py, position);
+        }
+    }
     let _operation = match unsafe { Operation::enter(py, pointer, true) } {
         Ok(owner) => owner,
         Err(error) => return error,
@@ -522,8 +567,17 @@ pub(super) unsafe fn seek(
         Ok(Some(errno)) => return blocking(py, errno, 0),
         Err(error) => return error,
     }
+    let unread = unsafe { unread_bytes(&*file_handle_ptr(pointer)) } as i64;
+    let offset = if whence == 1 {
+        offset.saturating_sub(unread)
+    } else {
+        offset
+    };
     match buffered::raw_seek(py, raw.bits(), offset, whence) {
-        Ok(position) => int_bits_from_i64(py, position),
+        Ok(position) => {
+            clear_read_buffer(unsafe { &mut *file_handle_ptr(pointer) });
+            int_bits_from_i64(py, position)
+        }
         Err(error) => error,
     }
 }
@@ -542,7 +596,7 @@ pub(super) unsafe fn truncate(py: &PyToken<'_>, bits: u64, pointer: *mut u8, siz
         Ok(raw) => raw,
         Err(error) => return error,
     };
-    match unsafe { drain(py, pointer, raw.bits()) } {
+    match unsafe { flush_and_rewind(py, pointer, raw.bits()) } {
         Ok(None) => {}
         Ok(Some(errno)) => return blocking(py, errno, 0),
         Err(error) => return error,

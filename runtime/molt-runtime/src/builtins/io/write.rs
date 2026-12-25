@@ -209,6 +209,11 @@ pub(crate) fn molt_file_write_attached_body(
             {
                 return file_write_once(_py, ptr, input.as_ref().unwrap());
             }
+            // CPython takes the lock before it looks whether the file is closed.
+            let _operation = match buffered::Operation::enter_unless(_py, ptr, |_| false) {
+                Ok(operation) => operation,
+                Err(error) => return error,
+            };
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
@@ -476,7 +481,7 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
         if reader {
             return buffered_reader::flush(_py, handle_bits, ptr);
         }
-        if buffered::is_writer(_py, ptr) {
+        if buffered::is_writer(_py, ptr) || buffered::applies(ptr) {
             return buffered_writer::flush(_py, handle_bits, ptr);
         }
         let handle = &mut *handle_ptr;

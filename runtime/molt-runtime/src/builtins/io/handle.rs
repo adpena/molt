@@ -419,6 +419,10 @@ pub(super) unsafe fn file_handle_raw_bits(py: &PyToken<'_>, object: *mut u8) -> 
         handle.backing = StreamBacking::Child;
         let memory = std::mem::replace(&mut handle.mem_bits, 0);
         (*file_handle_ptr(raw)).owns_fd = handle.owns_fd;
+        // A program can now put its own methods on the raw stream.
+        if StreamClass::of_stream(py, object) == Some(StreamClass::BufferedRandom) {
+            buffered::guard(handle);
+        }
         let closed = handle.lifecycle == StreamLifecycle::Closed;
         inc_ref_bits(py, bits);
         dec_ref_bits(py, memory);

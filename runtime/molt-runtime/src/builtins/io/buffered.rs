@@ -101,19 +101,28 @@ pub(super) unsafe fn prepare(
                 return Err(MoltObject::none().bits());
             }
         }
-        (*file_handle_ptr(pointer)).buffered_operation = Some(Arc::new(BufferedOperation {
-            owner: Mutex::new(Default::default()),
-            ready: std::sync::Condvar::new(),
-        }));
+        guard(&mut *file_handle_ptr(pointer));
         Ok(())
     }
+}
+
+/// The one guard of a stream against calls that come back into it.
+pub(super) fn guard(handle: &mut MoltFileHandle) -> &Arc<BufferedOperation> {
+    handle.buffered_operation.get_or_insert_with(|| {
+        Arc::new(BufferedOperation {
+            owner: Mutex::new(Default::default()),
+            ready: std::sync::Condvar::new(),
+        })
+    })
 }
 
 /// Index conversion may replace raw methods. Promote before invoking it so the
 /// existing operation owner protects the post-conversion callback path.
 pub(super) unsafe fn prepare_conversion(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
     unsafe {
-        if (!is_reader(py, pointer) && !is_writer(py, pointer)) || applies(pointer) {
+        if applies(pointer)
+            || !StreamClass::of_stream(py, pointer).is_some_and(StreamClass::is_buffered)
+        {
             return Ok(());
         }
         file_handle_require_attached(py, &*file_handle_ptr(pointer))?;
@@ -125,10 +134,7 @@ pub(super) unsafe fn prepare_conversion(py: &PyToken<'_>, pointer: *mut u8) -> R
                 return Err(MoltObject::none().bits());
             }
         }
-        (*file_handle_ptr(pointer)).buffered_operation = Some(Arc::new(BufferedOperation {
-            owner: Mutex::new(Default::default()),
-            ready: std::sync::Condvar::new(),
-        }));
+        guard(&mut *file_handle_ptr(pointer));
         Ok(())
     }
 }
@@ -224,6 +230,20 @@ pub(super) fn closed(py: &PyToken<'_>, raw: u64) -> Result<bool, u64> {
 /// hold it while calling Python or reacquiring the GIL after a blocking wait.
 pub(super) struct Operation(Option<Arc<BufferedOperation>>);
 impl Operation {
+    /// Enter, unless `served` says that the read buffer answers by itself. A
+    /// stream that no Python code can come back into has no guard, and costs
+    /// one test here.
+    pub(super) unsafe fn enter_unless(
+        py: &PyToken<'_>,
+        pointer: *mut u8,
+        served: impl FnOnce(&MoltFileHandle) -> bool,
+    ) -> Result<Option<Self>, u64> {
+        if !unsafe { applies(pointer) } || served(unsafe { &*file_handle_ptr(pointer) }) {
+            return Ok(None);
+        }
+        unsafe { Self::enter(py, pointer, true) }.map(Some)
+    }
+
     pub(super) unsafe fn enter(
         py: &PyToken<'_>,
         pointer: *mut u8,
@@ -251,15 +271,14 @@ impl Operation {
             }
             if owner.thread == current {
                 drop(owner);
-                return Err(raise_exception(
-                    py,
-                    BuiltinExc::RuntimeError,
-                    if unsafe { is_reader(py, pointer) } {
-                        "reentrant call inside buffered reader"
-                    } else {
-                        "reentrant call inside buffered writer"
-                    },
-                ));
+                let stream = MoltObject::from_ptr(pointer);
+                let shown = crate::object::ops_format::format_obj_bytes(py, stream);
+                if exception_pending(py) {
+                    return Err(MoltObject::none().bits());
+                }
+                let shown = String::from_utf8_lossy(&shown);
+                let message = format!("reentrant call inside {shown}");
+                return Err(raise_exception(py, BuiltinExc::RuntimeError, &message));
             }
             let suspended = crate::concurrency::gil::GilReleaseGuard::suspend();
             owner = state
@@ -275,15 +294,7 @@ impl Operation {
     pub(super) unsafe fn callback(py: &PyToken<'_>, pointer: *mut u8) -> Result<Self, u64> {
         unsafe {
             let handle = &mut *file_handle_ptr(pointer);
-            let state = handle
-                .buffered_operation
-                .get_or_insert_with(|| {
-                    Arc::new(BufferedOperation {
-                        owner: Mutex::new(Default::default()),
-                        ready: std::sync::Condvar::new(),
-                    })
-                })
-                .clone();
+            let state = Arc::clone(guard(handle));
             if state
                 .owner
                 .lock()
@@ -349,8 +360,7 @@ pub(super) unsafe fn checked_raw<'a>(
         || closed(py, raw.bits())?;
     // CPython's buffered closed check permits consuming existing read-ahead
     // after the raw stream closes. Refilling still observes the raw failure.
-    let buffered_read =
-        unsafe { is_reader(py, pointer) && unread_bytes(&*file_handle_ptr(pointer)) != 0 };
+    let buffered_read = unsafe { unread_bytes(&*file_handle_ptr(pointer)) } != 0;
     if is_closed && !buffered_read {
         return Err(unsafe { closed::refuse(py, pointer, operation) });
     }
@@ -607,8 +617,32 @@ pub(super) unsafe fn initialize_random(
     }
     unsafe {
         let source = open_source(py, pointer, raw)?;
-        super::handle::bind_physical_stream(py, pointer, source, raw, size, None)
+        super::handle::bind_physical_stream(py, pointer, source, raw, size, None)?;
+        guard(&mut *file_handle_ptr(pointer));
     }
+    Ok(())
+}
+
+/// A seek that stays inside the read buffer. `position` is the position of the
+/// raw stream, which does not move.
+pub(super) fn seek_in_buffer(
+    handle: &mut MoltFileHandle,
+    position: i64,
+    offset: i64,
+    whence: libc::c_int,
+) -> Option<i64> {
+    let available = unread_bytes(handle) as i128;
+    let logical = i128::from(position) - available;
+    let delta = match whence {
+        0 => i128::from(offset) - logical,
+        1 => i128::from(offset),
+        _ => return None,
+    };
+    if available == 0 || delta < -(handle.read_pos as i128) || delta > available {
+        return None;
+    }
+    handle.read_pos = (handle.read_pos as i128 + delta) as usize;
+    Some((logical + delta).max(0) as i64)
 }
 
 /// `whence` as `_io._Buffered.seek` admits it, before it reads its stream.

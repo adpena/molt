@@ -797,16 +797,8 @@ pub(super) unsafe fn seek(
             },
         };
         let handle = unsafe { &mut *file_handle_ptr(pointer) };
-        let available = unread_bytes(handle) as i128;
-        let logical = i128::from(position) - available;
-        let delta = if whence == 0 {
-            i128::from(offset) - logical
-        } else {
-            i128::from(offset)
-        };
-        if available > 0 && delta >= -(handle.read_pos as i128) && delta <= available {
-            handle.read_pos = (handle.read_pos as i128 + delta) as usize;
-            return int_bits_from_i64(py, (logical + delta).max(0) as i64);
+        if let Some(position) = buffered::seek_in_buffer(handle, position, offset, whence) {
+            return int_bits_from_i64(py, position);
         }
     }
     let _operation = match unsafe { Operation::enter(py, pointer, true) } {

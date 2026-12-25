@@ -61,6 +61,12 @@ pub(crate) fn molt_file_read_attached_body(
             if !handle.readable {
                 return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
+            let served =
+                |handle: &MoltFileHandle| size.is_some_and(|size| size <= unread_bytes(handle));
+            let _operation = match buffered::Operation::enter_unless(_py, ptr, served) {
+                Ok(operation) => operation,
+                Err(error) => return error,
+            };
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
                 Err(error) => return error,
@@ -299,6 +305,11 @@ pub(crate) fn molt_file_read1_attached_body(
             if !handle.readable {
                 return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
+            let served = |handle: &MoltFileHandle| size == Some(0) || unread_bytes(handle) != 0;
+            let _operation = match buffered::Operation::enter_unless(_py, ptr, served) {
+                Ok(operation) => operation,
+                Err(error) => return error,
+            };
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
                 Err(error) => return error,
@@ -644,6 +655,13 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
     })
 }
 
+/// Whether the unread data of a stream answers one `readline` by itself.
+fn line_in_buffer(handle: &MoltFileHandle, limit: Option<usize>) -> bool {
+    let unread = &handle.read_buf[handle.read_buf.len() - unread_bytes(handle)..];
+    let limited = limit.is_some_and(|limit| limit <= unread.len());
+    limited || unread.contains(&b'\n')
+}
+
 pub(crate) fn molt_file_readline_attached_body(
     _py: &crate::PyToken<'_>,
     handle_bits: u64,
@@ -678,6 +696,11 @@ pub(crate) fn molt_file_readline_attached_body(
             if !handle.readable {
                 return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
+            let served = |handle: &MoltFileHandle| line_in_buffer(handle, size);
+            let _operation = match buffered::Operation::enter_unless(_py, ptr, served) {
+                Ok(operation) => operation,
+                Err(error) => return error,
+            };
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
                 Err(error) => return error,
@@ -856,7 +879,7 @@ pub(crate) fn molt_file_readlines_attached_body(
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
-            if buffered::is_reader(_py, ptr) {
+            if buffered::is_reader(_py, ptr) || buffered::applies(ptr) {
                 return io_base_readlines(_py.attached_context(), handle_bits, hint_bits);
             }
             let handle = &mut *handle_ptr;
@@ -1170,6 +1193,13 @@ fn file_readinto_impl(_py: &PyToken<'_>, handle_bits: u64, buffer_bits: u64, nam
         if !handle.readable {
             return closed::refuse_direction(_py, ptr, closed::Direction::Read);
         }
+        let served = |handle: &MoltFileHandle| {
+            unread_bytes(handle) != 0 && buffer.len() <= unread_bytes(handle)
+        };
+        let _operation = match buffered::Operation::enter_unless(_py, ptr, served) {
+            Ok(operation) => operation,
+            Err(error) => return error,
+        };
         if buffer.len() == 0 {
             return MoltObject::from_int(0).bits();
         }
@@ -1251,6 +1281,10 @@ pub(crate) fn molt_file_peek_attached_body(
             if handle.buffer_size <= 0 {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "peek");
             }
+            let _operation = match buffered::Operation::enter_unless(_py, ptr, |_| false) {
+                Ok(operation) => operation,
+                Err(error) => return error,
+            };
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
                 Err(error) => return error,

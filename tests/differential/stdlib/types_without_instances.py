@@ -756,6 +756,48 @@ class ClosingSize:
         return 1
 
 
+class CallingSize:
+    def __init__(self, call):
+        self.call = call
+
+    def __index__(self):
+        self.call()
+        return 2
+
+
+class LoggedFile(io.FileIO):
+    """A raw stream that logs its calls and can call back into its owner."""
+
+    log = []
+    hook = None
+
+    def _note(self, name, arguments):
+        self.log.append((name, *arguments))
+        if self.hook is not None and self.hook[0] == name:
+            call, self.hook = self.hook[1], None
+            call()
+
+    def seek(self, *arguments):
+        self._note("seek", arguments)
+        return super().seek(*arguments)
+
+    def tell(self):
+        self._note("tell", ())
+        return super().tell()
+
+    def truncate(self, *arguments):
+        self._note("truncate", arguments)
+        return super().truncate(*arguments)
+
+    def write(self, data):
+        self._note("write", (bytes(data),))
+        return super().write(data)
+
+    def close(self):
+        self._note("close", ())
+        super().close()
+
+
 class NoStart(io.BytesIO):
     def __init__(self):
         pass
@@ -1023,6 +1065,95 @@ with tempfile.TemporaryDirectory() as directory:
 
     with open("made", "rb", opener=opener) as stream:
         print(opened[0], stream.fileno() == opened[1], os.get_inheritable(opened[1]))
+
+    # No call comes back into a buffered stream that is at work.
+    INNER = [
+        ("write", b"QQ"),
+        ("writelines", [b"QQ"]),
+        ("read", 1),
+        ("read", 0),
+        ("read1", 1),
+        ("readinto", bytearray(1)),
+        ("readline",),
+        ("readlines",),
+        ("__next__",),
+        ("peek",),
+        ("flush",),
+        ("seek", 5),
+        ("truncate", 1),
+        ("close",),
+        ("detach",),
+        ("tell",),
+    ]
+    for mode in ["r+b", "wb"]:
+        for name, *arguments in INNER if mode == "r+b" else INNER[:2] + INNER[-6:]:
+            with open("made", "wb") as stream:
+                stream.write(b"abcdef")
+            stream = open("made", mode)
+            method = getattr(stream, name)
+            size = CallingSize(
+                lambda: attempt(f"  inner {name}", lambda: method(*arguments))
+            )
+            print(mode, stream.truncate(size) is size, stream.closed, stream.close())
+            print(content("made"))
+    with open("made", "wb") as stream:
+        stream.write(b"abcdef")
+    stream = open("made", "r+b")
+    attempt(
+        "write", lambda: stream.truncate(CallingSize(lambda: stream.write(b"QQQQ")))
+    )
+    print(stream.closed, stream.read(), stream.close(), content("made"))
+
+    # The calls that a buffered stream makes on its raw stream.
+    raw = LoggedFile("made", "r+")
+    stream = io.BufferedRandom(raw, 4)
+    raw.log.clear()
+
+    def logged(name, *arguments):
+        attempt(f"{name}{arguments}", lambda: getattr(stream, name)(*arguments))
+        print(raw.log)
+        raw.log.clear()
+
+    def read():
+        print(stream.read(1))
+        raw.log.clear()
+
+    read()
+    for name, *arguments in [
+        ("seek", 3),
+        ("seek", 0),
+        ("seek", 2, 1),
+        ("seek", -1, 1),
+        ("tell",),
+        ("seek", -1),
+        ("tell",),
+        ("seek", 1, 1),
+        ("seek", 4, 1),
+        ("seek", -1, 2),
+        ("write", b"XY"),
+        ("tell",),
+        ("truncate",),
+        ("seek", 0),
+    ]:
+        logged(name, *arguments)
+    read()
+    logged("truncate", 5)
+    logged("truncate", -1)
+    read()
+    logged("flush")
+    logged("tell")
+    for outer, *arguments in [("seek", 9), ("truncate", 3), ("close",)]:
+        for name, *given in INNER[:1] + INNER[2:4] + INNER[-6:]:
+            method = getattr(stream, name)
+            label = f"  inner {name}"
+            raw.hook = (outer, lambda: attempt(label, lambda: method(*given)))
+            logged(outer, *arguments)
+            if stream.closed:
+                raw = LoggedFile("made", "r+")
+                stream = io.BufferedRandom(raw, 4)
+                raw.log.clear()
+    stream.close()
+    raw.log.clear()
 
     # Each class judges a position and a size in its own way.
     POSITIONS = [(-1,), (0, 9), (1, 1), (1, 2), (-5, 1), (-5, 2), (1.5,), (-(2**70),)]

@@ -454,17 +454,6 @@ unsafe fn descriptor_offset(py: &PyToken<'_>, pointer: *mut u8, value: u64) -> R
     Err(PathIoError::canonical(libc::EBADF, "Bad file descriptor").raise_errno(py, None))
 }
 
-/// The raw stream of a buffered one that has it as an object. A stream that
-/// `open` made reads and writes the file itself until a program asks for `raw`.
-fn raw_object<'a>(
-    py: &'a PyToken<'_>,
-    handle: &MoltFileHandle,
-) -> Option<molt_runtime_core::OwnedRuntimeValue<'a>> {
-    let raw = handle.buffer_bits;
-    (raw != 0 && !obj_from_bits(raw).is_none())
-        .then(|| molt_runtime_core::OwnedRuntimeValue::retain(py.core_token(), raw))
-}
-
 /// `BytesIO.seek` and `StringIO.seek`. Both arguments convert before the stream
 /// is read. The two classes write their errors differently.
 unsafe fn memory_seek(
@@ -558,24 +547,14 @@ unsafe fn binary_seek(
             } else {
                 offset
             };
-            if let Some(raw) = raw_object(py, handle) {
-                return Ok(Err((raw, offset)));
-            }
             let position = unsafe { backend_seek(py, handle, backend, offset, whence) };
             let position = position.inspect_err(|_| {
                 refuse_position(py, pointer, state);
             })?;
             clear_read_buffer(handle);
-            Ok(Ok(position as i64))
+            Ok(position as i64)
         };
-    let position = match unsafe { with_backend(py, pointer, Seek, step) }? {
-        Ok(position) => position,
-        Err((raw, offset)) => {
-            let position = buffered::raw_seek(py, raw.bits(), offset, whence)?;
-            clear_read_buffer(unsafe { &mut *file_handle_ptr(pointer) });
-            position
-        }
-    };
+    let position = unsafe { with_backend(py, pointer, Seek, step) }?;
     Ok(int_bits_from_i64(py, position))
 }
 
@@ -1110,12 +1089,9 @@ unsafe fn binary_truncate(
         if !handle.write_buf.is_empty() {
             unsafe { flush_write_buffer(py, handle, backend) }?;
         }
-        unsafe { super::buffer::rewind_read_buffer(py, handle, backend) }?;
-        Ok(raw_object(py, handle))
+        unsafe { super::buffer::rewind_read_buffer(py, handle, backend) }
     };
-    if let Some(raw) = unsafe { with_backend(py, pointer, Truncate, drain) }? {
-        return Ok(buffered::call(py, raw.bits(), Truncate, Some(size)));
-    }
+    unsafe { with_backend(py, pointer, Truncate, drain) }?;
     let given = if obj_from_bits(size).is_none() {
         None
     } else {
@@ -1131,9 +1107,15 @@ unsafe fn binary_truncate(
             return Err(error.raise_errno(py, None));
         };
         unsafe { backend_truncate(py, handle, backend, length) }?;
-        Ok(int_bits_from_i64(py, size))
+        Ok(size)
     };
-    unsafe { with_backend(py, pointer, Truncate, step) }
+    let length = unsafe { with_backend(py, pointer, Truncate, step) }?;
+    if given.is_none() {
+        return Ok(int_bits_from_i64(py, length));
+    }
+    // The answer is the argument itself.
+    inc_ref_bits(py, size);
+    Ok(size)
 }
 
 /// `TextIOWrapper.truncate` flushes itself and asks its buffer.
