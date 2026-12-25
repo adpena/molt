@@ -584,10 +584,10 @@ fn buffer_export_contract_bytesio_strict_policy_and_flush_retry() {
     let _guard = CApiTestGuard::new();
     crate::with_gil_entry_nopanic!(py, {
         use crate::builtins::io::{
-            file_handle_is_closed, molt_bytesio_new_attached_body,
-            molt_file_close_attached_body, molt_file_flush_attached_body,
-            molt_file_getbuffer_attached_body, molt_file_getvalue_attached_body,
-            molt_file_truncate_attached_body, molt_file_write_attached_body,
+            file_handle_is_closed, molt_bytesio_new_attached_body, molt_file_close_attached_body,
+            molt_file_flush_attached_body, molt_file_getbuffer_attached_body,
+            molt_file_getvalue_attached_body, molt_file_truncate_attached_body,
+            molt_file_write_attached_body,
         };
         let initial = unsafe { molt_bytes_from_attached_body(py, b"abc".as_ptr(), 3) };
         let payload = unsafe { molt_bytes_from_attached_body(py, b"Z".as_ptr(), 1) };
@@ -608,7 +608,10 @@ fn buffer_export_contract_bytesio_strict_policy_and_flush_retry() {
         assert!(!file_handle_is_closed(unsafe { &*handle }));
         // Construct the real BufferedWriter receiver over this BytesIO. Changing
         // BytesIO's buffer_size does not change its semantic export policy.
-        let buffered = crate::molt_object_new_bound_attached_body(py, crate::builtin_classes(py).buffered_writer);
+        let buffered = crate::molt_object_new_bound_attached_body(
+            py,
+            crate::builtin_classes(py).buffered_writer,
+        );
         crate::builtins::io::molt_buffered_init_attached_body(
             py,
             buffered,
