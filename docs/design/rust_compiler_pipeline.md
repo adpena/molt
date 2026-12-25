@@ -1616,7 +1616,29 @@ step 3.
 6. **Add reuse to the same solver.** A sealed library layer and a per-program
    delta are the solve with stored layers, not a second mechanism. They follow
    the first judged program. Exercise cold, retained and edited builds,
-   including removal of a provider and replacement at the same path.
+   including removal of a provider and replacement at the same path. A stored
+   fact records every process-state cell it read, an absent `sys.modules`
+   entry included. This extends the initializer rule in
+   `discovery_value_flow.md`, "Reuse stays monotone", to every stored fact:
+   the read below happens in a called function, not in an initializer.
+   Exercise two programs that answer one library read differently:
+   `dataclasses` reads `sys.modules.get('typing')`, so a program that never
+   loads `typing` and one that does must each get the right `ClassVar`
+   answer. The read happens when a class is decorated, not when
+   `dataclasses` is imported: decorate one class before `typing` loads and
+   one after.
+
+   The baseline before the switch, not a removable amount: these are whole
+   phases on the path the switch deletes. Measured on main `1daaabffa3` (2026-12-24, ARM
+   guest under load, dev profile, Cranelift, tools built, run
+   `20261225T010750Z-e4f5f13f`): a tiny program reaches 388 modules and
+   1,133 standard-library units. Cold it takes 123.6 s: discovery 34.3,
+   lowering 10.3, code generation 72.3, link 2.1. Unchanged it takes 51.0 s:
+   discovery 29.5, lowering 9.9, code generation 4.5, link 1.9. After a
+   one-line edit it takes 54.5 s, of which discovery and lowering are 42.
+   In the unchanged and the edit run, code generation reuses 1,133 of 1,133
+   units. In this run discovery and
+   lowering cost almost as much unchanged as cold.
 
 The schema for the crossings that remain until the switch lives in
 `runtime/backend_protocol.toml` (version
@@ -3202,7 +3224,7 @@ the program refuses. It cannot run a wrong body.
 | Page | What it got wrong |
 | --- | --- |
 | v1 to v3: record library imports with CPython | The texts of a user's call are not in the record |
-| `61249714a1`: a compiled child runs the library | It accepts a text on one call path only. The owner's rule is by site. It needs a build and a link for each text |
+| A compiled child runs the library (an earlier form, not landed) | It accepts a text on one call path only. The owner's rule is by site. It needs a build and a link for each text |
 | The prebuilt WASM evaluator | It needs a WASM engine in a native build. Its traps are a list of imports |
 | v4: an observed text at its site | No traps, no limits, no user calls |
 | v5: v4 with traps and a target child | A Linux host cannot run a Darwin child. The first child needs the text that it must produce. No system mechanism traps the clock |
@@ -3253,8 +3275,8 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
 ### The census
 
 CPython 3.15.2, macOS arm64, `-I -S -B`: 702 library modules, top level and inside packages, each imported in a process of its own. 687 import. 313 evaluate a
-text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules and `61249714a1` states
-337 on Linux for 704. I cannot repeat the first, because its module list was not kept.
+text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules. I cannot
+repeat that count, because its module list was not kept. The same census on Linux gave 337 texts for 704 modules.
 
 | Site | Texts | Constant arguments | Class facts, not covered | Refused | Mapping |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -3304,7 +3326,7 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
   spells: an alias, an argument, `builtins.exec`, or `from builtins import exec`. A place that may give the builtin, and that nothing proves otherwise, has a row with the cause `Unproven`: a name that the module also binds, `exec` read from another owner, and the literal name in a call or a subscript, as in `getattr(builtins, "exec")`. A variable of a function has no row. A name that a program computes, as in `getattr(builtins, "ex" + "ec")`, is not in the report, and it refuses at run time. The same is true of three spellings: the literal kept in a variable, a loop or a container (`n = "exec"; getattr(builtins, n)`), the literal as a keyword argument, and `from other import exec` inside a function. The compiler writes the
   rows to its log as `MOLT_BACKEND: text ...` when it seals a program. The daemon keeps that log. A compiler that runs without the daemon loses it. The Python driver also puts the rows in
   `closed_world_binding_fallbacks`, only when build diagnostics are on.
-- A text that does not parse gets no body. At run time it is a miss and raises `NotImplementedError`, as the owner ruled. CPython raises `SyntaxError`.
+- **Open gap (HF-1408 item 5):** a text that is not valid Python must raise `SyntaxError`, as in CPython. Today it gets no body, so it is a miss and raises `NotImplementedError`. The fix waits for the target's own parser (HF-1416).
 
 ### What the solver must know
 

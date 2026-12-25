@@ -11058,8 +11058,11 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     assert check(fixed) is admission.Outcome.LANDED
 
 
-def test_cargo_comparison_requires_the_recorded_test_paths(tmp_path: Path) -> None:
+def test_cargo_comparison_requires_the_recorded_test_paths(
+    tmp_path: Path, origin_and_clone: tuple[Path, Path]
+) -> None:
     from tools import landing_verdicts as admission
+    from tools.finding_status import LEDGER_PATH
     from tools.molt_dev import Git
     from tools.molt_dev_policy import LandingMode
 
@@ -11131,6 +11134,143 @@ def test_cargo_comparison_requires_the_recorded_test_paths(tmp_path: Path) -> No
     assert not observe("partial", good + "running 1 test\n", 0)
     assert not observe("duplicate", good + good, 0)
     assert not observe("build", "compilation failed\n", 101)
+
+    # A deleted Rust test leaves by the retired-test row, as a pytest node
+    # does. The row names the file; the source and the paired run prove absence.
+    _, work = origin_and_clone
+    lib, other = "crates/a/src/lib.rs", "crates/b/src/lib.rs"
+    gone, old, kept = (
+        f"    #[test]\n    fn {name}() {{}}\n" for name in ("gone", "old", "kept")
+    )
+    body = "mod m {\n    #[test]\n    fn stable() {}\n" + gone + old + kept + "}\n"
+    module = "crates/shared/m.inc"
+    files = {
+        str(LEDGER_PATH): (
+            f"## Open\n\n| HF-1 | feature | retired-test `{lib}::m::gone` "
+            f"deleted with `{lib}`; retired-test `{lib}::m::old` renamed to "
+            f"`{other}::m::stable` with the same assertions; retired-test "
+            f"`{lib}::m::kept` renamed to `{lib}::n::kept` with the same assertions. |\n"
+        ),
+        module: "",
+        "crates/a/Cargo.toml": '[package]\nname = "a"\n',
+        "crates/b/Cargo.toml": '[package]\nname = "b"\n',
+        lib: body,
+        other: "mod m {\n    #[test]\n    fn stable() {}\n}\n",
+    }
+    for path, text in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text, encoding="utf-8")
+    _git(work, "add", "--", *files)
+    _git(work, "commit", "-q", "-m", "base")
+    git = Git(work)
+    start = git.head_sha()
+
+    def head(text: str, *later: str, moved: str | bytes = "") -> str:
+        _git(work, "checkout", "-q", "--detach", start)
+        (work / module).write_bytes(
+            moved.encode("utf-8") if isinstance(moved, str) else moved
+        )
+        for content, message in ((text, "delete\n\nRetires: HF-1"), *zip(later, later)):
+            (work / lib).write_text(content, encoding="utf-8")
+            _git(work, "commit", "-q", "-am", message)
+        return git.head_sha()
+
+    def retire(
+        commit: str,
+        after: str,
+        select: tuple[str, ...] = ("-p", "a"),
+        lost: str = "m::gone",
+    ) -> admission.Outcome:
+        selected = SelectedGate(("cargo", "test", *select, "--lib"), ("cargo",))
+        run = len(list(tmp_path.iterdir()))
+        units = []
+        for label, stdout in (
+            (f"before-{run}", stable + suite(lost, "ok")),
+            (f"after-{run}", after),
+        ):
+            directory = tmp_path / label
+            directory.mkdir()
+            (directory / "gate-001.stdout.log").write_text(stdout, encoding="utf-8")
+            admission.record_unit(
+                selected,
+                1,
+                directory,
+                repo=tmp_path,
+                output=directory,
+                commit=label,
+                passed=True,
+                returncode=0,
+                pytest=False,
+                mode=LandingMode.PRESUBMIT,
+            )
+            units.append(tuple(admission.recorded_units(directory, label)))
+        return admission._compare_observations(
+            git, start, commit, {selected: selected}, units[0], units[1], ()
+        ).outcome
+
+    stable = suite("m::stable", "ok")
+    deleted = head(body.replace(gone, "").replace(old, ""))
+    assert retire(deleted, stable) is admission.Outcome.LANDED
+    # Reported under another status, the test is not absent.
+    assert (
+        retire(deleted, stable + suite("m::gone", "ignored"))
+        is admission.Outcome.REFUSED
+    )
+    # No row names this test; a new pass beside it answers nothing.
+    assert (
+        retire(deleted, stable + suite("m::new", "ok"), lost="m::other")
+        is admission.Outcome.REFUSED
+    )
+    # The same path in another crate is another test.
+    assert retire(deleted, stable, ("-p", "b")) is admission.Outcome.REFUSED
+    # A gate that names no package cannot bind the row's file to its run.
+    assert retire(deleted, stable, ("--workspace",)) is admission.Outcome.REFUSED
+    # A replacement in a crate the gate does not run answers nothing.
+    assert retire(deleted, stable, lost="m::old") is admission.Outcome.REFUSED
+    # A test that a cfg turned off is still in its file.
+    gated = head(body.replace("fn gone", "#[cfg(any())]\n    fn gone"))
+    assert retire(gated, stable) is admission.Outcome.REFUSED
+    # Text that moved out of the crate into an included file still holds it.
+    away = head(
+        'include!("../../shared/m.inc");\n',
+        moved=body.replace("fn gone", "#[cfg(any())]\n    fn gone"),
+    )
+    assert retire(away, stable) is admission.Outcome.REFUSED
+    # So does a comment inside the definition, and a macro call with the name.
+    split = head(body.replace("fn gone", "#[cfg(any())]\n    fn /* x */ gone"))
+    assert retire(split, stable) is admission.Outcome.REFUSED
+    called = head(body.replace(gone, "    #[cfg(any())]\n    t!(gone);\n"))
+    assert retire(called, stable) is admission.Outcome.REFUSED
+    # Block comments nest, also in an included file that is not Rust.
+    nested = head(
+        'include!("../../shared/m.inc");\n',
+        moved=body.replace("fn gone", "#[cfg(any())]\n    fn /* a /* b */ c */ gone"),
+    )
+    assert retire(nested, stable) is admission.Outcome.REFUSED
+    # A comment opener inside a string hides nothing after it.
+    quoted = head(
+        'include!("../../shared/m.inc");\n',
+        moved='const GLOB: &str = "src/*";\n'
+        + body.replace("fn gone", "#[cfg(any())]\n    fn gone"),
+    )
+    assert retire(quoted, stable) is admission.Outcome.REFUSED
+    # A file that names the test and is not text cannot be searched.
+    blob = head(body.replace(gone, "").replace(old, ""), moved=b"\xff fn gone")
+    assert retire(blob, stable) is admission.Outcome.REFUSED
+    # A rename keeps one definition; the old test left beside it is a loss.
+    there = stable + suite("n::kept", "ok")
+    renamed = head(body.replace(kept, "") + "mod n {\n" + kept + "}\n")
+    assert retire(renamed, there, lost="m::kept") is admission.Outcome.LANDED
+    doubled = head(
+        body.replace("fn kept", "#[cfg(any())]\n    fn kept")
+        + "mod n {\n"
+        + kept
+        + "}\n"
+    )
+    assert retire(doubled, there, lost="m::kept") is admission.Outcome.REFUSED
+    # The citing commit must be the only change to the file.
+    again = head(body.replace(gone, ""), body.replace(gone, "    // later\n"))
+    assert retire(again, stable) is admission.Outcome.REFUSED
 
 
 def test_a_differential_timeout_needs_a_pass_on_its_own_cell(tmp_path: Path) -> None:
@@ -14276,7 +14416,14 @@ def test_a_farm_share_goes_only_to_a_host_that_admits_it_whole(
     is cut to what one host admits, and each gate left out holds no verdict."""
     from dataclasses import replace
     from tools import trunk_landing
-    from tools.cross_run import ExecutionIdentity, FarmPurpose, HostOS
+    from tools.cross_run import (
+        ExecutionIdentity,
+        FarmPurpose,
+        Host,
+        HostOS,
+        HostUnreachable,
+        refuse_lost_connection,
+    )
     from tools.molt_dev_policy import SelectedGate
 
     tools = tmp_path / "tools"
@@ -14336,6 +14483,58 @@ profile = "portability"
         trunk_landing.place_run(
             tmp_path, FarmPurpose.PRECHECK, [x86, arm], config=config
         )
+
+    # 2026-12-25: the only x86_64 host left the network. Only two probes that
+    # reach no machine make a host silent. SSH also exits 255 for a live host.
+    def silent(
+        *gates: SelectedGate, **faults: Exception | tuple[Exception, ...]
+    ) -> tuple[str, ...]:
+        left = {n: list(f) for n, f in faults.items() if isinstance(f, tuple)}
+
+        def probe(h: Host) -> trunk_landing.FarmState:
+            fault = left[h.name].pop(0) if left.get(h.name) else faults.get(h.name)
+            if isinstance(fault, Exception):
+                raise fault
+            return states[h.name]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(trunk_landing, "farm_state", probe)
+            return trunk_landing.silent_hosts(
+                tmp_path,
+                FarmPurpose.PRECHECK,
+                gates,
+                config=config,
+                sleep=lambda _: None,
+            )
+
+    def ssh_fault(stderr: str) -> Exception:
+        with pytest.raises(HostUnreachable) as caught:
+            refuse_lost_connection(
+                "gate", subprocess.CompletedProcess(["ssh"], 255, "", stderr)
+            )
+        return caught.value
+
+    gone = ssh_fault("ssh: Could not resolve hostname h: not known\r\n")
+    assert silent(x86, gate=gone) == ("gate",)
+    down = ssh_fault("ssh: connect to host h port 22: Operation timed out\r\n")
+    assert silent(x86, gate=(gone, down)) == ("gate",)
+    for alive in (
+        "ssh: connect to host h port 22: Connection refused\r\n",
+        "ssh: connect to host h port 22: Connection reset by peer\r\n",
+        "ssh: connect to host h port 22: Can't assign requested address\r\n",
+        "u@h: Permission denied (publickey).\r\n",
+        "Host key verification failed.\r\n",
+        "Connection timed out during banner exchange\r\n",
+        "Read from remote host h: Connection reset by peer\r\n",
+        "Wsl/Service/E_UNEXPECTED",
+    ):
+        assert silent(x86, gate=ssh_fault(alive)) == ()
+    assert silent(x86) == ()
+    assert silent(x86, gate=(gone,)) == ()
+    assert silent(x86, gate=subprocess.TimeoutExpired("ssh", 1)) == ()
+    assert silent(x86, gate=RuntimeError("the probe failed")) == ()
+    assert silent(anywhere, gate=gone) == ()
+    assert silent(x86, arm, gate=gone) == ()
 
     farm = trunk_landing.farm_platform(tmp_path, FarmPurpose.PRECHECK)
     assert farm == (
@@ -14631,6 +14830,8 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     """A gate deferred to a cell no executor admits names its cell in the
     receipt and the report. It is no failure, and it is no pass either: it
     holds no verdict, so the run is undecided (2026-12-18 review, finding 1)."""
+    from dataclasses import replace
+
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import (
         Deferred,
@@ -14660,8 +14861,9 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
     table, failed = keep_going_report(result)
     assert not failed
     assert "deferred | - | - | far-cell: echo far" in table
-    with pytest.raises(DriverError, match="unplaced"):
-        _receipt_for(
+
+    def receipt(result: PrecheckResult) -> dict:
+        return _receipt_for(
             result,
             base="b" * 40,
             tree="a" * 40,
@@ -14669,6 +14871,23 @@ def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
             controller=None,
             started_at="t",
         )
+
+    with pytest.raises(DriverError, match="unplaced"):
+        receipt(result)
+    # Silence of every host of the cell is the one deferral a landing may
+    # carry, and the receipt names it. It excuses no other deferral.
+    unanswered = replace(
+        deferred, missing=(Prerequisite(PrerequisiteKind.EXECUTION_HOST, "far"),)
+    )
+    named = replace(result, deferred=(unanswered,))
+    assert named.verdict is GateVerdict.PASSED
+    assert receipt(named)["deferred"] == [
+        "deferred: far-cell: echo far (unproven: no answer from far)"
+    ]
+    mixed = replace(result, deferred=(unanswered, deferred))
+    assert mixed.verdict is GateVerdict.REFUSED
+    with pytest.raises(DriverError, match="unplaced"):
+        receipt(mixed)
 
 
 def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
