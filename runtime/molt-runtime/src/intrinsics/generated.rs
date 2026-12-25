@@ -16460,14 +16460,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_current_native_id),
     },
     IntrinsicSpec {
-        name: "molt_thread_drop",
-        symbol: "molt_thread_drop",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_drop),
-    },
-    IntrinsicSpec {
         name: "molt_thread_excepthook",
         symbol: "molt_thread_excepthook",
         arity: 4,

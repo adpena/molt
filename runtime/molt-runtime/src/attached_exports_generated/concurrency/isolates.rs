@@ -149,15 +149,6 @@ pub unsafe extern "C" fn molt_thread_stack_size_set(__context: u64, size_bits: u
     unsafe { molt_thread_stack_size_set_attached_body(_py, size_bits) }
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[unsafe(export_name = "molt_thread_drop__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_thread_drop(__context: u64, handle_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_drop);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_thread_drop_attached_body(_py, handle_bits) }
-}
-#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(export_name = "molt_thread_registry_active_count__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_thread_registry_active_count(__context: u64) -> u64 {
@@ -278,13 +269,4 @@ pub unsafe extern "C" fn molt_thread_stack_size_set(__context: u64, _size_bits: 
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_thread_stack_size_set_attached_body(_py, _size_bits)
-}
-#[cfg(target_arch = "wasm32")]
-#[unsafe(export_name = "molt_thread_drop__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_thread_drop(__context: u64, _handle_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_drop);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_thread_drop_attached_body(_py, _handle_bits)
 }

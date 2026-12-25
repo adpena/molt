@@ -2860,7 +2860,6 @@ pub enum RuntimeCallable {
     molt_this_payload = 0xFFFFFF5C10C5D7EC,
     molt_thread_current_ident = 0xFFFFFFA834A1A447,
     molt_thread_current_native_id = 0xFFFFFFDC5AF310A5,
-    molt_thread_drop = 0xFFFFFFB801FE8A54,
     molt_thread_excepthook = 0xFFFFFF01675773E9,
     molt_thread_handle_new = 0xFFFFFF733E620C9D,
     molt_thread_handle_set_done = 0xFFFFFFE4DB2BB407,
@@ -6272,7 +6271,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_this_payload.key() == runtime_callable_key("molt_this_payload"));
     assert!(RuntimeCallable::molt_thread_current_ident.key() == runtime_callable_key("molt_thread_current_ident"));
     assert!(RuntimeCallable::molt_thread_current_native_id.key() == runtime_callable_key("molt_thread_current_native_id"));
-    assert!(RuntimeCallable::molt_thread_drop.key() == runtime_callable_key("molt_thread_drop"));
     assert!(RuntimeCallable::molt_thread_excepthook.key() == runtime_callable_key("molt_thread_excepthook"));
     assert!(RuntimeCallable::molt_thread_handle_new.key() == runtime_callable_key("molt_thread_handle_new"));
     assert!(RuntimeCallable::molt_thread_handle_set_done.key() == runtime_callable_key("molt_thread_handle_set_done"));

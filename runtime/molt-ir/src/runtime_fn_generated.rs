@@ -2653,7 +2653,6 @@ pub enum RuntimeFn {
     ThisPayload,
     ThreadCurrentIdent,
     ThreadCurrentNativeId,
-    ThreadDrop,
     ThreadExcepthook,
     ThreadHandleNew,
     ThreadHandleSetDone,
@@ -5498,7 +5497,6 @@ impl RuntimeFn {
         Self::ThisPayload,
         Self::ThreadCurrentIdent,
         Self::ThreadCurrentNativeId,
-        Self::ThreadDrop,
         Self::ThreadExcepthook,
         Self::ThreadHandleNew,
         Self::ThreadHandleSetDone,
@@ -5821,7 +5819,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2841;
+    pub const COUNT: usize = 2840;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -5868,7 +5866,6 @@ impl RuntimeFn {
             self,
             Self::ThreadCurrentIdent
                 | Self::ThreadCurrentNativeId
-                | Self::ThreadDrop
                 | Self::ThreadExcepthook
                 | Self::ThreadHandleNew
                 | Self::ThreadHandleSetDone
@@ -47691,23 +47688,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_thread_drop",
-        linker_symbol: "molt_thread_drop__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFB801FE8A54,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_thread_excepthook",
         linker_symbol: "molt_thread_excepthook__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -53227,7 +53207,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "79b9d17f668d9a24c60167394d1e439a25fae7878ffa187ddfc4cd81b6685c2b";
+    "9accf87e8e594a5905ef68f16acf9bda177097b4dca538013d2419665e2080f1";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
