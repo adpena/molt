@@ -702,15 +702,42 @@ pub(crate) fn raise_unicode_encode_error<T: ExceptionSentinel>(
     _py: &PyToken<'_>,
     encoding: &str,
     object_bits: u64,
-    start: usize,
-    end: usize,
-    reason: &str,
+    last: (usize, usize, &str),
+    initial_error: Option<(usize, usize, &str)>,
 ) -> T {
-    if let Some(exception) = unicode_encode_error(_py, encoding, object_bits, (start, end, reason))
+    let first = initial_error.unwrap_or(last);
+    if let Some(exception) = unicode_encode_error(_py, encoding, object_bits, first)
+        && (initial_error.is_none() || update_unicode_error(_py, exception.bits(), last))
     {
         record_exception_owned(_py, crate::ptr_from_bits(exception.into_bits()));
     }
     T::exception_sentinel()
+}
+
+/// Why a consumer refuses a field of a UnicodeError.
+#[derive(Clone, Copy)]
+pub(crate) enum FieldFault {
+    NotSet,
+    NotBytes,
+    NotText,
+}
+
+/// `check_unicode_error_attribute` (Objects/exceptions.c), reworded in 3.14.
+pub(crate) fn refuse_unicode_field(py: &PyToken<'_>, name: &str, fault: FieldFault) -> u64 {
+    let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    let message = match (modern, fault) {
+        (true, FieldFault::NotSet) => format!("UnicodeError '{name}' attribute is not set"),
+        (true, FieldFault::NotBytes) => {
+            format!("UnicodeError '{name}' attribute must be a bytes")
+        }
+        (true, FieldFault::NotText) => {
+            format!("UnicodeError '{name}' attribute must be a string")
+        }
+        (false, FieldFault::NotSet) => format!("{name} attribute not set"),
+        (false, FieldFault::NotBytes) => format!("{name} attribute must be bytes"),
+        (false, FieldFault::NotText) => format!("{name} attribute must be unicode"),
+    };
+    raise_exception(py, BuiltinExc::TypeError, &message)
 }
 
 /// Supply the missing-iteration diagnostic only when acquisition has not already
@@ -6485,9 +6512,8 @@ mod tests {
                             _py,
                             "us-ascii",
                             input.bits(),
-                            limit,
-                            limit,
-                            "ownership probe",
+                            (limit, limit, "ownership probe"),
+                            None,
                         );
                     }
                     let error = super::ExceptionValue::adopt(_py, exception_last_pending_bits(_py));

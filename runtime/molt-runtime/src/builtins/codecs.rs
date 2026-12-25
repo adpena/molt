@@ -5,16 +5,17 @@ use crate::builtins::codec_registry::{name_argument, text_object};
 use crate::builtins::exceptions::ExceptionValue;
 use crate::object::buffer_exports::ScopedBuffer;
 use crate::object::ops_encoding::{
-    DecodeTextError, EncodeError, EncodingKind, Endian, encode_text_kind, encode_utf7,
-    native_endian,
+    EncodeError, EncodingKind, Endian, encode_text_kind, encode_utf7, native_endian,
 };
+use crate::object::ops_string::bad_argument;
 use crate::object::text_codec::{
-    self as text_codec, Decoder, Encoder, Errors, Pending, RawUnicodeEscape, UnicodeEscape, Utf7,
+    self as text_codec, Decoder, Encoder, Held, Pending, RawUnicodeEscape, UnicodeEscape, Utf7,
     Utf8, Utf16, Utf32,
 };
 use crate::*;
 use molt_obj_model::text_storage::code_points;
 use molt_stdlib_text::codec_registry::PYTHON_ENCODING_ALIASES;
+use std::borrow::Cow;
 
 pub(crate) fn molt_encodings_aliases_map_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
@@ -74,19 +75,18 @@ pub(super) fn errors_argument(
     py: &PyToken<'_>,
     function: NameId,
     bits: u64,
-) -> Result<Option<String>, Pending> {
+) -> Result<Cow<'static, str>, Pending> {
     if obj_from_bits(bits).is_none() {
-        return Ok(None);
+        return Ok(Cow::Borrowed("strict"));
     }
     let label = format!("{}() argument 2", function.as_str());
-    name_argument(py, bits, &label, "str or None").map(Some)
+    name_argument(py, bits, &label, "str or None").map(Cow::Owned)
 }
 
-fn errors_or_strict(errors: Option<&str>) -> &str {
-    errors.unwrap_or("strict")
-}
-
-fn buffer<'a, 'py>(py: &'a PyToken<'py>, object: u64) -> Result<ScopedBuffer<'a, 'py>, Pending> {
+pub(super) fn buffer<'a, 'py>(
+    py: &'a PyToken<'py>,
+    object: u64,
+) -> Result<ScopedBuffer<'a, 'py>, Pending> {
     ScopedBuffer::simple(py, object).map_err(|error| {
         let found = type_name(py, obj_from_bits(object));
         error.raise(
@@ -97,24 +97,37 @@ fn buffer<'a, 'py>(py: &'a PyToken<'py>, object: u64) -> Result<ScopedBuffer<'a,
     })
 }
 
-/// Bytes of a buffer, or the UTF-8 form of a string that has one.
-fn with_text_or_buffer<T>(
-    py: &PyToken<'_>,
+/// A buffer, or the UTF-8 form of a string that has one.
+enum TextOrBuffer<'a, 'py> {
+    Text(Vec<u8>),
+    Buffer(ScopedBuffer<'a, 'py>),
+}
+
+impl Held for TextOrBuffer<'_, '_> {
+    fn held(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text,
+            Self::Buffer(buffer) => buffer.held(),
+        }
+    }
+}
+
+fn text_or_buffer<'a, 'py>(
+    py: &'a PyToken<'py>,
     object: u64,
-    read: impl FnOnce(&[u8]) -> Result<T, Pending>,
-) -> Result<T, Pending> {
+) -> Result<TextOrBuffer<'a, 'py>, Pending> {
     let text = unsafe {
         crate::object::ops_format::with_string_bytes(obj_from_bits(object), |text| {
-            encode_text_kind(text, EncodingKind::Utf8, None)
+            encode_text_kind(text, EncodingKind::Utf8, None).map(Cow::into_owned)
         })
     };
     match text {
-        Some(Ok(text)) => read(&text),
+        Some(Ok(text)) => Ok(TextOrBuffer::Text(text)),
         Some(Err(error)) => {
             error.raise::<()>(py, object);
             Err(Pending)
         }
-        None => read(buffer(py, object)?.as_slice()),
+        None => buffer(py, object).map(TextOrBuffer::Buffer),
     }
 }
 
@@ -132,17 +145,16 @@ fn or_none(result: Result<u64, Pending>) -> u64 {
 
 /// Run one stateful decoder. Without `last`, its incomplete tail stays with
 /// the caller.
-fn decode_with<D: Decoder>(
+pub(super) fn decode_with<D: Decoder>(
     py: &PyToken<'_>,
     decoder: &mut D,
-    errors: Option<&str>,
-    input: &[u8],
+    errors: &str,
+    input: &impl Held,
     at: usize,
     last: bool,
 ) -> Result<(Vec<u8>, usize), Pending> {
-    let errors = Errors::python(py, errors_or_strict(errors), None);
-    text_codec::decode(decoder, errors, input, at, last).map_err(|error| {
-        error.raise::<()>(py, input);
+    text_codec::decode(py, decoder, errors, input, at, last).map_err(|error| {
+        error.raise::<()>(py, input.held());
         Pending
     })
 }
@@ -159,14 +171,7 @@ fn decode_buffer(
         let input = buffer(py, data)?;
         let errors = errors_argument(py, function, errors)?;
         let last = truth(py, last)?;
-        let (text, consumed) = decode_with(
-            py,
-            &mut decoder,
-            errors.as_deref(),
-            input.as_slice(),
-            0,
-            last,
-        )?;
+        let (text, consumed) = decode_with(py, &mut decoder, &errors, &input, 0, last)?;
         Ok(text_result(py, &text, consumed))
     })())
 }
@@ -202,10 +207,8 @@ fn decode_marked<D: Decoder>(
         let errors = errors_argument(py, call.function, call.errors)?;
         let order = call.byteorder.map_or(Ok(0), |bits| byte_order(py, bits))?;
         let last = truth(py, call.last)?;
-        let bytes = input.as_slice();
-        let (endian, at, order) = marked_order(order, mark(bytes));
-        let (text, consumed) =
-            decode_with(py, &mut decoder(endian), errors.as_deref(), bytes, at, last)?;
+        let (endian, at, order) = marked_order(order, mark(input.held()));
+        let (text, consumed) = decode_with(py, &mut decoder(endian), &errors, &input, at, last)?;
         if call.byteorder.is_none() {
             return Ok(text_result(py, &text, consumed));
         }
@@ -258,8 +261,8 @@ fn warn_invalid_escape(py: &PyToken<'_>, invalid: Option<u32>, bytes: bool) -> R
 
 fn decode_unicode_escape(
     py: &PyToken<'_>,
-    errors: Option<&str>,
-    input: &[u8],
+    errors: &str,
+    input: &impl Held,
     last: bool,
 ) -> Result<(Vec<u8>, usize), Pending> {
     let mut decoder = UnicodeEscape::default();
@@ -269,26 +272,24 @@ fn decode_unicode_escape(
 }
 
 /// Decode a whole buffer with one of the runtime's own codecs.
-pub(crate) fn decode_bytes(
+pub(crate) fn decode_bytes<'b>(
     py: &PyToken<'_>,
     kind: EncodingKind,
-    errors: Option<&str>,
-    input: &[u8],
-) -> Result<Vec<u8>, Pending> {
+    errors: &str,
+    input: &'b impl Held,
+) -> Result<Cow<'b, [u8]>, Pending> {
     if kind == EncodingKind::UnicodeEscape {
-        return decode_unicode_escape(py, errors, input, true).map(|(text, _)| text);
+        return decode_unicode_escape(py, errors, input, true).map(|(text, _)| Cow::Owned(text));
     }
-    let errors = || Errors::python(py, errors_or_strict(errors), None);
-    text_codec::decode_kind(kind, errors, input)
+    text_codec::decode_kind(py, kind, errors, input)
         .map(|(text, _)| text)
-        .map_err(|error: DecodeTextError| {
-            error.raise::<()>(py, input);
+        .map_err(|error| {
+            error.raise::<()>(py, input.held());
             Pending
         })
 }
 
 /// Encode the string `object` with one of the runtime's own codecs.
-/// `not_text` raises for an object of another type.
 fn encode_string<T>(
     py: &PyToken<'_>,
     object: u64,
@@ -304,27 +305,21 @@ fn encode_string<T>(
             Err(Pending)
         }
         None => {
-            let found = class_name_for_error(type_of_bits(py, object));
-            let name = function.as_str();
-            raise_exception::<()>(
-                py,
-                BuiltinExc::TypeError,
-                &format!("{name}() argument 1 must be str, not {found}"),
-            );
+            let label = format!("{}() argument 1", function.as_str());
+            bad_argument(py, &label, "str", object);
             Err(Pending)
         }
     }
 }
 
-pub(crate) fn encode_text(
+pub(crate) fn encode_text<'b>(
     py: &PyToken<'_>,
     object: u64,
     kind: EncodingKind,
-    errors: Option<&str>,
-    text: &[u8],
-) -> Result<Vec<u8>, EncodeError> {
-    let errors = || Errors::python(py, errors_or_strict(errors), Some(object));
-    text_codec::encode_kind(kind, errors, text)
+    errors: &str,
+    text: &'b [u8],
+) -> Result<Cow<'b, [u8]>, EncodeError> {
+    text_codec::encode_kind(py, kind, errors, object, text)
 }
 
 /// The function that the codec module of `kind` calls to encode.
@@ -350,12 +345,11 @@ pub(super) fn encode_object(
     py: &PyToken<'_>,
     object: u64,
     kind: EncodingKind,
-    errors: Option<&str>,
+    errors: &str,
 ) -> Result<u64, Pending> {
-    let bytes = encode_string(py, object, encode_function(kind), |text| {
-        encode_text(py, object, kind, errors, text)
+    let ptr = encode_string(py, object, encode_function(kind), |text| {
+        encode_text(py, object, kind, errors, text).map(|bytes| alloc_bytes(py, &bytes))
     })?;
-    let ptr = alloc_bytes(py, &bytes);
     if ptr.is_null() {
         return Err(Pending);
     }
@@ -367,13 +361,14 @@ pub(super) fn decode_object(
     py: &PyToken<'_>,
     object: u64,
     kind: EncodingKind,
-    errors: Option<&str>,
+    errors: &str,
 ) -> Result<u64, Pending> {
-    let text = if kind == EncodingKind::UnicodeEscape {
-        with_text_or_buffer(py, object, |input| decode_bytes(py, kind, errors, input))?
+    let input = if kind == EncodingKind::UnicodeEscape {
+        text_or_buffer(py, object)?
     } else {
-        decode_bytes(py, kind, errors, buffer(py, object)?.as_slice())?
+        TextOrBuffer::Buffer(buffer(py, object)?)
     };
+    let text = decode_bytes(py, kind, errors, &input)?;
     text_object(py, &text).map(ExceptionValue::into_bits)
 }
 
@@ -382,14 +377,14 @@ fn encode_function_result(
     function: NameId,
     object: u64,
     errors: u64,
-    encode: impl FnOnce(&[u8], Option<&str>) -> Result<Vec<u8>, EncodeError>,
+    encode: impl FnOnce(&[u8], &str) -> Result<Vec<u8>, EncodeError>,
 ) -> u64 {
     or_none((|| {
         // Clinic reads the arguments in order, so the string is first.
         encode_string(py, object, function, |_| Ok(()))?;
         let errors = errors_argument(py, function, errors)?;
         let (bytes, consumed) = encode_string(py, object, function, |text| {
-            Ok((encode(text, errors.as_deref())?, code_points(text).count()))
+            Ok((encode(text, &errors)?, code_points(text).count()))
         })?;
         Ok(bytes_result(py, &bytes, consumed))
     })())
@@ -403,7 +398,7 @@ fn encode_with_kind(
     kind: EncodingKind,
 ) -> u64 {
     encode_function_result(py, function, object, errors, |text, errors| {
-        encode_text(py, object, kind, errors, text)
+        encode_text(py, object, kind, errors, text).map(Cow::into_owned)
     })
 }
 
@@ -432,13 +427,11 @@ fn encode_with_order(
 pub(super) fn encode_mapped(
     py: &PyToken<'_>,
     object: u64,
-    errors: Option<&str>,
+    errors: u64,
     encoder: &mut impl Encoder,
-) -> Result<(Vec<u8>, usize), Pending> {
-    encode_string(py, object, NameId::CharmapEncode, |text| {
-        let errors = Errors::python(py, errors_or_strict(errors), Some(object));
-        let bytes = text_codec::encode(encoder, errors, text)?;
-        Ok((bytes, code_points(text).count()))
+) -> u64 {
+    encode_function_result(py, NameId::CharmapEncode, object, errors, |text, errors| {
+        text_codec::encode(py, encoder, errors, object, text)
     })
 }
 
@@ -881,12 +874,13 @@ pub(crate) fn molt_codecs_unicode_escape_decode_attached_body(
     final_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        or_none(with_text_or_buffer(py, data_bits, |input| {
+        or_none((|| {
+            let input = text_or_buffer(py, data_bits)?;
             let errors = errors_argument(py, NameId::UnicodeEscapeDecode, errors_bits)?;
             let last = truth(py, final_bits)?;
-            let (text, consumed) = decode_unicode_escape(py, errors.as_deref(), input, last)?;
+            let (text, consumed) = decode_unicode_escape(py, &errors, &input, last)?;
             Ok(text_result(py, &text, consumed))
-        }))
+        })())
     })
 }
 
@@ -897,13 +891,14 @@ pub(crate) fn molt_codecs_raw_unicode_escape_decode_attached_body(
     final_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        or_none(with_text_or_buffer(py, data_bits, |input| {
+        or_none((|| {
+            let input = text_or_buffer(py, data_bits)?;
             let errors = errors_argument(py, NameId::RawUnicodeEscapeDecode, errors_bits)?;
             let last = truth(py, final_bits)?;
             let (text, consumed) =
-                decode_with(py, &mut RawUnicodeEscape, errors.as_deref(), input, 0, last)?;
+                decode_with(py, &mut RawUnicodeEscape, &errors, &input, 0, last)?;
             Ok(text_result(py, &text, consumed))
-        }))
+        })())
     })
 }
 
@@ -913,10 +908,11 @@ pub(crate) fn molt_codecs_readbuffer_encode_attached_body(
     errors_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        or_none(with_text_or_buffer(py, data_bits, |input| {
+        or_none((|| {
+            let input = text_or_buffer(py, data_bits)?;
             errors_argument(py, NameId::ReadbufferEncode, errors_bits)?;
-            Ok(bytes_result(py, input, input.len()))
-        }))
+            Ok(bytes_result(py, input.held(), input.held().len()))
+        })())
     })
 }
 
@@ -925,7 +921,7 @@ pub(crate) fn molt_codecs_readbuffer_encode_attached_body(
 fn decode_escape(
     py: &PyToken<'_>,
     input: &[u8],
-    errors: Option<&str>,
+    errors: &str,
 ) -> Result<(Vec<u8>, Option<u32>), Pending> {
     let refuse = |message: &str| {
         raise_exception::<()>(py, BuiltinExc::ValueError, message);
@@ -982,7 +978,7 @@ fn decode_escape(
                     (first, _) => {
                         let start = at - 2;
                         at += usize::from(first.is_some());
-                        match errors_or_strict(errors) {
+                        match errors {
                             "strict" => {
                                 return refuse(&format!("invalid \\x escape at position {start}"));
                             }
@@ -1014,12 +1010,13 @@ pub(crate) fn molt_codecs_escape_decode_attached_body(
     errors_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        or_none(with_text_or_buffer(py, data_bits, |input| {
+        or_none((|| {
+            let input = text_or_buffer(py, data_bits)?;
             let errors = errors_argument(py, NameId::EscapeDecode, errors_bits)?;
-            let (bytes, invalid) = decode_escape(py, input, errors.as_deref())?;
+            let (bytes, invalid) = decode_escape(py, input.held(), &errors)?;
             warn_invalid_escape(py, invalid, true)?;
-            Ok(bytes_result(py, &bytes, input.len()))
-        }))
+            Ok(bytes_result(py, &bytes, input.held().len()))
+        })())
     })
 }
 
@@ -1035,12 +1032,7 @@ pub(crate) fn molt_codecs_escape_encode_attached_body(
             .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_BYTES })
             .and_then(|ptr| unsafe { bytes_like_slice(ptr) });
         let Some(input) = input else {
-            let found = class_name_for_error(type_of_bits(py, data_bits));
-            return raise_exception::<_>(
-                py,
-                BuiltinExc::TypeError,
-                &format!("escape_encode() argument 1 must be bytes, not {found}"),
-            );
+            return bad_argument(py, "escape_encode() argument 1", "bytes", data_bits);
         };
         if errors_argument(py, NameId::EscapeEncode, errors_bits).is_err() {
             return MoltObject::none().bits();

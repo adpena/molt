@@ -44,9 +44,9 @@ mod fast_compare;
 mod specialized_list;
 mod subscript;
 
+pub(crate) use super::ops_sys::codec_arguments;
 #[cfg(target_os = "windows")]
 pub use super::ops_sys::molt_set_argv_utf16;
-pub(crate) use super::ops_sys::parse_codec_arg;
 pub(crate) use ascii_bytes::{
     bytes_ascii_capitalize, bytes_ascii_lower, bytes_ascii_swapcase, bytes_ascii_title,
     bytes_ascii_upper, simd_has_any_ascii_lower, simd_has_any_ascii_upper, simd_is_all_ascii_alnum,

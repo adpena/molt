@@ -1,11 +1,12 @@
 //! String encoding and decoding — extracted from ops.rs for maintainability.
 
 use crate::BuiltinExc;
-use crate::object::text_codec::{Errors, decode_kind, encode_kind};
+use crate::object::text_codec::{decode_kind_host, encode_kind_host};
 pub(crate) use molt_stdlib_text::codec_errors::DecodeFailure;
 pub(crate) use molt_stdlib_text::codec_registry::{
     CodecRuntimeClass, EncodingKind, normalize_encoding,
 };
+use std::borrow::Cow;
 
 #[derive(Debug)]
 pub(crate) enum EncodeError {
@@ -13,9 +14,8 @@ pub(crate) enum EncodeError {
     UnknownErrorHandler(String),
     InvalidSequence {
         encoding: &'static str,
-        start: usize,
-        end: usize,
-        reason: &'static str,
+        span: DecodeErrorSpan,
+        initial: Option<DecodeErrorSpan>,
     },
     /// A handler or a mapping raised. The exception is pending.
     Raised,
@@ -41,10 +41,15 @@ impl EncodeError {
             ),
             Self::InvalidSequence {
                 encoding,
-                start,
-                end,
-                reason,
-            } => crate::raise_unicode_encode_error(py, encoding, object_bits, start, end, reason),
+                span,
+                initial,
+            } => crate::raise_unicode_encode_error(
+                py,
+                encoding,
+                object_bits,
+                span.place(),
+                initial.map(DecodeErrorSpan::place),
+            ),
             Self::Raised => T::exception_sentinel(),
         }
     }
@@ -262,15 +267,15 @@ pub(crate) fn encode_string_with_errors(
     let Some(kind) = normalize_encoding(encoding) else {
         return Err(EncodeError::UnknownEncoding(encoding.to_string()));
     };
-    encode_text_kind(bytes, kind, errors)
+    encode_text_kind(bytes, kind, errors).map(Cow::into_owned)
 }
 
-pub(crate) fn encode_text_kind(
-    bytes: &[u8],
+pub(crate) fn encode_text_kind<'b>(
+    bytes: &'b [u8],
     kind: EncodingKind,
     errors: Option<&str>,
-) -> Result<Vec<u8>, EncodeError> {
-    encode_kind(kind, || Errors::host(errors.unwrap_or("strict")), bytes)
+) -> Result<Cow<'b, [u8]>, EncodeError> {
+    encode_kind_host(kind, errors.unwrap_or("strict"), bytes)
 }
 
 pub(crate) fn read_u16(bytes: &[u8], idx: usize, endian: Endian) -> u16 {
@@ -307,6 +312,12 @@ pub(crate) enum DecodeTextError {
     Failure(DecodeFailure, String, usize, Option<DecodeErrorSpan>),
     /// A handler or a mapping raised. The exception is pending.
     Raised,
+}
+
+impl DecodeErrorSpan {
+    pub(crate) const fn place(self) -> (usize, usize, &'static str) {
+        (self.start, self.end, self.reason)
+    }
 }
 
 impl DecodeTextError {
@@ -394,7 +405,7 @@ pub(crate) fn decode_bytes_text(
     let Some(kind) = normalize_encoding(encoding) else {
         return Err(DecodeTextError::UnknownEncoding(encoding.to_string()));
     };
-    decode_kind(kind, || Errors::host(errors), bytes).map(|(text, label)| (text, label.to_owned()))
+    decode_kind_host(kind, errors, bytes).map(|(text, label)| (text, label.to_owned()))
 }
 
 #[cfg(test)]
@@ -567,7 +578,7 @@ mod encode_tests {
         last: bool,
     ) -> Result<(Vec<u8>, usize), DecodeTextError> {
         let mut decoder = crate::object::text_codec::Utf8;
-        crate::object::text_codec::decode(&mut decoder, Errors::host(errors), input, 0, last)
+        crate::object::text_codec::decode_host(&mut decoder, errors, input, last)
     }
 
     #[test]
@@ -934,9 +945,8 @@ mod encode_tests {
             }
             let EncodeError::InvalidSequence {
                 encoding,
-                start,
-                end,
-                reason,
+                span: DecodeErrorSpan { start, end, reason },
+                ..
             } = encode_string_with_errors(&bytes, codec, Some(policy)).unwrap_err()
             else {
                 panic!("{codec}/{policy}: expected UnicodeEncodeError");

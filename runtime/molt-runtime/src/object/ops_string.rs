@@ -11,8 +11,8 @@ use molt_obj_model::unicode::CaseOperation;
 pub(crate) use ops_string_predicates::molt_string_isspace_attached_body;
 
 use super::ops::{
-    bytes_ascii_capitalize, bytes_ascii_swapcase, bytes_ascii_title, format_with_spec,
-    parse_codec_arg, parse_format_spec, simd_has_any_ascii_lower, simd_has_any_ascii_upper,
+    bytes_ascii_capitalize, bytes_ascii_swapcase, bytes_ascii_title, codec_arguments,
+    format_with_spec, parse_format_spec, simd_has_any_ascii_lower, simd_has_any_ascii_upper,
     simd_is_all_ascii_alnum, simd_is_all_ascii_alpha, simd_is_all_ascii_digit,
     simd_is_all_ascii_printable, simd_is_all_ascii_text_whitespace, slice_bounds_from_args,
     slice_match, unicode_data,
@@ -30,6 +30,47 @@ pub use {
     ops_string_predicates::molt_string_isprintable, ops_string_predicates::molt_string_isspace,
     ops_string_predicates::molt_string_istitle, ops_string_predicates::molt_string_isupper,
 };
+
+/// `_PyArg_BadArgument`: `label` names the argument, and None is named by value.
+pub(crate) fn bad_argument(py: &PyToken<'_>, label: &str, expected: &str, bits: u64) -> u64 {
+    let found = if obj_from_bits(bits).is_none() {
+        "None".to_owned()
+    } else {
+        crate::object::ops::protocol_type_name(py, bits, 50)
+    };
+    raise_exception(
+        py,
+        BuiltinExc::TypeError,
+        &format!("{label} must be {expected}, not {found}"),
+    )
+}
+
+/// A `const char *` argument. None means that the refusal is pending.
+pub(crate) fn utf8_argument(
+    py: &PyToken<'_>,
+    bits: u64,
+    label: &str,
+    expected: &str,
+) -> Option<String> {
+    let text = unsafe {
+        crate::object::ops_format::with_string_bytes(obj_from_bits(bits), |text| {
+            std::str::from_utf8(text).map(str::to_owned)
+        })
+    };
+    let Some(text) = text else {
+        bad_argument(py, label, expected, bits);
+        return None;
+    };
+    let Ok(text) = text else {
+        require_strict_utf8(py, bits);
+        return None;
+    };
+    if text.contains('\0') {
+        raise_exception::<()>(py, BuiltinExc::ValueError, "embedded null character");
+        return None;
+    }
+    Some(text)
+}
 
 /// Require the strict UTF-8 view used by C-facing names. Python text storage
 /// itself remains lossless; only these named export boundaries reject surrogates.
@@ -62,9 +103,8 @@ pub(crate) fn require_strict_utf8(py: &PyToken<'_>, bits: u64) -> bool {
                 py,
                 "utf-8",
                 bits,
-                start,
-                end,
-                "surrogates not allowed",
+                (start, end, "surrogates not allowed"),
+                None,
             );
             return false;
         }
@@ -1565,14 +1605,10 @@ pub(crate) fn molt_string_encode_attached_body(
             if object_type_id(hay_ptr) != TYPE_ID_STRING {
                 return MoltObject::none().bits();
             }
-            let encoding = match parse_codec_arg(_py, encoding_bits, "encode", "encoding", "utf-8")
-            {
-                Some(val) => val,
-                None => return MoltObject::none().bits(),
-            };
-            let errors = match parse_codec_arg(_py, errors_bits, "encode", "errors", "strict") {
-                Some(val) => val,
-                None => return MoltObject::none().bits(),
+            let Some((encoding, errors)) =
+                codec_arguments(_py, NameId::Encode, encoding_bits, errors_bits)
+            else {
+                return MoltObject::none().bits();
             };
             let bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
             use crate::builtins::codec_registry::{self, Direction};
@@ -1581,20 +1617,15 @@ pub(crate) fn molt_string_encode_attached_body(
                 return codec_registry::encode_text(_py, hay_bits, &encoding, given)
                     .unwrap_or_else(|_| MoltObject::none().bits());
             };
-            let out = match crate::builtins::codecs::encode_text(
-                _py,
-                hay_bits,
-                kind,
-                Some(&errors),
-                bytes,
-            ) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    error.raise::<()>(_py, hay_bits);
-                    codec_registry::note_native_failure(_py, Direction::Encode, &encoding);
-                    return MoltObject::none().bits();
-                }
-            };
+            let out =
+                match crate::builtins::codecs::encode_text(_py, hay_bits, kind, &errors, bytes) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        error.raise::<()>(_py, hay_bits);
+                        codec_registry::note_native_failure(_py, Direction::Encode, &encoding);
+                        return MoltObject::none().bits();
+                    }
+                };
             let ptr = alloc_bytes(_py, &out);
             if ptr.is_null() {
                 return MoltObject::none().bits();

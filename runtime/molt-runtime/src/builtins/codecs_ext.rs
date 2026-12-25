@@ -1,9 +1,10 @@
 //! The error-handler callables and the character map codec.
 
 use crate::BuiltinExc;
-use crate::builtins::codecs::{bytes_result, encode_mapped, errors_argument, text_result};
+use crate::builtins::codecs::{buffer, decode_with, encode_mapped, errors_argument, text_result};
+use crate::object::ops_string::bad_argument;
 use crate::object::text_codec::{
-    self as text_codec, Decoder, Encoder, Errors, Handler, Mapping, Pending, StringTable,
+    self as text_codec, Decoder, Encoder, Handler, Held, Mapping, Pending, StringTable,
 };
 use crate::*;
 
@@ -97,7 +98,7 @@ mod error_handler_tests {
             let payload = b"charmap result ownership";
             for tuple in [
                 text_result(py, payload, payload.len()),
-                bytes_result(py, payload, payload.len()),
+                crate::builtins::codecs::bytes_result(py, payload, payload.len()),
             ] {
                 // This oracle measures tuple ownership, so inspect its immutable
                 // storage without creating another element owner.
@@ -240,25 +241,28 @@ impl EncodingMap {
     }
 }
 
+/// The code points of a table for the 256 bytes, or None without a string.
+fn code_table(table: MoltObject) -> Option<Vec<u32>> {
+    unsafe {
+        crate::object::ops_format::with_string_bytes(table, |text| {
+            molt_obj_model::text_storage::code_points(text)
+                .take(256)
+                .collect()
+        })
+    }
+}
+
 pub(crate) fn molt_codecs_charmap_build_attached_body(
     _py: &crate::PyToken<'_>,
     table_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let table_obj = obj_from_bits(table_bits);
-        let Some(table) = string_obj_to_owned(table_obj) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                &format!(
-                    "charmap_build() argument must be str, not {}",
-                    class_name_for_error(type_of_bits(_py, table_bits))
-                ),
-            );
-        };
         // CPython considers at most the single-byte domain. Tables without
         // a unique initial NUL, or containing non-BMP scalars, use a dict.
-        let table: Vec<_> = table.chars().take(256).collect();
+        let Some(table) = code_table(table_obj) else {
+            return bad_argument(_py, "charmap_build() argument", "str", table_bits);
+        };
         if table.is_empty() {
             return raise_exception::<_>(
                 _py,
@@ -266,19 +270,15 @@ pub(crate) fn molt_codecs_charmap_build_attached_body(
                 "bad argument type for built-in operation",
             );
         }
-        if table[0] == '\0'
-            && table[1..]
-                .iter()
-                .all(|&ch| ('\u{1}'..='\u{ffff}').contains(&ch))
-        {
+        if table[0] == 0 && table[1..].iter().all(|ch| (1..=0xffff).contains(ch)) {
             let mut entries = [0_u32; 255];
             let mut len = 0;
             for (idx, &ch) in table.iter().enumerate().skip(1) {
-                if ch == '\u{fffe}' {
+                if ch == 0xfffe {
                     continue;
                 }
-                let entry = (ch as u32) << 8 | idx as u32;
-                match entries[..len].binary_search_by_key(&(ch as u32), |e| e >> 8) {
+                let entry = ch << 8 | idx as u32;
+                match entries[..len].binary_search_by_key(&ch, |e| e >> 8) {
                     Ok(i) => entries[i] = entry,
                     Err(i) => {
                         entries.copy_within(i..len, i + 1);
@@ -301,7 +301,7 @@ pub(crate) fn molt_codecs_charmap_build_attached_body(
         }
         let mut flat_pairs = Vec::with_capacity(table.len() * 2);
         for (i, ch) in table.into_iter().enumerate() {
-            flat_pairs.push(MoltObject::from_int(ch as i64).bits());
+            flat_pairs.push(MoltObject::from_int(i64::from(ch)).bits());
             flat_pairs.push(MoltObject::from_int(i as i64).bits());
         }
         let dict_ptr = crate::alloc_dict_with_pairs(_py, &flat_pairs);
@@ -334,51 +334,33 @@ pub(crate) fn molt_codecs_charmap_decode_attached_body(
     mapping_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        fn run(
+        fn decode_mapped(
             py: &PyToken<'_>,
-            input: &[u8],
-            errors: Option<&str>,
+            input: &impl Held,
+            errors: &str,
             mut decoder: impl Decoder,
         ) -> u64 {
-            let errors = Errors::python(py, errors.unwrap_or("strict"), None);
-            match text_codec::decode(&mut decoder, errors, input, 0, true) {
+            match decode_with(py, &mut decoder, errors, input, 0, true) {
                 Ok((text, consumed)) => text_result(py, &text, consumed),
-                Err(error) => error.raise(py, input),
+                Err(Pending) => MoltObject::none().bits(),
             }
         }
-        // The mapping runs Python, which can change the caller's buffer.
-        let input = match crate::object::buffer_exports::ScopedBuffer::simple(py, data_bits) {
-            Ok(input) => input.as_slice().to_vec(),
-            Err(error) => {
-                let found = type_name(py, obj_from_bits(data_bits));
-                return error.raise(
-                    py,
-                    &format!("a bytes-like object is required, not '{found}'"),
-                );
-            }
+        let none = MoltObject::none().bits();
+        let Ok(input) = buffer(py, data_bits) else {
+            return none;
         };
         let Ok(errors) = errors_argument(py, NameId::CharmapDecode, errors_bits) else {
-            return MoltObject::none().bits();
+            return none;
         };
-        let errors = errors.as_deref();
         let mapping = obj_from_bits(mapping_bits);
         if mapping.is_none() {
-            return run(py, &input, errors, text_codec::Latin1);
+            return decode_mapped(py, &input, &errors, text_codec::Latin1);
         }
-        let table = unsafe {
-            crate::object::ops_format::with_string_bytes(mapping, |text| {
-                StringTable(
-                    molt_obj_model::text_storage::code_points(text)
-                        .take(256)
-                        .collect(),
-                )
-            })
-        };
-        match table {
-            Some(table) => run(py, &input, errors, table),
+        match code_table(mapping) {
+            Some(table) => decode_mapped(py, &input, &errors, StringTable(table)),
             None => {
                 let bits = mapping_bits;
-                run(py, &input, errors, Mapping { py, bits })
+                decode_mapped(py, &input, &errors, Mapping { py, bits })
             }
         }
     })
@@ -391,27 +373,19 @@ pub(crate) fn molt_codecs_charmap_encode_attached_body(
     mapping_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Ok(errors) = errors_argument(py, NameId::CharmapEncode, errors_bits) else {
-            return MoltObject::none().bits();
-        };
-        let errors = errors.as_deref();
         let mapping = obj_from_bits(mapping_bits);
         let compact = mapping
             .as_ptr()
             .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_ENCODING_MAP });
-        let result = if mapping.is_none() {
-            encode_mapped(py, text_bits, errors, &mut text_codec::Latin1)
+        if mapping.is_none() {
+            encode_mapped(py, text_bits, errors_bits, &mut text_codec::Latin1)
         } else if let Some(ptr) = compact {
             // The caller's argument keeps the immutable map alive.
             let mut map = unsafe { &*ptr.cast::<EncodingMap>() };
-            encode_mapped(py, text_bits, errors, &mut map)
+            encode_mapped(py, text_bits, errors_bits, &mut map)
         } else {
             let bits = mapping_bits;
-            encode_mapped(py, text_bits, errors, &mut Mapping { py, bits })
-        };
-        match result {
-            Ok((bytes, consumed)) => bytes_result(py, &bytes, consumed),
-            Err(Pending) => MoltObject::none().bits(),
+            encode_mapped(py, text_bits, errors_bits, &mut Mapping { py, bits })
         }
     })
 }

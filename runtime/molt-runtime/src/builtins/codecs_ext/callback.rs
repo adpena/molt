@@ -1,8 +1,8 @@
 //! Python/codecs.c callbacks consume the current exception fields, including
 //! mutations made after construction. No registry lock survives the lookup.
 use crate::builtins::exceptions::{
-    exception_field_is_missing, exception_is_instance, exception_typed_field_raw_bits,
-    unicode_error_kind_for_class,
+    FieldFault, exception_field_is_missing, exception_is_instance, exception_typed_field_raw_bits,
+    refuse_unicode_field, unicode_error_kind_for_class,
 };
 use crate::object::ops_encoding::SurrogateEncoding;
 use crate::object::text_codec::{Handler, Replacement};
@@ -69,18 +69,15 @@ pub(super) fn apply(py: &PyToken<'_>, bits: u64, handler: Handler) -> u64 {
     };
     let Some(object) = field(Field::UnicodeObject).filter(|b| !exception_field_is_missing(*b))
     else {
-        return raise_exception::<_>(py, BuiltinExc::TypeError, "object attribute not set");
+        return refuse_unicode_field(py, "object", FieldFault::NotSet);
     };
     let encoding = if handler == Handler::Surrogatepass {
-        let Some(name) = field(Field::UnicodeEncoding)
-            .filter(|b| !exception_field_is_missing(*b))
-            .and_then(|b| string_obj_to_owned(obj_from_bits(b)))
-        else {
-            return raise_exception::<_>(
-                py,
-                BuiltinExc::TypeError,
-                "encoding attribute must be str",
-            );
+        let name = field(Field::UnicodeEncoding).filter(|bits| !exception_field_is_missing(*bits));
+        let Some(name) = name else {
+            return refuse_unicode_field(py, "encoding", FieldFault::NotSet);
+        };
+        let Some(name) = string_obj_to_owned(obj_from_bits(name)) else {
+            return refuse_unicode_field(py, "encoding", FieldFault::NotText);
         };
         SurrogateEncoding::parse(&name)
     } else {
@@ -89,7 +86,8 @@ pub(super) fn apply(py: &PyToken<'_>, bits: u64, handler: Handler) -> u64 {
     let result = if kind == Kind::Decode {
         let input = match crate::object::buffer_exports::ScopedBuffer::simple(py, object) {
             Ok(input) => input,
-            Err(error) => return error.raise(py, "object attribute must be bytes"),
+            Err(_) if exception_pending(py) => return MoltObject::none().bits(),
+            Err(_) => return refuse_unicode_field(py, "object", FieldFault::NotBytes),
         };
         let input = input.as_slice();
         let (start, end) = span.adjusted(input.len());
@@ -108,7 +106,7 @@ pub(super) fn apply(py: &PyToken<'_>, bits: u64, handler: Handler) -> u64 {
                     .map(|replacement| (replacement, end))
             })
         }) else {
-            return raise_exception::<_>(py, BuiltinExc::TypeError, "object attribute must be str");
+            return refuse_unicode_field(py, "object", FieldFault::NotText);
         };
         result
     };

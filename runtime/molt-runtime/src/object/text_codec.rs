@@ -7,10 +7,11 @@
 //! `Handler`. Every other name comes from the codec registry and runs Python.
 
 use crate::builtins::exceptions::{
-    ExceptionValue, exception_field_is_missing, exception_typed_field_raw_bits,
-    record_exception_owned, take_pending_kind, unicode_decode_error, unicode_encode_error,
-    update_unicode_error,
+    ExceptionValue, FieldFault, exception_field_is_missing, exception_typed_field_raw_bits,
+    record_exception_owned, refuse_unicode_field, take_pending_kind, unicode_decode_error,
+    unicode_encode_error, update_unicode_error,
 };
+use crate::object::buffer_exports::ScopedBuffer;
 use crate::object::ops_encoding::{
     CodecRuntimeClass, DecodeErrorSpan, DecodeFailure, DecodeTextError, EncodeError, EncodingKind,
     Endian, SurrogateEncoding, is_surrogate, native_endian, push_hex_escape, push_u16, push_u32,
@@ -18,7 +19,9 @@ use crate::object::ops_encoding::{
 };
 use crate::{BuiltinExc, MoltObject, PyToken, exception_pending, obj_from_bits, raise_exception};
 use molt_obj_model::ExceptionTypedField as Field;
-use molt_obj_model::text_storage::{code_points, push_backslash_bytes, push_code_point};
+use molt_obj_model::text_storage::{
+    CodePoints, code_points, push_backslash_bytes, push_code_point,
+};
 use molt_stdlib_text::charmap_codecs_generated::{
     SingleByteCharmap, encode_single_byte_charmap_byte, single_byte_charmap,
 };
@@ -27,6 +30,43 @@ use std::borrow::Cow;
 /// A Python exception is pending in the thread state.
 #[derive(Debug)]
 pub(crate) struct Pending;
+
+/// Input that stays in place while a handler or a mapping runs Python: a buffer
+/// with its export, or bytes that this call owns. Only such input reaches a
+/// decoder that can call Python.
+pub(crate) trait Held {
+    fn held(&self) -> &[u8];
+}
+
+impl Held for ScopedBuffer<'_, '_> {
+    fn held(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl Held for Vec<u8> {
+    fn held(&self) -> &[u8] {
+        self
+    }
+}
+
+/// The input of a host caller, which has no Python to run.
+struct Host<'b>(&'b [u8]);
+
+impl Held for Host<'_> {
+    fn held(&self) -> &[u8] {
+        self.0
+    }
+}
+
+/// Held input without its byte order mark.
+struct Unmarked<'b, H>(&'b H, usize);
+
+impl<H: Held> Held for Unmarked<'_, H> {
+    fn held(&self) -> &[u8] {
+        &self.0.held()[self.1..]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Handler {
@@ -155,7 +195,7 @@ pub(crate) enum Errors<'a, 'py> {
 }
 
 impl<'a, 'py> Errors<'a, 'py> {
-    pub(crate) fn host(name: &'a str) -> Self {
+    fn host(name: &'a str) -> Self {
         Handler::named(name).map_or(Self::Unknown(name), Self::Named)
     }
 
@@ -178,10 +218,10 @@ impl<'a, 'py> Errors<'a, 'py> {
         }
     }
 
-    fn for_codec(self, built_in: &[Handler]) -> Self {
+    /// A decoder answers its built-in names itself.
+    fn for_decoder(self, built_in: &[Handler]) -> Self {
         match self {
             Self::Replaced(handler, _) if built_in.contains(&handler) => Self::Named(handler),
-            Self::Replaced(_, registered) => Self::Registered(registered),
             errors => errors,
         }
     }
@@ -296,12 +336,10 @@ impl<'a, 'py> Registered<'a, 'py> {
     fn decode(
         &mut self,
         label: &str,
-        input: &mut Cow<'_, [u8]>,
+        input: &mut Vec<u8>,
         span: DecodeErrorSpan,
         out: &mut Vec<u8>,
     ) -> Result<usize, Pending> {
-        // The handler runs Python, which can change the caller's buffer.
-        input.to_mut();
         let py = self.py;
         let exception = self.publish(label, Some(input), span)?;
         let field = || unsafe {
@@ -322,10 +360,11 @@ impl<'a, 'py> Registered<'a, 'py> {
                 .filter(|&ptr| unsafe { crate::object_type_id(ptr) == crate::TYPE_ID_BYTES })
                 .and_then(|ptr| unsafe { crate::bytes_like_slice(ptr) });
             let Some(replaced) = replaced else {
-                raise_exception::<()>(py, BuiltinExc::TypeError, "object attribute must be bytes");
+                let fault = after.map_or(FieldFault::NotSet, |_| FieldFault::NotBytes);
+                refuse_unicode_field(py, "object", fault);
                 return Err(Pending);
             };
-            *input = Cow::Owned(replaced.to_vec());
+            *input = replaced.to_vec();
         }
         let position = self.resume(position, input.len())?;
         unsafe {
@@ -367,7 +406,7 @@ impl<'a, 'py> Registered<'a, 'py> {
 
     /// The codec cannot encode the replacement. The call's own exception,
     /// with the current span, is the error.
-    fn refuse(mut self, label: &str, span: DecodeErrorSpan) -> Pending {
+    fn refuse(&mut self, label: &str, span: DecodeErrorSpan) -> Pending {
         if self.publish(label, None, span).is_ok()
             && let Some(exception) = self.exception.take()
         {
@@ -391,6 +430,8 @@ pub(crate) trait Decoder {
     /// The handlers that the CPython codec answers without the registry and
     /// without an exception object.
     const BUILT_IN: &'static [Handler] = &[];
+    /// The scanner itself runs Python, so it reads a copy of the input.
+    const RUNS_PYTHON: bool = false;
     fn label(&self) -> &'static str;
     /// Decode from `at`. Without `last`, an incomplete tail is not an error.
     fn scan(
@@ -404,21 +445,45 @@ pub(crate) trait Decoder {
 
 /// Decode `input` from `at`. Returns the text and the end of the consumed input.
 pub(crate) fn decode<D: Decoder>(
+    py: &PyToken<'_>,
+    decoder: &mut D,
+    errors: &str,
+    input: &impl Held,
+    at: usize,
+    last: bool,
+) -> Result<(Vec<u8>, usize), DecodeTextError> {
+    run(decoder, Errors::python(py, errors, None), input, at, last)
+}
+
+#[cfg(test)]
+pub(crate) fn decode_host<D: Decoder>(
+    decoder: &mut D,
+    errors: &str,
+    input: &[u8],
+    last: bool,
+) -> Result<(Vec<u8>, usize), DecodeTextError> {
+    run(decoder, Errors::host(errors), &Host(input), 0, last)
+}
+
+fn run<D: Decoder>(
     decoder: &mut D,
     errors: Errors<'_, '_>,
-    input: &[u8],
+    held: &impl Held,
     mut at: usize,
     last: bool,
 ) -> Result<(Vec<u8>, usize), DecodeTextError> {
-    let mut errors = errors.for_codec(D::BUILT_IN);
+    let mut errors = errors.for_decoder(D::BUILT_IN);
     let label = decoder.label();
     let encoding = SurrogateEncoding::parse(label);
-    let mut input = Cow::Borrowed(input);
-    let mut out = Vec::with_capacity(input.len());
+    // Python can write into the caller's buffer, so no slice of it is alive
+    // while Python runs. The first call moves the decoder to a copy.
+    let mut copy = D::RUNS_PYTHON.then(|| held.held().to_vec());
+    let mut out = Vec::with_capacity(held.held().len());
     // The first exception that a handler receives keeps its arguments.
     let mut initial = None;
     loop {
-        let span = match decoder.scan(&input, at, last, &mut out) {
+        let input = copy.as_deref().unwrap_or_else(|| held.held());
+        let span = match decoder.scan(input, at, last, &mut out) {
             Ok(Scan::Done(end)) => return Ok((out, end)),
             Ok(Scan::Invalid(span)) => span,
             Err(Pending) => return Err(DecodeTextError::Raised),
@@ -433,7 +498,7 @@ pub(crate) fn decode<D: Decoder>(
                 ));
             }
             Errors::Named(handler) => {
-                let Some((text, end)) = handler.decode(&input, span.start, span.end, encoding)
+                let Some((text, end)) = handler.decode(input, span.start, span.end, encoding)
                 else {
                     let failure = if span.end == span.start + 1 {
                         DecodeFailure::Byte {
@@ -461,9 +526,12 @@ pub(crate) fn decode<D: Decoder>(
                 out.extend_from_slice(&text);
                 end
             }
-            Errors::Registered(registered) | Errors::Replaced(_, registered) => registered
-                .decode(label, &mut input, span, &mut out)
-                .map_err(|Pending| DecodeTextError::Raised)?,
+            Errors::Registered(registered) | Errors::Replaced(_, registered) => {
+                let input = copy.get_or_insert_with(|| held.held().to_vec());
+                registered
+                    .decode(label, input, span, &mut out)
+                    .map_err(|Pending| DecodeTextError::Raised)?
+            }
         };
     }
 }
@@ -805,14 +873,14 @@ impl Decoder for Utf7 {
                 return Ok(invalid(
                     start,
                     at + 1,
-                    "partial character in base-64 shift sequence",
+                    "partial character in shift sequence",
                 ));
             }
             if pending != 0 {
                 return Ok(invalid(
                     start,
                     at + 1,
-                    "non-zero padding bits in base-64 shift sequence",
+                    "non-zero padding bits in shift sequence",
                 ));
             }
             if let Some(high) = high
@@ -942,20 +1010,49 @@ pub(crate) trait Encoder {
     }
 }
 
-/// Encode WTF-8 text. Error positions count code points.
+/// Move `points` from code point `at` to `target` over the shorter way.
+fn seek<'b>(input: &'b [u8], points: &mut CodePoints<'b>, at: usize, target: usize) {
+    if let Some(ahead) = target.checked_sub(at) {
+        if let Some(skip) = ahead.checked_sub(1) {
+            points.nth(skip);
+        }
+        return;
+    }
+    let mut offset = input.len() - points.rest().len();
+    for _ in target..at {
+        offset -= 1;
+        while input[offset] & 0xc0 == 0x80 {
+            offset -= 1;
+        }
+    }
+    *points = code_points(&input[offset..]);
+}
+
+/// Encode the text of the string `object`. Error positions count code points.
 pub(crate) fn encode<E: Encoder>(
+    py: &PyToken<'_>,
     encoder: &mut E,
-    errors: Errors<'_, '_>,
+    errors: &str,
+    object: u64,
+    input: &[u8],
+) -> Result<Vec<u8>, EncodeError> {
+    encode_run(encoder, Errors::python(py, errors, Some(object)), input)
+}
+
+fn encode_run<E: Encoder>(
+    encoder: &mut E,
+    mut errors: Errors<'_, '_>,
     input: &[u8],
 ) -> Result<Vec<u8>, EncodeError> {
     let raised = |Pending| EncodeError::Raised;
-    let mut errors = errors.for_codec(E::BUILT_IN);
     let label = encoder.label();
     let encoding = SurrogateEncoding::parse(label);
     let mut out = Vec::with_capacity(input.len());
     let mut points = code_points(input);
     let mut at = 0;
     let mut len = None;
+    // The first exception that a handler receives keeps its arguments.
+    let mut initial = None;
     while let Some(point) = points.next() {
         if encoder.put(&mut out, point).map_err(raised)? {
             at += 1;
@@ -981,9 +1078,15 @@ pub(crate) fn encode<E: Encoder>(
         };
         at = span.end;
         let mut refused = &run[..];
-        if matches!(errors, Errors::Named(Handler::Surrogateescape))
-            && E::BUILT_IN.contains(&Handler::Surrogateescape)
-        {
+        // The handler of this run. A codec answers its built-in names itself,
+        // whatever the program registered. For `surrogateescape` it writes the
+        // escaped bytes at the start of the run, and the registry has the rest.
+        let named = match errors {
+            Errors::Named(handler) | Errors::Replaced(handler, _) => Some(handler),
+            Errors::Registered(_) | Errors::Unknown(_) => None,
+        };
+        let mut inline = named.is_some_and(|handler| E::BUILT_IN.contains(&handler));
+        if inline && named == Some(Handler::Surrogateescape) {
             while let [point @ 0xdc80..=0xdcff, rest @ ..] = refused {
                 out.push(*point as u8);
                 refused = rest;
@@ -992,24 +1095,31 @@ pub(crate) fn encode<E: Encoder>(
             if refused.is_empty() {
                 continue;
             }
+            inline = false;
         }
-        let replacement = match &mut errors {
+        let mut call = match &mut errors {
             Errors::Unknown(name) => {
                 return Err(EncodeError::UnknownErrorHandler((*name).to_owned()));
             }
-            Errors::Named(handler) => handler.encode(false, refused.iter().copied(), encoding),
-            Errors::Registered(registered) | Errors::Replaced(_, registered) => {
+            Errors::Named(_) => None,
+            Errors::Replaced(..) if inline => None,
+            Errors::Registered(registered) | Errors::Replaced(_, registered) => Some(registered),
+        };
+        let replacement = match (&mut call, named) {
+            (Some(registered), _) => {
                 let len = *len.get_or_insert_with(|| code_points(input).count());
                 let (replacement, resume) = registered.encode(label, len, span).map_err(raised)?;
-                if resume != at {
-                    points = code_points(input);
-                    if let Some(skip) = resume.checked_sub(1) {
-                        points.nth(skip);
-                    }
-                    at = resume;
-                }
+                seek(input, &mut points, at, resume);
+                at = resume;
                 Some(replacement)
             }
+            (None, Some(handler)) => {
+                if !inline {
+                    initial.get_or_insert(span);
+                }
+                handler.encode(false, refused.iter().copied(), encoding)
+            }
+            (None, None) => unreachable!("a run without a call has a named handler"),
         };
         let accepted = match replacement {
             None => false,
@@ -1029,15 +1139,12 @@ pub(crate) fn encode<E: Encoder>(
             }
         };
         if !accepted {
-            return Err(match errors {
-                Errors::Registered(registered) | Errors::Replaced(_, registered) => {
-                    raised(registered.refuse(label, span))
-                }
-                Errors::Named(_) | Errors::Unknown(_) => EncodeError::InvalidSequence {
+            return Err(match call {
+                Some(registered) => raised(registered.refuse(label, span)),
+                None => EncodeError::InvalidSequence {
                     encoding: label,
-                    start: span.start,
-                    end: span.end,
-                    reason: span.reason,
+                    span,
+                    initial,
                 },
             });
         }
@@ -1255,6 +1362,7 @@ impl<'a, 'py> Mapping<'a, 'py> {
 }
 
 impl Decoder for Mapping<'_, '_> {
+    const RUNS_PYTHON: bool = true;
     fn label(&self) -> &'static str {
         "charmap"
     }
@@ -1375,7 +1483,8 @@ pub(crate) fn utf32_mark(input: &[u8]) -> Option<(Endian, usize)> {
 }
 
 /// Valid input of the codecs that share the ASCII bytes, or of UTF-8, is its
-/// own storage form. The error handler is then never read.
+/// own storage form. The error handler is then never read, and the caller
+/// makes the only copy.
 fn unchanged(kind: EncodingKind, input: &[u8]) -> bool {
     match kind.runtime_class() {
         CodecRuntimeClass::Utf8 => std::str::from_utf8(input).is_ok(),
@@ -1387,20 +1496,40 @@ fn unchanged(kind: EncodingKind, input: &[u8]) -> bool {
 }
 
 /// Decode a whole input. Returns the text and the label of the codec that ran.
-pub(crate) fn decode_kind<'a, 'py: 'a>(
+pub(crate) fn decode_kind<'b>(
+    py: &PyToken<'_>,
     kind: EncodingKind,
-    errors: impl FnOnce() -> Errors<'a, 'py>,
+    errors: &str,
+    input: &'b impl Held,
+) -> Result<(Cow<'b, [u8]>, &'static str), DecodeTextError> {
+    decode_whole(kind, || Errors::python(py, errors, None), input)
+}
+
+/// `decode_kind` for a caller without Python: only the built-in handlers run.
+pub(crate) fn decode_kind_host(
+    kind: EncodingKind,
+    errors: &str,
     input: &[u8],
 ) -> Result<(Vec<u8>, &'static str), DecodeTextError> {
-    fn whole<D: Decoder>(
+    decode_whole(kind, || Errors::host(errors), &Host(input))
+        .map(|(text, label)| (text.into_owned(), label))
+}
+
+fn decode_whole<'b, 'a, 'py: 'a>(
+    kind: EncodingKind,
+    errors: impl FnOnce() -> Errors<'a, 'py>,
+    held: &'b impl Held,
+) -> Result<(Cow<'b, [u8]>, &'static str), DecodeTextError> {
+    fn whole<'b, D: Decoder>(
         mut decoder: D,
         errors: Errors<'_, '_>,
-        input: &[u8],
+        input: &impl Held,
         at: usize,
-    ) -> Result<(Vec<u8>, &'static str), DecodeTextError> {
-        let (text, _) = decode(&mut decoder, errors, input, at, true)?;
-        Ok((text, decoder.label()))
+    ) -> Result<(Cow<'b, [u8]>, &'static str), DecodeTextError> {
+        let (text, _) = run(&mut decoder, errors, input, at, true)?;
+        Ok((Cow::Owned(text), decoder.label()))
     }
+    let input = held.held();
     if unchanged(kind, input) {
         let label = match kind.runtime_class() {
             CodecRuntimeClass::Utf8 => Decoder::label(&Utf8),
@@ -1408,47 +1537,63 @@ pub(crate) fn decode_kind<'a, 'py: 'a>(
             CodecRuntimeClass::Latin1 => Decoder::label(&Latin1),
             _ => "charmap",
         };
-        return Ok((input.to_vec(), label));
+        return Ok((Cow::Borrowed(input), label));
     }
+    let utf16 = utf16_mark(input).unwrap_or((native_endian(), 0));
+    let utf32 = utf32_mark(input).unwrap_or((native_endian(), 0));
+    let mark = 3 * usize::from(input.starts_with(b"\xef\xbb\xbf"));
     let errors = errors();
     match kind.runtime_class() {
-        CodecRuntimeClass::Utf8 => whole(Utf8, errors, input, 0),
+        CodecRuntimeClass::Utf8 => whole(Utf8, errors, held, 0),
         CodecRuntimeClass::Utf8Sig => {
-            let data = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
-            whole(Utf8, errors, data, 0).map_err(|error| match error {
+            whole(Utf8, errors, &Unmarked(held, mark), 0).map_err(|error| match error {
                 DecodeTextError::Failure(failure, label, _, initial) => {
-                    DecodeTextError::Failure(failure, label, input.len() - data.len(), initial)
+                    DecodeTextError::Failure(failure, label, mark, initial)
                 }
                 error => error,
             })
         }
         CodecRuntimeClass::Charmap => {
             let table = single_byte_charmap(kind).expect("a charmap codec has a table");
-            whole(table, errors, input, 0)
+            whole(table, errors, held, 0)
         }
-        CodecRuntimeClass::Ascii => whole(Ascii, errors, input, 0),
-        CodecRuntimeClass::Latin1 => whole(Latin1, errors, input, 0),
-        CodecRuntimeClass::UnicodeEscape => whole(UnicodeEscape::default(), errors, input, 0),
-        CodecRuntimeClass::Utf16 => {
-            let (endian, at) = utf16_mark(input).unwrap_or((native_endian(), 0));
-            whole(Utf16(endian), errors, input, at)
-        }
-        CodecRuntimeClass::Utf16LE => whole(Utf16(Endian::Little), errors, input, 0),
-        CodecRuntimeClass::Utf16BE => whole(Utf16(Endian::Big), errors, input, 0),
-        CodecRuntimeClass::Utf32 => {
-            let (endian, at) = utf32_mark(input).unwrap_or((native_endian(), 0));
-            whole(Utf32(endian), errors, input, at)
-        }
-        CodecRuntimeClass::Utf32LE => whole(Utf32(Endian::Little), errors, input, 0),
-        CodecRuntimeClass::Utf32BE => whole(Utf32(Endian::Big), errors, input, 0),
+        CodecRuntimeClass::Ascii => whole(Ascii, errors, held, 0),
+        CodecRuntimeClass::Latin1 => whole(Latin1, errors, held, 0),
+        CodecRuntimeClass::UnicodeEscape => whole(UnicodeEscape::default(), errors, held, 0),
+        CodecRuntimeClass::Utf16 => whole(Utf16(utf16.0), errors, held, utf16.1),
+        CodecRuntimeClass::Utf16LE => whole(Utf16(Endian::Little), errors, held, 0),
+        CodecRuntimeClass::Utf16BE => whole(Utf16(Endian::Big), errors, held, 0),
+        CodecRuntimeClass::Utf32 => whole(Utf32(utf32.0), errors, held, utf32.1),
+        CodecRuntimeClass::Utf32LE => whole(Utf32(Endian::Little), errors, held, 0),
+        CodecRuntimeClass::Utf32BE => whole(Utf32(Endian::Big), errors, held, 0),
     }
 }
 
-pub(crate) fn encode_kind<'a, 'py: 'a>(
+/// Encode a whole string. `object` is that string for the error handler.
+pub(crate) fn encode_kind<'b>(
+    py: &PyToken<'_>,
+    kind: EncodingKind,
+    errors: &str,
+    object: u64,
+    input: &'b [u8],
+) -> Result<Cow<'b, [u8]>, EncodeError> {
+    encode_whole(kind, || Errors::python(py, errors, Some(object)), input)
+}
+
+/// `encode_kind` for a caller without Python: only the built-in handlers run.
+pub(crate) fn encode_kind_host<'b>(
+    kind: EncodingKind,
+    errors: &str,
+    input: &'b [u8],
+) -> Result<Cow<'b, [u8]>, EncodeError> {
+    encode_whole(kind, || Errors::host(errors), input)
+}
+
+fn encode_whole<'b, 'a, 'py: 'a>(
     kind: EncodingKind,
     errors: impl FnOnce() -> Errors<'a, 'py>,
-    input: &[u8],
-) -> Result<Vec<u8>, EncodeError> {
+    input: &'b [u8],
+) -> Result<Cow<'b, [u8]>, EncodeError> {
     fn marked(
         encoder: &mut impl Encoder,
         errors: Errors<'_, '_>,
@@ -1457,30 +1602,31 @@ pub(crate) fn encode_kind<'a, 'py: 'a>(
         let mut out = Vec::new();
         let written = encoder.put(&mut out, 0xfeff);
         debug_assert!(matches!(written, Ok(true)));
-        out.append(&mut encode(encoder, errors, input)?);
+        out.append(&mut encode_run(encoder, errors, input)?);
         Ok(out)
     }
     if unchanged(kind, input) {
-        return Ok(input.to_vec());
+        return Ok(Cow::Borrowed(input));
     }
     let label = kind.encode_error_label();
     let utf16 = |endian| Utf16Encoder { endian, label };
     let utf32 = |endian| Utf32Encoder { endian, label };
-    match kind.runtime_class() {
-        CodecRuntimeClass::Utf8 => encode(&mut Utf8, errors(), input),
+    let bytes = match kind.runtime_class() {
+        CodecRuntimeClass::Utf8 => encode_run(&mut Utf8, errors(), input),
         CodecRuntimeClass::Utf8Sig => marked(&mut Utf8, errors(), input),
         CodecRuntimeClass::Charmap => {
             let mut table = single_byte_charmap(kind).expect("a charmap codec has a table");
-            encode(&mut table, errors(), input)
+            encode_run(&mut table, errors(), input)
         }
-        CodecRuntimeClass::Ascii => encode(&mut Ascii, errors(), input),
-        CodecRuntimeClass::Latin1 => encode(&mut Latin1, errors(), input),
+        CodecRuntimeClass::Ascii => encode_run(&mut Ascii, errors(), input),
+        CodecRuntimeClass::Latin1 => encode_run(&mut Latin1, errors(), input),
         CodecRuntimeClass::UnicodeEscape => Ok(encode_unicode_escape(input)),
         CodecRuntimeClass::Utf16 => marked(&mut utf16(native_endian()), errors(), input),
-        CodecRuntimeClass::Utf16LE => encode(&mut utf16(Endian::Little), errors(), input),
-        CodecRuntimeClass::Utf16BE => encode(&mut utf16(Endian::Big), errors(), input),
+        CodecRuntimeClass::Utf16LE => encode_run(&mut utf16(Endian::Little), errors(), input),
+        CodecRuntimeClass::Utf16BE => encode_run(&mut utf16(Endian::Big), errors(), input),
         CodecRuntimeClass::Utf32 => marked(&mut utf32(native_endian()), errors(), input),
-        CodecRuntimeClass::Utf32LE => encode(&mut utf32(Endian::Little), errors(), input),
-        CodecRuntimeClass::Utf32BE => encode(&mut utf32(Endian::Big), errors(), input),
-    }
+        CodecRuntimeClass::Utf32LE => encode_run(&mut utf32(Endian::Little), errors(), input),
+        CodecRuntimeClass::Utf32BE => encode_run(&mut utf32(Endian::Big), errors(), input),
+    }?;
+    Ok(Cow::Owned(bytes))
 }

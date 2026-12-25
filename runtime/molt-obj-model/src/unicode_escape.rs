@@ -70,6 +70,9 @@ pub fn decode_escape(
                 return Err(failure(2 + rest.len(), malformed, true));
             };
             let length = close + 4;
+            if close == 0 {
+                return Err(failure(3, malformed, false));
+            }
             let Some(point) = std::str::from_utf8(&name[..close]).ok().and_then(named) else {
                 return Err(failure(length, "unknown Unicode character name", false));
             };

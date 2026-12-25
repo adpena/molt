@@ -5,16 +5,29 @@
 
 use crate::builtins::exceptions::{ExceptionValue, exception_last_bits_noinc};
 use crate::builtins::functions::RuntimeCallableRef;
-use crate::builtins::modules::module_import_attempt;
-use crate::object::ops_encoding::{EncodingKind, encode_text_kind, normalize_encoding};
+use crate::builtins::module_table::{ModuleExecutionGuard, ModuleKey, ModuleLockFailure};
+use crate::builtins::modules::{ModuleImportOutcome, module_import_attempt};
+use crate::object::ops_encoding::{EncodingKind, normalize_encoding};
 use crate::object::text_codec::{Handler, Pending};
 use crate::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+
+/// The import of `encodings`, whose search function is the first one. A running
+/// import has no value here: the execution lock of the module owns that fact.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Encodings {
+    #[default]
+    Unfinished,
+    Imported,
+    /// The image does not have the package.
+    Absent,
+}
 
 #[derive(Default)]
 struct Entries {
+    encodings: Encodings,
     search_path: Vec<u64>,
     cache: HashMap<String, u64>,
     error_handlers: HashMap<String, u64>,
@@ -28,7 +41,6 @@ pub(crate) struct CodecRegistry {
     built_in_handlers: [AtomicU64; Handler::ALL.len()],
     /// One bit for each built-in name that a program registered.
     replaced: AtomicU8,
-    searched_encodings: AtomicBool,
 }
 
 impl CodecRegistry {
@@ -43,7 +55,6 @@ impl CodecRegistry {
     pub(crate) fn clear(&self, py: &PyToken<'_>) -> bool {
         let entries = std::mem::take(&mut *self.entries());
         self.replaced.store(0, Ordering::Release);
-        self.searched_encodings.store(false, Ordering::Release);
         let detached: Vec<u64> = entries
             .search_path
             .into_iter()
@@ -91,36 +102,13 @@ pub(crate) fn text_object<'a, 'py>(
     Ok(ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
 }
 
-/// A `const char *` argument: `label` names it in the TypeError.
 pub(crate) fn name_argument(
     py: &PyToken<'_>,
     bits: u64,
     label: &str,
     expected: &str,
 ) -> Result<String, Pending> {
-    let object = obj_from_bits(bits);
-    let text = unsafe { crate::object::ops_format::with_string_bytes(object, <[u8]>::to_vec) };
-    let Some(text) = text else {
-        let found = class_name_for_error(type_of_bits(py, bits));
-        return failed(
-            py,
-            BuiltinExc::TypeError,
-            &format!("{label} must be {expected}, not {found}"),
-        );
-    };
-    let text = match String::from_utf8(text) {
-        Ok(text) => text,
-        Err(error) => {
-            if let Err(error) = encode_text_kind(error.as_bytes(), EncodingKind::Utf8, None) {
-                error.raise::<()>(py, bits);
-            }
-            return Err(Pending);
-        }
-    };
-    if text.contains('\0') {
-        return failed(py, BuiltinExc::ValueError, "embedded null character");
-    }
-    Ok(text)
+    crate::object::ops_string::utf8_argument(py, bits, label, expected).ok_or(Pending)
 }
 
 // ─── Error handlers ──────────────────────────────────────────────────────────
@@ -309,27 +297,40 @@ pub(crate) fn molt_codecs_normalize_encoding_attached_body(
 /// CPython imports `encodings` at startup, so its search function is first.
 /// Molt imports it for the first program that needs a search function. An
 /// image without the package has only the program's own functions.
-fn search_encodings_first(py: &PyToken<'_>) -> Result<(), Pending> {
-    if registry(py).searched_encodings.swap(true, Ordering::AcqRel) {
-        return Ok(());
+///
+/// The first search and a program's own import can meet in two threads. Both
+/// hold the execution lock of the module, so the second waits for the first.
+fn search_encodings_first(py: &PyToken<'_>) -> Result<Encodings, Pending> {
+    let state = || registry(py).entries().encodings;
+    if state() != Encodings::Unfinished {
+        return Ok(state());
+    }
+    let key = ModuleKey::of(NameId::Encodings.as_str());
+    let import = match ModuleExecutionGuard::acquire(py, key) {
+        Ok(guard) => guard,
+        // The importing thread waits for this one, which goes on with the
+        // functions that are there, as an import cycle does.
+        Err(ModuleLockFailure::Cycle) => return Ok(Encodings::Unfinished),
+        Err(ModuleLockFailure::Exception) => return Err(Pending),
+    };
+    // This thread runs the package itself, and the package registers.
+    if import.is_nested() || state() != Encodings::Unfinished {
+        return Ok(state());
     }
     let name = NameId::Encodings.bits(py);
     if name == 0 {
         return Err(Pending);
     }
-    match module_import_attempt(name) {
-        Ok(crate::builtins::modules::ModuleImportOutcome::Imported(bits)) => {
+    let done = match module_import_attempt(name) {
+        Ok(ModuleImportOutcome::Imported(bits)) => {
             dec_ref_bits(py, bits);
-            Ok(())
+            Encodings::Imported
         }
-        Ok(crate::builtins::modules::ModuleImportOutcome::Missing { .. }) => Ok(()),
-        Err(_) => {
-            registry(py)
-                .searched_encodings
-                .store(false, Ordering::Release);
-            Err(Pending)
-        }
-    }
+        Ok(ModuleImportOutcome::Missing { .. }) => Encodings::Absent,
+        Err(_) => return Err(Pending),
+    };
+    registry(py).entries().encodings = done;
+    Ok(done)
 }
 
 pub(crate) fn molt_codecs_register_attached_body(
@@ -389,36 +390,38 @@ fn lookup<'a, 'py>(
     py: &'a PyToken<'py>,
     encoding: &str,
 ) -> Result<ExceptionValue<'a, 'py>, Pending> {
-    search_encodings_first(py)?;
+    let encodings = search_encodings_first(py)?;
     let key = if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
         encoding.to_ascii_lowercase().replace(' ', "-")
     } else {
         collapse_punctuation(encoding, true)
     };
     let registry = registry(py);
-    {
+    // A search function can register another one. This search ends with the
+    // functions that were there at its start.
+    let count = {
         let entries = registry.entries();
         if let Some(&bits) = entries.cache.get(&key) {
             return Ok(ExceptionValue::pin(py, bits));
         }
-        if entries.search_path.is_empty() {
-            drop(entries);
-            return failed(
-                py,
-                BuiltinExc::LookupError,
-                "no codec search functions registered: can't find encoding",
-            );
-        }
+        entries.search_path.len()
+    };
+    if count == 0 && encodings != Encodings::Absent {
+        return failed(
+            py,
+            BuiltinExc::LookupError,
+            "no codec search functions registered: can't find encoding",
+        );
     }
     let name = text_object(py, key.as_bytes())?;
-    for index in 0.. {
+    for index in 0..count {
         let search = registry
             .entries()
             .search_path
             .get(index)
             .map(|&bits| ExceptionValue::pin(py, bits));
         let Some(search) = search else {
-            break;
+            return failed(py, BuiltinExc::IndexError, "list index out of range");
         };
         let codec = checked(py, unsafe {
             call_callable1(py, search.bits(), name.bits())
@@ -704,7 +707,7 @@ fn convert(
         return call_codec(py, direction, object, &encoding, given, false)
             .map(ExceptionValue::into_bits);
     };
-    let errors = errors.as_deref();
+    let errors = errors.as_deref().unwrap_or("strict");
     let result = match direction {
         Direction::Encode => crate::builtins::codecs::encode_object(py, object, kind, errors),
         Direction::Decode => crate::builtins::codecs::decode_object(py, object, kind, errors),
