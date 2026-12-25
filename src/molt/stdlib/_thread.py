@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from _intrinsics import require_intrinsic as _require_intrinsic
 import sys as _sys
+from sys import _struct_sequence_type
 
 # ---------------------------------------------------------------------------
 # Load intrinsics (require_intrinsic raises RuntimeError if unavailable)
@@ -325,6 +326,58 @@ def interrupt_main(
 
 
 # ---------------------------------------------------------------------------
+# The report of an exception that leaves ``threading.Thread.run``
+# ---------------------------------------------------------------------------
+
+_exception_display = _require_intrinsic("molt_exception_display")
+
+_ExceptHookArgs = _struct_sequence_type(
+    "_ExceptHookArgs",
+    ("exc_type", "exc_value", "exc_traceback", "thread"),
+    module="_thread",
+    static_origin=False,
+    docs=("Exception type", "Exception value", "Exception traceback", "Thread"),
+    doc=(
+        "ExceptHookArgs\n\n"
+        "Type used to pass arguments to threading.excepthook."
+    ),
+)
+
+
+def _excepthook(
+    args,
+    /,
+    *,
+    _sys=_sys,
+    _args_type=_ExceptHookArgs,
+    _ident=get_ident,
+    _display=_exception_display,
+) -> None:
+    """Handle uncaught Thread.run() exception."""
+    if type(args) is not _args_type:
+        raise TypeError("_thread.excepthook argument type must be ExceptHookArgs")
+    exc_type, exc_value, exc_traceback, thread = args
+    if exc_type is SystemExit:
+        return
+    stream = getattr(_sys, "stderr", None)
+    if stream is None:
+        if thread is None:
+            return
+        stream = thread._stderr
+        if stream is None:
+            return
+    try:
+        name = _ident() if thread is None else thread.name
+    except AttributeError:
+        name = _ident()
+    stream.write("Exception in thread ")
+    stream.write(str(name))
+    stream.write(":\n")
+    # As in CPython 3.13 and later, the traceback goes to `sys.stderr`.
+    _display(exc_type, exc_value, exc_traceback)
+
+
+# ---------------------------------------------------------------------------
 # Joinable threads: the interface that ``threading`` reads
 # ---------------------------------------------------------------------------
 
@@ -426,6 +479,8 @@ for _name in (
     "_thread_shutdown",
     "_thread_main_ident",
     "_signal_set_interrupt",
+    "_exception_display",
+    "_struct_sequence_type",
 ):
     globals().pop(_name, None)
 
