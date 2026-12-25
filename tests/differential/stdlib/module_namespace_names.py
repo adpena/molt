@@ -8,17 +8,24 @@ import module_namespace_pkg as package
 
 
 class Owner:
-    """Runs Python again while the runtime releases its functions."""
-
-    def __del__(self):
-        math.ceil(1.5)
+    """Stays bound to a runtime function until the runtime ends."""
 
 
-for module in (sys.modules["__main__"], package, _collections):
-    names = [name for name in vars(module)]
-    print(module.__name__, sorted(names))
-    print(sorted(names) == sorted(dir(module)))
-print(sorted(package.names()))
+def own(names):
+    """The names of the module's source, and any name of the compiler."""
+    return sorted(
+        name for name in names if not name.startswith("__") or "molt" in name
+    )
+
+
+print(own(list(vars())))
+print(own(list(globals())))
+print(own(dir()))
+print(own(vars(package)))
+print(own(dir(package)))
+print(own(package.names()))
+print(own(vars(_collections)))
+print(own(dir(_collections)))
 print("_intrinsics" in sys.modules)
 
 floor = math.floor

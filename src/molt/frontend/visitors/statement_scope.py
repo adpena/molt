@@ -518,11 +518,6 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
             self._emit_module_attr_set("__annotate__", annotate_val)
         if self.current_func_name == "molt_main":
             self._emit_raise_if_pending()
-            complete_val = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="CONST_BOOL", args=[True], result=complete_val))
-            self._emit_module_attr_set("__molt_module_complete__", complete_val)
-            self.globals["__molt_module_complete__"] = complete_val
-            self.locals["__molt_module_complete__"] = complete_val
             self._emit_module_frame_exit()
             self._emit_function_exception_handler()
         self.defer_module_attrs = prev_defer

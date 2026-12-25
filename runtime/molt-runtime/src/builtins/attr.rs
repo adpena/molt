@@ -598,6 +598,22 @@ unsafe fn module_attr_lookup_impl(
                 inc_ref_bits(py, value);
                 return Ok(Some(value));
             }
+            // From 3.14, a module whose body still runs does not keep the result.
+            let keep = !pep649_enabled(py) || {
+                let key = crate::NameId::DunderSpec.bits(py);
+                if key == 0 {
+                    return Err(());
+                }
+                match dict_get_in_place(py, dictionary, key)? {
+                    None => true,
+                    Some(spec) => !crate::builtins::platform::spec_is_initializing(
+                        py,
+                        spec,
+                        crate::builtins::module_table::ModuleImportPolicy::CImport,
+                    )
+                    .map_err(|_| ())?,
+                }
+            };
             let annotate = if pep649_enabled(py) {
                 let key = crate::NameId::DunderAnnotate.bits(py);
                 if key == 0 {
@@ -641,16 +657,7 @@ unsafe fn module_attr_lookup_impl(
             };
             let mut result_owner =
                 crate::PtrDropGuard::new(py, obj_from_bits(result).as_ptr().unwrap());
-            let complete_name = crate::NameId::DunderMoltModuleComplete
-                .owned_bits(py)
-                .ok_or(())?;
-            let complete = dict_get_in_place(py, dictionary, complete_name);
-            dec_ref_bits(py, complete_name);
-            let cache = match complete? {
-                Some(value) => crate::object::ops::truth_value(py, obj_from_bits(value))?,
-                None => false,
-            };
-            if cache && !dict_set_in_place(py, dictionary, annotations, result) {
+            if keep && !dict_set_in_place(py, dictionary, annotations, result) {
                 return Err(());
             }
             result_owner.release();
