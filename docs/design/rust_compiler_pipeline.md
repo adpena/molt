@@ -4558,7 +4558,9 @@ Second, five `Lib/test` files per minor: `test_syntax`,
 - *The helper records are a committed generated projection*: (helper,
   minor, hash over the body and its callees, effect set). Their
   generator's check reads the pinned C text, so it runs where the store
-  holds the `reference` files. The landing host does. Elsewhere it
+  holds the `reference` files. No host holds them yet: nothing has been
+  fetched. The landing host must hold them before that check joins a
+  gate. Elsewhere it
   reports a typed `input absent` with the setup command, and never
   passes without reading. The table generator's check needs only
   `python.gram` and the committed records, so it runs offline on every

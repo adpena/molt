@@ -91,7 +91,10 @@ def _installed(tree: _SourceTree) -> bool:
     if not root.is_symlink() and not root.exists():
         return False
     if not root.is_dir() or root.resolve(strict=True) != root:
-        raise ValueError(f"invalid pinned CPython source root at {root}")
+        raise ValueError(
+            f"invalid pinned CPython source root at {root}: it is not a real "
+            "directory. Remove it by hand; install does not replace it"
+        )
     return True
 
 
@@ -193,7 +196,9 @@ def _install_tree(tree: _SourceTree, revision: str) -> None:
     with tempfile.TemporaryDirectory(dir=tree.root.parent, prefix=".sources-") as made:
         staged = Path(made) / tree.root.name
 
-        def fetch(item: tuple[str, Member | SourcePin]) -> str | None:
+        def fetch(
+            item: tuple[str, Member | SourcePin | ReferencePin],
+        ) -> str | None:
             relative, pin = item
             remaining = deadline - time.monotonic()
             if remaining <= 0:
