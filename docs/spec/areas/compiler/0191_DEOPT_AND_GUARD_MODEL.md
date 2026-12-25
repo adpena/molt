@@ -146,7 +146,7 @@ On failure:
 
 ## 8. When to trap instead of deopt
 In **strict/WASM/edge tiers**, some behaviors are disallowed:
-- `eval/exec`
+- `eval`/`exec` of a text that the build did not compile
 - dynamic imports
 - reflection-heavy metaprogramming
 
