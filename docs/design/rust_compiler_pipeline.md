@@ -4580,11 +4580,12 @@ traceback time, in `traceback_caret_anchor` and
 
 - **One reader.** Both parse sites are in
   `traceback_payload_frame_source_lines_for_target` (lines 2093 and
-  2137), under `traceback_payload_format_frame`. Four entries reach it:
+  2137), under `traceback_payload_format_frame`. Five entries reach it:
   the printer of an uncaught exception (`exception_payload.rs:592`), the
-  default `sys.excepthook` (`sys.py:464`, intrinsic
-  `molt_traceback_format_exception`), the two WASM hosts
-  (`molt_traceback_format_exc`) and the C API (`print_c_traceback`).
+  default `sys.excepthook` and the default `sys.unraisablehook` (both
+  through `sys.py:464`, intrinsic `molt_traceback_format_exception`), the
+  two WASM hosts (`molt_traceback_format_exc`) and, of the C API,
+  `PyTraceBack_Print` alone (`print_c_traceback`).
 - **Two places drop the facts the printer needs.** The first entry takes
   the top frame from `frame_stack_top_info`, which returns two strings
   and three numbers (`frames.rs:876-899`): no code object and no row.
