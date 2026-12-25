@@ -3,7 +3,13 @@
 #[derive(Debug)]
 pub enum EscapeError {
     TrailingBackslash,
-    Invalid { end: usize, message: &'static str },
+    /// `truncated` means that the input ended inside the escape, so more input
+    /// can complete it.
+    Invalid {
+        end: usize,
+        message: &'static str,
+        truncated: bool,
+    },
 }
 
 /// The number of bytes consumed from the leading backslash and the decoded
@@ -18,9 +24,10 @@ pub fn decode_escape(
     let Some((&escape, rest)) = tail.split_first() else {
         return Err(EscapeError::TrailingBackslash);
     };
-    let failure = |length: usize, message| EscapeError::Invalid {
+    let failure = |length: usize, message, truncated| EscapeError::Invalid {
         end: start + length - 1,
         message,
+        truncated,
     };
     let point = match escape {
         b'\\' | b'\'' | b'"' => u32::from(escape),
@@ -33,7 +40,7 @@ pub fn decode_escape(
         b'r' => 0x0d,
         b'\n' => return Ok((2, None)),
         b'x' | b'u' | b'U' => {
-            let (digits, truncated) = match escape {
+            let (digits, message) = match escape {
                 b'x' => (2, "truncated \\xXX escape"),
                 b'u' => (4, "truncated \\uXXXX escape"),
                 _ => (8, "truncated \\UXXXXXXXX escape"),
@@ -44,27 +51,27 @@ pub fn decode_escape(
                     .get(index)
                     .and_then(|&byte| char::from(byte).to_digit(16))
                 else {
-                    return Err(failure(2 + index, truncated));
+                    return Err(failure(2 + index, message, index >= rest.len()));
                 };
                 point = (point << 4) | digit;
             }
             return if point <= 0x10ffff {
                 Ok((2 + digits, Some(point)))
             } else {
-                Err(failure(2 + digits, "illegal Unicode character"))
+                Err(failure(2 + digits, "illegal Unicode character", false))
             };
         }
         b'N' => {
             let malformed = "malformed \\N character escape";
             let Some(name) = rest.strip_prefix(b"{") else {
-                return Err(failure(2, malformed));
+                return Err(failure(2, malformed, rest.is_empty()));
             };
             let Some(close) = name.iter().position(|&byte| byte == b'}') else {
-                return Err(failure(2 + rest.len(), malformed));
+                return Err(failure(2 + rest.len(), malformed, true));
             };
             let length = close + 4;
             let Some(point) = std::str::from_utf8(&name[..close]).ok().and_then(named) else {
-                return Err(failure(length, "unknown Unicode character name"));
+                return Err(failure(length, "unknown Unicode character name", false));
             };
             return Ok((length, Some(u32::from(point))));
         }

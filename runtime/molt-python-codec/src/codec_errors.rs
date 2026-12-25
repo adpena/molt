@@ -12,5 +12,4 @@ pub enum DecodeFailure {
         end: usize,
         message: &'static str,
     },
-    UnknownErrorHandler(String),
 }

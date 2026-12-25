@@ -5333,15 +5333,15 @@ callable_arity = 1
 
 [[import]]
 name = "codecs_decode"
-type = 6
+type = 4
 runtime_name = "molt_codecs_decode"
-callable_arity = 4
+callable_arity = 3
 
 [[import]]
 name = "codecs_encode"
-type = 6
+type = 4
 runtime_name = "molt_codecs_encode"
-callable_arity = 4
+callable_arity = 3
 
 [[import]]
 name = "msgpack_parse_scalar"
@@ -11171,6 +11171,51 @@ path = "crate::builtins::collections::tuplegetter::tuplegetter_repr"
 [[runtime_callable]]
 name = "tuplegetter_set"
 path = "crate::builtins::collections::tuplegetter::tuplegetter_set"
+
+# The registry imports the package and the codec modules that `_codecs`
+# implements. Any other codec module is an import that the program names.
+[[runtime_callable]]
+name = "molt_codecs_lookup"
+runtime_roots = [
+    "encodings",
+    "encodings.ascii",
+    "encodings.latin_1",
+    "encodings.raw_unicode_escape",
+    "encodings.unicode_escape",
+    "encodings.utf_16",
+    "encodings.utf_16_be",
+    "encodings.utf_16_le",
+    "encodings.utf_32",
+    "encodings.utf_32_be",
+    "encodings.utf_32_le",
+    "encodings.utf_7",
+    "encodings.utf_8",
+    "encodings.utf_8_sig",
+]
+
+[[runtime_callable]]
+name = "molt_codecs_backslashreplace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_ignore_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_namereplace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_replace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_strict_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_surrogateescape_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_surrogatepass_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_xmlcharrefreplace_errors"
 
 [[runtime_callable]]
 name = "molt_copyreg_reduce_ex"

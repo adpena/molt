@@ -10,6 +10,7 @@ pub(crate) mod binding_guards;
 pub(crate) mod callable;
 pub(crate) mod class_builder;
 pub(crate) mod classes;
+pub(crate) mod codec_registry;
 pub(crate) mod codecs;
 pub(crate) mod codecs_ext;
 pub(crate) mod collections;

@@ -586,6 +586,98 @@ pub(crate) fn record_memory_error_without_allocation(py: &PyToken<'_>) {
     });
 }
 
+/// A new `UnicodeDecodeError` or `UnicodeEncodeError` that is not raised.
+/// None means that another exception is pending.
+fn unicode_error<'a, 'py>(
+    py: &'a PyToken<'py>,
+    class: BuiltinExc,
+    encoding: &str,
+    object: u64,
+    span: (usize, usize, &str),
+) -> Option<ExceptionValue<'a, 'py>> {
+    let text = |text: &str| {
+        let ptr = alloc_string(py, text.as_bytes());
+        (!ptr.is_null()).then(|| ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
+    };
+    let position = |value: usize| {
+        let value = ExceptionValue::adopt(py, int_bits_from_i64(py, value as i64));
+        (!obj_from_bits(value.bits()).is_none()).then_some(value)
+    };
+    let (start, end, reason) = span;
+    let encoding = text(encoding)?;
+    let reason = text(reason)?;
+    let (start, end) = (position(start)?, position(end)?);
+    let args_ptr = alloc_tuple(
+        py,
+        &[
+            encoding.bits(),
+            object,
+            start.bits(),
+            end.bits(),
+            reason.bits(),
+        ],
+    );
+    if args_ptr.is_null() {
+        return None;
+    }
+    let args = ExceptionValue::adopt(py, MoltObject::from_ptr(args_ptr).bits());
+    let ptr = alloc_exception_from_class_bits(py, exception_class_bits(py, class), args.bits());
+    (!ptr.is_null()).then(|| ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
+}
+
+/// Describe a later failure on the exception that a handler already received.
+/// CPython reuses that object: its args keep the first failure.
+pub(crate) fn update_unicode_error(
+    py: &PyToken<'_>,
+    exception: u64,
+    span: (usize, usize, &str),
+) -> bool {
+    let (start, end, reason) = span;
+    let reason_ptr = alloc_string(py, reason.as_bytes());
+    if reason_ptr.is_null() {
+        return false;
+    }
+    let reason = ExceptionValue::adopt(py, MoltObject::from_ptr(reason_ptr).bits());
+    let start = ExceptionValue::adopt(py, int_bits_from_i64(py, start as i64));
+    let end = ExceptionValue::adopt(py, int_bits_from_i64(py, end as i64));
+    if exception_pending(py) {
+        return false;
+    }
+    let changed = exception_typed_fields_replace_internal(
+        py,
+        exception,
+        &[
+            (ExceptionTypedField::UnicodeStart, start.bits()),
+            (ExceptionTypedField::UnicodeEnd, end.bits()),
+            (ExceptionTypedField::UnicodeReason, reason.bits()),
+        ],
+    );
+    if let Err(message) = changed
+        && !exception_pending(py)
+    {
+        raise_exception::<()>(py, BuiltinExc::SystemError, message);
+    }
+    changed.is_ok()
+}
+
+pub(crate) fn unicode_decode_error<'a, 'py>(
+    py: &'a PyToken<'py>,
+    encoding: &str,
+    object: u64,
+    span: (usize, usize, &str),
+) -> Option<ExceptionValue<'a, 'py>> {
+    unicode_error(py, BuiltinExc::UnicodeDecodeError, encoding, object, span)
+}
+
+pub(crate) fn unicode_encode_error<'a, 'py>(
+    py: &'a PyToken<'py>,
+    encoding: &str,
+    object: u64,
+    span: (usize, usize, &str),
+) -> Option<ExceptionValue<'a, 'py>> {
+    unicode_error(py, BuiltinExc::UnicodeEncodeError, encoding, object, span)
+}
+
 pub(crate) fn raise_unicode_decode_error<T: ExceptionSentinel>(
     _py: &PyToken<'_>,
     encoding: &str,
@@ -595,78 +687,14 @@ pub(crate) fn raise_unicode_decode_error<T: ExceptionSentinel>(
     reason: &str,
     initial_error: Option<(usize, usize, &str)>,
 ) -> T {
-    let (args_start, args_end, args_reason) = initial_error.unwrap_or((start, end, reason));
-    let encoding_ptr = alloc_string(_py, encoding.as_bytes());
-    if encoding_ptr.is_null() {
-        return T::exception_sentinel();
+    let last = (start, end, reason);
+    let first = initial_error.unwrap_or(last);
+    // Publish only after every field is ready.
+    if let Some(exception) = unicode_decode_error(_py, encoding, object_bits, first)
+        && (initial_error.is_none() || update_unicode_error(_py, exception.bits(), last))
+    {
+        record_exception_owned(_py, crate::ptr_from_bits(exception.into_bits()));
     }
-    let encoding = ExceptionValue::adopt(_py, MoltObject::from_ptr(encoding_ptr).bits());
-    let reason_ptr = alloc_string(_py, args_reason.as_bytes());
-    if reason_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let reason_arg = ExceptionValue::adopt(_py, MoltObject::from_ptr(reason_ptr).bits());
-    let start_arg = ExceptionValue::adopt(_py, int_bits_from_i64(_py, args_start as i64));
-    if obj_from_bits(start_arg.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let end_arg = ExceptionValue::adopt(_py, int_bits_from_i64(_py, args_end as i64));
-    if obj_from_bits(end_arg.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let args_ptr = alloc_tuple(
-        _py,
-        &[
-            encoding.bits(),
-            object_bits,
-            start_arg.bits(),
-            end_arg.bits(),
-            reason_arg.bits(),
-        ],
-    );
-    if args_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let args = ExceptionValue::adopt(_py, MoltObject::from_ptr(args_ptr).bits());
-    let class_bits = exception_class_bits(_py, BuiltinExc::UnicodeDecodeError);
-    let ptr = alloc_exception_from_class_bits(_py, class_bits, args.bits());
-    if ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let exception = ExceptionValue::adopt(_py, MoltObject::from_ptr(ptr).bits());
-    if initial_error.is_some() {
-        // CPython reuses the handler's exception: args keep the first failure,
-        // while these typed attributes describe the latest one. Publish only
-        // after every field is ready, retaining the constructor's local owner.
-        let reason_ptr = alloc_string(_py, reason.as_bytes());
-        if reason_ptr.is_null() {
-            return T::exception_sentinel();
-        }
-        let reason = ExceptionValue::adopt(_py, MoltObject::from_ptr(reason_ptr).bits());
-        let start = ExceptionValue::adopt(_py, int_bits_from_i64(_py, start as i64));
-        if obj_from_bits(start.bits()).is_none() {
-            return T::exception_sentinel();
-        }
-        let end = ExceptionValue::adopt(_py, int_bits_from_i64(_py, end as i64));
-        if obj_from_bits(end.bits()).is_none() {
-            return T::exception_sentinel();
-        }
-        if let Err(message) = exception_typed_fields_replace_internal(
-            _py,
-            exception.bits(),
-            &[
-                (ExceptionTypedField::UnicodeStart, start.bits()),
-                (ExceptionTypedField::UnicodeEnd, end.bits()),
-                (ExceptionTypedField::UnicodeReason, reason.bits()),
-            ],
-        ) {
-            if !exception_pending(_py) {
-                return raise_exception(_py, BuiltinExc::SystemError, message);
-            }
-            return T::exception_sentinel();
-        }
-    }
-    record_exception_owned(_py, crate::ptr_from_bits(exception.into_bits()));
     T::exception_sentinel()
 }
 
@@ -678,42 +706,9 @@ pub(crate) fn raise_unicode_encode_error<T: ExceptionSentinel>(
     end: usize,
     reason: &str,
 ) -> T {
-    let encoding_ptr = alloc_string(_py, encoding.as_bytes());
-    if encoding_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let encoding = ExceptionValue::adopt(_py, MoltObject::from_ptr(encoding_ptr).bits());
-    let reason_ptr = alloc_string(_py, reason.as_bytes());
-    if reason_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let reason = ExceptionValue::adopt(_py, MoltObject::from_ptr(reason_ptr).bits());
-    let start = ExceptionValue::adopt(_py, int_bits_from_i64(_py, start as i64));
-    if obj_from_bits(start.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let end = ExceptionValue::adopt(_py, int_bits_from_i64(_py, end as i64));
-    if obj_from_bits(end.bits()).is_none() {
-        return T::exception_sentinel();
-    }
-    let args_ptr = alloc_tuple(
-        _py,
-        &[
-            encoding.bits(),
-            object_bits,
-            start.bits(),
-            end.bits(),
-            reason.bits(),
-        ],
-    );
-    if args_ptr.is_null() {
-        return T::exception_sentinel();
-    }
-    let args = ExceptionValue::adopt(_py, MoltObject::from_ptr(args_ptr).bits());
-    let class_bits = exception_class_bits(_py, BuiltinExc::UnicodeEncodeError);
-    let ptr = alloc_exception_from_class_bits(_py, class_bits, args.bits());
-    if !ptr.is_null() {
-        record_exception_owned(_py, ptr);
+    if let Some(exception) = unicode_encode_error(_py, encoding, object_bits, (start, end, reason))
+    {
+        record_exception_owned(_py, crate::ptr_from_bits(exception.into_bits()));
     }
     T::exception_sentinel()
 }
@@ -3079,6 +3074,17 @@ pub(crate) fn record_exception_owned(_py: &PyToken<'_>, ptr: *mut u8) {
     let bits = MoltObject::from_ptr(ptr).bits();
     record_exception(_py, ptr);
     dec_ref_bits(_py, bits);
+}
+
+/// Clear a pending exception of `kind` (or a subclass); leave any other one.
+pub(crate) fn take_pending_kind(py: &PyToken<'_>, kind: BuiltinExc) -> bool {
+    let exception = molt_exception_last_pending_attached_body(py);
+    let matched = exception_matches_kind(py, exception, kind);
+    dec_ref_bits(py, exception);
+    if matched {
+        clear_exception(py);
+    }
+    matched
 }
 
 pub(crate) fn clear_exception(_py: &PyToken<'_>) {

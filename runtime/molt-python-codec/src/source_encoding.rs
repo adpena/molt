@@ -1,8 +1,6 @@
 //! Python source encoding declarations and decoding over captured bytes.
 
-use crate::charmap_codecs_generated::{
-    decode_single_byte_charmap_with_errors, single_byte_charmap,
-};
+use crate::charmap_codecs_generated::single_byte_charmap;
 use crate::codec_registry::{EncodingKind, normalize_encoding};
 use memchr::memmem;
 
@@ -150,16 +148,18 @@ pub fn decode_source(contents: &mut Vec<u8>) -> std::io::Result<(String, bool)> 
             EncodingKind::Latin1 => {
                 return Ok((contents.iter().copied().map(char::from).collect(), false));
             }
-            kind if single_byte_charmap(kind).is_some() => {
-                let decoded = decode_single_byte_charmap_with_errors(contents, kind, "strict")
-                    .map_err(|error| {
+            _ if let Some(table) = single_byte_charmap(encoding) => contents
+                .iter()
+                .enumerate()
+                .map(|(position, &byte)| {
+                    table.decode(byte).and_then(char::from_u32).ok_or_else(|| {
                         invalid(format!(
-                            "cannot decode source as {}: {error:?}",
-                            kind.name()
+                            "cannot decode source as {}: byte 0x{byte:02x} at position {position} maps to <undefined>",
+                            encoding.name()
                         ))
-                    })?;
-                String::from_utf8(decoded).map_err(|error| invalid(error.to_string()))?
-            }
+                    })
+                })
+                .collect::<Result<String, _>>()?,
             _ => {
                 return Err(unsupported(encoding.name()));
             }

@@ -3,52 +3,58 @@
 #[cold]
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
-        "molt_codecs_decode" => Some(crate::molt_codecs_decode as *const ()),
-        "molt_codecs_encode" => Some(crate::molt_codecs_encode as *const ()),
+        "molt_codecs_escape_encode" => Some(crate::molt_codecs_escape_encode as *const ()),
+        "molt_codecs_escape_decode" => Some(crate::molt_codecs_escape_decode as *const ()),
+        "molt_codecs_utf_8_encode" => Some(crate::molt_codecs_utf_8_encode as *const ()),
+        "molt_codecs_utf_8_decode" => Some(crate::molt_codecs_utf_8_decode as *const ()),
         "molt_codecs_utf_7_encode" => Some(crate::molt_codecs_utf_7_encode as *const ()),
+        "molt_codecs_utf_7_decode" => Some(crate::molt_codecs_utf_7_decode as *const ()),
         "molt_codecs_utf_16_encode" => Some(crate::molt_codecs_utf_16_encode as *const ()),
         "molt_codecs_utf_16_le_encode" => Some(crate::molt_codecs_utf_16_le_encode as *const ()),
         "molt_codecs_utf_16_be_encode" => Some(crate::molt_codecs_utf_16_be_encode as *const ()),
+        "molt_codecs_utf_16_decode" => Some(crate::molt_codecs_utf_16_decode as *const ()),
+        "molt_codecs_utf_16_le_decode" => Some(crate::molt_codecs_utf_16_le_decode as *const ()),
+        "molt_codecs_utf_16_be_decode" => Some(crate::molt_codecs_utf_16_be_decode as *const ()),
+        "molt_codecs_utf_16_ex_decode" => Some(crate::molt_codecs_utf_16_ex_decode as *const ()),
         "molt_codecs_utf_32_encode" => Some(crate::molt_codecs_utf_32_encode as *const ()),
         "molt_codecs_utf_32_le_encode" => Some(crate::molt_codecs_utf_32_le_encode as *const ()),
         "molt_codecs_utf_32_be_encode" => Some(crate::molt_codecs_utf_32_be_encode as *const ()),
-        "molt_codecs_utf_8_encode" => Some(crate::molt_codecs_utf_8_encode as *const ()),
-        "molt_codecs_lookup_name" => Some(crate::molt_codecs_lookup_name as *const ()),
-        "molt_encodings_aliases_map" => Some(crate::molt_encodings_aliases_map as *const ()),
-        "molt_codecs_bom_utf16_be" => Some(crate::molt_codecs_bom_utf16_be as *const ()),
-        "molt_codecs_bom_utf16_le" => Some(crate::molt_codecs_bom_utf16_le as *const ()),
-        "molt_codecs_bom_utf32_be" => Some(crate::molt_codecs_bom_utf32_be as *const ()),
-        "molt_codecs_bom_utf32_le" => Some(crate::molt_codecs_bom_utf32_le as *const ()),
-        "molt_codecs_bom_utf8" => Some(crate::molt_codecs_bom_utf8 as *const ()),
-        "molt_codecs_incremental_decoder_decode" => {
-            Some(crate::molt_codecs_incremental_decoder_decode as *const ())
+        "molt_codecs_utf_32_decode" => Some(crate::molt_codecs_utf_32_decode as *const ()),
+        "molt_codecs_utf_32_le_decode" => Some(crate::molt_codecs_utf_32_le_decode as *const ()),
+        "molt_codecs_utf_32_be_decode" => Some(crate::molt_codecs_utf_32_be_decode as *const ()),
+        "molt_codecs_utf_32_ex_decode" => Some(crate::molt_codecs_utf_32_ex_decode as *const ()),
+        "molt_codecs_unicode_escape_encode" => {
+            Some(crate::molt_codecs_unicode_escape_encode as *const ())
         }
-        "molt_codecs_incremental_decoder_drop" => {
-            Some(crate::molt_codecs_incremental_decoder_drop as *const ())
+        "molt_codecs_unicode_escape_decode" => {
+            Some(crate::molt_codecs_unicode_escape_decode as *const ())
         }
-        "molt_codecs_incremental_decoder_new" => {
-            Some(crate::molt_codecs_incremental_decoder_new as *const ())
+        "molt_codecs_raw_unicode_escape_encode" => {
+            Some(crate::molt_codecs_raw_unicode_escape_encode as *const ())
         }
-        "molt_codecs_incremental_decoder_reset" => {
-            Some(crate::molt_codecs_incremental_decoder_reset as *const ())
+        "molt_codecs_raw_unicode_escape_decode" => {
+            Some(crate::molt_codecs_raw_unicode_escape_decode as *const ())
         }
-        "molt_codecs_incremental_encoder_drop" => {
-            Some(crate::molt_codecs_incremental_encoder_drop as *const ())
-        }
-        "molt_codecs_incremental_encoder_encode" => {
-            Some(crate::molt_codecs_incremental_encoder_encode as *const ())
-        }
-        "molt_codecs_incremental_encoder_new" => {
-            Some(crate::molt_codecs_incremental_encoder_new as *const ())
-        }
-        "molt_codecs_incremental_encoder_reset" => {
-            Some(crate::molt_codecs_incremental_encoder_reset as *const ())
-        }
+        "molt_codecs_latin_1_encode" => Some(crate::molt_codecs_latin_1_encode as *const ()),
+        "molt_codecs_latin_1_decode" => Some(crate::molt_codecs_latin_1_decode as *const ()),
+        "molt_codecs_ascii_encode" => Some(crate::molt_codecs_ascii_encode as *const ()),
+        "molt_codecs_ascii_decode" => Some(crate::molt_codecs_ascii_decode as *const ()),
+        "molt_codecs_charmap_encode" => Some(crate::molt_codecs_charmap_encode as *const ()),
+        "molt_codecs_charmap_decode" => Some(crate::molt_codecs_charmap_decode as *const ()),
+        "molt_codecs_charmap_build" => Some(crate::molt_codecs_charmap_build as *const ()),
+        "molt_codecs_readbuffer_encode" => Some(crate::molt_codecs_readbuffer_encode as *const ()),
+        "molt_codecs_register_error" => Some(crate::molt_codecs_register_error as *const ()),
+        "molt_codecs_unregister_error" => Some(crate::molt_codecs_unregister_error as *const ()),
         "molt_codecs_lookup_error" => Some(crate::molt_codecs_lookup_error as *const ()),
+        "molt_codecs_register" => Some(crate::molt_codecs_register as *const ()),
+        "molt_codecs_unregister" => Some(crate::molt_codecs_unregister as *const ()),
+        "molt_codecs_lookup" => Some(crate::molt_codecs_lookup as *const ()),
+        "molt_codecs_encode" => Some(crate::molt_codecs_encode as *const ()),
+        "molt_codecs_decode" => Some(crate::molt_codecs_decode as *const ()),
         "molt_codecs_normalize_encoding" => {
             Some(crate::molt_codecs_normalize_encoding as *const ())
         }
-        "molt_codecs_register_error" => Some(crate::molt_codecs_register_error as *const ()),
+        "molt_encodings_aliases_map" => Some(crate::molt_encodings_aliases_map as *const ()),
         "molt_codecs_strict_errors" => Some(crate::molt_codecs_strict_errors as *const ()),
         "molt_codecs_ignore_errors" => Some(crate::molt_codecs_ignore_errors as *const ()),
         "molt_codecs_replace_errors" => Some(crate::molt_codecs_replace_errors as *const ()),
@@ -67,19 +73,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_codecs_surrogatepass_errors" => {
             Some(crate::molt_codecs_surrogatepass_errors as *const ())
         }
-        "molt_codecs_stream_reader_drop" => {
-            Some(crate::molt_codecs_stream_reader_drop as *const ())
-        }
-        "molt_codecs_stream_reader_new" => Some(crate::molt_codecs_stream_reader_new as *const ()),
-        "molt_codecs_stream_reader_read" => {
-            Some(crate::molt_codecs_stream_reader_read as *const ())
-        }
-        "molt_codecs_stream_reader_readline" => {
-            Some(crate::molt_codecs_stream_reader_readline as *const ())
-        }
-        "molt_codecs_charmap_build" => Some(crate::molt_codecs_charmap_build as *const ()),
-        "molt_codecs_charmap_decode" => Some(crate::molt_codecs_charmap_decode as *const ()),
-        "molt_codecs_charmap_encode" => Some(crate::molt_codecs_charmap_encode as *const ()),
         "molt_codecs_make_identity_dict" => {
             Some(crate::molt_codecs_make_identity_dict as *const ())
         }

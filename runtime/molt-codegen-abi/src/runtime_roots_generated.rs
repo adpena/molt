@@ -17,12 +17,26 @@ pub enum RuntimeRoot {
     AsyncioFutures = 6,
     Copyreg = 7,
     Datetime = 8,
-    ImportlibUtil = 9,
-    MoltGpuTensor = 10,
-    Select = 11,
-    Socketserver = 12,
-    Sys = 13,
-    Zipimport = 14,
+    Encodings = 9,
+    EncodingsAscii = 10,
+    EncodingsLatin1 = 11,
+    EncodingsRawUnicodeEscape = 12,
+    EncodingsUnicodeEscape = 13,
+    EncodingsUtf16 = 14,
+    EncodingsUtf16Be = 15,
+    EncodingsUtf16Le = 16,
+    EncodingsUtf32 = 17,
+    EncodingsUtf32Be = 18,
+    EncodingsUtf32Le = 19,
+    EncodingsUtf7 = 20,
+    EncodingsUtf8 = 21,
+    EncodingsUtf8Sig = 22,
+    ImportlibUtil = 23,
+    MoltGpuTensor = 24,
+    Select = 25,
+    Socketserver = 26,
+    Sys = 27,
+    Zipimport = 28,
 }
 
 /// One step the runtime takes when the body of a pinned module completes.
@@ -53,7 +67,7 @@ impl CompletionStep {
 }
 
 impl RuntimeRoot {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 29;
     pub const ALL: [RuntimeRoot; Self::COUNT] = [
         RuntimeRoot::PrivateFrozenImportlib,
         RuntimeRoot::PrivateFrozenImportlibExternal,
@@ -64,6 +78,20 @@ impl RuntimeRoot {
         RuntimeRoot::AsyncioFutures,
         RuntimeRoot::Copyreg,
         RuntimeRoot::Datetime,
+        RuntimeRoot::Encodings,
+        RuntimeRoot::EncodingsAscii,
+        RuntimeRoot::EncodingsLatin1,
+        RuntimeRoot::EncodingsRawUnicodeEscape,
+        RuntimeRoot::EncodingsUnicodeEscape,
+        RuntimeRoot::EncodingsUtf16,
+        RuntimeRoot::EncodingsUtf16Be,
+        RuntimeRoot::EncodingsUtf16Le,
+        RuntimeRoot::EncodingsUtf32,
+        RuntimeRoot::EncodingsUtf32Be,
+        RuntimeRoot::EncodingsUtf32Le,
+        RuntimeRoot::EncodingsUtf7,
+        RuntimeRoot::EncodingsUtf8,
+        RuntimeRoot::EncodingsUtf8Sig,
         RuntimeRoot::ImportlibUtil,
         RuntimeRoot::MoltGpuTensor,
         RuntimeRoot::Select,
@@ -84,6 +112,20 @@ impl RuntimeRoot {
             RuntimeRoot::AsyncioFutures => "asyncio.futures",
             RuntimeRoot::Copyreg => "copyreg",
             RuntimeRoot::Datetime => "datetime",
+            RuntimeRoot::Encodings => "encodings",
+            RuntimeRoot::EncodingsAscii => "encodings.ascii",
+            RuntimeRoot::EncodingsLatin1 => "encodings.latin_1",
+            RuntimeRoot::EncodingsRawUnicodeEscape => "encodings.raw_unicode_escape",
+            RuntimeRoot::EncodingsUnicodeEscape => "encodings.unicode_escape",
+            RuntimeRoot::EncodingsUtf16 => "encodings.utf_16",
+            RuntimeRoot::EncodingsUtf16Be => "encodings.utf_16_be",
+            RuntimeRoot::EncodingsUtf16Le => "encodings.utf_16_le",
+            RuntimeRoot::EncodingsUtf32 => "encodings.utf_32",
+            RuntimeRoot::EncodingsUtf32Be => "encodings.utf_32_be",
+            RuntimeRoot::EncodingsUtf32Le => "encodings.utf_32_le",
+            RuntimeRoot::EncodingsUtf7 => "encodings.utf_7",
+            RuntimeRoot::EncodingsUtf8 => "encodings.utf_8",
+            RuntimeRoot::EncodingsUtf8Sig => "encodings.utf_8_sig",
             RuntimeRoot::ImportlibUtil => "importlib.util",
             RuntimeRoot::MoltGpuTensor => "molt.gpu.tensor",
             RuntimeRoot::Select => "select",
@@ -125,6 +167,20 @@ impl RuntimeRoot {
                 "molt_object_reduce_ex",
             ],
             RuntimeRoot::Datetime => &["molt_email_utils_parsedate_to_datetime"],
+            RuntimeRoot::Encodings => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsAscii => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsLatin1 => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsRawUnicodeEscape => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUnicodeEscape => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf16 => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf16Be => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf16Le => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf32 => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf32Be => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf32Le => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf7 => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf8 => &["molt_codecs_lookup"],
+            RuntimeRoot::EncodingsUtf8Sig => &["molt_codecs_lookup"],
             RuntimeRoot::ImportlibUtil => &["molt_runpy_run_module"],
             RuntimeRoot::MoltGpuTensor => &[
                 "molt_gpu_tensor__tensor_scatter_rows",
@@ -199,7 +255,7 @@ impl RuntimeRoot {
 
 /// Stamped into the module registry header; install refuses a runtime
 /// whose loader dependencies differ.
-pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x1bd6e320e3892eae;
+pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x9fcd4f55bcdc1cfe;
 impl crate::RuntimeCallable {
     pub const MOLT_OBJECT_REDUCE_MEMBER: crate::NameId = crate::NameId::DunderReduce;
     pub const MOLT_OBJECT_REDUCE_EX_MEMBER: crate::NameId = crate::NameId::DunderReduceEx;
@@ -422,6 +478,22 @@ impl crate::RuntimeCallable {
     pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {
         match self {
             Self::molt_await_iterator_poll => &[RuntimeRoot::AsyncioFutures],
+            Self::molt_codecs_lookup => &[
+                RuntimeRoot::Encodings,
+                RuntimeRoot::EncodingsAscii,
+                RuntimeRoot::EncodingsLatin1,
+                RuntimeRoot::EncodingsRawUnicodeEscape,
+                RuntimeRoot::EncodingsUnicodeEscape,
+                RuntimeRoot::EncodingsUtf16,
+                RuntimeRoot::EncodingsUtf16Be,
+                RuntimeRoot::EncodingsUtf16Le,
+                RuntimeRoot::EncodingsUtf32,
+                RuntimeRoot::EncodingsUtf32Be,
+                RuntimeRoot::EncodingsUtf32Le,
+                RuntimeRoot::EncodingsUtf7,
+                RuntimeRoot::EncodingsUtf8,
+                RuntimeRoot::EncodingsUtf8Sig,
+            ],
             Self::molt_copyreg_reduce_ex => &[RuntimeRoot::Copyreg],
             Self::molt_email_utils_parsedate_to_datetime => &[RuntimeRoot::Datetime],
             Self::molt_gpu_tensor__tensor_scatter_rows => &[RuntimeRoot::MoltGpuTensor],

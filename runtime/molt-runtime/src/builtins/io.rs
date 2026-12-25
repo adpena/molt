@@ -115,6 +115,7 @@ pub use {
 };
 #[path = "io/read.rs"]
 mod read;
+pub(crate) use read::molt_file_readline_attached_body;
 #[cfg(test)]
 pub(crate) use read::{
     molt_file_getbuffer_attached_body, molt_file_getvalue_attached_body,
@@ -125,7 +126,6 @@ pub use {
     read::molt_file_read, read::molt_file_read1, read::molt_file_readall, read::molt_file_readinto,
     read::molt_file_readinto1, read::molt_file_readline, read::molt_file_readlines,
 };
-pub(crate) use {read::molt_file_read_attached_body, read::molt_file_readline_attached_body};
 #[path = "io/write.rs"]
 mod write;
 #[cfg(test)]

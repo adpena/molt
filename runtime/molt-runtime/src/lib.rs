@@ -633,6 +633,7 @@ pub(crate) use crate::builtins::classes::{
     builtin_classes_retire_identities, builtin_classes_shutdown, builtin_type_bits,
     class_name_for_error, is_builtin_class_bits, molt_builtin_class_lookup,
 };
+pub use crate::builtins::codec_registry::*;
 pub use crate::builtins::codecs::*;
 pub use crate::builtins::codecs_ext::*;
 pub use crate::builtins::collections::*;

@@ -640,15 +640,26 @@ fn bytes_decode_impl(
         };
         let bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
 
-        match decode_bytes_text(&encoding, &errors, bytes) {
-            Ok((text_bytes, _label)) => {
-                let ptr = alloc_string(_py, &text_bytes);
+        use crate::builtins::codec_registry::{self, Direction};
+        let none = MoltObject::none().bits();
+        let Some(kind) = crate::object::ops_encoding::normalize_encoding(&encoding) else {
+            let given = (errors_bits != missing_bits(_py)).then_some(errors_bits);
+            return codec_registry::decode_text(_py, hay_bits, &encoding, given).unwrap_or(none);
+        };
+        // An error handler can change a bytearray. The decoder copies the input
+        // before the first one runs.
+        match crate::builtins::codecs::decode_bytes(_py, kind, Some(&errors), bytes) {
+            Ok(text) => {
+                let ptr = alloc_string(_py, &text);
                 if ptr.is_null() {
-                    return MoltObject::none().bits();
+                    return none;
                 }
                 MoltObject::from_ptr(ptr).bits()
             }
-            Err(error) => error.raise(_py, bytes),
+            Err(_) => {
+                codec_registry::note_native_failure(_py, Direction::Decode, &encoding);
+                none
+            }
         }
     }
 }
@@ -2117,9 +2128,29 @@ fn bytes_from_str_impl(
         );
     };
     let bytes = unsafe { std::slice::from_raw_parts(string_bytes(src_ptr), string_len(src_ptr)) };
-    let out = match encode_string_with_errors(bytes, &encoding, errors.as_deref()) {
-        Ok(bytes) => bytes,
-        Err(error) => return error.raise(_py, src_bits),
+    use crate::builtins::codec_registry::{self, Direction};
+    let encoded;
+    let out = match crate::object::ops_encoding::normalize_encoding(&encoding) {
+        Some(codec) => {
+            let errors = errors.as_deref();
+            match crate::builtins::codecs::encode_text(_py, src_bits, codec, errors, bytes) {
+                Ok(bytes) => std::borrow::Cow::Owned(bytes),
+                Err(error) => {
+                    error.raise::<()>(_py, src_bits);
+                    codec_registry::note_native_failure(_py, Direction::Encode, &encoding);
+                    return MoltObject::none().bits();
+                }
+            }
+        }
+        None => {
+            let given = errors.is_some().then_some(errors_bits);
+            match codec_registry::encode_text(_py, src_bits, &encoding, given) {
+                Ok(bits) => encoded = crate::builtins::exceptions::ExceptionValue::adopt(_py, bits),
+                Err(_) => return MoltObject::none().bits(),
+            }
+            let bytes = unsafe { bytes_like_slice(crate::ptr_from_bits(encoded.bits())) };
+            std::borrow::Cow::Borrowed(bytes.unwrap_or_default())
+        }
     };
     let out_ptr = match kind {
         BytesCtorKind::Bytes => alloc_bytes(_py, &out),
