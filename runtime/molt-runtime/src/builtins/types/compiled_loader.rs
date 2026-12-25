@@ -263,9 +263,14 @@ fn code_of_loader<'a, 'py>(
     }
     let path = ExceptionValue::adopt(py, path);
     let text = |bits| string_obj_to_owned(obj_from_bits(bits));
-    let body = text(path.bits()).zip(text(name)).and_then(|(path, name)| {
-        crate::builtins::module_table::module_registry()?.source_at(py, &path, &name)
-    });
+    let body = match (
+        crate::builtins::module_table::module_registry(),
+        text(path.bits()),
+        text(name),
+    ) {
+        (Some(registry), Some(path), Some(name)) => registry.source_at(py, &path, &name)?,
+        _ => None,
+    };
     Ok(body.map_or(LoaderCode::UnseenFile(path), LoaderCode::Compiled))
 }
 

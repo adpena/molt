@@ -44,6 +44,8 @@ respelled_spec = importlib.util.spec_from_file_location(PLAIN, respelled)
 again = types.ModuleType(PLAIN)
 respelled_spec.loader.exec_module(again)
 print("file loader, respelled path", again.value, ".." in respelled_spec.origin)
+print("same file", os.path.samefile(respelled, plain_spec.origin))
+print("other file", os.path.samefile(respelled, package.__file__))
 
 # The import system's loader for the package, with __path__ but no __spec__.
 package_spec = importlib.util.find_spec("importlib_loader_exec_metadata_pkg")
