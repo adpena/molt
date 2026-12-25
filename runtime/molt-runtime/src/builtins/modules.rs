@@ -743,11 +743,6 @@ pub(crate) fn molt_module_new_attached_body(_py: &crate::PyToken<'_>, name_bits:
         if ptr.is_null() {
             return MoltObject::none().bits();
         }
-        crate::intrinsics::install_into_builtins(_py, ptr);
-        if exception_pending(_py) {
-            dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
-            return MoltObject::none().bits();
-        }
         MoltObject::from_ptr(ptr).bits()
     })
 }

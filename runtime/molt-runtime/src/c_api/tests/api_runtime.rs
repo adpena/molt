@@ -2357,13 +2357,14 @@ fn runtime_intrinsic_function_obj_zero_arg_fastcall_returns_value() {
 fn resolved_intrinsic_function_obj_zero_arg_indirect_call_returns_value() {
     let _guard = CApiTestGuard::new();
     crate::with_gil_entry_nopanic!(_py, {
-        crate::intrinsics::registry::register_intrinsics_module(_py);
-
         let name_ptr = alloc_string(_py, b"molt_sys_version_info");
         assert!(!name_ptr.is_null());
         let name_bits = MoltObject::from_ptr(name_ptr).bits();
-        let func_bits =
-            crate::intrinsics::registry::molt_intrinsic_resolve_attached_body(_py, name_bits);
+        let func_bits = crate::intrinsics::registry::molt_load_intrinsic_runtime_attached_body(
+            _py,
+            name_bits,
+            MoltObject::none().bits(),
+        );
         assert!(
             !obj_from_bits(func_bits).is_none(),
             "resolver returned none"
@@ -2394,8 +2395,8 @@ fn intrinsic_resolver_function_obj_indirect_call_returns_callable() {
     crate::with_gil_entry_nopanic!(_py, {
         let resolver_ptr = crate::builtins::functions::alloc_runtime_function_obj(
             _py,
-            fn_ref!(molt_intrinsic_resolve),
-            1,
+            test_fn_ref!(molt_load_intrinsic_runtime),
+            2,
         );
         assert!(!resolver_ptr.is_null());
         let resolver_bits = MoltObject::from_ptr(resolver_ptr).bits();
@@ -2404,9 +2405,11 @@ fn intrinsic_resolver_function_obj_indirect_call_returns_callable() {
         assert!(!name_ptr.is_null());
         let name_bits = MoltObject::from_ptr(name_ptr).bits();
         let site_bits = MoltObject::from_int(23).bits();
-        let builder_bits = crate::call::bind::molt_callargs_new_attached_body(_py, 1, 0);
-        let _ =
-            unsafe { crate::molt_callargs_push_pos_attached_body(_py, builder_bits, name_bits) };
+        let builder_bits = crate::call::bind::molt_callargs_new_attached_body(_py, 2, 0);
+        for argument in [name_bits, MoltObject::none().bits()] {
+            let _ =
+                unsafe { crate::molt_callargs_push_pos_attached_body(_py, builder_bits, argument) };
+        }
 
         let func_bits = crate::call::bind::molt_call_indirect_ic_attached_body(
             _py,
@@ -2881,8 +2884,6 @@ fn rust_module_handle_slots_own_values_until_cycle_collection() {
         let def = 0xCAFEA115;
         let new_module = || {
             let name = molt_runtime_core::rt_string_from(token, "rust_module_handle_cycle");
-            // Construct the extension module without making it the compiler's
-            // intrinsic registry anchor, an independent runtime root.
             let ptr = crate::object::builders::alloc_module_obj(py, name);
             dec_ref_bits(py, name);
             assert!(!ptr.is_null());

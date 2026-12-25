@@ -33961,7 +33961,6 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     'molt_int_to_bytes': RuntimeExecutionAbi('Attached', 'molt_int_to_bytes__molt_context_b975588d9db84349'),
     'molt_int_trunc_method': RuntimeExecutionAbi('Attached', 'molt_int_trunc_method__molt_context_b975588d9db84349'),
     'molt_intern_static_name': RuntimeExecutionAbi('Attached', 'molt_intern_static_name__molt_context_b975588d9db84349'),
-    'molt_intrinsic_resolve': RuntimeExecutionAbi('Attached', 'molt_intrinsic_resolve__molt_context_b975588d9db84349'),
     'molt_invert': RuntimeExecutionAbi('Attached', 'molt_invert__molt_context_b975588d9db84349'),
     'molt_invoke_ffi_ic': RuntimeExecutionAbi('Attached', 'molt_invoke_ffi_ic__molt_context_b975588d9db84349'),
     'molt_io_class': RuntimeExecutionAbi('Attached', 'molt_io_class__molt_context_b975588d9db84349'),

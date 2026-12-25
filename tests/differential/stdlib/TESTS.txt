@@ -1393,6 +1393,7 @@ tests/differential/stdlib/inspect_signature_posonly.py
 tests/differential/stdlib/inspect_unwrap.py
 tests/differential/stdlib/intrinsics_module_import_no_print.py
 tests/differential/stdlib/intrinsics_module_import_runtime_call.py
+tests/differential/stdlib/intrinsics_module_reimport.py
 tests/differential/stdlib/io_buffer_ingress.py
 tests/differential/stdlib/io_buffered_peek.py
 tests/differential/stdlib/io_buffered_textio.py
@@ -1548,6 +1549,8 @@ tests/differential/stdlib/module_metadata_pkg/__init__.py
 tests/differential/stdlib/module_metadata_pkg/fails.py
 tests/differential/stdlib/module_metadata_pkg/leaf.py
 tests/differential/stdlib/module_metadata_pkg/rebinds.py
+tests/differential/stdlib/module_namespace_names.py
+tests/differential/stdlib/module_namespace_pkg/__init__.py
 tests/differential/stdlib/module_protocol_pkg/__init__.py
 tests/differential/stdlib/module_protocol_pkg/child_attribute.py
 tests/differential/stdlib/module_protocol_pkg/child_delete.py

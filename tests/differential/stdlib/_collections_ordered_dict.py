@@ -526,8 +526,7 @@ print("dotted", dotted)
 print("overrides", marked, marked.copy() == {"a": "marked"}, dict(marked))
 attempt("not reversible", lambda: reversed(marked))
 
-# HF-1421 owns the `_molt` names that every compiled module holds.
-names = sorted(name for name in vars(_collections) if name[:2] != "__" and name[:5] != "_molt")
+names = sorted(name for name in vars(_collections) if name[:2] != "__")
 print("names", names, hasattr(_collections, "__all__"))
 # The types are spelled out: a name read at run time would open every attribute.
 for kind in (

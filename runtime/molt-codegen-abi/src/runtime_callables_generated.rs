@@ -1716,7 +1716,6 @@ pub enum RuntimeCallable {
     molt_int_is_integer = 0xFFFFFFFAA8149E13,
     molt_int_to_bytes = 0xFFFFFF20E280B145,
     molt_int_trunc_method = 0xFFFFFFA7E6B28C2E,
-    molt_intrinsic_resolve = 0xFFFFFF75B284513C,
     molt_io_class = 0xFFFFFFCD31CFA578,
     molt_io_default_buffer_size = 0xFFFFFF2523F11625,
     molt_io_member_get = 0xFFFFFF23132E281B,
@@ -5111,7 +5110,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_int_is_integer.key() == runtime_callable_key("molt_int_is_integer"));
     assert!(RuntimeCallable::molt_int_to_bytes.key() == runtime_callable_key("molt_int_to_bytes"));
     assert!(RuntimeCallable::molt_int_trunc_method.key() == runtime_callable_key("molt_int_trunc_method"));
-    assert!(RuntimeCallable::molt_intrinsic_resolve.key() == runtime_callable_key("molt_intrinsic_resolve"));
     assert!(RuntimeCallable::molt_io_class.key() == runtime_callable_key("molt_io_class"));
     assert!(RuntimeCallable::molt_io_default_buffer_size.key() == runtime_callable_key("molt_io_default_buffer_size"));
     assert!(RuntimeCallable::molt_io_member_get.key() == runtime_callable_key("molt_io_member_get"));

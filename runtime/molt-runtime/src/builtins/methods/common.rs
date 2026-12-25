@@ -34,7 +34,7 @@ unsafe fn set_binder_fact(py: &PyToken<'_>, ptr: *mut u8, field: Field, value: u
 
 /// Attach borrowed defaults to an ordinary or bootstrap callable. The function
 /// takes its own reference to the tuple.
-#[must_use]
+#[cfg(test)]
 pub(crate) unsafe fn set_function_defaults(
     py: &PyToken<'_>,
     ptr: *mut u8,
