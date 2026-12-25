@@ -516,29 +516,10 @@ fn stdio_from_fd(fd: i32) -> Option<Stdio> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::io::FromRawHandle;
-        let handle = unsafe { libc::get_osfhandle(fd as libc::c_int) };
-        if handle == -1 {
-            return None;
-        }
-        let process = unsafe { GetCurrentProcess() };
-        let mut duplicated: HANDLE = std::ptr::null_mut();
-        let ok = unsafe {
-            DuplicateHandle(
-                process,
-                handle as HANDLE,
-                process,
-                &mut duplicated,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            )
-        };
-        if ok == 0 {
-            return None;
-        }
-        let file = unsafe { std::fs::File::from_raw_handle(duplicated as *mut _) };
-        Some(Stdio::from(file))
+        // As above. An owned duplicate that no child inherits.
+        let handle = molt_runtime_platform::windows_abi::descriptor_handle(fd).ok()?;
+        let borrowed = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) };
+        borrowed.try_clone_to_owned().ok().map(Stdio::from)
     }
     #[cfg(not(any(unix, windows)))]
     {

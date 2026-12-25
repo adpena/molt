@@ -23,13 +23,21 @@ const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
 pub const WSAENOTSOCK: i32 = 10038;
 pub const WSAESHUTDOWN: i32 = 10058;
 
+/// The handle of the CRT descriptor `fd`. The CRT answers -1 for a descriptor
+/// that is not open, and -2 for a standard stream without a console. -2 is also
+/// the pseudo-handle of the current thread, so it must not reach a handle call.
+pub fn descriptor_handle(fd: libc::c_int) -> std::io::Result<*mut c_void> {
+    match unsafe { libc::get_osfhandle(fd) } {
+        -1 | -2 => Err(std::io::Error::from_raw_os_error(6)), // ERROR_INVALID_HANDLE
+        handle => Ok(handle as *mut c_void),
+    }
+}
+
 /// Keep the handle of the CRT descriptor `fd` out of child processes. The CRT
 /// `dup` and `dup2` make handles that a child inherits.
 pub fn clear_descriptor_inheritance(fd: libc::c_int) -> std::io::Result<()> {
-    let handle = unsafe { libc::get_osfhandle(fd) };
-    if handle == -1
-        || unsafe { SetHandleInformation(handle as *mut c_void, HANDLE_FLAG_INHERIT, 0) } == 0
-    {
+    let handle = descriptor_handle(fd)?;
+    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())

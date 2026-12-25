@@ -1,10 +1,11 @@
 # MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read,os.getpid
+# MOLT_META: backends=llvm,native
 """Purpose: a file that appears after the build is a module that does not exist.
 
 CPython runs such a file. Molt refuses it with ModuleNotFoundError, for source
 and for bytecode, and says that the build did not compile it. Each file raises
 that same error itself, so the two agree on the class, the text and the `name`
-attribute.
+attribute. Native only: a WASI program sees no file outside its own directory.
 """
 
 import importlib
@@ -17,10 +18,7 @@ print(type(vars(external._LoaderBasics)["exec_module"]).__name__)
 print(external.SourceFileLoader.exec_module is external._LoaderBasics.exec_module)
 
 # tempfile does not import on Molt yet (HF-1408).
-base = os.environ.get("TMPDIR", "/tmp")
-if not os.path.isdir(base):
-    base = os.getcwd()  # a WASI program sees no host temp directory
-root = os.path.join(base, f"late_source_{os.getpid()}")
+root = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"late_source_{os.getpid()}")
 package = os.path.join(root, "late_package")
 
 

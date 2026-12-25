@@ -101,13 +101,8 @@ pub(super) fn stdio_from_fd(fd: i32) -> Option<Stdio> {
     }
     #[cfg(windows)]
     {
-        let handle = unsafe { libc::get_osfhandle(fd as libc::c_int) };
-        if handle == -1 {
-            return None;
-        }
-        let borrowed = unsafe {
-            std::os::windows::io::BorrowedHandle::borrow_raw(handle as *mut std::ffi::c_void)
-        };
+        let handle = molt_runtime_platform::windows_abi::descriptor_handle(fd).ok()?;
+        let borrowed = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) };
         borrowed.try_clone_to_owned().ok().map(Stdio::from)
     }
     #[cfg(not(any(unix, windows)))]
