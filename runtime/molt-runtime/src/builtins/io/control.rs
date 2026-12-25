@@ -302,7 +302,8 @@ pub(crate) fn molt_file_reconfigure_attached_body(
             let mut new_encoding = handle.encoding.clone();
             let mut new_encoding_original = handle.encoding_original.clone();
             if encoding_bits != missing
-                && let Some(encoding) = reconfigure_arg_type(_py, encoding_bits, "encoding")
+                && let Some(encoding) =
+                    optional_text_argument(_py, encoding_bits, "reconfigure", "encoding")
             {
                 let (label, display) = match selected_text_encoding(_py, Some(&encoding)) {
                     Ok(val) => val,
@@ -313,13 +314,14 @@ pub(crate) fn molt_file_reconfigure_attached_body(
             }
             let mut new_errors = handle.errors.clone();
             if errors_bits != missing
-                && let Some(errors) = reconfigure_arg_type(_py, errors_bits, "errors")
+                && let Some(errors) =
+                    optional_text_argument(_py, errors_bits, "reconfigure", "errors")
             {
                 new_errors = Some(errors);
             }
             let mut new_newline = handle.newline.clone();
             if newline_bits != missing {
-                new_newline = reconfigure_arg_newline(_py, newline_bits);
+                new_newline = newline_argument(_py, newline_bits, "reconfigure");
             }
             let mut new_line_buffering = handle.line_buffering;
             if line_buffering_bits != missing {

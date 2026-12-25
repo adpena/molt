@@ -1692,14 +1692,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_buffered_init),
     },
     IntrinsicSpec {
-        name: "molt_buffered_new",
-        symbol: "molt_buffered_new",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_buffered_new),
-    },
-    IntrinsicSpec {
         name: "molt_build_class_builtin",
         symbol: "molt_build_class_builtin",
         arity: 2,
@@ -16516,14 +16508,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_text_io_wrapper_init),
     },
     IntrinsicSpec {
-        name: "molt_text_io_wrapper_new",
-        symbol: "molt_text_io_wrapper_new",
-        arity: 7,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_text_io_wrapper_new),
-    },
-    IntrinsicSpec {
         name: "molt_this_payload",
         symbol: "molt_this_payload",
         arity: 0,
@@ -18757,4 +18741,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xe763520f62b2a6d1;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x2e74c40a0cbabf9f;

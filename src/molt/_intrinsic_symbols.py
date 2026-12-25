@@ -691,7 +691,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_file_close": ("molt_file_close", 1),
     "molt_file_io_new": ("molt_file_io_new", 5),
     "molt_file_io_init": ("molt_file_io_init", 5),
-    "molt_buffered_new": ("molt_buffered_new", 3),
     "molt_buffered_init": ("molt_buffered_init", 3),
     "molt_buffer2d_new": ("molt_buffer2d_new", 3),
     "molt_buffer2d_get": ("molt_buffer2d_get", 3),
@@ -699,7 +698,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_buffer2d_cols": ("molt_buffer2d_cols", 1),
     "molt_buffer2d_set": ("molt_buffer2d_set", 4),
     "molt_buffer2d_matmul": ("molt_buffer2d_matmul", 2),
-    "molt_text_io_wrapper_new": ("molt_text_io_wrapper_new", 7),
     "molt_text_io_wrapper_init": ("molt_text_io_wrapper_init", 7),
     "molt_io_member_get": ("molt_io_member_get", 2),
     "molt_bytesio_new": ("molt_bytesio_new", 2),
@@ -2408,7 +2406,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xb8fcc556e6db543b
-INTRINSIC_MANIFEST_FINGERPRINT = 0xe763520f62b2a6d1
+INTRINSIC_MANIFEST_FINGERPRINT = 0x2e74c40a0cbabf9f
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

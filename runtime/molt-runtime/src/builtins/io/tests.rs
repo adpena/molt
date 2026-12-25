@@ -491,12 +491,7 @@ fn buffered_close_observes_borrowed_backend_child_without_retiring_host_owner() 
             );
             assert!(!raw.is_null());
             let raw = MoltObject::from_ptr(raw).bits();
-            let buffered = super::construct::molt_buffered_new_attached_body(
-                py,
-                classes.buffered_reader,
-                raw,
-                MoltObject::from_int(8).bits(),
-            );
+            let buffered = crate::molt_object_new_bound_attached_body(py, classes.buffered_reader);
             assert!(!crate::exception_pending(py));
             super::construct::molt_buffered_init_attached_body(
                 py,
@@ -567,12 +562,8 @@ fn buffered_reader_native_cursor_and_readinto1() {
         );
         dec_ref_bits(py, source);
         let size = MoltObject::from_int(4).bits();
-        let reader = super::construct::molt_buffered_new_attached_body(
-            py,
-            builtin_classes(py).buffered_reader,
-            raw,
-            size,
-        );
+        let reader =
+            crate::molt_object_new_bound_attached_body(py, builtin_classes(py).buffered_reader);
         super::construct::molt_buffered_init_attached_body(py, reader, raw, size);
         assert!(!exception_pending(py));
         let assert_bytes = |value: u64, expected: &[u8]| {

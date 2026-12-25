@@ -265,8 +265,6 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::io::buffered_base_readinto;
     pub(crate) use crate::builtins::io::buffered_base_readinto1;
     pub(crate) use crate::builtins::io::buffered_base_write;
-    pub(crate) use crate::builtins::io::buffered_reader_new_method;
-    pub(crate) use crate::builtins::io::buffered_writer_new_method;
     pub(crate) use crate::builtins::io::io_base_check_closed;
     pub(crate) use crate::builtins::io::io_base_check_readable;
     pub(crate) use crate::builtins::io::io_base_check_seekable;
@@ -656,7 +654,6 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_await_iterator_poll;
     pub(crate) use crate::molt_awaitable_await;
     pub(crate) use crate::molt_buffered_init;
-    pub(crate) use crate::molt_buffered_new;
     pub(crate) use crate::molt_build_class_builtin;
     pub(crate) use crate::molt_bytearray_append;
     pub(crate) use crate::molt_bytearray_capitalize;
@@ -1030,7 +1027,6 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_stringio_init;
     pub(crate) use crate::molt_stringio_new;
     pub(crate) use crate::molt_text_io_wrapper_init;
-    pub(crate) use crate::molt_text_io_wrapper_new;
     pub(crate) use crate::molt_thread_poll;
     pub(crate) use crate::molt_tuple_count;
     pub(crate) use crate::molt_tuple_getnewargs;
@@ -1523,7 +1519,6 @@ macro_rules! attached_word_targets {
         Buffer2dRows(a0) -> u64 = "molt_buffer2d_rows__molt_context_b975588d9db84349",
         Buffer2dSet(a0, a1, a2, a3) -> u64 = "molt_buffer2d_set__molt_context_b975588d9db84349",
         BufferedInit(a0, a1, a2) -> u64 = "molt_buffered_init__molt_context_b975588d9db84349",
-        BufferedNew(a0, a1, a2) -> u64 = "molt_buffered_new__molt_context_b975588d9db84349",
         BuildClassBuiltin(a0, a1) -> u64 = "molt_build_class_builtin__molt_context_b975588d9db84349",
         BuiltinClassLookup(a0) -> u64 = "molt_builtin_class_lookup__molt_context_b975588d9db84349",
         BytearrayCount(a0, a1) -> u64 = "molt_bytearray_count__molt_context_b975588d9db84349",
@@ -4343,7 +4338,6 @@ macro_rules! attached_word_targets {
         #[cfg(feature = "stdlib_fs_extra")]
         TempfileMkstemp(a0, a1, a2, a3) -> u64 = "molt_tempfile_mkstemp__molt_context_b975588d9db84349",
         TextIoWrapperInit(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_text_io_wrapper_init__molt_context_b975588d9db84349",
-        TextIoWrapperNew(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_text_io_wrapper_new__molt_context_b975588d9db84349",
         TextTableInstall(a0) -> u64 = "molt_text_table_install__molt_context_b975588d9db84349",
         ThisPayload() -> u64 = "molt_this_payload__molt_context_b975588d9db84349",
         ThreadCurrentIdent() -> u64 = "molt_thread_current_ident__molt_context_b975588d9db84349",

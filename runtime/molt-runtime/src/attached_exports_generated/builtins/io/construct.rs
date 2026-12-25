@@ -29,19 +29,6 @@ pub unsafe extern "C" fn molt_io_class(__context: u64, name_bits: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_io_class_attached_body(_py, name_bits)
 }
-#[unsafe(export_name = "molt_buffered_new__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_buffered_new(
-    __context: u64,
-    cls_bits: u64,
-    raw_bits: u64,
-    buffer_size_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_buffered_new);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_buffered_new_attached_body(_py, cls_bits, raw_bits, buffer_size_bits)
-}
 #[unsafe(export_name = "molt_buffered_init__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_buffered_init(
@@ -55,11 +42,11 @@ pub unsafe extern "C" fn molt_buffered_init(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_buffered_init_attached_body(_py, self_bits, raw_bits, buffer_size_bits)
 }
-#[unsafe(export_name = "molt_text_io_wrapper_new__molt_context_b975588d9db84349")]
+#[unsafe(export_name = "molt_text_io_wrapper_init__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_text_io_wrapper_new(
+pub unsafe extern "C" fn molt_text_io_wrapper_init(
     __context: u64,
-    cls_bits: u64,
+    self_bits: u64,
     buffer_bits: u64,
     encoding_bits: u64,
     errors_bits: u64,
@@ -68,47 +55,19 @@ pub unsafe extern "C" fn molt_text_io_wrapper_new(
     write_through_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_text_io_wrapper_new,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_text_io_wrapper_new_attached_body(
-        _py,
-        cls_bits,
-        buffer_bits,
-        encoding_bits,
-        errors_bits,
-        newline_bits,
-        line_buffering_bits,
-        write_through_bits,
-    )
-}
-#[unsafe(export_name = "molt_text_io_wrapper_init__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_text_io_wrapper_init(
-    __context: u64,
-    _self_bits: u64,
-    _buffer_bits: u64,
-    _encoding_bits: u64,
-    _errors_bits: u64,
-    _newline_bits: u64,
-    _line_buffering_bits: u64,
-    _write_through_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_text_io_wrapper_init,
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_text_io_wrapper_init_attached_body(
         _py,
-        _self_bits,
-        _buffer_bits,
-        _encoding_bits,
-        _errors_bits,
-        _newline_bits,
-        _line_buffering_bits,
-        _write_through_bits,
+        self_bits,
+        buffer_bits,
+        encoding_bits,
+        errors_bits,
+        newline_bits,
+        line_buffering_bits,
+        write_through_bits,
     )
 }
 #[unsafe(export_name = "molt_bytesio_new__molt_context_b975588d9db84349")]

@@ -61,8 +61,6 @@ pub enum RuntimeCallable {
     buffered_base_readinto = 0xFFFFFF6D14A1EE1A,
     buffered_base_readinto1 = 0xFFFFFF722F7F345A,
     buffered_base_write = 0xFFFFFF0B6EF91C1F,
-    buffered_reader_new_method = 0xFFFFFF807508AF8B,
-    buffered_writer_new_method = 0xFFFFFF1718C57398,
     builtin_iter_slot = 0xFFFFFFACCF5BBDAC,
     builtin_next_slot = 0xFFFFFFDC9FD10124,
     builtin_reversed_slot = 0xFFFFFF13ECFF137C,
@@ -612,7 +610,6 @@ pub enum RuntimeCallable {
     molt_buffer2d_rows = 0xFFFFFF1DB9DF5C23,
     molt_buffer2d_set = 0xFFFFFF817DA9E317,
     molt_buffered_init = 0xFFFFFF8B647F4F0F,
-    molt_buffered_new = 0xFFFFFF53AAFD4CB5,
     molt_build_class_builtin = 0xFFFFFFF8F2C3A131,
     molt_builtin_class_lookup = 0xFFFFFF32CB208C20,
     molt_bytearray_append = 0xFFFFFF041105300B,
@@ -2870,7 +2867,6 @@ pub enum RuntimeCallable {
     molt_tempfile_mkdtemp = 0xFFFFFF30B6D7CA82,
     molt_tempfile_mkstemp = 0xFFFFFFFF3C8D8840,
     molt_text_io_wrapper_init = 0xFFFFFF57B67C5658,
-    molt_text_io_wrapper_new = 0xFFFFFF0D4DEAA607,
     molt_this_payload = 0xFFFFFF5C10C5D7EC,
     molt_thread_current_ident = 0xFFFFFFA834A1A447,
     molt_thread_current_native_id = 0xFFFFFFDC5AF310A5,
@@ -3488,8 +3484,6 @@ const _: () = {
     assert!(RuntimeCallable::buffered_base_readinto.key() == runtime_callable_key("buffered_base_readinto"));
     assert!(RuntimeCallable::buffered_base_readinto1.key() == runtime_callable_key("buffered_base_readinto1"));
     assert!(RuntimeCallable::buffered_base_write.key() == runtime_callable_key("buffered_base_write"));
-    assert!(RuntimeCallable::buffered_reader_new_method.key() == runtime_callable_key("buffered_reader_new_method"));
-    assert!(RuntimeCallable::buffered_writer_new_method.key() == runtime_callable_key("buffered_writer_new_method"));
     assert!(RuntimeCallable::builtin_iter_slot.key() == runtime_callable_key("builtin_iter_slot"));
     assert!(RuntimeCallable::builtin_next_slot.key() == runtime_callable_key("builtin_next_slot"));
     assert!(RuntimeCallable::builtin_reversed_slot.key() == runtime_callable_key("builtin_reversed_slot"));
@@ -4039,7 +4033,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_buffer2d_rows.key() == runtime_callable_key("molt_buffer2d_rows"));
     assert!(RuntimeCallable::molt_buffer2d_set.key() == runtime_callable_key("molt_buffer2d_set"));
     assert!(RuntimeCallable::molt_buffered_init.key() == runtime_callable_key("molt_buffered_init"));
-    assert!(RuntimeCallable::molt_buffered_new.key() == runtime_callable_key("molt_buffered_new"));
     assert!(RuntimeCallable::molt_build_class_builtin.key() == runtime_callable_key("molt_build_class_builtin"));
     assert!(RuntimeCallable::molt_builtin_class_lookup.key() == runtime_callable_key("molt_builtin_class_lookup"));
     assert!(RuntimeCallable::molt_bytearray_append.key() == runtime_callable_key("molt_bytearray_append"));
@@ -6297,7 +6290,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_tempfile_mkdtemp.key() == runtime_callable_key("molt_tempfile_mkdtemp"));
     assert!(RuntimeCallable::molt_tempfile_mkstemp.key() == runtime_callable_key("molt_tempfile_mkstemp"));
     assert!(RuntimeCallable::molt_text_io_wrapper_init.key() == runtime_callable_key("molt_text_io_wrapper_init"));
-    assert!(RuntimeCallable::molt_text_io_wrapper_new.key() == runtime_callable_key("molt_text_io_wrapper_new"));
     assert!(RuntimeCallable::molt_this_payload.key() == runtime_callable_key("molt_this_payload"));
     assert!(RuntimeCallable::molt_thread_current_ident.key() == runtime_callable_key("molt_thread_current_ident"));
     assert!(RuntimeCallable::molt_thread_current_native_id.key() == runtime_callable_key("molt_thread_current_native_id"));

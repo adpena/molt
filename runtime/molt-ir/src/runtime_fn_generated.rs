@@ -382,7 +382,6 @@ pub enum RuntimeFn {
     Buffer2dRows,
     Buffer2dSet,
     BufferedInit,
-    BufferedNew,
     BuildClassBuiltin,
     BuiltinClassLookup,
     BuiltinType,
@@ -2659,7 +2658,6 @@ pub enum RuntimeFn {
     TempfileMkdtemp,
     TempfileMkstemp,
     TextIoWrapperInit,
-    TextIoWrapperNew,
     TextTableInstall,
     ThisPayload,
     ThreadCurrentIdent,
@@ -3237,7 +3235,6 @@ impl RuntimeFn {
         Self::Buffer2dRows,
         Self::Buffer2dSet,
         Self::BufferedInit,
-        Self::BufferedNew,
         Self::BuildClassBuiltin,
         Self::BuiltinClassLookup,
         Self::BuiltinType,
@@ -5514,7 +5511,6 @@ impl RuntimeFn {
         Self::TempfileMkdtemp,
         Self::TempfileMkstemp,
         Self::TextIoWrapperInit,
-        Self::TextIoWrapperNew,
         Self::TextTableInstall,
         Self::ThisPayload,
         Self::ThreadCurrentIdent,
@@ -5841,7 +5837,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2851;
+    pub const COUNT: usize = 2849;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -10205,23 +10201,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF8B647F4F0F,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_buffered_new",
-        linker_symbol: "molt_buffered_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF53AAFD4CB5,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -47816,23 +47795,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_text_io_wrapper_new",
-        linker_symbol: "molt_text_io_wrapper_new__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 7,
-        param_types: PARAMS_WWWWWWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF0D4DEAA607,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_text_table_install",
         linker_symbol: "molt_text_table_install__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -53417,7 +53379,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "91351efbd8306ba8661672d5a4ec0e4030a22453d33c7ab61b6cf0922edfb4d6";
+    "45b96f201a5517de7fceb6fe55306268bd866e69ff9ea4f796f9d490bd4903c6";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

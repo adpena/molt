@@ -11251,14 +11251,6 @@ name = "bool_xor_slot"
 path = "crate::object::ops_arith::native_slots::bool_xor_slot"
 
 [[runtime_callable]]
-name = "buffered_reader_new_method"
-path = "crate::builtins::io::buffered_reader_new_method"
-
-[[runtime_callable]]
-name = "buffered_writer_new_method"
-path = "crate::builtins::io::buffered_writer_new_method"
-
-[[runtime_callable]]
 name = "builtin_iter_slot"
 path = "crate::object::ops_iter::builtin_iter_slot"
 
@@ -11908,9 +11900,6 @@ name = "molt_awaitable_await"
 
 [[runtime_callable]]
 name = "molt_buffered_init"
-
-[[runtime_callable]]
-name = "molt_buffered_new"
 
 [[runtime_callable]]
 name = "molt_build_class_builtin"
@@ -13108,9 +13097,6 @@ name = "molt_stringio_new"
 
 [[runtime_callable]]
 name = "molt_text_io_wrapper_init"
-
-[[runtime_callable]]
-name = "molt_text_io_wrapper_new"
 
 [[runtime_callable]]
 name = "molt_tuple_count"

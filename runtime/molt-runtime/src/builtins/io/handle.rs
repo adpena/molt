@@ -119,8 +119,9 @@ pub(super) fn initial_text_bom_written(
     }
 }
 
+/// The native state of one stream. It owns the name, buffer and memory edges.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn alloc_file_handle_with_state(
+fn file_handle(
     _py: &PyToken<'_>,
     state: Option<Arc<MoltFileState>>,
     readable: bool,
@@ -131,7 +132,6 @@ pub(super) fn alloc_file_handle_with_state(
     line_buffering: bool,
     write_through: bool,
     buffer_size: i64,
-    class_bits: u64,
     name_bits: u64,
     mode: String,
     encoding: Option<String>,
@@ -140,23 +140,17 @@ pub(super) fn alloc_file_handle_with_state(
     newline: Option<String>,
     buffer_bits: u64,
     mem_bits: u64,
-) -> *mut u8 {
+) -> MoltFileHandle {
     let text_bom_written = text
         && state.as_ref().is_some_and(|state| {
             initial_text_bom_written(state, buffer_bits, writable, encoding.as_deref())
         });
-    let ptr = unsafe {
-        native_instance::alloc_unpublished(_py, class_bits, NativePayload::FileHandle, 0)
-    };
-    if ptr.is_null() {
-        return ptr;
-    }
     let attachment = if state.is_some() {
         crate::object::FileAttachment::Attached
     } else {
         crate::object::FileAttachment::Uninitialized
     };
-    let handle = Box::new(MoltFileHandle {
+    let handle = MoltFileHandle {
         buffered_operation: None,
         buffered_raw_position: None,
         dict_bits: 0,
@@ -189,7 +183,7 @@ pub(super) fn alloc_file_handle_with_state(
         write_buf: Vec::new(),
         write_start: 0,
         newlines: 0,
-    });
+    };
     if name_bits != 0 {
         inc_ref_bits(_py, name_bits);
     }
@@ -199,6 +193,58 @@ pub(super) fn alloc_file_handle_with_state(
     if mem_bits != 0 {
         inc_ref_bits(_py, mem_bits);
     }
+    handle
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn alloc_file_handle_with_state(
+    _py: &PyToken<'_>,
+    state: Option<Arc<MoltFileState>>,
+    readable: bool,
+    writable: bool,
+    text: bool,
+    closefd: bool,
+    owns_fd: bool,
+    line_buffering: bool,
+    write_through: bool,
+    buffer_size: i64,
+    class_bits: u64,
+    name_bits: u64,
+    mode: String,
+    encoding: Option<String>,
+    encoding_original: Option<String>,
+    errors: Option<String>,
+    newline: Option<String>,
+    buffer_bits: u64,
+    mem_bits: u64,
+) -> *mut u8 {
+    let ptr = unsafe {
+        native_instance::alloc_unpublished(_py, class_bits, NativePayload::FileHandle, 0)
+    };
+    if ptr.is_null() {
+        return ptr;
+    }
+    let initialized = state.is_some();
+    let handle = Box::new(file_handle(
+        _py,
+        state,
+        readable,
+        writable,
+        text,
+        closefd,
+        owns_fd,
+        line_buffering,
+        write_through,
+        buffer_size,
+        name_bits,
+        mode,
+        encoding,
+        encoding_original,
+        errors,
+        newline,
+        buffer_bits,
+        mem_bits,
+    ));
     let handle_ptr = Box::into_raw(handle);
     unsafe {
         *(ptr as *mut *mut MoltFileHandle) = handle_ptr;
@@ -206,13 +252,85 @@ pub(super) fn alloc_file_handle_with_state(
         if ptr.is_null() {
             return ptr;
         }
-        if !super::attributes::io_initialize_dictionary_members(_py, ptr) {
+        // An initializer has yet to run on a stream with no state.
+        if initialized && !super::attributes::io_initialize_dictionary_members(_py, ptr) {
             dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
             return std::ptr::null_mut();
         }
         crate::object::gc::gc_publish_initialized(_py, ptr);
     }
     ptr
+}
+
+/// The text layer of a `TextIOWrapper`.
+pub(super) struct TextLayer {
+    pub(super) encoding: String,
+    pub(super) encoding_original: String,
+    pub(super) errors: String,
+    pub(super) newline: Option<String>,
+    pub(super) line_buffering: bool,
+    pub(super) write_through: bool,
+}
+
+/// Attach the wrapper at `pointer` to the physical stream of `source`. The
+/// instance dictionary stays; every other field starts anew, as each run of
+/// the initializer does in CPython. Pending data is dropped, not flushed.
+pub(super) unsafe fn bind_physical_stream(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+    source: *mut MoltFileHandle,
+    source_bits: u64,
+    buffer_size: i64,
+    text: Option<TextLayer>,
+) -> Result<(), u64> {
+    let mut fresh = {
+        let source = unsafe { &*source };
+        let state = Arc::clone(file_handle_physical_state(py, source)?);
+        let is_text = text.is_some();
+        let (encoding, encoding_original, errors, newline, line_buffering, write_through) =
+            match text {
+                Some(text) => (
+                    Some(text.encoding),
+                    Some(text.encoding_original),
+                    Some(text.errors),
+                    text.newline,
+                    text.line_buffering,
+                    text.write_through,
+                ),
+                None => (None, None, None, None, false, false),
+            };
+        file_handle(
+            py,
+            Some(state),
+            source.readable,
+            source.writable,
+            is_text,
+            source.closefd,
+            source.owns_fd,
+            line_buffering,
+            write_through,
+            buffer_size,
+            source.name_bits,
+            source.mode.clone(),
+            encoding,
+            encoding_original,
+            errors,
+            newline,
+            source_bits,
+            source.mem_bits,
+        )
+    };
+    let previous = unsafe {
+        let handle = &mut *file_handle_ptr(pointer);
+        fresh.dict_bits = std::mem::take(&mut handle.dict_bits);
+        std::mem::replace(handle, fresh)
+    };
+    for bits in [previous.name_bits, previous.buffer_bits, previous.mem_bits] {
+        if bits != 0 {
+            dec_ref_bits(py, bits);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn file_handle_mode(handle: &MoltFileHandle) -> &str {

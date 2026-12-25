@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 
 #[path = "io/buffered.rs"]
 mod buffered;
+pub(crate) use buffered::{initializer_class, uninitialized};
 #[path = "io/buffered_reader.rs"]
 mod buffered_reader;
 #[path = "io/raw_base.rs"]
@@ -87,7 +88,7 @@ pub(crate) use open::dup_fd;
 pub(crate) use open::set_close_on_exec;
 #[cfg(windows)]
 use open::windows_handle_isatty;
-use open::{open_arg_newline, reconfigure_arg_newline, reconfigure_arg_type};
+use open::{newline_argument, optional_text_argument, validate_newline};
 #[cfg(windows)]
 pub(crate) use open::{windows_crt_fd_from_handle, windows_path_from_handle};
 pub use {
@@ -101,17 +102,16 @@ pub(crate) use {
 };
 #[path = "io/construct.rs"]
 mod construct;
-pub(crate) use construct::{buffered_reader_new_method, buffered_writer_new_method};
 #[cfg(test)]
 pub(crate) use construct::{
-    molt_buffered_init_attached_body, molt_buffered_new_attached_body,
-    molt_bytesio_new_attached_body, molt_stringio_new_attached_body,
+    molt_buffered_init_attached_body, molt_bytesio_new_attached_body,
+    molt_stringio_new_attached_body,
 };
 pub use {
-    construct::molt_buffered_init, construct::molt_buffered_new, construct::molt_bytesio_init,
-    construct::molt_bytesio_new, construct::molt_io_class, construct::molt_io_default_buffer_size,
+    construct::molt_buffered_init, construct::molt_bytesio_init, construct::molt_bytesio_new,
+    construct::molt_io_class, construct::molt_io_default_buffer_size,
     construct::molt_io_text_encoding, construct::molt_stringio_init, construct::molt_stringio_new,
-    construct::molt_text_io_wrapper_init, construct::molt_text_io_wrapper_new,
+    construct::molt_text_io_wrapper_init,
 };
 #[path = "io/read.rs"]
 mod read;

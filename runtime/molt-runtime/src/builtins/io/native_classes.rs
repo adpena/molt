@@ -384,7 +384,7 @@ pub(crate) extern "C" fn rw_pair_init(context: u64, args: u64, kwargs: u64) -> u
             (classes.buffered_reader, reader, true),
             (classes.buffered_writer, writer, false),
         ] {
-            let stream = buffered::new(py, class, readable);
+            let stream = buffered::uninitialized(py, class);
             let Some(pointer) = obj_from_bits(stream).as_ptr() else {
                 return none();
             };

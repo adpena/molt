@@ -94,10 +94,10 @@ builtin_constructors! {
     text_io_base => None, Inspect;
     file => None, Inspect;
     file_io => Io, Phases;
-    buffered_reader => Io, Phases;
-    buffered_writer => Io, Phases;
-    buffered_random => Io, Phases;
-    text_io_wrapper => Io, Phases;
+    buffered_reader => None, Phases;
+    buffered_writer => None, Phases;
+    buffered_random => None, Phases;
+    text_io_wrapper => None, Phases;
     bytes_io => Io, Phases;
     string_io => Io, Phases;
     function => Variadic(fn_ref!(function_new)), Inspect;

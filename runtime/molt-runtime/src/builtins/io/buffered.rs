@@ -12,15 +12,16 @@ pub(super) unsafe fn applies(pointer: *mut u8) -> bool {
     !handle.is_null() && unsafe { (*handle).buffered_operation.is_some() }
 }
 
-// The first concrete buffered base in the real MRO owns the mode, including
-// uninitialized and detached instances. An operation owner never implies mode.
-unsafe fn buffered_class(py: &PyToken<'_>, pointer: *mut u8) -> Option<u64> {
+/// The builtin class that owns the initializer of a stream class: the first
+/// concrete one in the real MRO. It fixes the mode of uninitialized and
+/// detached instances too; an operation owner never implies a mode.
+pub(crate) fn initializer_class(py: &PyToken<'_>, class: u64) -> Option<u64> {
     let classes = builtin_classes(py);
-    let class = unsafe { object_class_bits(pointer) };
     let concrete = [
         classes.buffered_reader,
         classes.buffered_writer,
         classes.buffered_random,
+        classes.text_io_wrapper,
     ];
     if concrete.contains(&class) {
         return Some(class);
@@ -30,6 +31,10 @@ unsafe fn buffered_class(py: &PyToken<'_>, pointer: *mut u8) -> Option<u64> {
         .iter()
         .copied()
         .find(|base| concrete.contains(base))
+}
+
+unsafe fn buffered_class(py: &PyToken<'_>, pointer: *mut u8) -> Option<u64> {
+    initializer_class(py, unsafe { object_class_bits(pointer) })
 }
 
 pub(super) unsafe fn is_reader(py: &PyToken<'_>, pointer: *mut u8) -> bool {
@@ -346,13 +351,20 @@ pub(super) unsafe fn checked_raw<'a>(
     Ok(current)
 }
 
-pub(super) fn new(py: &PyToken<'_>, class: u64, readable: bool) -> u64 {
+/// `object.__new__` of a stream class whose initializer attaches the stream.
+/// The caller has admitted `class` through [`initializer_class`].
+pub(crate) fn uninitialized(py: &PyToken<'_>, class: u64) -> u64 {
+    let classes = builtin_classes(py);
+    let owner = initializer_class(py, class);
+    let writable = owner == Some(classes.buffered_writer);
+    let random = owner == Some(classes.buffered_random);
+    let text = owner == Some(classes.text_io_wrapper);
     let pointer = alloc_file_handle_with_state(
         py,
         None,
-        readable,
-        !readable,
-        false,
+        !writable,
+        writable || random,
+        text,
         false,
         false,
         false,
@@ -360,7 +372,12 @@ pub(super) fn new(py: &PyToken<'_>, class: u64, readable: bool) -> u64 {
         0,
         class,
         MoltObject::none().bits(),
-        if readable { "rb" } else { "wb" }.into(),
+        match (writable, random) {
+            (true, _) => "wb",
+            (_, true) => "rb+",
+            _ => "rb",
+        }
+        .into(),
         None,
         None,
         None,
@@ -588,6 +605,43 @@ pub(super) unsafe fn initialize(
         (*file_handle_ptr(pointer)).attachment = FileAttachment::Attached;
     }
     MoltObject::none().bits()
+}
+
+/// `BufferedRandom.__init__`: one physical stream that reads, writes and seeks.
+pub(super) unsafe fn initialize_random(
+    py: &PyToken<'_>,
+    bits: u64,
+    pointer: *mut u8,
+    raw: u64,
+    size_bits: u64,
+) -> Result<(), u64> {
+    let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
+    let _raw = OwnedRuntimeValue::retain(py.core_token(), raw);
+    let size = crate::builtins::numbers::index_ssize_from_obj(py, size_bits);
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    unsafe {
+        (*file_handle_ptr(pointer)).attachment = crate::object::FileAttachment::Uninitialized;
+    }
+    for capability in [
+        Capability::Seekable,
+        Capability::Readable,
+        Capability::Writable,
+    ] {
+        if !require(py, raw, capability) {
+            return Err(MoltObject::none().bits());
+        }
+    }
+    if size <= 0 {
+        return Err(raise_exception(
+            py,
+            BuiltinExc::ValueError,
+            "buffer size must be strictly positive",
+        ));
+    }
+    let source = super::construct::open_source(py, raw)?;
+    unsafe { super::handle::bind_physical_stream(py, pointer, source, raw, size, None) }
 }
 
 pub(super) fn off_t(py: &PyToken<'_>, value: u64) -> Option<i64> {

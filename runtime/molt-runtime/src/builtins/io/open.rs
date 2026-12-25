@@ -126,26 +126,13 @@ fn open_arg_type(_py: &PyToken<'_>, bits: u64, name: &str, allow_none: bool) -> 
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
 
-pub(super) fn open_arg_newline(_py: &PyToken<'_>, bits: u64) -> Option<String> {
-    let obj = obj_from_bits(bits);
-    if obj.is_none() {
-        return None;
-    }
-    let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
-        let msg = format!("open() argument 'newline' must be str or None, not {type_name}");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    };
-    match text.as_str() {
-        "" | "\n" | "\r" | "\r\n" => Some(text),
-        _ => {
-            let msg = format!("illegal newline value: {text}");
-            raise_exception::<_>(_py, BuiltinExc::ValueError, &msg)
-        }
-    }
-}
-
-pub(super) fn reconfigure_arg_type(_py: &PyToken<'_>, bits: u64, name: &str) -> Option<String> {
+/// The `str or None` argument `name` of `callable`.
+pub(super) fn optional_text_argument(
+    py: &PyToken<'_>,
+    bits: u64,
+    callable: &str,
+    name: &str,
+) -> Option<String> {
     let obj = obj_from_bits(bits);
     if obj.is_none() {
         return None;
@@ -153,28 +140,26 @@ pub(super) fn reconfigure_arg_type(_py: &PyToken<'_>, bits: u64, name: &str) -> 
     if let Some(text) = string_obj_to_owned(obj) {
         return Some(text);
     }
-    let type_name = class_name_for_error(type_of_bits(_py, bits));
-    let msg = format!("reconfigure() argument '{name}' must be str or None, not {type_name}");
-    raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
+    let type_name = class_name_for_error(type_of_bits(py, bits));
+    let msg = format!("{callable}() argument '{name}' must be str or None, not {type_name}");
+    raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
 }
 
-pub(super) fn reconfigure_arg_newline(_py: &PyToken<'_>, bits: u64) -> Option<String> {
-    let obj = obj_from_bits(bits);
-    if obj.is_none() {
-        return None;
-    }
-    let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
-        let msg = format!("reconfigure() argument 'newline' must be str or None, not {type_name}");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    };
-    match text.as_str() {
-        "" | "\n" | "\r" | "\r\n" => Some(text),
-        _ => {
+/// Whether `newline` names a line ending, or its ValueError.
+pub(super) fn validate_newline(py: &PyToken<'_>, newline: Option<&str>) -> bool {
+    match newline {
+        None | Some("" | "\n" | "\r" | "\r\n") => true,
+        Some(text) => {
             let msg = format!("illegal newline value: {text}");
-            raise_exception::<_>(_py, BuiltinExc::ValueError, &msg)
+            let _ = raise_exception::<u64>(py, BuiltinExc::ValueError, &msg);
+            false
         }
     }
+}
+
+pub(super) fn newline_argument(py: &PyToken<'_>, bits: u64, callable: &str) -> Option<String> {
+    let newline = optional_text_argument(py, bits, callable, "newline");
+    validate_newline(py, newline.as_deref()).then_some(newline)?
 }
 
 fn open_arg_encoding(_py: &PyToken<'_>, bits: u64) -> Option<String> {
@@ -529,7 +514,7 @@ fn open_impl(
         return MoltObject::none().bits();
     }
     let newline = if mode_info.text {
-        open_arg_newline(_py, newline_bits)
+        newline_argument(_py, newline_bits, "open")
     } else if !obj_from_bits(newline_bits).is_none() {
         return raise_exception::<_>(
             _py,

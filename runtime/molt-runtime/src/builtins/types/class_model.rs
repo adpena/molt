@@ -779,6 +779,9 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
             if reject_abstract_object_new(_py, cls_ptr) {
                 return MoltObject::none().bits();
             }
+            if crate::object::class_instance_type_id(cls_ptr) == crate::TYPE_ID_FILE_HANDLE {
+                return crate::builtins::io::uninitialized(_py, cls_bits);
+            }
             alloc_instance_for_class(_py, cls_ptr)
         }
     })
@@ -797,10 +800,17 @@ pub(crate) unsafe fn admit_object_new(
             receiver,
         )?;
         crate::object::class_finish_definition(py, class).ok()?;
-        if crate::object::class_instance_type_id(class) == TYPE_ID_OBJECT
-            && crate::object::class_instance_shape_id(class).allows_object_new()
-            && intrinsic_layout_owner(py, class).is_none()
-        {
+        let admitted = match crate::object::class_instance_type_id(class) {
+            TYPE_ID_OBJECT => {
+                crate::object::class_instance_shape_id(class).allows_object_new()
+                    && intrinsic_layout_owner(py, class).is_none()
+            }
+            crate::TYPE_ID_FILE_HANDLE => {
+                crate::builtins::io::initializer_class(py, bits).is_some()
+            }
+            _ => false,
+        };
+        if admitted {
             return Some(class);
         }
         let name = crate::builtins::classes::class_tp_name_text(py, bits);

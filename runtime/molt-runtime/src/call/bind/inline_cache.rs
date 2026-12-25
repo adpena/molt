@@ -567,8 +567,13 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                 // Cache the allocation size so the IC fast path skips
                 // the entire class_layout_size computation (MRO walks,
                 // dict probes, name interning) on every instantiation.
+                // `object.__new__` itself makes any other native storage.
                 let total_alloc =
-                    layout_size.checked_add(std::mem::size_of::<crate::object::MoltHeader>())?;
+                    if crate::object::class_instance_type_id(call_ptr) == crate::TYPE_ID_OBJECT {
+                        layout_size.checked_add(std::mem::size_of::<crate::object::MoltHeader>())?
+                    } else {
+                        0
+                    };
                 if !type_resolution_epoch_is_stable(type_version) {
                     trace_call_bind_ic_bypass("type_call", "type_epoch_changed_during_resolution");
                     return None;

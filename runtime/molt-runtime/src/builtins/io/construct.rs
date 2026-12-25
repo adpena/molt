@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use molt_runtime_core::OwnedRuntimeValue;
 
 pub(crate) fn molt_io_default_buffer_size_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
@@ -103,183 +104,32 @@ pub(crate) fn molt_io_class_attached_body(_py: &crate::PyToken<'_>, name_bits: u
     })
 }
 
-pub(crate) extern "C" fn buffered_writer_new_method(__context: u64, args: u64, kwargs: u64) -> u64 {
-    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-    crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
-            py,
-            crate::NameId::DunderNew.as_str(),
-            args,
-            kwargs,
-        ) else {
-            return MoltObject::none().bits();
-        };
-        let Some((class, _)) = crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            builtin_classes(py).buffered_writer,
-            call.positional.first().copied(),
-        ) else {
-            return MoltObject::none().bits();
-        };
-        buffered::new(py, class, false)
-    })
+/// The stream that an initializer of the four wrapper classes fills in.
+fn stream_receiver(py: &PyToken<'_>, bits: u64) -> Option<(*mut u8, u64)> {
+    let receiver = obj_from_bits(bits).as_ptr().filter(|&pointer| unsafe {
+        object_type_id(pointer) == TYPE_ID_FILE_HANDLE && !file_handle_ptr(pointer).is_null()
+    });
+    receiver
+        .and_then(|pointer| {
+            let class = unsafe { object_class_bits(pointer) };
+            Some((pointer, buffered::initializer_class(py, class)?))
+        })
+        .or_else(|| raise_exception(py, BuiltinExc::TypeError, "expected a wrapper stream"))
 }
 
-pub(crate) extern "C" fn buffered_reader_new_method(__context: u64, args: u64, kwargs: u64) -> u64 {
-    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
-
-    crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
+/// The native handle of a wrapped stream that is attached and open.
+pub(super) fn open_source(py: &PyToken<'_>, source: u64) -> Result<*mut MoltFileHandle, u64> {
+    let pointer = resolve_file_handle_ptr(py, source)?;
+    let handle = unsafe { &*pointer };
+    file_handle_require_attached(py, handle)?;
+    if file_handle_is_closed(handle) {
+        return Err(raise_exception(
             py,
-            crate::NameId::DunderNew.as_str(),
-            args,
-            kwargs,
-        ) else {
-            return MoltObject::none().bits();
-        };
-        let Some((class, _)) = crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            builtin_classes(py).buffered_reader,
-            call.positional.first().copied(),
-        ) else {
-            return MoltObject::none().bits();
-        };
-        buffered::new(py, class, true)
-    })
-}
-
-pub(crate) fn molt_buffered_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    cls_bits: u64,
-    raw_bits: u64,
-    buffer_size_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let builtins = builtin_classes(_py);
-        let Some((_, class_ptr)) = crate::builtins::type_ops::native_constructor_receiver(
-            _py,
-            builtins.buffered_io_base,
-            Some(cls_bits),
-        ) else {
-            return MoltObject::none().bits();
-        };
-        // The first concrete buffered owner in the real MRO determines the
-        // capability contract; subclasses retain their requested result class.
-        let capabilities = unsafe { crate::class_mro_view(_py, class_ptr) }
-            .iter()
-            .find_map(|&base| {
-                if base == builtins.buffered_reader {
-                    Some((true, false))
-                } else if base == builtins.buffered_writer {
-                    Some((false, true))
-                } else if base == builtins.buffered_random {
-                    Some((true, true))
-                } else {
-                    None
-                }
-            });
-        let Some((want_read, want_write)) = capabilities else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "expected a concrete buffered stream type",
-            );
-        };
-        if want_write && !want_read {
-            return buffered::new(_py, cls_bits, false);
-        }
-        if want_read && !want_write {
-            return buffered::new(_py, cls_bits, true);
-        }
-        let raw_handle_ptr = match resolve_file_handle_ptr(_py, raw_bits) {
-            Ok(ptr) => ptr,
-            Err(bits) => return bits,
-        };
-        unsafe {
-            let raw_handle = &mut *raw_handle_ptr;
-            if let Err(bits) = file_handle_require_attached(_py, raw_handle) {
-                return bits;
-            }
-            if file_handle_is_closed(raw_handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
-            }
-            if raw_handle.text {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "raw stream must be binary",
-                );
-            }
-            let size_obj = obj_from_bits(buffer_size_bits);
-            let mut buffer_size = if size_obj.is_none() {
-                default_buffer_size(_py)
-            } else {
-                match to_i64(size_obj) {
-                    Some(val) => val,
-                    None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, buffer_size_bits));
-                        let msg =
-                            format!("'{type_name}' object cannot be interpreted as an integer");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
-                }
-            };
-            if buffer_size < 0 {
-                buffer_size = default_buffer_size(_py);
-            }
-            if buffer_size == 0 {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "buffer size must be > 0",
-                );
-            }
-            if want_read && !raw_handle.readable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
-            }
-            if want_write && !raw_handle.writable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not writable");
-            }
-            let owns_fd = raw_handle.owns_fd;
-            let ptr = alloc_file_handle_with_state(
-                _py,
-                Some(Arc::clone(
-                    match file_handle_physical_state(_py, raw_handle) {
-                        Ok(state) => state,
-                        Err(error) => return error,
-                    },
-                )),
-                want_read,
-                want_write,
-                false,
-                raw_handle.closefd,
-                false,
-                false,
-                false,
-                buffer_size,
-                cls_bits,
-                raw_handle.name_bits,
-                raw_handle.mode.clone(),
-                None,
-                None,
-                None,
-                None,
-                raw_bits,
-                raw_handle.mem_bits,
-            );
-            if ptr.is_null() {
-                MoltObject::none().bits()
-            } else {
-                (*file_handle_ptr(ptr)).owns_fd = owns_fd;
-                MoltObject::from_ptr(ptr).bits()
-            }
-        }
-    })
+            BuiltinExc::ValueError,
+            "I/O operation on closed file.",
+        ));
+    }
+    Ok(pointer)
 }
 
 pub(crate) fn molt_buffered_init_attached_body(
@@ -289,164 +139,24 @@ pub(crate) fn molt_buffered_init_attached_body(
     buffer_size_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(pointer) = obj_from_bits(self_bits).as_ptr() else {
-            return raise_exception(py, BuiltinExc::TypeError, "expected buffered stream");
+        let Some((pointer, owner)) = stream_receiver(py, self_bits) else {
+            return MoltObject::none().bits();
         };
+        let classes = builtin_classes(py);
         unsafe {
-            if object_type_id(pointer) != TYPE_ID_FILE_HANDLE || file_handle_ptr(pointer).is_null()
-            {
-                return raise_exception(py, BuiltinExc::TypeError, "expected buffered stream");
-            }
-            let classes = builtin_classes(py);
-            let class = obj_from_bits(object_class_bits(pointer)).as_ptr().unwrap();
-            let owner = crate::class_mro_view(py, class)
-                .iter()
-                .copied()
-                .find(|base| {
-                    [
-                        classes.buffered_reader,
-                        classes.buffered_writer,
-                        classes.buffered_random,
-                    ]
-                    .contains(base)
-                });
-            if owner == Some(classes.buffered_writer) || owner == Some(classes.buffered_reader) {
-                return buffered::initialize(
+            if owner == classes.buffered_random {
+                buffered::initialize_random(py, self_bits, pointer, raw_bits, buffer_size_bits)
+                    .err()
+                    .unwrap_or_else(|| MoltObject::none().bits())
+            } else {
+                buffered::initialize(
                     py,
                     self_bits,
                     pointer,
                     raw_bits,
                     buffer_size_bits,
-                    owner == Some(classes.buffered_reader),
-                );
-            }
-        }
-        MoltObject::none().bits()
-    })
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the body takes the intrinsic ABI's parameters one for one"
-)]
-pub(crate) fn molt_text_io_wrapper_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    cls_bits: u64,
-    buffer_bits: u64,
-    encoding_bits: u64,
-    errors_bits: u64,
-    newline_bits: u64,
-    line_buffering_bits: u64,
-    write_through_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if crate::builtins::type_ops::native_constructor_receiver(
-            _py,
-            builtin_classes(_py).text_io_wrapper,
-            Some(cls_bits),
-        )
-        .is_none()
-        {
-            return MoltObject::none().bits();
-        }
-        // Warning callbacks may close the supplied buffer. Complete them
-        // before resolving/borrowing its native handle.
-        if obj_from_bits(encoding_bits).is_none() && !warn_default_text_encoding(_py, None) {
-            return MoltObject::none().bits();
-        }
-        let buffer_handle_ptr = match resolve_file_handle_ptr(_py, buffer_bits) {
-            Ok(ptr) => ptr,
-            Err(bits) => return bits,
-        };
-        unsafe {
-            let buffer_handle = &mut *buffer_handle_ptr;
-            if let Err(bits) = file_handle_require_attached(_py, buffer_handle) {
-                return bits;
-            }
-            if file_handle_is_closed(buffer_handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
-            }
-            if buffer_handle.text {
-                return raise_exception::<_>(_py, BuiltinExc::ValueError, "buffer must be binary");
-            }
-            let encoding = if obj_from_bits(encoding_bits).is_none() {
-                None
-            } else {
-                let encoding = reconfigure_arg_type(_py, encoding_bits, "encoding");
-                if exception_pending(_py) {
-                    return MoltObject::none().bits();
-                }
-                encoding
-            };
-            let (encoding, encoding_original) =
-                match selected_text_encoding(_py, encoding.as_deref()) {
-                    Ok((label, display)) => (Some(label), Some(display)),
-                    Err(message) => {
-                        return raise_exception::<u64>(_py, BuiltinExc::LookupError, &message);
-                    }
-                };
-            let errors = if obj_from_bits(errors_bits).is_none() {
-                Some("strict".to_string())
-            } else {
-                reconfigure_arg_type(_py, errors_bits, "errors")
-            };
-            if exception_pending(_py) {
-                return MoltObject::none().bits();
-            }
-            let newline = if obj_from_bits(newline_bits).is_none() {
-                None
-            } else {
-                open_arg_newline(_py, newline_bits)
-            };
-            if exception_pending(_py) {
-                return MoltObject::none().bits();
-            }
-            let line_buffering = if obj_from_bits(line_buffering_bits).is_none() {
-                false
-            } else {
-                is_truthy(_py, obj_from_bits(line_buffering_bits))
-            };
-            let write_through = if obj_from_bits(write_through_bits).is_none() {
-                false
-            } else {
-                is_truthy(_py, obj_from_bits(write_through_bits))
-            };
-            let owns_fd = buffer_handle.owns_fd;
-            let ptr = alloc_file_handle_with_state(
-                _py,
-                Some(Arc::clone(
-                    match file_handle_physical_state(_py, buffer_handle) {
-                        Ok(state) => state,
-                        Err(error) => return error,
-                    },
-                )),
-                buffer_handle.readable,
-                buffer_handle.writable,
-                true,
-                buffer_handle.closefd,
-                false,
-                line_buffering,
-                write_through,
-                buffer_handle.buffer_size,
-                cls_bits,
-                buffer_handle.name_bits,
-                buffer_handle.mode.clone(),
-                encoding,
-                encoding_original,
-                errors,
-                newline,
-                buffer_bits,
-                buffer_handle.mem_bits,
-            );
-            if ptr.is_null() {
-                MoltObject::none().bits()
-            } else {
-                (*file_handle_ptr(ptr)).owns_fd = owns_fd;
-                MoltObject::from_ptr(ptr).bits()
+                    owner == classes.buffered_reader,
+                )
             }
         }
     })
@@ -458,15 +168,94 @@ pub(crate) fn molt_text_io_wrapper_new_attached_body(
 )]
 pub(crate) fn molt_text_io_wrapper_init_attached_body(
     _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-    _buffer_bits: u64,
-    _encoding_bits: u64,
-    _errors_bits: u64,
-    _newline_bits: u64,
-    _line_buffering_bits: u64,
-    _write_through_bits: u64,
+    self_bits: u64,
+    buffer_bits: u64,
+    encoding_bits: u64,
+    errors_bits: u64,
+    newline_bits: u64,
+    line_buffering_bits: u64,
+    write_through_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, { MoltObject::none().bits() })
+    crate::with_attached_entry_nopanic!(_py, py, {
+        initialize_text(
+            py,
+            self_bits,
+            buffer_bits,
+            [encoding_bits, errors_bits, newline_bits],
+            [line_buffering_bits, write_through_bits],
+        )
+        .err()
+        .unwrap_or_else(|| MoltObject::none().bits())
+    })
+}
+
+/// `TextIOWrapper.__init__`. The arguments convert before the stream loses its
+/// state; the stream is attached again only when every check has passed.
+fn initialize_text(
+    py: &PyToken<'_>,
+    self_bits: u64,
+    buffer: u64,
+    texts: [u64; 3],
+    flags: [u64; 2],
+) -> Result<(), u64> {
+    let failed = || MoltObject::none().bits();
+    let (pointer, _) = stream_receiver(py, self_bits).ok_or_else(failed)?;
+    let _owner = OwnedRuntimeValue::retain(py.core_token(), self_bits);
+    let _buffer = OwnedRuntimeValue::retain(py.core_token(), buffer);
+    let mut converted = [None, None, None];
+    for (slot, (bits, name)) in converted
+        .iter_mut()
+        .zip(texts.into_iter().zip(["encoding", "errors", "newline"]))
+    {
+        *slot = optional_text_argument(py, bits, "TextIOWrapper", name);
+        if exception_pending(py) {
+            return Err(failed());
+        }
+    }
+    let [encoding, errors, newline] = converted;
+    let mut switches = [false; 2];
+    for (switch, bits) in switches.iter_mut().zip(flags) {
+        *switch = is_truthy(py, obj_from_bits(bits));
+        if exception_pending(py) {
+            return Err(failed());
+        }
+    }
+    let [line_buffering, write_through] = switches;
+    unsafe {
+        (*file_handle_ptr(pointer)).attachment = crate::object::FileAttachment::Uninitialized;
+    }
+    if !warn_default_text_encoding(py, encoding.as_deref())
+        || !validate_newline(py, newline.as_deref())
+    {
+        return Err(failed());
+    }
+    let (encoding, encoding_original) = selected_text_encoding(py, encoding.as_deref())
+        .map_err(|message| raise_exception::<u64>(py, BuiltinExc::LookupError, &message))?;
+    let source = open_source(py, buffer)?;
+    unsafe {
+        if (*source).text {
+            return Err(raise_exception(
+                py,
+                BuiltinExc::ValueError,
+                "buffer must be binary",
+            ));
+        }
+        handle::bind_physical_stream(
+            py,
+            pointer,
+            source,
+            buffer,
+            (*source).buffer_size,
+            Some(handle::TextLayer {
+                encoding,
+                encoding_original,
+                errors: errors.unwrap_or_else(|| "strict".to_owned()),
+                newline,
+                line_buffering,
+                write_through,
+            }),
+        )
+    }
 }
 
 pub(crate) fn molt_bytesio_new_attached_body(
