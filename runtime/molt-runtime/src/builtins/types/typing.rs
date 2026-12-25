@@ -687,11 +687,7 @@ fn check_name(py: &PyToken<'_>, label: &str, name: u64) -> bool {
     if is_string(name) {
         return true;
     }
-    let given = if name == none() {
-        "None".into()
-    } else {
-        type_name(py, obj_from_bits(name))
-    };
+    let given = crate::object::ops::argument_type_name(py, name);
     type_error(
         py,
         &format!("{label}() argument 'name' must be str, not {given}"),

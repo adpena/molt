@@ -346,11 +346,7 @@ pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -
         // Argument Clinic converts in declaration order; `tb_new_impl` then
         // checks `tb_next`.
         if type_of_bits(py, frame) != classes.frame {
-            let given = if obj_from_bits(frame).is_none() {
-                "None".into()
-            } else {
-                type_name(py, obj_from_bits(frame))
-            };
+            let given = crate::object::ops::argument_type_name(py, frame);
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -480,10 +476,8 @@ fn codec_arguments(
             .as_ptr()
             .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
         else {
-            let given = obj_from_bits(bits);
             let given = match naming {
-                CodecArgumentNaming::Clinic if given.is_none() => "None".into(),
-                CodecArgumentNaming::Clinic => type_name(py, given),
+                CodecArgumentNaming::Clinic => crate::object::ops::argument_type_name(py, bits),
                 CodecArgumentNaming::TypeName => {
                     String::from_utf8_lossy(&crate::builtins::classes::class_fully_qualified_name(
                         py,

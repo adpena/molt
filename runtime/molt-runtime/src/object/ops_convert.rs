@@ -867,12 +867,7 @@ pub(crate) fn molt_float_getformat_attached_body(
             .as_ptr()
             .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
         else {
-            // _PyArg_BadArgument names None as "None", else tp_name at %.50s.
-            let actual = if typestr.is_none() {
-                "None".to_string()
-            } else {
-                crate::object::ops::protocol_type_name(_py, typestr_bits, 50)
-            };
+            let actual = crate::object::ops::argument_type_name(_py, typestr_bits);
             let message = format!("__getformat__() argument must be str, not {actual}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
         };

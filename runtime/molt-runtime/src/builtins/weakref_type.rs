@@ -225,11 +225,7 @@ pub(crate) fn molt_weakref_remove_dead_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "_remove_dead_weakref() argument 1 must be dict, not {}",
-                        if obj_from_bits(dict).is_none() {
-                            "None".to_owned()
-                        } else {
-                            crate::object::ops::protocol_type_name(py, dict, 50)
-                        }
+                        crate::object::ops::argument_type_name(py, dict)
                     ),
                 );
             }

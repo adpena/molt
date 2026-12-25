@@ -1118,15 +1118,7 @@ pub(super) fn writable_buffer_argument<'a, 'py>(
             crate::object::foreign::retire_native_reference(|| {
                 unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
             });
-            let found = if obj_from_bits(bits).is_none() {
-                "None".to_owned()
-            } else {
-                class_name_for_error(type_of_bits(py, bits))
-            };
-            let found = molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(
-                found.as_bytes(),
-                50,
-            );
+            let found = crate::object::ops::argument_type_name(py, bits);
             let message =
                 format!("{name}() {argument} must be read-write bytes-like object, not {found}");
             Err(raise_exception::<u64>(py, BuiltinExc::TypeError, &message))

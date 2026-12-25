@@ -232,11 +232,7 @@ fn imp_require_str(py: &PyToken<'_>, function: &str, index: usize, bits: u64) ->
     if is_str {
         return Ok(());
     }
-    let given = if obj_from_bits(bits).is_none() {
-        "None".to_owned()
-    } else {
-        crate::object::ops::protocol_type_name(py, bits, 50)
-    };
+    let given = crate::object::ops::argument_type_name(py, bits);
     Err(raise_exception::<_>(
         py,
         BuiltinExc::TypeError,

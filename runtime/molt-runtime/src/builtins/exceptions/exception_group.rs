@@ -288,11 +288,7 @@ fn exception_group_admit<'a, 'py>(
     }
     let (message, exceptions) = (args[0], args[1]);
     if !issubclass_bits(type_of_bits(py, message), builtin_classes(py).str) {
-        let label = if obj_from_bits(message).is_none() {
-            std::borrow::Cow::Borrowed("None")
-        } else {
-            type_name(py, obj_from_bits(message))
-        };
+        let label = crate::object::ops::argument_type_name(py, message);
         let message = format!("BaseExceptionGroup.__new__() argument 1 must be str, not {label}");
         return fail(py, BuiltinExc::TypeError, &message);
     }

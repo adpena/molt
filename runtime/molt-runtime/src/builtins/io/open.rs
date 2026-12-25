@@ -161,7 +161,7 @@ fn parse_file_mode(handle: &mut MoltFileHandle, mode: &str) -> Result<Access, St
 /// The `mode` argument of `callable`, as Argument Clinic converts it.
 fn mode_argument(py: &PyToken<'_>, bits: u64, callable: &str) -> Result<String, u64> {
     let Some(mode) = string_obj_to_owned(obj_from_bits(bits)) else {
-        let found = class_name_for_error(type_of_bits(py, bits));
+        let found = crate::object::ops::argument_type_name(py, bits);
         let message = format!("{callable}() argument 'mode' must be str, not {found}");
         return Err(raise_exception(py, BuiltinExc::TypeError, &message));
     };
@@ -1345,7 +1345,7 @@ pub(crate) fn molt_io_open_code_attached_body(py: &crate::PyToken<'_>, path: u64
             .as_ptr()
             .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
         if !is_str {
-            let found = class_name_for_error(type_of_bits(py, path));
+            let found = crate::object::ops::argument_type_name(py, path);
             let message = format!("open_code() argument 'path' must be str, not {found}");
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }

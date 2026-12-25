@@ -173,12 +173,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
             return none;
         };
         if !is_string(*name) {
-            let given = obj_from_bits(*name);
-            let given = if given.is_none() {
-                "None".into()
-            } else {
-                type_name(py, given)
-            };
+            let given = crate::object::ops::argument_type_name(py, *name);
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,

@@ -983,6 +983,7 @@ with tempfile.TemporaryDirectory() as directory:
     print(stream.closed)
 
     # `open` names the file in its errors, and reads its arguments first.
+    attempt("mode None", lambda: io.FileIO("made", None))
     failure("missing", lambda: open("missing"))
     failure("missing bytes", lambda: open(b"missing"))
     failure("directory", lambda: open("."))

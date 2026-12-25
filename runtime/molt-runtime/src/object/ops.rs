@@ -1999,6 +1999,16 @@ pub(crate) fn protocol_type_name(py: &PyToken<'_>, bits: u64, precision: usize) 
     molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&name, precision)
 }
 
+/// How `_PyArg_BadArgument` names the argument that it refuses: `None` for the
+/// object None, and at most 50 bytes of the type name for any other one.
+pub(crate) fn argument_type_name(py: &PyToken<'_>, bits: u64) -> String {
+    if obj_from_bits(bits).is_none() {
+        "None".to_owned()
+    } else {
+        protocol_type_name(py, bits, 50)
+    }
+}
+
 fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
     unsafe {
         {

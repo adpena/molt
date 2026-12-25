@@ -1042,14 +1042,8 @@ pub(crate) fn molt_string_endswith_slice_attached_body(
 /// message matches the emulated CPython across 3.12/3.13/3.14 on every arch/OS.
 fn str_sub_arg_type_msg(_py: &PyToken<'_>, method: NameId, needle: MoltObject) -> String {
     if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
-        // CPython 3.13+ renders None as the value "None" rather than the type
-        // name "NoneType" in this argument-type message; every other type uses
-        // its name. (3.12's bare form keeps the type name "NoneType".)
-        let rendered: String = if needle.is_none() {
-            "None".to_string()
-        } else {
-            type_name(_py, needle).into_owned()
-        };
+        // The bare form of 3.12 keeps the type name "NoneType".
+        let rendered = crate::object::ops::argument_type_name(_py, needle.bits());
         format!(
             "{}() argument 1 must be str, not {rendered}",
             method.as_str()

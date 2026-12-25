@@ -138,10 +138,8 @@ mod native {
                         py,
                         obj_from_bits(bits),
                     )
-                } else if obj_from_bits(bits).is_none() {
-                    b"None".to_vec()
                 } else {
-                    protocol_type_name(py, bits, 50).into_bytes()
+                    crate::object::ops::argument_type_name(py, bits).into_bytes()
                 };
                 if exception_pending(py) {
                     return Err(FormatError::Pending);

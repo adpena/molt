@@ -1884,11 +1884,7 @@ pub(crate) fn molt_code_replace_attached_body(
                         if exception_pending(py) {
                             return MoltObject::none().bits();
                         }
-                        let got = if obj_from_bits(value).is_none() {
-                            std::borrow::Cow::Borrowed("None")
-                        } else {
-                            type_name(py, obj_from_bits(value))
-                        };
+                        let got = crate::object::ops::argument_type_name(py, value);
                         return raise_exception::<_>(
                             py,
                             BuiltinExc::TypeError,

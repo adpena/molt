@@ -3060,11 +3060,7 @@ fn int_bytes_byteorder(py: &PyToken<'_>, bits: u64, label: &str) -> Option<Optio
         })
     };
     order.or_else(|| {
-        let type_name = if obj_from_bits(bits).is_none() {
-            "None".to_owned()
-        } else {
-            class_name_for_error(type_of_bits(py, bits))
-        };
+        let type_name = crate::object::ops::argument_type_name(py, bits);
         raise_exception(
             py,
             BuiltinExc::TypeError,

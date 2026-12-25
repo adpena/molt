@@ -217,11 +217,7 @@ entry!(text_base_write, py, (_stream, text), {
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
     if !is_str {
-        let found = if obj_from_bits(text).is_none() {
-            "None".to_owned()
-        } else {
-            class_name_for_error(type_of_bits(py, text))
-        };
+        let found = crate::object::ops::argument_type_name(py, text);
         let message = format!("write() argument 1 must be str, not {found}");
         return raise_exception(py, BuiltinExc::TypeError, &message);
     }
