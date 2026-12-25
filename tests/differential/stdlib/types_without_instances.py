@@ -15,8 +15,10 @@ import functools
 import io
 import itertools
 import operator
+import os
 import pickle
 import sys
+import tempfile
 import types
 import typing
 import weakref
@@ -612,6 +614,217 @@ child = object.__new__(TextChild)
 child.name_of_mine = 1
 child.__init__(io.BytesIO(b"line\n"), encoding="utf-8")
 print(child.read(), child.name_of_mine, type(child).__name__)
+
+
+# The class that declares a method gives the text of a closed stream, and a
+# buffered stream forwards its queries to the raw one.
+STREAM_CALLS = [
+    ("read",),
+    ("read", 1.5),
+    ("read", None),
+    ("read1",),
+    ("read1", None),
+    ("readall",),
+    ("readline",),
+    ("readline", 1.5),
+    ("readlines",),
+    ("readinto", bytearray(1)),
+    ("readinto1", bytearray(1)),
+    ("readinto", 1),
+    ("peek",),
+    ("peek", None),
+    ("write", b"x"),
+    ("write", "x"),
+    ("write", None),
+    ("writelines", []),
+    ("seek", 0),
+    ("seek", 1.5),
+    ("seek", 0, 1.5),
+    ("seek", 0, 9),
+    ("tell",),
+    ("truncate",),
+    ("flush",),
+    ("detach",),
+    ("reconfigure",),
+    ("fileno",),
+    ("isatty",),
+    ("readable",),
+    ("writable",),
+    ("seekable",),
+    ("getvalue",),
+    ("getbuffer",),
+    ("__enter__",),
+    ("__next__",),
+    ("_checkClosed",),
+    ("close",),
+]
+
+
+class RawChild(io.FileIO):
+    pass
+
+
+class RawTeller(io.FileIO):
+    def tell(self):
+        return 40
+
+    def flush(self):
+        print("raw flush")
+
+
+class NameLoop(io.BufferedReader):
+    @property
+    def name(self):
+        return [self]
+
+
+class NameMissing(io.TextIOWrapper):
+    @property
+    def name(self):
+        raise ValueError("no name")
+
+
+class NameBroken(io.BufferedWriter):
+    @property
+    def name(self):
+        raise KeyError("name")
+
+
+class Closer:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __repr__(self):
+        self.stream.close()
+        return "Closer"
+
+
+home = os.getcwd()
+with tempfile.TemporaryDirectory() as directory:
+    os.chdir(directory)
+    with open("file", "wb") as stream:
+        stream.write(b"ab\ncd\n")
+    STREAMS = {
+        "FileIO": lambda: io.FileIO("file", "r+"),
+        "FileIO child": lambda: RawChild("file"),
+        "BufferedReader": lambda: open("file", "rb"),
+        "BufferedReader made": lambda: io.BufferedReader(io.FileIO("file")),
+        "BufferedReader memory": lambda: io.BufferedReader(io.BytesIO(b"ab")),
+        "BufferedReader child": lambda: io.BufferedReader(RawTeller("file")),
+        "BufferedWriter": lambda: open("file", "ab"),
+        "BufferedWriter memory": lambda: io.BufferedWriter(io.BytesIO(b"ab")),
+        "BufferedRandom": lambda: open("file", "r+b"),
+        "BufferedRandom memory": lambda: io.BufferedRandom(io.BytesIO(b"ab")),
+        "TextIOWrapper": lambda: open("file", encoding="utf-8"),
+        "TextIOWrapper writer": lambda: open("file", "a", encoding="utf-8"),
+        "TextIOWrapper memory": lambda: io.TextIOWrapper(io.BytesIO(), encoding="utf-8"),
+        "BytesIO": lambda: io.BytesIO(b"ab"),
+        "StringIO": lambda: io.StringIO("ab"),
+    }
+    for label, make in STREAMS.items():
+        stream = make()
+        stream.close()
+        for name, *arguments in STREAM_CALLS:
+            if hasattr(type(stream), name):
+                attempt(
+                    f"closed {label} {name}{tuple(arguments)}",
+                    lambda: getattr(stream, name)(*arguments),
+                )
+        attempt(f"closed {label} iter", lambda: iter(stream) is stream)
+        attempt(f"closed {label} raw flush", lambda: stream.raw.flush())
+        for name in ["closed", "newlines", "line_buffering", "encoding", "errors"]:
+            if hasattr(type(stream), name):
+                attempt(f"closed {label} .{name}", lambda: getattr(stream, name))
+    for cls in [io.BufferedReader, io.BufferedWriter, io.BufferedRandom, io.TextIOWrapper]:
+        for label in ["FileIO", "BytesIO", "BufferedRandom"]:
+            stream = STREAMS[label]()
+            stream.close()
+            attempt(f"{cls.__name__} over closed {label}", lambda: cls(stream))
+    # The raw stream closes below a reader that still holds bytes.
+    stream = open("file", "rb")
+    stream.read(1)
+    stream.raw.close()
+    attempt("read past the closed raw stream", lambda: stream.read(9))
+    attempt("read the rest", lambda: stream.read(5))
+    attempt("read after it", lambda: stream.read(1))
+    stream = open("file", "ab")
+    stream.write(b"x")
+    stream.raw.close()
+    attempt("flush to the closed raw stream", lambda: stream.flush())
+    attempt("tell of it", lambda: stream.tell())
+    stream = io.BufferedReader(RawTeller("file"))
+    attempt("flush of an open reader", lambda: stream.flush())
+    stream.close()
+
+    # The streams render their name, mode and encoding, as attributes.
+    for mode in ["r", "w", "a", "r+", "w+", "a+", "x", "x+"]:
+        path = "file" if "x" not in mode else "new" + mode
+        stream = io.FileIO(path, mode)
+        print("mode", mode, repr(stream), stream.mode)
+        stream.close()
+        print("mode", mode, repr(stream))
+    for mode in ["rb", "ab", "r+b", "w+b"]:
+        stream = open("file", mode)
+        print("buffered", mode, repr(stream), stream.raw, stream.mode)
+        stream.close()
+        print("buffered", mode, repr(stream), stream.raw)
+    for mode in ["r", "a", "r+", "w+"]:
+        stream = open("file", mode, encoding="UTF8")
+        print("text", mode, repr(stream), stream.buffer, stream.buffer.raw)
+        stream.close()
+        print("text", mode, repr(stream), stream.buffer)
+        with open("file", mode, encoding="utf-8") as stream:
+            print("text", mode, "detached", stream.detach(), repr(stream))
+            stream.__init__(io.BytesIO(), encoding="latin-1")
+            print("text", mode, "made again", repr(stream))
+    for label in ["BytesIO", "StringIO"]:
+        stream = STREAMS[label]()
+        print(label, repr(stream) == object.__repr__(stream), repr(stream).split(" at ")[0])
+    descriptor = os.open("file", os.O_RDONLY)
+    stream = io.FileIO(descriptor, closefd=False)
+    del stream.name
+    print("no name", repr(stream).replace(f"fd={descriptor} ", "fd=N "))
+    stream.name = ["set", 1]
+    print("own name", stream, f"{stream}")
+    stream.name = stream
+    attempt("name is the stream", lambda: stream)
+    attempt("name is the stream, again", lambda: stream)
+    stream.name = Closer(stream)
+    attempt("name closes the stream", lambda: stream)
+    attempt("name closed the stream", lambda: stream)
+    os.close(descriptor)
+    child = RawChild("file")
+    print("child", repr(child), repr(io.BufferedReader(child)))
+    child.close()
+    print("child", repr(child))
+    for cls in [io.BufferedReader, io.BufferedWriter, io.BufferedRandom]:
+        stream = cls(io.BytesIO())
+        print("memory", repr(stream))
+        stream.detach()
+        print("detached", repr(stream))
+        print("uninitialized", repr(cls.__new__(cls)))
+    attempt("uninitialized text", lambda: io.TextIOWrapper.__new__(io.TextIOWrapper))
+    attempt("name loop", lambda: NameLoop(io.BytesIO()))
+    attempt("name missing", lambda: NameMissing(io.BytesIO(), encoding="utf-8"))
+    attempt("name broken", lambda: NameBroken(io.BytesIO()))
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    stream.mode = 5
+    print("own mode", stream)
+    stream.mode = stream
+    attempt("mode is the stream", lambda: stream)
+    attempt("other receiver", lambda: io.FileIO.__repr__(io.BytesIO()))
+    for cls in [
+        io.IOBase,
+        io.FileIO,
+        io.BufferedReader,
+        io.BufferedWriter,
+        io.BufferedRandom,
+        io.TextIOWrapper,
+        io.BytesIO,
+        io.StringIO,
+    ]:
+        print(cls.__name__, "__repr__" in cls.__dict__)
+    os.chdir(home)
 
 
 # The OrderedDict family is static.
