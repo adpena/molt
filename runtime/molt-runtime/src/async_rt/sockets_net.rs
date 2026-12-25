@@ -248,7 +248,12 @@ pub(crate) unsafe fn molt_socketpair_attached_body(
                     );
                 }
                 let mut fds = [0 as libc::c_int; 2];
-                let ret = libc::socketpair(family, sock_type, proto, fds.as_mut_ptr());
+                // Closed in children (PEP 446), in one step on Linux.
+                #[cfg(target_os = "linux")]
+                let kind = sock_type | libc::SOCK_CLOEXEC;
+                #[cfg(not(target_os = "linux"))]
+                let kind = sock_type;
+                let ret = libc::socketpair(family, kind, proto, fds.as_mut_ptr());
                 if ret != 0 {
                     return raise_os_error::<u64>(
                         _py,
@@ -256,8 +261,9 @@ pub(crate) unsafe fn molt_socketpair_attached_body(
                         "socketpair",
                     );
                 }
-                use crate::builtins::io::set_close_on_exec;
-                if let Err(err) = set_close_on_exec(fds[0]).and_then(|()| set_close_on_exec(fds[1]))
+                #[cfg(not(target_os = "linux"))]
+                if let Err(err) = crate::builtins::io::set_close_on_exec(fds[0])
+                    .and_then(|()| crate::builtins::io::set_close_on_exec(fds[1]))
                 {
                     libc::close(fds[0]);
                     libc::close(fds[1]);

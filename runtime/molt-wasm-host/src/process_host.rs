@@ -510,12 +510,9 @@ fn stdio_from_fd(fd: i32) -> Option<Stdio> {
     }
     #[cfg(unix)]
     {
-        let duped = unsafe { libc::dup(fd as libc::c_int) };
-        if duped < 0 {
-            return None;
-        }
-        let file = unsafe { std::fs::File::from_raw_fd(duped) };
-        Some(Stdio::from(file))
+        // The standard library's duplicate is closed in every other child.
+        let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+        borrowed.try_clone_to_owned().ok().map(Stdio::from)
     }
     #[cfg(windows)]
     {

@@ -253,8 +253,9 @@ fn file_from_fd(_fd: i64) -> Option<std::fs::File> {
 }
 
 /// Close `fd` on exec: PEP 446, no descriptor that Python code or the runtime
-/// creates is inherited unless the program asks for it.
-#[cfg(unix)]
+/// creates is inherited unless the program asks for it. Linux sets the flag
+/// when it makes the descriptor.
+#[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn set_close_on_exec(fd: libc::c_int) -> std::io::Result<()> {
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return Err(std::io::Error::last_os_error());
@@ -280,7 +281,14 @@ pub(crate) fn dup_fd(fd: i64) -> Option<i64> {
         return None;
     }
     let duped = unsafe { libc::dup(fd) };
-    if duped < 0 { None } else { Some(duped as i64) }
+    if duped < 0 {
+        return None;
+    }
+    if molt_runtime_platform::windows_abi::clear_descriptor_inheritance(duped).is_err() {
+        unsafe { libc::close(duped) };
+        return None;
+    }
+    Some(duped as i64)
 }
 
 #[cfg(not(any(unix, windows)))]

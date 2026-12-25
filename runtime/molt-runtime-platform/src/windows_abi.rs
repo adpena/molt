@@ -23,6 +23,18 @@ const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
 pub const WSAENOTSOCK: i32 = 10038;
 pub const WSAESHUTDOWN: i32 = 10058;
 
+/// Keep the handle of the CRT descriptor `fd` out of child processes. The CRT
+/// `dup` and `dup2` make handles that a child inherits.
+pub fn clear_descriptor_inheritance(fd: libc::c_int) -> std::io::Result<()> {
+    let handle = unsafe { libc::get_osfhandle(fd) };
+    if handle == -1
+        || unsafe { SetHandleInformation(handle as *mut c_void, HANDLE_FLAG_INHERIT, 0) } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Translate a Win32 error code to the canonical C/Python `errno` value.
 ///
 /// This is the single runtime authority for the mapping used by CPython 3.12's

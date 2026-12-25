@@ -92,29 +92,23 @@ pub(super) fn stdio_from_fd(fd: i32) -> Option<Stdio> {
     if fd < 0 {
         return None;
     }
+    // A child inherits only what its own launch passes on: the standard
+    // library makes duplicates that no other child gets.
     #[cfg(unix)]
     {
-        use std::os::fd::FromRawFd;
-        let duped = crate::builtins::io::dup_fd(i64::from(fd))?;
-        let file = unsafe { std::fs::File::from_raw_fd(duped as i32) };
-        Some(Stdio::from(file))
+        let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+        borrowed.try_clone_to_owned().ok().map(Stdio::from)
     }
     #[cfg(windows)]
     {
-        use std::os::windows::io::FromRawHandle;
-        let duped = unsafe { libc::dup(fd as libc::c_int) };
-        if duped < 0 {
-            return None;
-        }
-        let handle = unsafe { libc::get_osfhandle(duped as libc::c_int) };
+        let handle = unsafe { libc::get_osfhandle(fd as libc::c_int) };
         if handle == -1 {
-            unsafe {
-                libc::close(duped as libc::c_int);
-            }
             return None;
         }
-        let file = unsafe { std::fs::File::from_raw_handle(handle as *mut _) };
-        Some(Stdio::from(file))
+        let borrowed = unsafe {
+            std::os::windows::io::BorrowedHandle::borrow_raw(handle as *mut std::ffi::c_void)
+        };
+        borrowed.try_clone_to_owned().ok().map(Stdio::from)
     }
     #[cfg(not(any(unix, windows)))]
     {
