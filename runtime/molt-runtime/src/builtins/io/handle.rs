@@ -47,14 +47,7 @@ pub(super) fn initial_text_bom_written(
             Some(EncodingKind::Utf8Sig | EncodingKind::Utf16 | EncodingKind::Utf32)
         )
     {
-        let position = match state.backend.lock().unwrap().as_mut() {
-            Some(MoltFileBackend::File(file)) => {
-                host_file_seek(state, file, std::io::SeekFrom::Current(0)).ok()
-            }
-            Some(MoltFileBackend::Memory(mem)) => Some(mem.pos as u64),
-            Some(MoltFileBackend::Text(_)) | None => None,
-        };
-        position.is_some_and(|position| {
+        super::buffer::first_position(state).is_some_and(|position| {
             let mut logical = i128::from(position);
             if let Some(buffer) = obj_from_bits(buffer_bits).as_ptr() {
                 unsafe {
@@ -123,7 +116,7 @@ pub(super) fn file_handle(
     };
     let mut handle = MoltFileHandle {
         buffered_operation: None,
-        buffered_raw_position: None,
+        buffered_raw_position: 0,
         dict_bits: 0,
         backing,
         readable,
@@ -247,13 +240,14 @@ pub(super) struct TextLayer {
     pub(super) write_through: bool,
 }
 
-/// Give the stream at `pointer` a new state. The instance dictionary stays;
-/// every other field starts anew, as each run of an initializer does in
-/// CPython. Pending data is dropped, not flushed.
+/// Give the stream at `pointer` a new state. The instance dictionary and the
+/// position of the raw stream stay. Every other field starts anew, as each run
+/// of an initializer does in CPython. Pending data is dropped, not flushed.
 pub(super) unsafe fn replace(py: &PyToken<'_>, pointer: *mut u8, mut fresh: MoltFileHandle) {
     let previous = unsafe {
         let handle = &mut *file_handle_ptr(pointer);
         fresh.dict_bits = std::mem::take(&mut handle.dict_bits);
+        fresh.buffered_raw_position = handle.buffered_raw_position;
         std::mem::replace(handle, fresh)
     };
     if let (StreamBacking::Owned(before), StreamBacking::Owned(state)) =
@@ -375,11 +369,6 @@ pub(super) unsafe fn file_handle_raw_bits(py: &PyToken<'_>, object: *mut u8) -> 
                 handle.mem_bits,
             )
         };
-        // CPython asks for the position when `open` puts a buffer above a raw
-        // stream. This one asks before a program can move the raw stream.
-        if let Some(MoltFileBackend::File(file)) = state.backend.lock().unwrap().as_mut() {
-            let _ = super::buffer::file_seekable(&state, file);
-        }
         let raw = alloc_file_handle_with_state(
             py,
             Some(state),

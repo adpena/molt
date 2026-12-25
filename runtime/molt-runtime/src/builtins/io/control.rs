@@ -132,14 +132,14 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
             }
             if matches!(
                 StreamClass::of_stream(_py, ptr),
-                Some(StreamClass::BytesIO | StreamClass::StringIO)
+                Some(StreamClass::FileIO | StreamClass::BytesIO | StreamClass::StringIO)
             ) {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "detach");
             }
             if let Err(error) = buffered::prepare(_py, ptr, &[crate::NameId::Write], true) {
                 return error;
             }
-            if buffered::is_reader(_py, ptr) || buffered::applies(ptr) {
+            if StreamClass::of_stream(_py, ptr).is_some_and(StreamClass::is_buffered) {
                 return buffered::detach(_py, handle_bits, ptr);
             }
             let handle = &mut *handle_ptr;
@@ -163,54 +163,39 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
             {
                 return bits;
             }
-            if handle.text {
-                let buffer_bits = handle.buffer_bits;
-                if buffer_bits == 0 {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "underlying buffer has been detached",
-                    );
-                }
-                let buffer_obj = obj_from_bits(buffer_bits);
-                if let Some(buffer_ptr) = buffer_obj.as_ptr()
-                    && object_type_id(buffer_ptr) == TYPE_ID_FILE_HANDLE
-                {
-                    let buffer_handle_ptr = file_handle_ptr(buffer_ptr);
-                    if !buffer_handle_ptr.is_null() {
-                        let buffer_handle = &mut *buffer_handle_ptr;
-                        let mut prefix = Vec::new();
-                        if let Some(pending) = handle.pending_byte.take() {
-                            prefix.push(pending);
-                        }
-                        if !handle.text_pending_bytes.is_empty() {
-                            prefix.extend_from_slice(&handle.text_pending_bytes);
-                            handle.text_pending_bytes.clear();
-                        }
-                        handle.text_pending_text.clear();
-                        buffer_handle.pending_byte = None;
-                        buffer_handle.read_buf = std::mem::take(&mut handle.read_buf);
-                        buffer_handle.read_pos = handle.read_pos;
-                        handle.read_pos = 0;
-                        prepend_read_buffer(buffer_handle, &prefix);
+            let buffer_bits = handle.buffer_bits;
+            if buffer_bits == 0 {
+                return raise_exception::<_>(
+                    _py,
+                    BuiltinExc::ValueError,
+                    "underlying buffer has been detached",
+                );
+            }
+            let buffer_obj = obj_from_bits(buffer_bits);
+            if let Some(buffer_ptr) = buffer_obj.as_ptr()
+                && object_type_id(buffer_ptr) == TYPE_ID_FILE_HANDLE
+            {
+                let buffer_handle_ptr = file_handle_ptr(buffer_ptr);
+                if !buffer_handle_ptr.is_null() {
+                    let buffer_handle = &mut *buffer_handle_ptr;
+                    let mut prefix = Vec::new();
+                    if let Some(pending) = handle.pending_byte.take() {
+                        prefix.push(pending);
                     }
+                    if !handle.text_pending_bytes.is_empty() {
+                        prefix.extend_from_slice(&handle.text_pending_bytes);
+                        handle.text_pending_bytes.clear();
+                    }
+                    handle.text_pending_text.clear();
+                    buffer_handle.pending_byte = None;
+                    buffer_handle.read_buf = std::mem::take(&mut handle.read_buf);
+                    buffer_handle.read_pos = handle.read_pos;
+                    handle.read_pos = 0;
+                    prepend_read_buffer(buffer_handle, &prefix);
                 }
-                drop(guard);
-                return lifecycle::enter(handle, StreamLifecycle::Detached).into_stream(_py);
             }
-            // Buffered read-ahead belongs to this wrapper. CPython detach drops
-            // those unread bytes rather than rewinding/copying them into raw.
             drop(guard);
-            let _ = handle;
-            let Some(raw) = file_handle_raw_bits(_py, ptr) else {
-                return MoltObject::none().bits();
-            };
-            // The stream now holds this raw object itself.
-            dec_ref_bits(_py, raw);
-            if exception_pending(_py) {
-                return MoltObject::none().bits();
-            }
-            lifecycle::enter(&mut *handle_ptr, StreamLifecycle::Detached).into_stream(_py)
+            lifecycle::enter(handle, StreamLifecycle::Detached).into_stream(_py)
         }
     })
 }
@@ -539,6 +524,9 @@ unsafe fn binary_seek(
     // The conversion can close or detach the stream.
     let step =
         |handle: &mut MoltFileHandle, state: &MoltFileState, backend: &mut MoltFileBackend| {
+            if let Some(position) = buffered::seek_in_buffer(handle, offset, whence) {
+                return Ok(position);
+            }
             if !handle.write_buf.is_empty() {
                 unsafe { flush_write_buffer(py, handle, backend) }?;
             }
@@ -871,7 +859,7 @@ fn file_tell(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
             };
             return int_bits_from_i128(_py, i128::from(pos));
         }
-        let pos = match backend_tell(_py, &backend_state, backend) {
+        let pos = match backend_tell(_py, handle, backend) {
             Ok(pos) => pos,
             Err(bits) => return bits,
         };
@@ -1097,10 +1085,10 @@ unsafe fn binary_truncate(
     } else {
         Some(unsafe { descriptor_offset(py, pointer, size) }?)
     };
-    let step = |handle: &mut MoltFileHandle, state: &_, backend: &mut MoltFileBackend| {
+    let step = |handle: &mut MoltFileHandle, _: &_, backend: &mut MoltFileBackend| {
         let size = match given {
             Some(size) => size,
-            None => unsafe { backend_tell(py, state, backend) }? as i64,
+            None => unsafe { backend_tell(py, handle, backend) }? as i64,
         };
         let Ok(length) = u64::try_from(size) else {
             let error = PathIoError::canonical(libc::EINVAL, "Invalid argument");

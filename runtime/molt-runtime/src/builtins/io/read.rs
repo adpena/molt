@@ -1212,7 +1212,7 @@ fn file_readinto_impl(_py: &PyToken<'_>, handle_bits: u64, buffer_bits: u64, nam
             drop(guard);
             return closed::refuse(_py, ptr, crate::NameId::Readinto);
         };
-        let n = match buffered_read_into(_py, handle, backend, &buffer) {
+        let n = match buffered_read_into(_py, handle, backend, &buffer, name == "readinto1") {
             Ok(n) => n,
             Err(bits) => return bits,
         };
@@ -1262,7 +1262,7 @@ pub(crate) fn molt_file_peek_attached_body(
             if buffered::is_reader(_py, ptr) {
                 return buffered_reader::peek(_py, handle_bits, ptr, size_bits);
             }
-            let Some(size) = size_argument(_py, ptr, crate::NameId::Peek, size_bits) else {
+            let Some(_) = size_argument(_py, ptr, crate::NameId::Peek, size_bits) else {
                 return MoltObject::none().bits();
             };
             let handle = &mut *handle_ptr;
@@ -1294,35 +1294,15 @@ pub(crate) fn molt_file_peek_attached_body(
                 drop(guard);
                 return closed::refuse(_py, ptr, crate::NameId::Peek);
             };
-            if !handle.write_buf.is_empty()
-                && let Err(bits) = flush_write_buffer(_py, handle, backend)
-            {
-                return bits;
+            // CPython's `peek` of this class first flushes and rewinds, so it
+            // reads the raw stream again, and it answers with the whole buffer.
+            let filled = flush_write_buffer(_py, handle, backend)
+                .and_then(|()| rewind_read_buffer(_py, handle, backend))
+                .and_then(|()| super::buffer::fill_read_buffer(_py, handle, backend));
+            if let Err(error) = filled {
+                return error;
             }
-            if unread_bytes(handle) == 0 {
-                let buf_size = handle.buffer_size as usize;
-                handle.read_buf.resize(buf_size, 0);
-                let n = match backend_read_bytes(
-                    _py,
-                    memory_backend_bits(handle),
-                    backend,
-                    handle.read_buf.as_mut_ptr(),
-                    handle.read_buf.len(),
-                ) {
-                    Ok(n) => n,
-                    Err(error) => return error.raise(_py),
-                };
-                handle.read_buf.truncate(n);
-                handle.read_pos = 0;
-            }
-            let available = unread_bytes(handle);
-            let take = size.unwrap_or(available).min(available);
-            let out = if take == 0 {
-                Vec::new()
-            } else {
-                let start = handle.read_pos;
-                handle.read_buf[start..start + take].to_vec()
-            };
+            let out = handle.read_buf.clone();
             let out_ptr = alloc_bytes(_py, &out);
             if out_ptr.is_null() {
                 MoltObject::none().bits()

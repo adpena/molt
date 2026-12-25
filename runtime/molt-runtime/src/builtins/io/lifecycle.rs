@@ -60,7 +60,6 @@ pub(super) fn enter(handle: &mut MoltFileHandle, to: StreamLifecycle) -> Release
     match to {
         StreamLifecycle::Open => return released,
         StreamLifecycle::Closed => {
-            handle.buffered_raw_position = None;
             if from != StreamLifecycle::Closed && handle.owns_fd {
                 released.close_error = close_resource(handle);
             }
@@ -70,7 +69,6 @@ pub(super) fn enter(handle: &mut MoltFileHandle, to: StreamLifecycle) -> Release
             handle.owns_fd = false;
             released.memory = std::mem::replace(&mut handle.mem_bits, 0);
             if to == StreamLifecycle::Detached {
-                handle.buffered_raw_position = None;
                 released.stream = std::mem::replace(&mut handle.buffer_bits, none);
             }
         }

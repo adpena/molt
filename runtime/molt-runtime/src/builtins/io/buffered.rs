@@ -1,6 +1,44 @@
 //! Shared buffered-stream lifecycle and callback operation ownership.
 //! Exact native raw streams retain their direct backend path. Python values
 //! live only in the existing traced handle edges and scoped runtime owners.
+//!
+//! # The position of the raw stream
+//!
+//! `buffered_raw_position` is CPython's `abs_pos`: where the raw stream stood
+//! after the last raw call of the buffered stream itself. It is 0 in a new
+//! stream, and the initializer asks at once, so it always has a value. Another
+//! user of the raw stream or of the descriptor does not change it. Only
+//! `seek_in_buffer` reads it, and only while unread bytes exist.
+//!
+//! These raw calls of the three classes change it. `U` is the number of unread
+//! bytes. A failed call leaves it as it was.
+//!
+//! | Method | Raw calls | Position after |
+//! | --- | --- | --- |
+//! | `__init__`, `open` | `tell` | the answer; unchanged after an error |
+//! | `read(n)`, `read1`, `readinto`, `readline` from the buffer | none | same |
+//! | the same past the buffer, reader | `readinto` | + count of each |
+//! | the same past the buffer, random | write pending, `seek(0, 1)`, `readinto` | the answer, + count of each |
+//! | `read()` with `readall` | as above, then `readall` | not counted |
+//! | `read()` without `readall` | as above, then `read` until empty | + count of each |
+//! | `peek`, reader | `readinto` when `U` is 0 | + count |
+//! | `peek`, random | write pending, `seek(-U, 1)`, `readinto` | the answer, + count |
+//! | `write` that fits | none | same |
+//! | `write` that does not fit | `write` | + count of each |
+//! | `flush`, reader | `flush` | same |
+//! | `flush`, writer | `write` | + count of each |
+//! | `flush`, random | `write`, `seek(-U, 1)` | the answer |
+//! | `tell` | `tell` | the answer |
+//! | `seek` inside the buffer | none | same |
+//! | `seek` | `write`, `seek` | the answer |
+//! | `truncate` | as `flush`, `truncate`, `tell` | the answer |
+//! | `close`, `detach` | as the method `flush`, then `close` or none | as `flush` |
+//!
+//! Molt differs in three cells. A `BufferedRandom` has one buffer for each
+//! direction, so a `write` after a read makes `seek(-U, 1)` at once. Its reads
+//! and its full `write` use the storage below a raw stream object, not the
+//! methods of the object (HF-1549 has both). `truncate` without a raw stream
+//! object does not ask again, because no unread byte is left.
 use super::lifecycle::{begin_initialization, enter, open_source, replace_underlying};
 use super::*;
 use crate::BuiltinExc;
@@ -161,13 +199,84 @@ pub(super) fn call(py: &PyToken<'_>, raw: u64, name: crate::NameId, argument: Op
     }
 }
 
-/// `_buffered_raw_seek`: the raw stream moves, and says where it is.
-pub(super) fn raw_seek(
+/// Whether the raw stream is the file that `open` opened, which has no object
+/// of its own before a program asks for one.
+unsafe fn implicit_raw(pointer: *mut u8, raw: u64) -> bool {
+    raw == MoltObject::from_ptr(pointer).bits()
+        && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 }
+}
+
+/// Run `step` on the storage of a raw stream whose method is CPython's own.
+unsafe fn native_raw(
     py: &PyToken<'_>,
+    raw: u64,
+    operation: crate::NameId,
+    step: impl FnOnce(&mut MoltFileHandle, &mut MoltFileBackend) -> Result<u64, u64>,
+) -> Result<u64, u64> {
+    let raw = obj_from_bits(raw).as_ptr().expect("a native raw stream");
+    let handle = unsafe { &mut *file_handle_ptr(raw) };
+    file_handle_require_attached(py, handle)?;
+    let state = Arc::clone(file_handle_physical_state(py, handle)?);
+    let mut backend = state.backend.lock().unwrap();
+    match backend.as_mut() {
+        Some(backend) => step(handle, backend),
+        None => Err(unsafe { closed::refuse_raw(py, raw, operation) }),
+    }
+}
+
+/// The position that a raw stream answered. The buffered stream keeps it.
+unsafe fn admit_position(py: &PyToken<'_>, pointer: *mut u8, position: u64) -> Result<i64, u64> {
+    let position = off_t(py, position).ok_or_else(|| MoltObject::none().bits())?;
+    if position < 0 {
+        let message = format!("Raw stream returned invalid position {position}");
+        return Err(raise_exception(py, BuiltinExc::OSError, &message));
+    }
+    super::buffer::raw_stands_at(unsafe { &mut *file_handle_ptr(pointer) }, position);
+    Ok(position)
+}
+
+/// `_buffered_raw_tell`: the raw stream says where it is.
+pub(super) unsafe fn raw_tell(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> Result<i64, u64> {
+    let class = builtin_classes(py).buffered_reader;
+    let tell = crate::NameId::Tell;
+    let answer = if unsafe { implicit_raw(pointer, raw) } || !raw_callbacks(py, class, raw, &[tell])
+    {
+        let ask = |handle: &mut _, backend: &mut _| unsafe { backend_tell(py, handle, backend) };
+        let position = unsafe { native_raw(py, raw, tell, ask) }?;
+        int_bits_from_i128(py, i128::from(position))
+    } else {
+        call(py, raw, tell, None)
+    };
+    let answer = owned(py, answer);
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    unsafe { admit_position(py, pointer, answer.bits()) }
+}
+
+/// `_buffered_init` asks for the position, and ignores a raw stream that has
+/// none. The position is then the one before, which is 0 in a new stream.
+unsafe fn first_raw_tell(py: &PyToken<'_>, pointer: *mut u8, raw: u64) {
+    if unsafe { raw_tell(py, pointer, raw) }.is_err() {
+        clear_exception(py);
+    }
+}
+
+/// `_buffered_raw_seek`: the raw stream moves, and says where it is.
+pub(super) unsafe fn raw_seek(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
     raw: u64,
     offset: i64,
     whence: libc::c_int,
 ) -> Result<i64, u64> {
+    if unsafe { implicit_raw(pointer, raw) } {
+        let step = |handle: &mut _, backend: &mut _| unsafe {
+            backend_seek(py, handle, backend, offset, whence)
+        };
+        return unsafe { native_raw(py, raw, crate::NameId::Seek, step) }
+            .map(|position| position as i64);
+    }
     let failed = || MoltObject::none().bits();
     let offset = owned(py, int_bits_from_i64(py, offset));
     let name = owned(py, crate::NameId::Seek.owned_bits(py).ok_or_else(failed)?);
@@ -185,12 +294,7 @@ pub(super) fn raw_seek(
     if exception_pending(py) {
         return Err(failed());
     }
-    let position = off_t(py, position.bits()).ok_or_else(failed)?;
-    if position < 0 {
-        let message = format!("Raw stream returned invalid position {position}");
-        return Err(raise_exception(py, BuiltinExc::OSError, &message));
-    }
-    Ok(position)
+    unsafe { admit_position(py, pointer, position.bits()) }
 }
 
 pub(super) fn closed(py: &PyToken<'_>, raw: u64) -> Result<bool, u64> {
@@ -291,6 +395,16 @@ impl Operation {
     }
 }
 impl Operation {
+    /// An initializer does not start a stream again while it is at work. The
+    /// raw call that runs would put its old data into the new stream; CPython
+    /// 3.15 aborts there. No lock stays, because the initializer runs Python.
+    unsafe fn refuse_active(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
+        if unsafe { applies(pointer) } {
+            drop(unsafe { Self::enter(py, pointer, false) }?);
+        }
+        Ok(())
+    }
+
     pub(super) unsafe fn callback(py: &PyToken<'_>, pointer: *mut u8) -> Result<Self, u64> {
         unsafe {
             let handle = &mut *file_handle_ptr(pointer);
@@ -424,14 +538,8 @@ pub(super) unsafe fn initialize(
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    if unsafe { applies(pointer) } {
-        // Constructor callbacks may safely reinitialize before a raw span is
-        // borrowed. Refuse an actually active operation, but do not hold
-        // its lock over capability lookup, old-owner retirement, or tell().
-        match unsafe { Operation::enter(py, pointer, false) } {
-            Ok(operation) => drop(operation),
-            Err(error) => return error,
-        }
+    if let Err(error) = unsafe { Operation::refuse_active(py, pointer) } {
+        return error;
     }
     if let Err(error) = unsafe { begin_initialization(py, pointer) } {
         return error;
@@ -490,12 +598,6 @@ pub(super) unsafe fn initialize(
             },
         );
     }
-    let operation = callback.then(|| {
-        Arc::new(BufferedOperation {
-            owner: Mutex::new(Default::default()),
-            ready: std::sync::Condvar::new(),
-        })
-    });
     let (closefd, owns_fd) = if callback {
         (false, false)
     } else {
@@ -509,7 +611,10 @@ pub(super) unsafe fn initialize(
         } else {
             StreamBacking::Child
         };
-        handle.buffered_operation = operation;
+        handle.buffered_operation = None;
+        if callback {
+            guard(handle);
+        }
         handle.readable = readable;
         handle.writable = !readable;
         handle.closefd = closefd;
@@ -522,59 +627,9 @@ pub(super) unsafe fn initialize(
         }
         handle.write_start = 0;
     }
-    let initial_position = if callback {
-        // _buffered_init probes tell, including its integer conversion, and
-        // deliberately clears unsupported/invalid position errors.
-        let position = owned(py, call(py, raw, crate::NameId::Tell, None));
-        let position = (!exception_pending(py))
-            .then(|| off_t(py, position.bits()))
-            .flatten();
-        if exception_pending(py) {
-            clear_exception(py);
-        }
-        position.filter(|position| *position >= 0)
-    } else if readable {
-        // Exact native readers establish this fact once without Python lookup.
-        // A nonseekable raw stream has no position cache.
-        let state = unsafe {
-            super::lifecycle::leaf_state(&*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()))
-                .cloned()
-        };
-        let position = state.and_then(|state| {
-            let mut backend = state.backend.lock().unwrap();
-            match backend.as_mut() {
-                Some(backend) => unsafe { backend_tell(py, &state, backend) }
-                    .ok()
-                    .and_then(|position| i64::try_from(position).ok()),
-                None => None,
-            }
-        });
-        if exception_pending(py) {
-            clear_exception(py);
-        }
-        position
-    } else {
-        // CPython asks for the position here, before a program can move the
-        // raw stream. A writer keeps only whether there is one.
-        let raw = unsafe { &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()) };
-        if let Some(state) = super::lifecycle::leaf_state(raw)
-            && let Some(MoltFileBackend::File(file)) = state.backend.lock().unwrap().as_mut()
-        {
-            let _ = super::buffer::file_seekable(state, file);
-        }
-        None
-    };
     unsafe {
-        // A tell callback can reinitialize the wrapper with another raw owner.
-        if readable && (*file_handle_ptr(pointer)).buffer_bits == raw {
-            let handle = &mut *file_handle_ptr(pointer);
-            // The zero-initialized position survives a failed optional probe
-            // in CPython; reinitialization likewise preserves its prior cache.
-            handle.buffered_raw_position = initial_position
-                .or(handle.buffered_raw_position)
-                .or(Some(0));
-        }
-        // It can also have left the stream open, closed or detached.
+        first_raw_tell(py, pointer, raw);
+        // That can have left the stream open, closed or detached.
         let handle = &mut *file_handle_ptr(pointer);
         if handle.lifecycle == StreamLifecycle::Uninitialized {
             enter(handle, StreamLifecycle::Open).release(py);
@@ -597,6 +652,7 @@ pub(super) unsafe fn initialize_random(
     if exception_pending(py) {
         return Err(MoltObject::none().bits());
     }
+    unsafe { Operation::refuse_active(py, pointer) }?;
     unsafe { begin_initialization(py, pointer) }?;
     for capability in [
         Capability::Seekable,
@@ -619,20 +675,20 @@ pub(super) unsafe fn initialize_random(
         let source = open_source(py, pointer, raw)?;
         super::handle::bind_physical_stream(py, pointer, source, raw, size, None)?;
         guard(&mut *file_handle_ptr(pointer));
+        first_raw_tell(py, pointer, raw);
     }
     Ok(())
 }
 
-/// A seek that stays inside the read buffer. `position` is the position of the
-/// raw stream, which does not move.
+/// A seek that stays inside the read buffer. The raw stream does not move, and
+/// nothing asks it where it is.
 pub(super) fn seek_in_buffer(
     handle: &mut MoltFileHandle,
-    position: i64,
     offset: i64,
     whence: libc::c_int,
 ) -> Option<i64> {
     let available = unread_bytes(handle) as i128;
-    let logical = i128::from(position) - available;
+    let logical = i128::from(handle.buffered_raw_position) - available;
     let delta = match whence {
         0 => i128::from(offset) - logical,
         1 => i128::from(offset),

@@ -52,10 +52,8 @@ fn refuse_text_argument(py: &PyToken<'_>, stream: *mut u8, data: u64) -> u64 {
     let message = if string {
         let found = class_name_for_error(type_of_bits(py, data));
         format!("string argument expected, got '{found}'")
-    } else if obj_from_bits(data).is_none() {
-        "write() argument must be str, not None".to_owned()
     } else {
-        let found = class_name_for_error(type_of_bits(py, data));
+        let found = crate::object::ops::argument_type_name(py, data);
         format!("write() argument must be str, not {found}")
     };
     raise_exception(py, BuiltinExc::TypeError, &message)
@@ -481,7 +479,7 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
         if reader {
             return buffered_reader::flush(_py, handle_bits, ptr);
         }
-        if buffered::is_writer(_py, ptr) || buffered::applies(ptr) {
+        if StreamClass::of_stream(_py, ptr).is_some_and(StreamClass::is_buffered) {
             return buffered_writer::flush(_py, handle_bits, ptr);
         }
         let handle = &mut *handle_ptr;

@@ -34,12 +34,7 @@ fn reserve(py: &PyToken<'_>, data: &mut Vec<u8>, additional: usize) -> Result<()
 }
 
 unsafe fn advance_raw(pointer: *mut u8, count: usize) {
-    unsafe {
-        let handle = &mut *file_handle_ptr(pointer);
-        handle.buffered_raw_position = handle
-            .buffered_raw_position
-            .and_then(|position| position.checked_add(count as i64));
-    }
+    super::buffer::raw_moved(unsafe { &mut *file_handle_ptr(pointer) }, count);
 }
 
 /// No Rust reference to the destination or to the file payload spans Python.
@@ -305,18 +300,19 @@ unsafe fn read_all(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> u64 {
         let data = unsafe {
             std::slice::from_raw_parts(bytes_data(result_pointer), bytes_len(result_pointer))
         };
+        // CPython does not count what `readall` read. The position is then wrong
+        // until the next `tell` or `seek` of the raw stream, as in CPython.
         if readall.is_some() && output.is_empty() {
-            unsafe { advance_raw(pointer, data.len()) };
             return result.into_bits();
         }
         if let Err(error) = reserve(py, &mut output, data.len()) {
             return error;
         }
         output.extend_from_slice(data);
-        unsafe { advance_raw(pointer, data.len()) };
         if readall.is_some() || data.is_empty() {
             return bytes(py, &output);
         }
+        unsafe { advance_raw(pointer, data.len()) };
     }
 }
 
@@ -662,65 +658,13 @@ pub(super) unsafe fn readline(py: &PyToken<'_>, bits: u64, pointer: *mut u8, siz
     bytes(py, &output)
 }
 
-unsafe fn raw_tell(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> Result<i64, u64> {
-    let implicit = raw == MoltObject::from_ptr(pointer).bits()
-        && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 };
-    if implicit
-        || !buffered::raw_callbacks(
-            py,
-            builtin_classes(py).buffered_reader,
-            raw,
-            &[crate::NameId::Tell],
-        )
-    {
-        let position = unsafe {
-            let handle = &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap());
-            file_handle_require_attached(py, handle)?;
-            let state = file_handle_physical_state(py, handle)?.clone();
-            let mut backend = state.backend.lock().unwrap();
-            let backend = backend.as_mut().ok_or_else(|| {
-                let raw = obj_from_bits(raw).as_ptr().unwrap();
-                closed::refuse_raw(py, raw, crate::NameId::Tell)
-            })?;
-            backend_tell(py, &state, backend)?
-        };
-        let position = i64::try_from(position).map_err(|_| {
-            raise_exception::<u64>(
-                py,
-                BuiltinExc::ValueError,
-                "cannot fit 'int' into an offset-sized integer",
-            )
-        })?;
-        unsafe {
-            (*file_handle_ptr(pointer)).buffered_raw_position = Some(position);
-        }
-        return Ok(position);
-    }
-    let value = owned(py, call(py, raw, crate::NameId::Tell, None));
-    if exception_pending(py) {
-        return Err(MoltObject::none().bits());
-    }
-    let position = off_t(py, value.bits()).ok_or_else(|| MoltObject::none().bits())?;
-    if position < 0 {
-        return Err(raise_exception(
-            py,
-            BuiltinExc::OSError,
-            &format!("Raw stream returned invalid position {position}"),
-        ));
-    }
-    unsafe {
-        (*file_handle_ptr(pointer)).buffered_raw_position = Some(position);
-    }
-    Ok(position)
-}
-
 pub(super) unsafe fn tell(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64 {
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
     let raw = match unsafe { raw_owner(py, pointer) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
-    let position = match unsafe { raw_tell(py, pointer, raw.bits()) } {
+    let position = match unsafe { buffered::raw_tell(py, pointer, raw.bits()) } {
         Ok(position) => position,
         Err(error) => return error,
     };
@@ -784,20 +728,9 @@ pub(super) unsafe fn seek(
     let Some(offset) = off_t(py, offset) else {
         return MoltObject::none().bits();
     };
-    let raw = match unsafe { raw_owner(py, pointer) } {
-        Ok(raw) => raw,
-        Err(error) => return error,
-    };
     if whence == 0 || whence == 1 {
-        let position = match unsafe { (*file_handle_ptr(pointer)).buffered_raw_position } {
-            Some(position) => position,
-            None => match unsafe { raw_tell(py, pointer, raw.bits()) } {
-                Ok(position) => position,
-                Err(error) => return error,
-            },
-        };
         let handle = unsafe { &mut *file_handle_ptr(pointer) };
-        if let Some(position) = buffered::seek_in_buffer(handle, position, offset, whence) {
+        if let Some(position) = buffered::seek_in_buffer(handle, offset, whence) {
             return int_bits_from_i64(py, position);
         }
     }
@@ -823,25 +756,13 @@ pub(super) unsafe fn seek(
     } else {
         offset
     };
-    // An implicit native raw is materialized only for the actual public seek
-    // observation. Buffered seeks above neither allocate it nor call raw.seek.
-    let raw = if raw.bits() == bits && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 } {
-        match unsafe { file_handle_raw_bits(py, pointer) } {
-            Some(raw) => owned(py, raw),
-            None => return MoltObject::none().bits(),
+    match unsafe { buffered::raw_seek(py, pointer, raw.bits(), offset, whence) } {
+        Ok(position) => {
+            unsafe { reset(pointer) };
+            int_bits_from_i64(py, position)
         }
-    } else {
-        raw
-    };
-    let position = match buffered::raw_seek(py, raw.bits(), offset, whence) {
-        Ok(position) => position,
-        Err(error) => return error,
-    };
-    unsafe {
-        reset(pointer);
-        (*file_handle_ptr(pointer)).buffered_raw_position = Some(position);
+        Err(error) => error,
     }
-    int_bits_from_i64(py, position)
 }
 
 /// A reader has nothing to write, so its `flush` is the raw stream's.

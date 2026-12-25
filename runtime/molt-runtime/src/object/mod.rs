@@ -1062,8 +1062,9 @@ pub(crate) enum StreamBacking {
 
 pub(crate) struct MoltFileHandle {
     pub(crate) buffered_operation: Option<Arc<BufferedOperation>>,
-    // Last proven raw position; readers advance it through actual raw reads.
-    pub(crate) buffered_raw_position: Option<i64>,
+    /// Where the raw stream of a buffered stream stands, as its own raw calls
+    /// left it. The table in `builtins/io/buffered.rs` names those calls.
+    pub(crate) buffered_raw_position: i64,
     // One Python dictionary owner shared by every native IO handle family.
     pub(crate) dict_bits: u64,
     pub(crate) backing: StreamBacking,

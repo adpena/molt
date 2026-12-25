@@ -838,6 +838,18 @@ fn open_impl(py: &PyToken<'_>, call: OpenCall) -> Result<u64, u64> {
         return Err(value_error("can't have unbuffered text I/O"));
     }
 
+    // CPython's buffered streams ask for the position when they start. The one
+    // that reads and writes needs a file that has positions.
+    let position = (buffering != 0).then(|| super::buffer::first_position(&opened.state));
+    if position == Some(None) && access.readable && access.writable {
+        let (_, message) = buffered::Capability::Seekable.row();
+        return Err(raise_exception(
+            py,
+            BuiltinExc::UnsupportedOperation,
+            message,
+        ));
+    }
+
     let mut display = None;
     if text {
         if !warn_default_text_encoding(py, encoding.as_deref()) {
@@ -906,6 +918,7 @@ fn open_impl(py: &PyToken<'_>, call: OpenCall) -> Result<u64, u64> {
         0,
         opened.memory_bits(),
     )?;
+    unsafe { stand_at(stream.bits(), position.flatten()) };
     if text {
         let settings = [encoding, display, errors, newline];
         stream = layer(
@@ -1008,6 +1021,13 @@ fn initialize_file(
         super::io_chain_close_error(py, error);
     }
     published
+}
+
+/// Tell a new buffered stream where its raw stream stands.
+unsafe fn stand_at(stream: u64, position: Option<u64>) {
+    let stream = obj_from_bits(stream).as_ptr().expect("a new stream");
+    let handle = unsafe { &mut *file_handle_ptr(stream) };
+    super::buffer::raw_stands_at(handle, position.unwrap_or(0) as i64);
 }
 
 fn alloc_stdio_handle(
@@ -1121,7 +1141,9 @@ fn alloc_stdio_handle(
         {
             eprintln!("stdio build pending after buffer alloc fd={fd}: {kind}");
         }
-        MoltObject::from_ptr(buffer_ptr).bits()
+        let buffer = MoltObject::from_ptr(buffer_ptr).bits();
+        unsafe { stand_at(buffer, super::buffer::first_position(&state)) };
+        buffer
     } else {
         0
     };
