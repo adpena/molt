@@ -42,9 +42,10 @@ from molt.source_callable_bodies import (
     published_initializer_facts,
     published_facts,
 )
-from molt._intrinsic_symbols import INTRINSIC_DEFAULTS
+from molt._intrinsic_symbols import INTRINSIC_DEFAULTS, INTRINSIC_SIGNATURES
 from molt.backend_protocol_generated import OpenNamespaceWrite, SourceKey
 from molt._public_objects_generated import PUBLIC_DIRECT_CALL_BINDINGS
+from molt._wasm_abi_generated import WASM_NON_RUNTIME_CALLABLE_INTRINSICS
 from molt.compiler_analysis.python_import_redirects import ImportRedirects
 from molt.compiler_analysis.python_namespace_graph import (
     PythonNamespacePremise,
@@ -69,6 +70,11 @@ MODULE_ATTRIBUTE_FIELD = "module_attribute"
 FOREIGN_GLOBAL_FIELD = "foreign_global"
 # The wire kind of a by-name attribute read (``obj.name``).
 _ATTRIBUTE_READ: WireOpKind = "get_attr_generic_obj"
+
+_INTRINSIC_RESOLVERS = frozenset(
+    compiled_symbols.module_function_symbol(module, "require_intrinsic")
+    for module in ("_intrinsics", "molt.stdlib._intrinsics")
+)
 
 
 def imported_module_of(op: Mapping[str, Any]) -> str | None:
@@ -351,6 +357,41 @@ class ModuleInitializerFacts:
 _EMPTY_INITIALIZER = ModuleInitializerFacts({}, set(), None, {}, {}, {}, {}, "", ())
 
 
+def _intrinsic_result_candidates(
+    initializer: ModuleInitializerFacts,
+) -> dict[str, tuple[str, int]]:
+    """Identify useful guesses from the initializer's stored values.
+
+    A resolver call and its literal suggest a runtime target. The resolver
+    still runs normally and can return a replacement. A candidate does not
+    prove initialization, stability, or even the type of the value read.
+    """
+    candidates: dict[str, tuple[str, int]] = {}
+    for name, stores in initializer.stores.items():
+        if len(stores) != 1:
+            continue
+        (store,) = stores
+        call = initializer.producers.get((store.function, store.value or ""), {})
+        args = call.get("args") or ()
+        if (
+            call.get("kind") != "call_guarded"
+            or call.get("s_value") not in _INTRINSIC_RESOLVERS
+            or len(args) != 2
+        ):
+            continue
+        literal = initializer.producers.get((store.function, args[1]), {})
+        if literal.get("kind") != "const_str":
+            continue
+        value = literal.get("s_value")
+        signature = INTRINSIC_SIGNATURES.get(value) if isinstance(value, str) else None
+        if (
+            signature is not None
+            and signature[0] not in WASM_NON_RUNTIME_CALLABLE_INTRINSICS
+        ):
+            candidates[name] = signature
+    return candidates
+
+
 def summarize_module_initializer(
     module: str,
     funcs: Sequence[Mapping[str, Any]],
@@ -499,6 +540,7 @@ class ClosedWorldBinder:
         self.dep_closures = dep_closures
         self.import_redirects = import_redirects
         self.diagnostics: list[str] = []
+        self._intrinsic_candidates: dict[str, dict[str, tuple[str, int]]] = {}
         self._bound: dict[tuple[str, str], str | Refused] = {}
 
     def _body(self, module: str) -> ModuleInitializerFacts:
@@ -649,11 +691,12 @@ class ClosedWorldBinder:
         if published_initializer_facts(func) is not None:
             # The Rust initializer already owns its global-slot placement.
             return None
-        # A Rust source record carries no module guess. An inferred foreign
-        # attribute requires a live module-global read.
+        # A Rust source record carries no module guess. Both inferred foreign
+        # attributes and intrinsic candidates require a live module-global read.
         if not may_contain_operations(func, {"module_get_global", "module_get_attr"}):
             return None
-        if (source_facts := published_facts(func)) is not None:
+        replaced = self._runtime_call_candidates(user, func)
+        if not replaced and (source_facts := published_facts(func)) is not None:
             # Opaque source bodies carry no speculative module attribute
             # targets. A foreign receiver needs a published import origin.
             initializer = self._body(user)
@@ -666,7 +709,11 @@ class ClosedWorldBinder:
             MODULE_ATTRIBUTE_FIELD in op or op.get("kind") == _ATTRIBUTE_READ
             for op in ops
         ):
-            return None
+            return (
+                {**func, "ops": [replaced.get(id(op), op) for op in ops]}
+                if replaced
+                else None
+            )
         uses = Counter(arg for op in ops for arg in op.get("args") or ())
         defs = {op.get("out"): op for op in ops if isinstance(op.get("out"), str)}
         own_modules = {
@@ -678,7 +725,6 @@ class ClosedWorldBinder:
             for op in ops
             if op.get("kind") == "module_new" and isinstance(op.get("out"), str)
         }
-        replaced: dict[int, dict[str, object] | None] = {}
         inserted: dict[int, list[dict[str, Any]]] = {}
         callers = {
             op["args"][0]: op
@@ -763,6 +809,38 @@ class ClosedWorldBinder:
             if new is not None:
                 rewritten.append(new)
         return {**func, "ops": rewritten}
+
+    def _runtime_call_candidates(
+        self, user: str, func: Mapping[str, Any]
+    ) -> dict[int, dict[str, Any] | None]:
+        """Attach a runtime candidate to an ordinary call of its live load."""
+        if user not in self._intrinsic_candidates:
+            self._intrinsic_candidates[user] = _intrinsic_result_candidates(
+                self._body(user)
+            )
+        candidates = self._intrinsic_candidates[user]
+        if not candidates:
+            return {}
+        from molt.cli.frontend_integration import _global_name_sites
+
+        reads = {
+            op["out"]: candidates[name]
+            for _, op, name in _global_name_sites(func)
+            if op.get("kind") == "module_get_global"
+            and isinstance(op.get("out"), str)
+            and name in candidates
+        }
+        rewritten: dict[int, dict[str, Any] | None] = {}
+        for op in func.get("ops", ()):
+            args = op.get("args") or ()
+            if op.get("kind") != "call_func" or not args or args[0] not in reads:
+                continue
+            symbol, arity = reads[args[0]]
+            if len(args) == arity + 1 and op.get("argument_custody") == [
+                "transferred"
+            ] * len(args):
+                rewritten[id(op)] = {**op, "runtime_candidate": symbol}
+        return rewritten
 
     def _site_reason(
         self,
