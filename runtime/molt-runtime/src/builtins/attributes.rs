@@ -2406,8 +2406,9 @@ mod tests {
 
     #[test]
     fn attributes_runtime_state_is_owned_and_clearable() {
-        let _guard = crate::test_support::RuntimeTestTransaction::new();
-        crate::with_gil_entry_nopanic!(_py, {
+        // The classes keep their published members, so a cleared version is
+        // true only for a runtime that ends here.
+        crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |_py| {
             let state = runtime_state(_py);
             attributes_clear_runtime_state(_py, state);
             let attributes = &state.attributes;
