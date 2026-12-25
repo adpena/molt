@@ -873,7 +873,7 @@ def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
             remaining_seconds=60,
             unanswered=(
                 SelectedGate(
-                    ("python", "-m", "pytest", path), ("python",), precheck=True
+                    ("python", "-m", "pytest", path), ("python",), try_run=True
                 ),
             ),
         )
