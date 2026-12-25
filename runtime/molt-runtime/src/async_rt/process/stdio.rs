@@ -95,11 +95,8 @@ pub(super) fn stdio_from_fd(fd: i32) -> Option<Stdio> {
     #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
-        let duped = unsafe { libc::dup(fd as libc::c_int) };
-        if duped < 0 {
-            return None;
-        }
-        let file = unsafe { std::fs::File::from_raw_fd(duped) };
+        let duped = crate::builtins::io::dup_fd(i64::from(fd))?;
+        let file = unsafe { std::fs::File::from_raw_fd(duped as i32) };
         Some(Stdio::from(file))
     }
     #[cfg(windows)]

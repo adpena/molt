@@ -657,15 +657,14 @@ pub(crate) fn molt_ssl_wrap_socket_attached_body(
         }
         #[cfg(unix)]
         let tcp = {
-            let dup_fd = unsafe { libc::dup(raw_fd) };
-            if dup_fd < 0 {
+            let Some(duplicate) = crate::builtins::io::dup_fd(i64::from(raw_fd)) else {
                 return raise_exception::<u64>(
                     _py,
                     BuiltinExc::OSError,
                     &std::io::Error::last_os_error().to_string(),
                 );
-            }
-            unsafe { TcpStream::from_raw_fd(dup_fd) }
+            };
+            unsafe { TcpStream::from_raw_fd(duplicate as i32) }
         };
 
         let socket_state: SslSocketState = if server_side {

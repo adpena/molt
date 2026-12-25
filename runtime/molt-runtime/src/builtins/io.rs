@@ -83,6 +83,8 @@ use text::*;
 #[path = "io/open.rs"]
 mod open;
 pub(crate) use open::dup_fd;
+#[cfg(unix)]
+pub(crate) use open::set_close_on_exec;
 #[cfg(windows)]
 use open::windows_handle_isatty;
 use open::{open_arg_newline, reconfigure_arg_newline, reconfigure_arg_type};

@@ -252,13 +252,24 @@ fn file_from_fd(_fd: i64) -> Option<std::fs::File> {
     None
 }
 
+/// Close `fd` on exec: PEP 446, no descriptor that Python code or the runtime
+/// creates is inherited unless the program asks for it.
+#[cfg(unix)]
+pub(crate) fn set_close_on_exec(fd: libc::c_int) -> std::io::Result<()> {
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A duplicate that a child process does not inherit.
 #[cfg(unix)]
 pub(crate) fn dup_fd(fd: i64) -> Option<i64> {
     let fd = libc::c_int::try_from(fd).ok()?;
     if fd < 0 {
         return None;
     }
-    let duped = unsafe { libc::dup(fd) };
+    let duped = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
     if duped < 0 { None } else { Some(duped as i64) }
 }
 

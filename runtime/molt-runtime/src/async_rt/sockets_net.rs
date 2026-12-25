@@ -256,6 +256,13 @@ pub(crate) unsafe fn molt_socketpair_attached_body(
                         "socketpair",
                     );
                 }
+                use crate::builtins::io::set_close_on_exec;
+                if let Err(err) = set_close_on_exec(fds[0]).and_then(|()| set_close_on_exec(fds[1]))
+                {
+                    libc::close(fds[0]);
+                    libc::close(fds[1]);
+                    return raise_os_error::<u64>(_py, err, "socketpair");
+                }
                 let left_bits = molt_socket_new_attached_body(
                     _py,
                     MoltObject::from_int(family as i64).bits(),

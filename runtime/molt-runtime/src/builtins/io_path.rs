@@ -2598,21 +2598,9 @@ pub(crate) fn molt_os_pipe_attached_body(_py: &crate::PyToken<'_>) -> u64 {
                     return raise_os_error::<u64>(_py, err, "pipe");
                 }
 
-                let set_cloexec = |fd: libc::c_int| -> Result<(), std::io::Error> {
-                    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-                    if flags < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if (flags & libc::FD_CLOEXEC) != 0 {
-                        return Ok(());
-                    }
-                    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                };
-
-                if let Err(err) = set_cloexec(fds[0]).and_then(|_| set_cloexec(fds[1])) {
+                use crate::builtins::io::set_close_on_exec;
+                if let Err(err) = set_close_on_exec(fds[0]).and_then(|()| set_close_on_exec(fds[1]))
+                {
                     let _ = unsafe { libc::close(fds[0]) };
                     let _ = unsafe { libc::close(fds[1]) };
                     if let Some(errno) = err.raw_os_error() {
