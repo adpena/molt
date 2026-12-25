@@ -513,8 +513,25 @@ records: the compiler's resource directory and its system include directories.
 
 *Where the sources are.* `molt setup` owns them. They are in the repository's
 toolchain store, `cpython-stdlib/<revision>/c-<pins>/`, and
-`upstream_c_sources` (`stdlib_sources.py`) is the one function that names the
-place. The store belongs to the repository and not to a checkout, so every
+`upstream_sources` (`stdlib_sources.py`) is the one function that names the
+place.
+
+*Each pinned file outside `Lib` has a typed use.* One list holds the pins
+(`pinned_sources` in `config/cpython_stdlib_members.json`), and each row says
+`build`, `reference` or `test_input`. One path rule for each use admits a
+row (`_SOURCE_PATHS`, `gen_stdlib_members.py`). `build` is `Include` and
+`Modules`. `reference` and `test_input` are the files the owner approved by
+name on 2026-12-24 for the syntax work (HF-1416): CPython's parser helpers,
+tokenizer and `c_generator.py`, and five files of `Lib/test`. `Parser/parser.c`
+is not among them and the rule refuses it. Each use has its own directory,
+named by the digest of its own pins: `c-`, `reference-` and `test-input-`.
+So a new reference row does not rename the build directory, and the root a
+build admits holds build files only. A generator or test that needs a
+reference file asks `upstream_sources` for that use and gets the missing
+root and the setup command if it is absent. `molt doctor` reports an absent
+reference or test-input directory and does not fail on it.
+
+*The build's place.* The store belongs to the repository and not to a checkout, so every
 linked worktree reads the same files, and they are outside the worktree. The
 build admits that directory as one declared root whose identity is the pin
 digest in its name. `verify_member` checks each file against its Git blob id
@@ -530,7 +547,7 @@ that needs it. The compiler must be Clang or GCC 11 or newer; the build script
 asks it and refuses any other.
 
 *The row.* One entry in one table names the module, its sources and its
-releases. The generated `c_sources` pins of `molt setup` are then derived from
+releases. The generated `build` rows of `pinned_sources` are then derived from
 it. Discovery gets a new typed provider, `PinnedC`, with two generated facts.
 `RuntimeOnly` cannot serve: it is a bare variant without facts, and it means
 that no body is linked.
