@@ -404,6 +404,8 @@ molt_codegen_abi::define_gc_runtime_state!(GcWord, Membership;
     pending_work: std::sync::Arc<crate::state::pending_work::PendingWork>,
     enabled: GcWord,
     pending: GcWord,
+    /// Nonzero while a collection runs (CPython `gcstate->collecting`).
+    collecting: GcWord,
     debug_flags: GcWord,
     /// Nonzero once `gc.set_threshold` (or the C API) chose the thresholds;
     /// committing the compiled target then keeps them.
@@ -437,6 +439,7 @@ impl GcRuntimeState {
             pending_work,
             enabled: GcWord::new(1),
             pending: GcWord::new(0),
+            collecting: GcWord::new(0),
             debug_flags: GcWord::new(0),
             thresholds: policy
                 .thresholds
@@ -677,7 +680,11 @@ impl GcRuntimeState {
         }
         let threshold0 = self.thresholds[0].load(AtomicOrdering::Relaxed) as i64;
         let count0 = self.counts[0].load(AtomicOrdering::Relaxed) as i64;
-        if threshold0 != 0 && count0 > threshold0 {
+        // The running collection has yet to reset the count it answers.
+        if threshold0 != 0
+            && count0 > threshold0
+            && self.collecting.load(AtomicOrdering::Relaxed) == 0
+        {
             self.pending.store(1, AtomicOrdering::Release);
             // CPython `_Py_ScheduleGC(tstate)`: the allocating thread collects.
             crate::state::thread_state::request_on_current(
@@ -3784,12 +3791,12 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
 
         // Reentrancy guard: a `__del__` run during finalization must not recursively
         // launch another collection (CPython sets `gcstate->collecting`).
-        let gc_running = &crate::runtime_state(py).gc_running;
-        if gc_running.swap(true, AtomicOrdering::AcqRel) {
+        let collecting = &crate::runtime_state(py).gc.collecting;
+        if collecting.swap(1, AtomicOrdering::AcqRel) != 0 {
             return CollectStats::failure(py, GcCollectStatus::ReentrantNoop);
         }
-        let _guard = std::mem::DropGuard::new(gc_running, |running| {
-            running.store(false, AtomicOrdering::Release);
+        let _guard = std::mem::DropGuard::new(collecting, |collecting| {
+            collecting.store(0, AtomicOrdering::Release);
         });
         crate::runtime_state(py)
             .gc_last_failure

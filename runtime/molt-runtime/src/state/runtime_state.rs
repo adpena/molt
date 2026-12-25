@@ -442,7 +442,6 @@ pub(crate) struct RuntimeState {
     /// Unique across the process; never reused, unlike `identity`.
     serial: u64,
     pub(crate) gc: crate::object::gc::GcRuntimeState,
-    pub(crate) gc_running: AtomicBool,
     pub(crate) gc_last_failure: AtomicU8,
     /// CPython's interpreter `finalizing` fact (`sys.is_finalizing()`): set
     /// once the atexit phase has run, before module and root teardown, in
@@ -601,7 +600,6 @@ impl RuntimeState {
             reference_document: OnceLock::new(),
             recursion_limit: AtomicU64::new(super::recursion::DEFAULT_RECURSION_LIMIT as u64),
             gc: crate::object::gc::GcRuntimeState::new(pending_work.clone()),
-            gc_running: AtomicBool::new(false),
             gc_last_failure: AtomicU8::new(0),
             interpreter_finalizing: AtomicBool::new(false),
             builtin_classes: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
