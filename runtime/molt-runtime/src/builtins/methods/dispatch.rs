@@ -337,18 +337,12 @@ fn io_class(py: &PyToken<'_>, class: u64) -> bool {
     [
         b.io_base,
         b.raw_io_base,
-        b.file,
-        b.file_io,
         b.buffered_io_base,
         b.text_io_base,
-        b.buffered_reader,
-        b.buffered_writer,
-        b.buffered_random,
-        b.text_io_wrapper,
-        b.bytes_io,
-        b.string_io,
+        b.file,
     ]
     .contains(&class)
+        || crate::builtins::io::StreamClass::exact(py, class).is_some()
 }
 
 pub(crate) fn builtin_class_method_bits(

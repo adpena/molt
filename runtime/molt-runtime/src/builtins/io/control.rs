@@ -131,8 +131,8 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
             if matches!(
-                closed::native_class(_py, object_class_bits(ptr)),
-                closed::Declarer::BytesIO | closed::Declarer::StringIO
+                StreamClass::of_stream(_py, ptr),
+                Some(StreamClass::BytesIO | StreamClass::StringIO)
             ) {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "detach");
             }
@@ -460,8 +460,8 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
         let Some(whence) = crate::builtins::numbers::index_c_int_from_obj(_py, whence_bits) else {
             return MoltObject::none().bits();
         };
-        let declarer = closed::native_class(_py, object_class_bits(ptr));
-        if declarer == closed::Declarer::Buffered {
+        let class = StreamClass::of_stream(_py, ptr);
+        if class.is_some_and(StreamClass::is_buffered) {
             if let Err(error) = file_handle_require_attached(_py, &*handle_ptr) {
                 return error;
             }
@@ -471,10 +471,7 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
         }
         // Only the memory streams declare a converted offset. The others read
         // theirs from an object, after the stream proved to be open.
-        if !matches!(
-            declarer,
-            closed::Declarer::BytesIO | closed::Declarer::StringIO
-        ) {
+        if !matches!(class, Some(StreamClass::BytesIO | StreamClass::StringIO)) {
             let handle = &*handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;

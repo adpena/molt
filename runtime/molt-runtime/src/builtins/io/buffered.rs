@@ -13,37 +13,12 @@ pub(super) unsafe fn applies(pointer: *mut u8) -> bool {
     !handle.is_null() && unsafe { (*handle).buffered_operation.is_some() }
 }
 
-/// The builtin class that owns the initializer of a stream class: the first
-/// concrete one in the real MRO. It fixes the mode of uninitialized and
-/// detached instances too; an operation owner never implies a mode.
-pub(crate) fn initializer_class(py: &PyToken<'_>, class: u64) -> Option<u64> {
-    let classes = builtin_classes(py);
-    let concrete = [
-        classes.buffered_reader,
-        classes.buffered_writer,
-        classes.buffered_random,
-        classes.text_io_wrapper,
-    ];
-    if concrete.contains(&class) {
-        return Some(class);
-    }
-    let class = obj_from_bits(class).as_ptr()?;
-    unsafe { crate::class_mro_view(py, class) }
-        .iter()
-        .copied()
-        .find(|base| concrete.contains(base))
-}
-
-unsafe fn buffered_class(py: &PyToken<'_>, pointer: *mut u8) -> Option<u64> {
-    initializer_class(py, unsafe { object_class_bits(pointer) })
-}
-
 pub(super) unsafe fn is_reader(py: &PyToken<'_>, pointer: *mut u8) -> bool {
-    (unsafe { buffered_class(py, pointer) }) == Some(builtin_classes(py).buffered_reader)
+    (unsafe { StreamClass::of_stream(py, pointer) }) == Some(StreamClass::BufferedReader)
 }
 
 pub(super) unsafe fn is_writer(py: &PyToken<'_>, pointer: *mut u8) -> bool {
-    (unsafe { buffered_class(py, pointer) }) == Some(builtin_classes(py).buffered_writer)
+    (unsafe { StreamClass::of_stream(py, pointer) }) == Some(StreamClass::BufferedWriter)
 }
 
 pub(super) fn overrides(py: &PyToken<'_>, pointer: *mut u8, names: &[crate::NameId]) -> bool {
@@ -357,13 +332,12 @@ pub(super) unsafe fn checked_raw<'a>(
 }
 
 /// `object.__new__` of a stream class whose initializer attaches the stream.
-/// The caller has admitted `class` through [`initializer_class`].
+/// The caller has admitted `class` through [`StreamClass::wraps_stream`].
 pub(crate) fn uninitialized(py: &PyToken<'_>, class: u64) -> u64 {
-    let classes = builtin_classes(py);
-    let owner = initializer_class(py, class);
-    let writable = owner == Some(classes.buffered_writer);
-    let random = owner == Some(classes.buffered_random);
-    let text = owner == Some(classes.text_io_wrapper);
+    let owner = StreamClass::of(py, class);
+    let writable = owner == Some(StreamClass::BufferedWriter);
+    let random = owner == Some(StreamClass::BufferedRandom);
+    let text = owner == Some(StreamClass::TextIOWrapper);
     let pointer = alloc_file_handle_with_state(
         py,
         None,

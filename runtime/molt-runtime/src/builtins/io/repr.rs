@@ -138,18 +138,18 @@ pub(crate) extern "C" fn io_stream_repr(context: u64, stream: u64) -> u64 {
         };
         let _stream = OwnedRuntimeValue::retain(py.core_token(), stream);
         let class = unsafe { object_class_bits(pointer) };
-        let declarer = closed::native_class(py, class);
+        let native = StreamClass::of(py, class);
         // Through 3.12 these two name their own class for a subclass too.
         let own_name = !ops_sys::runtime_target_at_least(py, 3, 13);
         let mut out = b"<".to_vec();
-        match declarer {
-            closed::Declarer::FileIO if own_name => out.extend(b"_io.FileIO"),
-            closed::Declarer::TextIOWrapper if own_name => out.extend(b"_io.TextIOWrapper"),
+        match native {
+            Some(StreamClass::FileIO) if own_name => out.extend(b"_io.FileIO"),
+            Some(StreamClass::TextIOWrapper) if own_name => out.extend(b"_io.TextIOWrapper"),
             _ => out.extend(class_tp_name(py, class)),
         }
-        let rendered = match declarer {
-            closed::Declarer::Buffered => buffered_stream(py, pointer, &mut out),
-            closed::Declarer::TextIOWrapper => text(py, pointer, &mut out),
+        let rendered = match native {
+            Some(class) if class.is_buffered() => buffered_stream(py, pointer, &mut out),
+            Some(StreamClass::TextIOWrapper) => text(py, pointer, &mut out),
             _ => file(py, pointer, &mut out),
         };
         if rendered.is_err() {

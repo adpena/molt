@@ -805,9 +805,8 @@ pub(crate) unsafe fn admit_object_new(
                 crate::object::class_instance_shape_id(class).allows_object_new()
                     && intrinsic_layout_owner(py, class).is_none()
             }
-            crate::TYPE_ID_FILE_HANDLE => {
-                crate::builtins::io::initializer_class(py, bits).is_some()
-            }
+            crate::TYPE_ID_FILE_HANDLE => crate::builtins::io::StreamClass::of(py, bits)
+                .is_some_and(crate::builtins::io::StreamClass::wraps_stream),
             _ => false,
         };
         if admitted {

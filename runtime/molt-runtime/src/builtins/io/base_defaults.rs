@@ -114,23 +114,18 @@ pub(crate) fn base_default(py: &PyToken<'_>, owner: u64, name: NameId) -> Option
 /// Modules/_io. It inherits every other one, so an override of the method that
 /// the default calls stays visible. The rows are equal from 3.12 through 3.15.
 pub(crate) fn declares(py: &PyToken<'_>, owner: u64, name: NameId) -> bool {
-    const FILE: u8 = 1;
-    const READER: u8 = 1 << 1;
-    const WRITER: u8 = 1 << 2;
-    const RANDOM: u8 = 1 << 3;
-    const TEXT: u8 = 1 << 4;
-    const BYTES: u8 = 1 << 5;
-    const STRING: u8 = 1 << 6;
-    let c = builtin_classes(py);
-    let class = match owner {
-        _ if owner == c.file_io => FILE,
-        _ if owner == c.buffered_reader => READER,
-        _ if owner == c.buffered_writer => WRITER,
-        _ if owner == c.buffered_random => RANDOM,
-        _ if owner == c.text_io_wrapper => TEXT,
-        _ if owner == c.bytes_io => BYTES,
-        _ if owner == c.string_io => STRING,
-        _ => return true,
+    const fn bit(class: StreamClass) -> u8 {
+        1 << class as u8
+    }
+    const FILE: u8 = bit(StreamClass::FileIO);
+    const READER: u8 = bit(StreamClass::BufferedReader);
+    const WRITER: u8 = bit(StreamClass::BufferedWriter);
+    const RANDOM: u8 = bit(StreamClass::BufferedRandom);
+    const TEXT: u8 = bit(StreamClass::TextIOWrapper);
+    const BYTES: u8 = bit(StreamClass::BytesIO);
+    const STRING: u8 = bit(StreamClass::StringIO);
+    let Some(class) = StreamClass::exact(py, owner) else {
+        return true;
     };
     let declaring = match name {
         NameId::Read | NameId::Readable => !WRITER,
@@ -148,7 +143,7 @@ pub(crate) fn declares(py: &PyToken<'_>, owner: u64, name: NameId) -> bool {
         NameId::DunderRepr => !(BYTES | STRING),
         _ => return true,
     };
-    declaring & class != 0
+    declaring & bit(class) != 0
 }
 
 /// Whether the native methods `names` of an open builtin stream are the ones

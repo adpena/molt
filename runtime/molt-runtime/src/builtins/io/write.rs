@@ -48,8 +48,7 @@ pub(super) fn mark_base_closed(py: &PyToken<'_>, object: u64) {
 /// A text stream takes a `str`, and says so before it reads its own state.
 #[cold]
 fn refuse_text_argument(py: &PyToken<'_>, stream: *mut u8, data: u64) -> u64 {
-    let string = closed::native_class(py, unsafe { object_class_bits(stream) })
-        == closed::Declarer::StringIO;
+    let string = unsafe { StreamClass::of_stream(py, stream) } == Some(StreamClass::StringIO);
     let message = if string {
         let found = class_name_for_error(type_of_bits(py, data));
         format!("string argument expected, got '{found}'")

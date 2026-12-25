@@ -18,13 +18,7 @@ enum IoClass {
     Base,
     TextBase,
     File,
-    FileIO,
-    BufferedReader,
-    BufferedWriter,
-    BufferedRandom,
-    TextWrapper,
-    BytesIO,
-    StringIO,
+    Stream(StreamClass),
 }
 
 impl IoClass {
@@ -34,13 +28,7 @@ impl IoClass {
             Self::Base => classes.io_base,
             Self::TextBase => classes.text_io_base,
             Self::File => classes.file,
-            Self::FileIO => classes.file_io,
-            Self::BufferedReader => classes.buffered_reader,
-            Self::BufferedWriter => classes.buffered_writer,
-            Self::BufferedRandom => classes.buffered_random,
-            Self::TextWrapper => classes.text_io_wrapper,
-            Self::BytesIO => classes.bytes_io,
-            Self::StringIO => classes.string_io,
+            Self::Stream(class) => class.bits(py),
         }
     }
 }
@@ -54,18 +42,6 @@ struct IoMember {
     dictionary: bool,
 }
 
-const IO_CLASSES: &[IoClass] = &[
-    IoClass::Base,
-    IoClass::TextBase,
-    IoClass::File,
-    IoClass::FileIO,
-    IoClass::BufferedReader,
-    IoClass::BufferedWriter,
-    IoClass::BufferedRandom,
-    IoClass::TextWrapper,
-    IoClass::BytesIO,
-    IoClass::StringIO,
-];
 const IO_MEMBERS: &[IoMember] = &[
     IoMember {
         name: crate::NameId::DunderDict,
@@ -78,13 +54,13 @@ const IO_MEMBERS: &[IoMember] = &[
         owners: &[
             IoClass::Base,
             IoClass::File,
-            IoClass::FileIO,
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
-            IoClass::TextWrapper,
-            IoClass::BytesIO,
-            IoClass::StringIO,
+            IoClass::Stream(StreamClass::FileIO),
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
+            IoClass::Stream(StreamClass::TextIOWrapper),
+            IoClass::Stream(StreamClass::BytesIO),
+            IoClass::Stream(StreamClass::StringIO),
         ],
         operation: IoOperation::Closed,
         dictionary: false,
@@ -93,17 +69,17 @@ const IO_MEMBERS: &[IoMember] = &[
         name: crate::NameId::Name,
         owners: &[
             IoClass::File,
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
-            IoClass::TextWrapper,
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
+            IoClass::Stream(StreamClass::TextIOWrapper),
         ],
         operation: IoOperation::Name,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Name,
-        owners: &[IoClass::FileIO],
+        owners: &[IoClass::Stream(StreamClass::FileIO)],
         operation: IoOperation::Name,
         dictionary: true,
     },
@@ -111,29 +87,37 @@ const IO_MEMBERS: &[IoMember] = &[
         name: crate::NameId::Mode,
         owners: &[
             IoClass::File,
-            IoClass::FileIO,
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
+            IoClass::Stream(StreamClass::FileIO),
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
         ],
         operation: IoOperation::Mode,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Mode,
-        owners: &[IoClass::TextWrapper],
+        owners: &[IoClass::Stream(StreamClass::TextIOWrapper)],
         operation: IoOperation::Mode,
         dictionary: true,
     },
     IoMember {
         name: crate::NameId::Encoding,
-        owners: &[IoClass::File, IoClass::TextBase, IoClass::TextWrapper],
+        owners: &[
+            IoClass::File,
+            IoClass::TextBase,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+        ],
         operation: IoOperation::Encoding,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Errors,
-        owners: &[IoClass::File, IoClass::TextBase, IoClass::TextWrapper],
+        owners: &[
+            IoClass::File,
+            IoClass::TextBase,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+        ],
         operation: IoOperation::Errors,
         dictionary: false,
     },
@@ -142,43 +126,47 @@ const IO_MEMBERS: &[IoMember] = &[
         owners: &[
             IoClass::File,
             IoClass::TextBase,
-            IoClass::TextWrapper,
-            IoClass::StringIO,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+            IoClass::Stream(StreamClass::StringIO),
         ],
         operation: IoOperation::Newlines,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::LineBuffering,
-        owners: &[IoClass::File, IoClass::TextWrapper, IoClass::StringIO],
+        owners: &[
+            IoClass::File,
+            IoClass::Stream(StreamClass::TextIOWrapper),
+            IoClass::Stream(StreamClass::StringIO),
+        ],
         operation: IoOperation::LineBuffering,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::WriteThrough,
-        owners: &[IoClass::File, IoClass::TextWrapper],
+        owners: &[IoClass::File, IoClass::Stream(StreamClass::TextIOWrapper)],
         operation: IoOperation::WriteThrough,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::LowerBuffer,
-        owners: &[IoClass::File, IoClass::TextWrapper],
+        owners: &[IoClass::File, IoClass::Stream(StreamClass::TextIOWrapper)],
         operation: IoOperation::Buffer,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Raw,
         owners: &[
-            IoClass::BufferedReader,
-            IoClass::BufferedWriter,
-            IoClass::BufferedRandom,
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
         ],
         operation: IoOperation::Raw,
         dictionary: false,
     },
     IoMember {
         name: crate::NameId::Closefd,
-        owners: &[IoClass::FileIO],
+        owners: &[IoClass::Stream(StreamClass::FileIO)],
         operation: IoOperation::Closefd,
         dictionary: false,
     },
@@ -196,7 +184,9 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
         let _getter = PtrDropGuard::new(py, getter_ptr);
         let mut owners = Vec::new();
         let mut publications = Vec::new();
-        for &kind in IO_CLASSES {
+        let bases = [IoClass::Base, IoClass::TextBase, IoClass::File];
+        let streams = StreamClass::ALL.map(IoClass::Stream);
+        for kind in bases.into_iter().chain(streams) {
             let owner = kind.bits(py);
             let class = obj_from_bits(owner).as_ptr().unwrap();
             let dictionary = class_dict_bits(class);
@@ -341,7 +331,7 @@ pub(super) unsafe fn io_member_value(
         };
         if let Some(name) = decoder
             && file_handle_is_closed(&*handle_ptr)
-            && closed::native_class(py, object_class_bits(object)) == closed::Declarer::StringIO
+            && StreamClass::of_stream(py, object) == Some(StreamClass::StringIO)
         {
             closed::refuse(py, object, name);
             return None;

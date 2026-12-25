@@ -9,15 +9,14 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
     if let Some(method) = crate::builtins::io::base_default(_py, owner, name) {
         return Ok(Some(method));
     }
-    let owners = [classes.file, classes.file_io, classes.buffered_reader,
-        classes.buffered_writer, classes.buffered_random, classes.text_io_wrapper,
-        classes.bytes_io, classes.string_io];
+    let has_table = |class: u64| class == classes.file
+        || crate::builtins::io::StreamClass::exact(_py, class).is_some();
     let base_only = matches!(name, crate::NameId::DunderEnter | crate::NameId::DunderExit | crate::NameId::DunderDel | crate::NameId::PrivateCheckClosed);
     if base_only && owner != classes.io_base {
         return Ok(None);
     }
     let raw_default = owner == classes.raw_io_base && matches!(name, crate::NameId::Read | crate::NameId::Readall | crate::NameId::Readinto | crate::NameId::Write);
-    let owner = if raw_default || owners.contains(&owner)
+    let owner = if raw_default || has_table(owner)
         || (owner == classes.io_base && (base_only || matches!(name, crate::NameId::Close | crate::NameId::Flush)))
         || (name == crate::NameId::Detach && [classes.buffered_io_base, classes.text_io_base].contains(&owner))
     { owner } else {
@@ -25,7 +24,7 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             return Ok(None);
         };
         let Some(owner) = (unsafe {
-            class_mro_view(_py, pointer).iter().copied().find(|candidate| owners.contains(candidate))
+            class_mro_view(_py, pointer).iter().copied().find(|&candidate| has_table(candidate))
         }) else {
             return Ok(None);
         };

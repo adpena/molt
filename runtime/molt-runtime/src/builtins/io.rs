@@ -25,7 +25,10 @@ use std::sync::{Arc, Mutex};
 
 #[path = "io/buffered.rs"]
 mod buffered;
-pub(crate) use buffered::{initializer_class, uninitialized};
+pub(crate) use buffered::uninitialized;
+#[path = "io/stream_class.rs"]
+mod stream_class;
+pub(crate) use stream_class::StreamClass;
 #[path = "io/buffered_reader.rs"]
 mod buffered_reader;
 #[path = "io/raw_base.rs"]

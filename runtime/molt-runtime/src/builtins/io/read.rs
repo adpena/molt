@@ -12,15 +12,16 @@ unsafe fn size_argument(
 ) -> Option<Option<usize>> {
     use crate::NameId;
     use crate::builtins::numbers::{index_ssize_from_obj, optional_index_ssize_from_obj};
-    use closed::Declarer;
     if let Some(size) = obj_from_bits(size).as_int() {
         return Some(usize::try_from(size).ok());
     }
-    let declarer = closed::native_class(py, unsafe { object_class_bits(stream) });
-    let size = match (declarer, operation) {
+    let class = unsafe { StreamClass::of_stream(py, stream) };
+    let size = match (class, operation) {
         // These declare a plain `Py_ssize_t`, which refuses `None`.
-        (Declarer::Buffered, NameId::Read1 | NameId::Peek)
-        | (Declarer::TextIOWrapper, NameId::Readline) => index_ssize_from_obj(py, size),
+        (Some(class), NameId::Read1 | NameId::Peek) if class.is_buffered() => {
+            index_ssize_from_obj(py, size)
+        }
+        (Some(StreamClass::TextIOWrapper), NameId::Readline) => index_ssize_from_obj(py, size),
         _ => optional_index_ssize_from_obj(py, size, -1)?,
     };
     (!exception_pending(py)).then(|| usize::try_from(size).ok())

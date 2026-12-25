@@ -105,14 +105,14 @@ pub(crate) fn molt_io_class_attached_body(_py: &crate::PyToken<'_>, name_bits: u
 }
 
 /// The stream that an initializer of the four wrapper classes fills in.
-fn stream_receiver(py: &PyToken<'_>, bits: u64) -> Option<(*mut u8, u64)> {
+fn stream_receiver(py: &PyToken<'_>, bits: u64) -> Option<(*mut u8, StreamClass)> {
     let receiver = obj_from_bits(bits).as_ptr().filter(|&pointer| unsafe {
         object_type_id(pointer) == TYPE_ID_FILE_HANDLE && !file_handle_ptr(pointer).is_null()
     });
     receiver
         .and_then(|pointer| {
-            let class = unsafe { object_class_bits(pointer) };
-            Some((pointer, buffered::initializer_class(py, class)?))
+            let class = unsafe { StreamClass::of_stream(py, pointer) }?;
+            class.wraps_stream().then_some((pointer, class))
         })
         .or_else(|| raise_exception(py, BuiltinExc::TypeError, "expected a wrapper stream"))
 }
@@ -127,9 +127,8 @@ pub(crate) fn molt_buffered_init_attached_body(
         let Some((pointer, owner)) = stream_receiver(py, self_bits) else {
             return MoltObject::none().bits();
         };
-        let classes = builtin_classes(py);
         unsafe {
-            if owner == classes.buffered_random {
+            if owner == StreamClass::BufferedRandom {
                 buffered::initialize_random(py, self_bits, pointer, raw_bits, buffer_size_bits)
                     .err()
                     .unwrap_or_else(|| MoltObject::none().bits())
@@ -140,7 +139,7 @@ pub(crate) fn molt_buffered_init_attached_body(
                     pointer,
                     raw_bits,
                     buffer_size_bits,
-                    owner == classes.buffered_reader,
+                    owner == StreamClass::BufferedReader,
                 )
             }
         }

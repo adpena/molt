@@ -8,25 +8,15 @@
 use super::*;
 use crate::{BuiltinExc, NameId};
 
-/// The C type whose method refuses.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Declarer {
-    IOBase,
-    FileIO,
-    Buffered,
-    TextIOWrapper,
-    BytesIO,
-    StringIO,
-}
-
-/// `None` is a query that a buffered stream forwards to its raw stream.
-const fn text(declarer: Declarer, operation: NameId) -> Option<&'static str> {
+/// The text of the class whose method refuses; `None` for the class is
+/// `_IOBase`. No text is a query that a buffered stream forwards to its raw
+/// stream.
+const fn text(declarer: Option<StreamClass>, operation: NameId) -> Option<&'static str> {
+    use StreamClass::*;
     Some(match declarer {
-        Declarer::IOBase | Declarer::TextIOWrapper | Declarer::BytesIO => {
-            "I/O operation on closed file."
-        }
-        Declarer::FileIO | Declarer::StringIO => "I/O operation on closed file",
-        Declarer::Buffered => match operation {
+        None | Some(TextIOWrapper | BytesIO) => "I/O operation on closed file.",
+        Some(FileIO | StringIO) => "I/O operation on closed file",
+        Some(BufferedReader | BufferedWriter | BufferedRandom) => match operation {
             NameId::Read | NameId::Read1 => "read of closed file",
             NameId::Readinto | NameId::Readinto1 => "readinto of closed file",
             NameId::Readline => "readline of closed file",
@@ -40,29 +30,6 @@ const fn text(declarer: Declarer, operation: NameId) -> Option<&'static str> {
     })
 }
 
-/// The C type behind a stream class: the first concrete one in the real MRO.
-pub(super) fn native_class(py: &PyToken<'_>, class: u64) -> Declarer {
-    let classes = builtin_classes(py);
-    let rows = [
-        (classes.file_io, Declarer::FileIO),
-        (classes.buffered_reader, Declarer::Buffered),
-        (classes.buffered_writer, Declarer::Buffered),
-        (classes.buffered_random, Declarer::Buffered),
-        (classes.text_io_wrapper, Declarer::TextIOWrapper),
-        (classes.bytes_io, Declarer::BytesIO),
-        (classes.string_io, Declarer::StringIO),
-    ];
-    let row = |base: u64| rows.iter().find(|row| row.0 == base).map(|row| row.1);
-    row(class)
-        .or_else(|| {
-            let class = obj_from_bits(class).as_ptr()?;
-            unsafe { crate::class_mro_view(py, class) }
-                .iter()
-                .find_map(|&base| row(base))
-        })
-        .unwrap_or(Declarer::FileIO)
-}
-
 #[cold]
 fn raise(py: &PyToken<'_>, text: &str) -> u64 {
     raise_exception(py, BuiltinExc::ValueError, text)
@@ -73,7 +40,7 @@ fn raise(py: &PyToken<'_>, text: &str) -> u64 {
 pub(super) fn refuse_base(py: &PyToken<'_>) -> u64 {
     raise(
         py,
-        text(Declarer::IOBase, NameId::Closed).expect("IOBase names its own text"),
+        text(None, NameId::Closed).expect("_IOBase names its own text"),
     )
 }
 
@@ -81,8 +48,8 @@ pub(super) fn refuse_base(py: &PyToken<'_>) -> u64 {
 /// borrow of the stream and no backend lock: a forwarded query runs Python.
 #[cold]
 pub(super) unsafe fn refuse(py: &PyToken<'_>, stream: *mut u8, operation: NameId) -> u64 {
-    let declarer = native_class(py, unsafe { object_class_bits(stream) });
-    match text(declarer, operation) {
+    let declarer = unsafe { StreamClass::of_stream(py, stream) }.unwrap_or(StreamClass::FileIO);
+    match text(Some(declarer), operation) {
         Some(text) => raise(py, text),
         None => unsafe {
             buffered::query(py, MoltObject::from_ptr(stream).bits(), stream, operation)
@@ -94,12 +61,11 @@ pub(super) unsafe fn refuse(py: &PyToken<'_>, stream: *mut u8, operation: NameId
 /// call. The raw stream that `open` keeps inside a buffered one is a `FileIO`.
 #[cold]
 pub(super) unsafe fn refuse_raw(py: &PyToken<'_>, raw: *mut u8, operation: NameId) -> u64 {
-    let declarer = match native_class(py, unsafe { object_class_bits(raw) }) {
-        Declarer::Buffered => Declarer::FileIO,
-        own => own,
-    };
+    let declarer = unsafe { StreamClass::of_stream(py, raw) }
+        .filter(|class| !class.is_buffered())
+        .unwrap_or(StreamClass::FileIO);
     raise(
         py,
-        text(declarer, operation).expect("a raw stream names its own text"),
+        text(Some(declarer), operation).expect("a raw stream names its own text"),
     )
 }
