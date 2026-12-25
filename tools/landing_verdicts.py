@@ -374,7 +374,9 @@ def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
     """How often ``source`` in ``commit`` defines ``fn <leaf>``. A Git error raises.
 
     One pass over the tokens. Space and comments may stand between ``fn`` and
-    the name, and block comments nest, so a depth is counted.
+    the name, and block comments nest, so a depth is counted. Only there is a
+    comment skipped: the scan knows no string, and ``"src/*"`` must hide
+    nothing. All other text is read as code, which can only count more.
     """
     if not git._run(["ls-tree", "-z", "--name-only", commit, "--", source]).stdout:
         return 0
@@ -389,12 +391,15 @@ def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
         at = found.end()
         if depth:
             depth += 1 if token == "/*" else -1
-        elif token == "/*":
+        elif after_fn and token == "/*":
             depth = 1
-        elif not token.startswith("//"):
+        elif not (after_fn and token.startswith("//")):
+            if token.startswith("//"):
+                at = found.start() + 2
             count += after_fn and token == leaf
             after_fn = token == "fn"
-    return count
+    # A comment that never ends after ``fn`` may hide the name.
+    return count + (depth > 0)
 
 
 def _holders(git: Git, base: str, head: str, leaf: str) -> Iterator[str]:

@@ -11247,6 +11247,13 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
         moved=body.replace("fn gone", "#[cfg(any())]\n    fn /* a /* b */ c */ gone"),
     )
     assert retire(nested, stable) is admission.Outcome.REFUSED
+    # A comment opener inside a string hides nothing after it.
+    quoted = head(
+        'include!("../../shared/m.inc");\n',
+        moved='const GLOB: &str = "src/*";\n'
+        + body.replace("fn gone", "#[cfg(any())]\n    fn gone"),
+    )
+    assert retire(quoted, stable) is admission.Outcome.REFUSED
     # A file that names the test and is not text cannot be searched.
     blob = head(body.replace(gone, "").replace(old, ""), moved=b"\xff fn gone")
     assert retire(blob, stable) is admission.Outcome.REFUSED
