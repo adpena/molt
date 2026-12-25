@@ -151,3 +151,59 @@ def scoped_alias():
 
 
 scoped_alias()
+
+
+# Applied aliases: repr lists the arguments; parameters are the residual ones.
+type Pair[T] = tuple[T, T]
+type Two[K, V] = dict[K, V]
+print("applied repr", repr(Pair[int]), repr(Two[int, str]))
+(parameter,) = Pair.__type_params__
+print("applied parameters", Pair.__type_params__ == (parameter,), Pair[int].__parameters__,
+      Pair[parameter].__parameters__ == (parameter,))
+
+
+# A value that reads its own alias: the error is not cached and the next read retries.
+depth = 0
+
+
+def self_reading():
+    global depth
+    depth += 1
+    if depth == 1:
+        return SelfAlias.__value__
+    return "recovered"
+
+
+type SelfAlias = self_reading()
+for index in range(2):
+    try:
+        print("reentrant read evaluates twice", index, SelfAlias.__value__, depth)
+    except RecursionError:
+        print("self read", index, "RecursionError")
+
+
+# An evaluate_* callable remains live after caching. A failed constraint
+# evaluation must not discard the callable or make the other fields eager.
+import sys
+
+if sys.version_info >= (3, 15):
+    events.clear()
+
+    def constraint():
+        events.append("constraint")
+        if len(events) == 1:
+            raise LookupError("retry")
+        return bytes
+
+    type Deferred[T: (int, constraint()), U: mark("bound", str) = mark("default", None)] = mark("value", tuple[T, U])
+    first, second = Deferred.__type_params__
+    print("pending", first.has_default(), second.has_default(), events)
+    try:
+        print(first.__constraints__)
+    except LookupError as exc:
+        print(str(exc), events)
+    print(first.__constraints__, first.__constraints__, events)
+    print(second.__default__, second.__default__, second.__bound__, events)
+    print(Deferred.__value__, Deferred.__value__, events)
+    print(first.evaluate_constraints(), second.evaluate_bound(), second.evaluate_default())
+    print(Deferred.evaluate_value(), events)
