@@ -4353,6 +4353,9 @@ mod tests {
     fn collection_is_quiescent_only_when_nothing_was_unreachable() {
         let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
         crate::with_gil_entry_nopanic!(py, {
+            // The first collection takes the garbage of earlier tests.
+            let earlier = unsafe { collect_cycles(py) };
+            assert_eq!(earlier.status, GcCollectStatus::Completed);
             let settled = unsafe { collect_cycles(py) };
             assert_eq!(settled.status, GcCollectStatus::Completed);
             assert!(settled.quiescent);

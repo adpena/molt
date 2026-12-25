@@ -2515,11 +2515,17 @@ mod tests {
                 true,
             ),
             ("ref = object().__reduce__", false),
-            // A name with a known part can exclude the object methods, and
-            // a method has no member outside the `__x__` names.
+            // A name with a known part can exclude the object methods. The
+            // right operand of `+` can answer with `__radd__`, so only a
+            // format proves the part. A method has no member outside the
+            // `__x__` names.
+            (
+                "def f(x, name): return getattr(x, f'do_{name}')()\nf(object(), input())",
+                false,
+            ),
             (
                 "def f(x, name): return getattr(x, 'do_' + name)()\nf(object(), input())",
-                false,
+                true,
             ),
             (
                 "def f(x, name): return getattr(x, f'__{name}')()\nf(object(), input())",
