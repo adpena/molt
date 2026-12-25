@@ -3062,9 +3062,14 @@ lifetime, GC and failure.
 
 `ClassReach` and C3 for definition, construction and escape eligibility exist
 only in 2d5665aea0, which is not on main: derive them again from the value-flow
-solver's class facts, not from that commit. Eligibility alone cannot prove the result class. Use the initializer
-effects in `InitPlan` and `InitStore` (cdbb8636df, 1d5006e218), including frozen
-stores, and the epoch and offset validity in `field_sites.rs` (43, 112, 164, 254).
+solver's class facts, not from that commit. Eligibility alone cannot prove the result class. The compiled `__init__` is
+the one statement of the initializer's effects, also for a data class, whose
+`__init__` is compiled from the library's own text (HF-1479). `InitPlan` and
+`InitStore` are deleted with that work. A call of `object.__setattr__` with a
+constant name, on a proven fresh receiver of a known class, is the field store
+when the name finds no data descriptor or finds the slot's own. This holds for
+each class, frozen or not. Use the epoch and offset validity in
+`field_sites.rs` (43, 112, 164, 254).
 A cache hit still pays dispatch. Use 7a4b2cbc58 for guarded calls and
 760c8a2385 and e000b88ee6 for module cell and slot facts.
 
@@ -3084,7 +3089,9 @@ allocation where required, and preserve raw clients and stale-handle rejection
 **Acceptance.** Measure the matched release LLVM and clang `-O2` instruction
 slopes again first. The earlier figures (33,172 vs 4.0 per iteration, run
 79159190) have no kept receipt and are a prediction, not a baseline. Then show identical results and
-escaping work. Hold out a plain `__slots__` class and a frozen dataclass. Count
+escaping work. Hold out a plain `__slots__` class and a frozen dataclass. A data
+class (plain, frozen, slots, with a default) and the same class written by hand
+retire equal instructions per iteration on LLVM and Cranelift. Count
 allocations, stores, attribute dispatch, module publications and registry probes
 separately. Check CPython parity after each mutation above, reentrancy, exceptions
 and zero trips. Attribute each residual gap to its observable.
