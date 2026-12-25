@@ -57673,6 +57673,12 @@
           "__qualname__": "WindowsRegistryFinder",
           "kind": "type"
         },
+        "_LoaderBasics": {
+          "__module__": "_frozen_importlib_external",
+          "__name__": "_LoaderBasics",
+          "__qualname__": "_LoaderBasics",
+          "kind": "type"
+        },
         "cache_from_source": {
           "__module__": "_frozen_importlib_external",
           "__name__": "cache_from_source",
