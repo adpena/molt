@@ -3304,7 +3304,7 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
   spells: an alias, an argument, `builtins.exec`, or `from builtins import exec`. A place that may give the builtin, and that nothing proves otherwise, has a row with the cause `Unproven`: a name that the module also binds, `exec` read from another owner, and the literal name in a call or a subscript, as in `getattr(builtins, "exec")`. A variable of a function has no row. A name that a program computes, as in `getattr(builtins, "ex" + "ec")`, is not in the report, and it refuses at run time. The same is true of three spellings: the literal kept in a variable, a loop or a container (`n = "exec"; getattr(builtins, n)`), the literal as a keyword argument, and `from other import exec` inside a function. The compiler writes the
   rows to its log as `MOLT_BACKEND: text ...` when it seals a program. The daemon keeps that log. A compiler that runs without the daemon loses it. The Python driver also puts the rows in
   `closed_world_binding_fallbacks`, only when build diagnostics are on.
-- A text that does not parse gets no body. At run time it is a miss and raises `NotImplementedError`, as the owner ruled. CPython raises `SyntaxError`.
+- **Open gap (HF-1408 item 5):** a text that is not valid Python must raise `SyntaxError`, as in CPython. Today it gets no body, so it is a miss and raises `NotImplementedError`. The fix waits for the target's own parser (HF-1416).
 
 ### What the solver must know
 
