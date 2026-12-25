@@ -130,14 +130,47 @@ definition still exists (a hand stub, or a definition gated more widely than
 declared), the name is ambiguous and rustc rejects the build (E0659). Symbols of
 leaf crates need no probe: the leaf crate is an optional dependency, so dropping
 the feature drops the crate. `tests/test_runtime_feature_gates.py` covers the
-shape the probe cannot name: any runtime export compiled only when a feature, or
-the networking provider it selects, is off.
+two shapes the probe cannot name: a runtime export compiled only when a feature,
+or the networking provider it selects, is off, and a feature that changes an item
+without a declaration.
 
 **No stand-ins.** A runtime built without a feature defines none of its symbols.
 A program that reaches one selects the feature under `auto`, and an explicit
 profile without it refuses at build time, naming the reached symbols, the
-feature and the smallest tier that provides it. Nothing raises "requires the
-X feature" or "networking not available" at run time. The 82 exported stand-ins
+feature and the smallest tier that provides it. A symbol answers for
+its feature only if it declares it. A cfg inside a body, or a second definition
+of a helper for the feature-off build, is invisible to reachability: `auto` links
+a tier without the feature and the program takes the other branch.
+
+The check in `tests/test_runtime_feature_gates.py` reads the source of every
+runtime crate and reports two shapes. One is a `cfg`, `cfg!` or `cfg_attr` inside
+a function, a constant, a static or a macro. The other is an item that exists for
+the feature-off build: a function, a `use`, a module (inline or by `#[path]`), an
+`impl`, a constant, a type alias or a macro. `any(A, B)` declares neither A nor B.
+Each reported item must be in one exact set:
+
+- Core code that serves objects only the feature creates (the I/O poller, socket
+  futures, the serial crate's table). Each feature-on statement must name its
+  object, and the text of each feature-off statement is pinned.
+- A satellite crate's own source, compiled into the runtime while that crate is
+  not linked.
+- Open, HF-1501: the import search reads archives itself and finds none without
+  `stdlib_archive`. This set ends when archives leave the search.
+
+The check does not see these:
+
+- A feature-gated field, enum variant, `struct`, `enum` or `union`. The function
+  that uses one needs its own `cfg`, or it compiles in both builds.
+- An item that exists only with the feature, when the build finds it by some
+  other means than a name: a linker section, an `inventory` entry, a trait
+  `impl` that replaces a default method.
+- A feature read outside `cfg`: a build script's output, `env!`, or a dependency
+  whose own features change with the runtime's.
+- A `cfg` that a macro from another crate writes.
+- Whether a listed statement is right. The check pins its text and the object it
+  names. A reviewer reads the reason.
+
+The 82 exported stand-ins
 this replaced (`micro_stubs.rs`, the compile/codeop stubs, `net_stubs.rs`, and
 the no-net ssl variants) and the six resolver-only features (empty Cargo groups
 that hid defined symbols from the resolver) are gone: `stdlib_select` and
