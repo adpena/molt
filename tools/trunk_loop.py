@@ -900,9 +900,13 @@ def admit_wsl_host(
     admit_wsl_profile(host, transport, growth_bytes=growth_bytes)
     admit_wsl_guest(host, transport)
     path = shlex.quote(str(PurePosixPath(host.remote_dir) / WSL_ADMISSION_FILE))
+    # A candidate and its base replay admit at once. Each writes its own
+    # temporary file: with one shared name the second rename found nothing.
     transport.shell_command(
         f"set -eu\nmkdir -p {shlex.quote(host.remote_dir)}\n"
-        f"printf '%s\\n' {key} > {path}.partial\nmv -- {path}.partial {path}"
+        f"partial=$(mktemp {path}.XXXXXX)\n"
+        "trap 'rm -f \"$partial\"' EXIT\n"
+        f'printf \'%s\\n\' {key} > "$partial"\nmv -- "$partial" {path}'
     )
 
 
