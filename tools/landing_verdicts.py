@@ -362,14 +362,39 @@ def _rust_package(git: Git, commit: str, source: str) -> str | None:
     return None
 
 
+class _NotText(Exception):
+    """A file the proof must read is not UTF-8 text."""
+
+
+_RUST_TOKEN = re.compile(r"//[^\n]*|/\*|\w+|\S")
+_RUST_COMMENT_EDGE = re.compile(r"/\*|\*/")
+
+
 def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
-    """How often ``source`` in ``commit`` defines ``fn <leaf>``. A Git error raises."""
+    """How often ``source`` in ``commit`` defines ``fn <leaf>``. A Git error raises.
+
+    One pass over the tokens. Space and comments may stand between ``fn`` and
+    the name, and block comments nest, so a depth is counted.
+    """
     if not git._run(["ls-tree", "-z", "--name-only", commit, "--", source]).stdout:
         return 0
-    text = git._run(["show", f"{commit}:{source}"]).stdout
-    # Possessive: a run of slashes after ``fn`` must not backtrack.
-    between = r"(?:\s|//[^\n]*+|/\*(?>.*?\*/))++"
-    return len(re.findall(rf"\bfn{between}{re.escape(leaf)}\b", text, re.S))
+    try:
+        text = git._run(["show", f"{commit}:{source}"]).stdout
+    except UnicodeDecodeError:
+        raise _NotText(source) from None
+    count = at = depth = 0
+    after_fn = False
+    while found := (_RUST_COMMENT_EDGE if depth else _RUST_TOKEN).search(text, at):
+        token = found.group()
+        at = found.end()
+        if depth:
+            depth += 1 if token == "/*" else -1
+        elif token == "/*":
+            depth = 1
+        elif not token.startswith("//"):
+            count += after_fn and token == leaf
+            after_fn = token == "fn"
+    return count
 
 
 def _holders(git: Git, base: str, head: str, leaf: str) -> Iterator[str]:
@@ -445,35 +470,29 @@ def retired_rust_tests(
             source, _, identity = case.node.partition("::")
             if source.endswith(".rs") and selected(base, source):
                 rows.setdefault(identity, []).append(case)
-    reasons: dict[str, Retirement | str] = {}
-    nodes: dict[str, str] = {}
-    for identity in sorted(lost):
+
+    def on_base(identity: str) -> str | None:
         leaf = identity.rpartition("::")[2]
         cases = rows.get(identity, ())
         if identity in reported:
-            reasons[identity] = "the candidate still reports the test"
-        elif not packages:
-            reasons[identity] = "the gate selects no package by name"
-        elif not re.fullmatch(r"\w+", leaf, re.ASCII):
-            reasons[identity] = "the identity does not end in a function name"
-        elif len(cases) != 1:
-            reasons[identity] = (
-                RetirementRefusal.AMBIGUOUS if cases else RetirementRefusal.NO_ROW
-            )
-        elif not _definitions(git, base, cases[0].node.partition("::")[0], leaf):
-            reasons[identity] = "the row's file did not define the test on the base"
-        else:
-            nodes[cases[0].node] = identity
-    passed = {test for unit in paired for test in unit.passed_tests}
-    for node, proof in _row_proofs(git, base, head, frozenset(nodes)).items():
-        identity = nodes[node]
+            return "the candidate still reports the test"
+        if not packages:
+            return "the gate selects no package by name"
+        if not re.fullmatch(r"\w+", leaf, re.ASCII):
+            return "the identity does not end in a function name"
+        if len(cases) != 1:
+            return RetirementRefusal.AMBIGUOUS if cases else RetirementRefusal.NO_ROW
+        if not _definitions(git, base, cases[0].node.partition("::")[0], leaf):
+            return "the row's file did not define the test on the base"
+        nodes[cases[0].node] = identity
+        return None
+
+    def at_head(identity: str, proof: Retirement | str) -> Retirement | str:
         leaf = identity.rpartition("::")[2]
         if not isinstance(proof, Retirement):
-            reasons[identity] = proof
-            continue
+            return proof
         if not (proof.replacement or proof.mechanism):
-            reasons[identity] = RetirementRefusal.NO_REASON
-            continue
+            return RetirementRefusal.NO_REASON
         moved, _, successor = (proof.replacement or "").partition("::")
         renamed = successor.rpartition("::")[2]
         if proof.replacement and not (
@@ -482,8 +501,7 @@ def retired_rust_tests(
             and selected(head, moved)
             and _definitions(git, head, moved, renamed)
         ):
-            reasons[identity] = RetirementRefusal.REPLACEMENT
-            continue
+            return RetirementRefusal.REPLACEMENT
         # A rename that keeps the name leaves one definition, in its own file.
         kept = next(
             (
@@ -494,7 +512,22 @@ def retired_rust_tests(
             ),
             None,
         )
-        reasons[identity] = f"{kept} still names the test" if kept else proof
+        return f"{kept} still names the test" if kept else proof
+
+    reasons: dict[str, Retirement | str] = {}
+    nodes: dict[str, str] = {}
+    passed = {test for unit in paired for test in unit.passed_tests}
+    for identity in sorted(lost):
+        try:
+            if reason := on_base(identity):
+                reasons[identity] = reason
+        except _NotText as unread:
+            reasons[identity] = f"{unread} is not UTF-8 text"
+    for node, proof in _row_proofs(git, base, head, frozenset(nodes)).items():
+        try:
+            reasons[nodes[node]] = at_head(nodes[node], proof)
+        except _NotText as unread:
+            reasons[nodes[node]] = f"{unread} is not UTF-8 text"
     return reasons
 
 

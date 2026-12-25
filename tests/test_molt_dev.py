@@ -11165,9 +11165,11 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
     git = Git(work)
     start = git.head_sha()
 
-    def head(text: str, *later: str, moved: str = "") -> str:
+    def head(text: str, *later: str, moved: str | bytes = "") -> str:
         _git(work, "checkout", "-q", "--detach", start)
-        (work / module).write_text(moved, encoding="utf-8")
+        (work / module).write_bytes(
+            moved.encode("utf-8") if isinstance(moved, str) else moved
+        )
         for content, message in ((text, "delete\n\nRetires: HF-1"), *zip(later, later)):
             (work / lib).write_text(content, encoding="utf-8")
             _git(work, "commit", "-q", "-am", message)
@@ -11239,6 +11241,15 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
     assert retire(split, stable) is admission.Outcome.REFUSED
     called = head(body.replace(gone, "    #[cfg(any())]\n    t!(gone);\n"))
     assert retire(called, stable) is admission.Outcome.REFUSED
+    # Block comments nest, also in an included file that is not Rust.
+    nested = head(
+        'include!("../../shared/m.inc");\n',
+        moved=body.replace("fn gone", "#[cfg(any())]\n    fn /* a /* b */ c */ gone"),
+    )
+    assert retire(nested, stable) is admission.Outcome.REFUSED
+    # A file that names the test and is not text cannot be searched.
+    blob = head(body.replace(gone, "").replace(old, ""), moved=b"\xff fn gone")
+    assert retire(blob, stable) is admission.Outcome.REFUSED
     # A rename keeps one definition; the old test left beside it is a loss.
     there = stable + suite("n::kept", "ok")
     renamed = head(body.replace(kept, "") + "mod n {\n" + kept + "}\n")
