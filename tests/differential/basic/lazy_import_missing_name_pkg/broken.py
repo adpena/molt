@@ -1,1 +1,2 @@
+# MOLT_META: stderr=exception_signature
 import lazy_import_missing_name_absent_module
