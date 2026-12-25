@@ -3507,7 +3507,11 @@ The judge runs programs today. At `abf7a1cfd6` it brought 399 of 400 programs to
 | 7 | Reads of the machine | No trap. The 21 effects of `python_effects.toml` have no name for it, and `require_operation` does not cover all reads | A request that reads a file, the clock, the environment or an address stops with a cause. Without this the build is not repeatable. The result stays safe, because the program compares the text |
 | 8 | Budget | 1,000,000 steps for each observation | The same budget, with its own cause in the report |
 
-Items 3, 4 and 5 are the real work. Item 7 has no owner today.
+Items 3, 4 and 5 are the real work.
+
+**Item 7 is one more effect in the vocabulary that HF-1445 owns (`runtime_abi.toml`): "reads the machine".** There is no second registry. A native with no statement counts as one that reads, and it stops the request.
+By reading, none of the 20 rows above reads the machine. So each of their natives needs the statement that it does not. Two rows are true only for the values that arrive here: `repr` and format get strings, and no set is iterated. The default `repr` of an object shows an address, and the order of a set depends on
+the hash seed. The library reaches such a `repr` only in the branches that raise. The initializers reach more natives; the experiment lists them.
 
 **A failure of C.** The judge and the program share one runtime. A defect in `dict.items` gives the same wrong text in both, and the compare passes. The program would make that wrong text by itself too, so C adds no wrong result. CPython is the oracle for that defect.
 
@@ -3600,7 +3604,7 @@ the class slot `DataclassInitTemplate`, two compatibility outcomes, one exceptio
 | Works with no target machine | Yes | On the host only | Yes. Texts hold no target layout | Yes | Needs the target |
 | What it waits for | Nothing | A closed process on each host | A library document, and a host outside the tests | Nothing | Eight conditions (`discovery_value_flow.md`, "Sound build-time initialization") |
 
-**C, by ruling.** The integrator owns the key for its row; none exists yet. A is refused: the library's own TIR states the same thing once. D is what 6997c9ea0d removed from the library.
+**C, by ruling.** Its row is HF-1479. A is refused: the library's own TIR states the same thing once. D is what 6997c9ea0d removed from the library.
 
 **When an image heap comes,** these stay: the text at its site, the site table, the compiled bodies, the requests, and the solver's class facts. The initializer run in the judge goes, because the image holds its result.
 
