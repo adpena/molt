@@ -703,8 +703,6 @@ pub(crate) struct OwnerScanPremise {
     pub(crate) noncanonical_imports: Vec<String>,
     pub(crate) member_writes: Vec<u64>,
     pub(crate) entry_member_writes: Vec<u64>,
-    /// Canonical identity-mask words for exact intrinsic callees whose normal return is None in the selected runtime.
-    pub(crate) normal_none_intrinsics: Vec<u64>,
     pub(crate) code_rebinding: bool,
     pub(crate) opaque_activation_sources: Option<Vec<SourceKey>>,
 }
@@ -912,8 +910,6 @@ pub(crate) struct OwnerScansResponse {
     pub(crate) source_parsed: bool,
     pub(crate) initializer_solves: u64,
     pub(crate) foreign_slots: Vec<String>,
-    /// Runtime result identities queried while solving this batch, including reused initializer state.
-    pub(crate) normal_result_reads: Vec<u64>,
     pub(crate) answers: Vec<OwnerScanAnswer>,
 }
 
@@ -1216,8 +1212,6 @@ pub(crate) struct ProgramFilesystemInputs {
     pub(crate) core_roots: Vec<String>,
     pub(crate) spawn_root: Option<String>,
     pub(crate) providers: Vec<ProgramFixedProvider>,
-    /// Target runtime identity words. The program owns its initial namespace facts.
-    pub(crate) normal_none_intrinsics: Vec<u64>,
     pub(crate) canonical_imports: bool,
     pub(crate) diagnostic_authority: Vec<u8>,
     /// The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.

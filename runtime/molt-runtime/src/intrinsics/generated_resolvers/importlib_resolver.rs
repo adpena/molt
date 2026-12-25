@@ -9,13 +9,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_coerce_module_name" => {
             Some(crate::molt_importlib_coerce_module_name as *const ())
         }
-        "molt_importlib_zip_source_exec_payload" => {
-            Some(crate::molt_importlib_zip_source_exec_payload as *const ())
-        }
-        "molt_importlib_zip_archive_path" => {
-            Some(crate::molt_importlib_zip_archive_path as *const ())
-        }
-        "molt_importlib_zip_read_entry" => Some(crate::molt_importlib_zip_read_entry as *const ()),
         "molt_importlib_read_file" => Some(crate::molt_importlib_read_file as *const ()),
         "molt_importlib_sourcefileloader_exec_module" => {
             Some(crate::molt_importlib_sourcefileloader_exec_module as *const ())
@@ -34,37 +27,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         }
         "molt_importlib_package_root_from_origin" => {
             Some(crate::molt_importlib_package_root_from_origin as *const ())
-        }
-        "molt_importlib_validate_resource_name" => {
-            Some(crate::molt_importlib_validate_resource_name as *const ())
-        }
-        "molt_importlib_resources_normalize_path" => {
-            Some(crate::molt_importlib_resources_normalize_path as *const ())
-        }
-        "molt_importlib_resources_only" => Some(crate::molt_importlib_resources_only as *const ()),
-        "molt_importlib_resources_contents_from_package" => {
-            Some(crate::molt_importlib_resources_contents_from_package as *const ())
-        }
-        "molt_importlib_resources_is_resource_from_package" => {
-            Some(crate::molt_importlib_resources_is_resource_from_package as *const ())
-        }
-        "molt_importlib_resources_resource_path_from_package" => {
-            Some(crate::molt_importlib_resources_resource_path_from_package as *const ())
-        }
-        "molt_importlib_resources_read_text_from_package" => {
-            Some(crate::molt_importlib_resources_read_text_from_package as *const ())
-        }
-        "molt_importlib_resources_reader_resource_path_from_roots" => {
-            Some(crate::molt_importlib_resources_reader_resource_path_from_roots as *const ())
-        }
-        "molt_importlib_resources_reader_open_resource_bytes_from_roots" => {
-            Some(crate::molt_importlib_resources_reader_open_resource_bytes_from_roots as *const ())
-        }
-        "molt_importlib_resources_reader_is_resource_from_roots" => {
-            Some(crate::molt_importlib_resources_reader_is_resource_from_roots as *const ())
-        }
-        "molt_importlib_resources_reader_contents_from_roots" => {
-            Some(crate::molt_importlib_resources_reader_contents_from_roots as *const ())
         }
         "molt_importlib_cache_from_source" => {
             Some(crate::molt_importlib_cache_from_source as *const ())
@@ -135,81 +97,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_importlib_reload" => Some(crate::molt_importlib_reload as *const ()),
         "molt_importlib_bootstrap_payload" => {
             Some(crate::molt_importlib_bootstrap_payload as *const ())
-        }
-        "molt_importlib_resources_path_payload" => {
-            Some(crate::molt_importlib_resources_path_payload as *const ())
-        }
-        "molt_importlib_resources_package_info" => {
-            Some(crate::molt_importlib_resources_package_info as *const ())
-        }
-        "molt_importlib_resources_open_resource_bytes_from_package" => {
-            Some(crate::molt_importlib_resources_open_resource_bytes_from_package as *const ())
-        }
-        "molt_importlib_resources_open_resource_bytes_from_package_parts" => Some(
-            crate::molt_importlib_resources_open_resource_bytes_from_package_parts as *const (),
-        ),
-        "molt_importlib_resources_read_text_from_package_parts" => {
-            Some(crate::molt_importlib_resources_read_text_from_package_parts as *const ())
-        }
-        "molt_importlib_resources_contents_from_package_parts" => {
-            Some(crate::molt_importlib_resources_contents_from_package_parts as *const ())
-        }
-        "molt_importlib_resources_is_resource_from_package_parts" => {
-            Some(crate::molt_importlib_resources_is_resource_from_package_parts as *const ())
-        }
-        "molt_importlib_resources_resource_path_from_package_parts" => {
-            Some(crate::molt_importlib_resources_resource_path_from_package_parts as *const ())
-        }
-        "molt_importlib_resources_as_file_enter" => {
-            Some(crate::molt_importlib_resources_as_file_enter as *const ())
-        }
-        "molt_importlib_resources_as_file_exit" => {
-            Some(crate::molt_importlib_resources_as_file_exit as *const ())
-        }
-        "molt_importlib_resources_joinpath" => {
-            Some(crate::molt_importlib_resources_joinpath as *const ())
-        }
-        "molt_importlib_resources_open_mode_is_text" => {
-            Some(crate::molt_importlib_resources_open_mode_is_text as *const ())
-        }
-        "molt_importlib_resources_package_leaf_name" => {
-            Some(crate::molt_importlib_resources_package_leaf_name as *const ())
-        }
-        "molt_importlib_resources_module_name" => {
-            Some(crate::molt_importlib_resources_module_name as *const ())
-        }
-        "molt_importlib_resources_loader_reader" => {
-            Some(crate::molt_importlib_resources_loader_reader as *const ())
-        }
-        "molt_importlib_resources_files_payload" => {
-            Some(crate::molt_importlib_resources_files_payload as *const ())
-        }
-        "molt_importlib_resources_reader_files_traversable" => {
-            Some(crate::molt_importlib_resources_reader_files_traversable as *const ())
-        }
-        "molt_importlib_resources_reader_roots" => {
-            Some(crate::molt_importlib_resources_reader_roots as *const ())
-        }
-        "molt_importlib_resources_reader_contents" => {
-            Some(crate::molt_importlib_resources_reader_contents as *const ())
-        }
-        "molt_importlib_resources_reader_resource_path" => {
-            Some(crate::molt_importlib_resources_reader_resource_path as *const ())
-        }
-        "molt_importlib_resources_reader_is_resource" => {
-            Some(crate::molt_importlib_resources_reader_is_resource as *const ())
-        }
-        "molt_importlib_resources_reader_open_resource_bytes" => {
-            Some(crate::molt_importlib_resources_reader_open_resource_bytes as *const ())
-        }
-        "molt_importlib_resources_reader_child_names" => {
-            Some(crate::molt_importlib_resources_reader_child_names as *const ())
-        }
-        "molt_importlib_resources_reader_exists" => {
-            Some(crate::molt_importlib_resources_reader_exists as *const ())
-        }
-        "molt_importlib_resources_reader_is_dir" => {
-            Some(crate::molt_importlib_resources_reader_is_dir as *const ())
         }
         "molt_importlib_metadata_dist_paths" => {
             Some(crate::molt_importlib_metadata_dist_paths as *const ())

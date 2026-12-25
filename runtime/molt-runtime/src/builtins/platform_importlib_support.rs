@@ -17,14 +17,6 @@ pub(super) struct SourceLoaderResolution {
     pub(super) package_root: Option<String>,
 }
 
-pub(super) struct ImportlibZipSourceExecPayload {
-    pub(super) source: Vec<u8>,
-    pub(super) is_package: bool,
-    pub(super) module_package: String,
-    pub(super) package_root: Option<String>,
-    pub(super) origin: String,
-}
-
 pub(super) struct ImportlibPathResolution {
     pub(super) origin: Option<String>,
     pub(super) is_package: bool,
@@ -301,32 +293,6 @@ pub(super) fn zip_archive_read_entry(path: &str, entry: &str) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
-#[cfg(feature = "stdlib_archive")]
-pub(super) fn importlib_zip_source_exec_payload(
-    module_name: &str,
-    archive_path: &str,
-    inner_path: &str,
-    spec_is_package: bool,
-) -> Result<ImportlibZipSourceExecPayload, std::io::Error> {
-    let source_bytes = zip_archive_read_entry(archive_path, inner_path)?;
-    let source =
-        match crate::object::ops::decode_bytes_text("utf-8", "surrogateescape", &source_bytes) {
-            Ok((text, _encoding)) => text,
-            Err(_) => String::from_utf8_lossy(&source_bytes)
-                .into_owned()
-                .into_bytes(),
-        };
-    let origin = format!("{archive_path}/{inner_path}");
-    let resolution = source_loader_resolution(module_name, &origin, spec_is_package);
-    Ok(ImportlibZipSourceExecPayload {
-        source,
-        is_package: resolution.is_package,
-        module_package: resolution.module_package,
-        package_root: resolution.package_root,
-        origin,
-    })
-}
-
 // --- Stubs when stdlib_archive is disabled ---
 
 #[cfg(not(feature = "stdlib_archive"))]
@@ -371,19 +337,6 @@ pub(super) fn zip_archive_has_prefix_cached(
 
 #[cfg(not(feature = "stdlib_archive"))]
 pub(super) fn zip_archive_read_entry(_path: &str, _entry: &str) -> Result<Vec<u8>, std::io::Error> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "zip archive support requires the stdlib_archive feature",
-    ))
-}
-
-#[cfg(not(feature = "stdlib_archive"))]
-pub(super) fn importlib_zip_source_exec_payload(
-    _module_name: &str,
-    _archive_path: &str,
-    _inner_path: &str,
-    _spec_is_package: bool,
-) -> Result<ImportlibZipSourceExecPayload, std::io::Error> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "zip archive support requires the stdlib_archive feature",
@@ -1088,20 +1041,6 @@ pub(super) fn importlib_spec_from_file_location_payload(
         is_package,
         package_root,
     }
-}
-
-pub(super) fn importlib_best_effort_str(_py: &PyToken<'_>, value_bits: u64) -> String {
-    let text_bits = unsafe { call_callable1(_py, builtin_classes(_py).str, value_bits) };
-    if exception_pending(_py) {
-        clear_exception(_py);
-        return String::from("<object>");
-    }
-    let out =
-        string_obj_to_owned(obj_from_bits(text_bits)).unwrap_or_else(|| String::from("<object>"));
-    if !obj_from_bits(text_bits).is_none() {
-        dec_ref_bits(_py, text_bits);
-    }
-    out
 }
 
 pub(super) fn raise_importlib_io_error(_py: &PyToken<'_>, err: std::io::Error) -> u64 {

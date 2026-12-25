@@ -83,7 +83,6 @@ def wire_owner_scan_premise(premise: PythonNamespacePremise) -> OwnerScanPremise
         foreign_universe=None
         if premise.foreign_universe is None
         else tuple(sorted(premise.foreign_universe)),
-        normal_none_intrinsics=identity_words(premise.normal_none_intrinsics),
         member_writes=_member_words(premise.member_writes),
         entry_member_writes=_member_words(premise.entry_member_writes),
         noncanonical_imports=premise.noncanonical_imports,
@@ -398,11 +397,8 @@ class ResidentOwnerScans:
             ),
         )
         foreign_slots = frozenset(response.foreign_slots)
-        normal_results = _identity(response.normal_result_reads)
         certificates = {
-            observed: ResidentPremiseRead(
-                premise, foreign_slots, observed, normal_results
-            )
+            observed: ResidentPremiseRead(premise, foreign_slots, observed)
             for observed in (False, True)
         }
         for site, answer in zip(jobs, response.answers, strict=True):

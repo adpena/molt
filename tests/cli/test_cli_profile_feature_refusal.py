@@ -203,12 +203,8 @@ def test_ssl_context_abi_is_core_and_socket_operations_are_networking() -> None:
 
 
 def test_import_system_resources_are_always_defined() -> None:
-    # importlib.machinery binds its resource-reader intrinsics eagerly, so they
-    # belong to the import system, not to an optional feature.
-    assert (
-        feature_for_symbol("molt_importlib_resources_reader_contents_from_roots")
-        is None
-    )
+    # Every import reaches the search, so it belongs to no optional feature.
+    assert feature_for_symbol("molt_importlib_find_spec") is None
     assert "stdlib_importlib_extra" not in DECLARED_FEATURES
 
 

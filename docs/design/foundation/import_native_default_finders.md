@@ -708,9 +708,9 @@ The name must match the listing exactly. Under `PYTHONCASEOK`, on macOS and Wind
 - **The provider exclusion** compares paths. It asks for a canonical path only of the one catalog provider that is absent, and takes a refusal
   as "not that provider".
 - **Archives leave this function.** `zipimport` is CPython's own source with its own hook. `FileLoaderKind::ZipSource`, the `zip_source` payloads and
-  `_ZipSourceLoader` go if the census of step 1 finds no caller. `payload.rs:198` is one: it serves `molt_importlib_resources_*`, and I find no
-  caller of these outside generated tables and tests. If that holds they go too, before the search changes.
-- `molt_importlib_zip_archive_path` has its own row, HF-1419.
+  `_ZipSourceLoader` go if the census of step 1 finds no caller. The `molt_importlib_resources_*` family and `molt_importlib_zip_*` had no
+  caller and are gone (HF-1501). That row stays open until the search reads no archive: without `stdlib_archive` it answers that no archive
+  holds the module.
 
 **Options rejected.** (a) Open the directory before today's `metadata` calls: it repairs mode 0311 only and adds a call to
 each search. (b) Run CPython's `FileFinder` source: the smallest text, but its class would run Python for every path

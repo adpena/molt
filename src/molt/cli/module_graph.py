@@ -67,7 +67,6 @@ from molt.cli.models import (
     _ModuleGraphMetadata,
     _ResolvedBuildEntry,
 )
-from molt.cli.owner_scans import identity_words
 from molt.compilation_target import Target, is_wasm_target
 from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_import_redirects import (
@@ -285,7 +284,6 @@ def _filesystem_inputs(
     stdlib_allowlist: Collection[str],
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
-    normal_none_intrinsics: int,
 ) -> ProgramFilesystemInputs:
     """Supply admitted inputs. Rust orders roots and resolves providers."""
     stdlib_root = stdlib_root.resolve()
@@ -441,7 +439,6 @@ def _filesystem_inputs(
             sorted(import_admission_policy.native_artifact_source_packages)
         ),
         native_support=native_support,
-        normal_none_intrinsics=identity_words(normal_none_intrinsics),
         canonical_imports=True,
         diagnostic_authority=_diagnostic_authority(target_python),
         assessments=(),
@@ -632,7 +629,6 @@ def discover_filesystem(
             )
             for name in sorted(RUNTIME_BUILTIN_MODULES)
         ),
-        normal_none_intrinsics=identity_words(0),
         canonical_imports=True,
         diagnostic_authority=_diagnostic_authority(target),
         machinery_roots=(),
@@ -689,9 +685,7 @@ def _source_key(key: SourceKey) -> PythonSourceKey:
     return (key.line, key.col, key.end_line, key.end_col, key.kind)
 
 
-def _namespace_premise(
-    row: ProgramNamespacePremise, normal_none_intrinsics: int
-) -> PythonNamespacePremise:
+def _namespace_premise(row: ProgramNamespacePremise) -> PythonNamespacePremise:
     return PythonNamespacePremise(
         foreign_writes=None
         if row.foreign_writes is None
@@ -728,7 +722,6 @@ def _namespace_premise(
         instance_class_writer=row.instance_class_writer,
         frame_locals_writer=row.frame_locals_writer,
         cell_writer=row.cell_writer,
-        normal_none_intrinsics=normal_none_intrinsics,
     )
 
 
@@ -791,7 +784,6 @@ def _prepare_import_plan(
     target_sys_platform: str | None,
     include_modules: Sequence[str],
     runtime_import_machinery: RuntimeImportMachinery,
-    normal_none_intrinsics: int,
     syntax_facts: SyntaxFactsTable,
     module_reasons: dict[str, set[ModuleReason]],
 ) -> _ImportPlan:
@@ -811,7 +803,6 @@ def _prepare_import_plan(
         stdlib_allowlist=stdlib_allowlist,
         include_modules=include_modules,
         runtime_import_machinery=runtime_import_machinery,
-        normal_none_intrinsics=normal_none_intrinsics,
     )
     response = syntax_facts.discover_program(
         target_python,
@@ -882,9 +873,7 @@ def _prepare_import_plan(
                 raise ValueError(f"missing source premise for {module}")
             else:
                 source_packages[module] = selected.kind == "package"
-                premises[module] = _namespace_premise(
-                    selected.premise, normal_none_intrinsics
-                )
+                premises[module] = _namespace_premise(selected.premise)
     if runtime_import_machinery is RuntimeImportMachinery.REGISTRY_ONLY and (
         namespace_portions
     ):

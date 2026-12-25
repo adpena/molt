@@ -92,8 +92,6 @@ pub struct UnitPolicy<'p> {
     /// Canonical members a graph writer may have changed before the module
     /// starts (`entry_invalid_members`).
     pub entry_invalid_members: MemberMask,
-    /// Exact intrinsic identities whose normal return is None in the selected runtime.
-    pub normal_none_intrinsics: IdentityMask,
     /// Whether another module writes this module's `__builtins__`.
     pub foreign_writes_builtins: bool,
     /// The target Python minor (major 3).
@@ -115,15 +113,13 @@ pub struct UnitPolicy<'p> {
 }
 
 /// Non-callback premises of a local solve. Preserve all exact inputs. The
-/// callback premise, the feature-dependent results and the graph's member
-/// writes can change under a validated read certificate.
+/// callback premise and the graph's member writes can change under a validated read certificate.
 #[derive(PartialEq, Eq)]
 pub(super) struct UnitPolicyInputs {
     canonical_imports: bool,
     noncanonical_imports: Vec<String>,
     callback_member_writes: MemberMask,
     entry_invalid_members: MemberMask,
-    normal_none_intrinsics: IdentityMask,
     foreign_writes_builtins: bool,
     target_minor: u8,
     target_sys_platform: Option<String>,
@@ -145,7 +141,6 @@ impl UnitPolicyInputs {
         reads: &crate::closed_world::premise::PolicyReads,
     ) -> Self {
         let mut inputs = Self::from(policy);
-        inputs.normal_none_intrinsics &= reads.normal_results();
         inputs.callback_member_writes &= reads.member_reads();
         inputs.entry_invalid_members &= reads.member_reads();
         inputs
@@ -169,12 +164,10 @@ impl UnitPolicyInputs {
         // Compare only the bits the reads consulted. Either side may hold
         // the full premise: an observation masks its own copy already.
         let members = reads.member_reads();
-        let results = reads.normal_results();
         self.canonical_imports == policy.canonical_imports
             && self.noncanonical_imports == policy.noncanonical_imports
             && self.callback_member_writes & members == policy.callback_member_writes & members
             && self.entry_invalid_members & members == policy.entry_invalid_members & members
-            && self.normal_none_intrinsics & results == policy.normal_none_intrinsics & results
             && self.foreign_writes_builtins == policy.foreign_writes_builtins
             && self.target_minor == policy.target_minor
             && self.target_sys_platform.as_deref() == policy.target_sys_platform
@@ -193,7 +186,6 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             noncanonical_imports,
             callback_member_writes,
             entry_invalid_members,
-            normal_none_intrinsics,
             foreign_writes_builtins,
             target_minor,
             target_sys_platform,
@@ -215,7 +207,6 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             noncanonical_imports: noncanonical_imports.to_vec(),
             callback_member_writes,
             entry_invalid_members,
-            normal_none_intrinsics,
             foreign_writes_builtins,
             target_minor,
             target_sys_platform: target_sys_platform.map(str::to_owned),

@@ -69,7 +69,6 @@ from molt.cli.module_graph import (
 )
 from molt.cli.module_dependencies import _reverse_module_dependencies
 from molt.cli.python_import_topology import PythonImportTopology
-from molt.cli.runtime_features import runtime_normal_none_intrinsics
 from molt.cli.module_source import (
     PythonSourceChangedError,
     _ModuleSourceCatalog,
@@ -746,9 +745,6 @@ def _prepare_frontend_stage_state(
             include_modules=include_modules,
             runtime_import_machinery=RuntimeImportMachinery.for_build(
                 target, prepared_build_config.codegen.wasm_profile
-            ),
-            normal_none_intrinsics=runtime_normal_none_intrinsics(
-                target, stdlib_profile
             ),
             syntax_facts=syntax_facts,
             module_reasons=module_reasons,

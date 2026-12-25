@@ -1117,8 +1117,7 @@ mod tests {
                     "path": broken, "raw_digest": digest,
                     "diagnostic": {"kind": "syntax", "message": "unmatched ')'", "overrides": []}
                 }],
-                "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32],
-                "normal_none_intrinsics": [0, 0, 0, 0]
+                "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32]
             }
         }))
         .unwrap();

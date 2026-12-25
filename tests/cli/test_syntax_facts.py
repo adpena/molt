@@ -445,7 +445,6 @@ def test_compact_owner_record_checks_coordinate_and_transfer(tmp_path: Path) -> 
         noncanonical_imports=(),
         member_writes=(0, 0, 0),
         entry_member_writes=(0, 0, 0),
-        normal_none_intrinsics=(0, 0, 0, 0),
         code_rebinding=False,
         opaque_activation_sources=(),
     )

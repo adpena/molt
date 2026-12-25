@@ -2,16 +2,6 @@
 
 use std::collections::HashSet;
 
-pub fn append_unique_path(paths: &mut Vec<String>, entry: &str) {
-    if entry.is_empty() {
-        return;
-    }
-    if paths.iter().any(|existing| existing == entry) {
-        return;
-    }
-    paths.push(entry.to_string());
-}
-
 pub fn append_unique_path_hashed(paths: &mut Vec<String>, seen: &mut HashSet<String>, entry: &str) {
     if entry.is_empty() {
         return;
@@ -279,13 +269,6 @@ mod tests {
 
     #[test]
     fn path_list_helpers_skip_empty_and_deduplicate() {
-        let mut paths = Vec::new();
-        append_unique_path(&mut paths, "");
-        append_unique_path(&mut paths, "alpha");
-        append_unique_path(&mut paths, "alpha");
-        append_unique_path(&mut paths, "beta");
-        assert_eq!(paths, vec![String::from("alpha"), String::from("beta")]);
-
         let mut hashed = Vec::new();
         let mut seen = HashSet::new();
         append_unique_path_hashed(&mut hashed, &mut seen, "alpha");

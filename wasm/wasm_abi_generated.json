@@ -9668,146 +9668,6 @@
       "context": "Attached",
       "physical_symbol": "molt_importlib_resolve_name__molt_context_b975588d9db84349"
     },
-    "molt_importlib_resources_as_file_enter": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_as_file_enter__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_as_file_exit": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_as_file_exit__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_contents_from_package": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_contents_from_package__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_contents_from_package_parts": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_contents_from_package_parts__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_files_payload": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_files_payload__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_is_resource_from_package": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_is_resource_from_package__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_is_resource_from_package_parts": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_is_resource_from_package_parts__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_joinpath": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_joinpath__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_loader_reader": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_loader_reader__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_module_name": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_module_name__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_normalize_path": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_normalize_path__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_only": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_only__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_open_mode_is_text": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_open_mode_is_text__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_open_resource_bytes_from_package": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_open_resource_bytes_from_package__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_open_resource_bytes_from_package_parts": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_open_resource_bytes_from_package_parts__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_package_info": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_package_info__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_package_leaf_name": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_package_leaf_name__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_path_payload": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_path_payload__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_read_text_from_package": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_read_text_from_package__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_read_text_from_package_parts": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_read_text_from_package_parts__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_child_names": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_child_names__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_contents": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_contents__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_contents_from_roots": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_contents_from_roots__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_exists": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_exists__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_files_traversable": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_files_traversable__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_is_dir": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_is_dir__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_is_resource": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_is_resource__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_is_resource_from_roots": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_is_resource_from_roots__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_open_resource_bytes": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_open_resource_bytes__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_open_resource_bytes_from_roots": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_open_resource_bytes_from_roots__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_resource_path": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_resource_path__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_resource_path_from_roots": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_resource_path_from_roots__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_reader_roots": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_reader_roots__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_resource_path_from_package": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_resource_path_from_package__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_resources_resource_path_from_package_parts": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_resources_resource_path_from_package_parts__molt_context_b975588d9db84349"
-    },
     "molt_importlib_search_paths": {
       "context": "Attached",
       "physical_symbol": "molt_importlib_search_paths__molt_context_b975588d9db84349"
@@ -9848,25 +9708,9 @@
       "context": "Attached",
       "physical_symbol": "molt_importlib_suffixes__molt_context_b975588d9db84349"
     },
-    "molt_importlib_validate_resource_name": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_validate_resource_name__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_zip_archive_path": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_zip_archive_path__molt_context_b975588d9db84349"
-    },
     "molt_importlib_zip_path_hook": {
       "context": "Attached",
       "physical_symbol": "molt_importlib_zip_path_hook__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_zip_read_entry": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_zip_read_entry__molt_context_b975588d9db84349"
-    },
-    "molt_importlib_zip_source_exec_payload": {
-      "context": "Attached",
-      "physical_symbol": "molt_importlib_zip_source_exec_payload__molt_context_b975588d9db84349"
     },
     "molt_importlib_zip_source_loader_exec_module": {
       "context": "Attached",
@@ -14044,10 +13888,6 @@
       "context": "Attached",
       "physical_symbol": "molt_shutil_get_terminal_size__molt_context_b975588d9db84349"
     },
-    "molt_shutil_make_archive": {
-      "context": "Attached",
-      "physical_symbol": "molt_shutil_make_archive__molt_context_b975588d9db84349"
-    },
     "molt_shutil_move": {
       "context": "Attached",
       "physical_symbol": "molt_shutil_move__molt_context_b975588d9db84349"
@@ -14055,10 +13895,6 @@
     "molt_shutil_rmtree": {
       "context": "Attached",
       "physical_symbol": "molt_shutil_rmtree__molt_context_b975588d9db84349"
-    },
-    "molt_shutil_unpack_archive": {
-      "context": "Attached",
-      "physical_symbol": "molt_shutil_unpack_archive__molt_context_b975588d9db84349"
     },
     "molt_shutil_which": {
       "context": "Attached",
@@ -19868,41 +19704,6 @@
     "importlib_read_file": "molt_importlib_read_file__molt_context_b975588d9db84349",
     "importlib_reload": "molt_importlib_reload__molt_context_b975588d9db84349",
     "importlib_resolve_name": "molt_importlib_resolve_name__molt_context_b975588d9db84349",
-    "importlib_resources_as_file_enter": "molt_importlib_resources_as_file_enter__molt_context_b975588d9db84349",
-    "importlib_resources_as_file_exit": "molt_importlib_resources_as_file_exit__molt_context_b975588d9db84349",
-    "importlib_resources_contents_from_package": "molt_importlib_resources_contents_from_package__molt_context_b975588d9db84349",
-    "importlib_resources_contents_from_package_parts": "molt_importlib_resources_contents_from_package_parts__molt_context_b975588d9db84349",
-    "importlib_resources_files_payload": "molt_importlib_resources_files_payload__molt_context_b975588d9db84349",
-    "importlib_resources_is_resource_from_package": "molt_importlib_resources_is_resource_from_package__molt_context_b975588d9db84349",
-    "importlib_resources_is_resource_from_package_parts": "molt_importlib_resources_is_resource_from_package_parts__molt_context_b975588d9db84349",
-    "importlib_resources_joinpath": "molt_importlib_resources_joinpath__molt_context_b975588d9db84349",
-    "importlib_resources_loader_reader": "molt_importlib_resources_loader_reader__molt_context_b975588d9db84349",
-    "importlib_resources_module_name": "molt_importlib_resources_module_name__molt_context_b975588d9db84349",
-    "importlib_resources_normalize_path": "molt_importlib_resources_normalize_path__molt_context_b975588d9db84349",
-    "importlib_resources_only": "molt_importlib_resources_only__molt_context_b975588d9db84349",
-    "importlib_resources_open_mode_is_text": "molt_importlib_resources_open_mode_is_text__molt_context_b975588d9db84349",
-    "importlib_resources_open_resource_bytes_from_package": "molt_importlib_resources_open_resource_bytes_from_package__molt_context_b975588d9db84349",
-    "importlib_resources_open_resource_bytes_from_package_parts": "molt_importlib_resources_open_resource_bytes_from_package_parts__molt_context_b975588d9db84349",
-    "importlib_resources_package_info": "molt_importlib_resources_package_info__molt_context_b975588d9db84349",
-    "importlib_resources_package_leaf_name": "molt_importlib_resources_package_leaf_name__molt_context_b975588d9db84349",
-    "importlib_resources_path_payload": "molt_importlib_resources_path_payload__molt_context_b975588d9db84349",
-    "importlib_resources_read_text_from_package": "molt_importlib_resources_read_text_from_package__molt_context_b975588d9db84349",
-    "importlib_resources_read_text_from_package_parts": "molt_importlib_resources_read_text_from_package_parts__molt_context_b975588d9db84349",
-    "importlib_resources_reader_child_names": "molt_importlib_resources_reader_child_names__molt_context_b975588d9db84349",
-    "importlib_resources_reader_contents": "molt_importlib_resources_reader_contents__molt_context_b975588d9db84349",
-    "importlib_resources_reader_contents_from_roots": "molt_importlib_resources_reader_contents_from_roots__molt_context_b975588d9db84349",
-    "importlib_resources_reader_exists": "molt_importlib_resources_reader_exists__molt_context_b975588d9db84349",
-    "importlib_resources_reader_files_traversable": "molt_importlib_resources_reader_files_traversable__molt_context_b975588d9db84349",
-    "importlib_resources_reader_is_dir": "molt_importlib_resources_reader_is_dir__molt_context_b975588d9db84349",
-    "importlib_resources_reader_is_resource": "molt_importlib_resources_reader_is_resource__molt_context_b975588d9db84349",
-    "importlib_resources_reader_is_resource_from_roots": "molt_importlib_resources_reader_is_resource_from_roots__molt_context_b975588d9db84349",
-    "importlib_resources_reader_open_resource_bytes": "molt_importlib_resources_reader_open_resource_bytes__molt_context_b975588d9db84349",
-    "importlib_resources_reader_open_resource_bytes_from_roots": "molt_importlib_resources_reader_open_resource_bytes_from_roots__molt_context_b975588d9db84349",
-    "importlib_resources_reader_resource_path": "molt_importlib_resources_reader_resource_path__molt_context_b975588d9db84349",
-    "importlib_resources_reader_resource_path_from_roots": "molt_importlib_resources_reader_resource_path_from_roots__molt_context_b975588d9db84349",
-    "importlib_resources_reader_roots": "molt_importlib_resources_reader_roots__molt_context_b975588d9db84349",
-    "importlib_resources_resource_path_from_package": "molt_importlib_resources_resource_path_from_package__molt_context_b975588d9db84349",
-    "importlib_resources_resource_path_from_package_parts": "molt_importlib_resources_resource_path_from_package_parts__molt_context_b975588d9db84349",
     "importlib_source_from_cache": "molt_importlib_source_from_cache__molt_context_b975588d9db84349",
     "importlib_source_hash": "molt_importlib_source_hash__molt_context_b975588d9db84349",
     "importlib_sourcefileloader_exec_module": "molt_importlib_sourcefileloader_exec_module__molt_context_b975588d9db84349",
@@ -19910,10 +19711,6 @@
     "importlib_spec_from_file_location": "molt_importlib_spec_from_file_location__molt_context_b975588d9db84349",
     "importlib_spec_from_loader": "molt_importlib_spec_from_loader__molt_context_b975588d9db84349",
     "importlib_suffixes": "molt_importlib_suffixes__molt_context_b975588d9db84349",
-    "importlib_validate_resource_name": "molt_importlib_validate_resource_name__molt_context_b975588d9db84349",
-    "importlib_zip_archive_path": "molt_importlib_zip_archive_path__molt_context_b975588d9db84349",
-    "importlib_zip_read_entry": "molt_importlib_zip_read_entry__molt_context_b975588d9db84349",
-    "importlib_zip_source_exec_payload": "molt_importlib_zip_source_exec_payload__molt_context_b975588d9db84349",
     "importlib_zip_source_loader_exec_module": "molt_importlib_zip_source_loader_exec_module__molt_context_b975588d9db84349",
     "inc_ref_obj": "molt_inc_ref_obj__molt_context_b975588d9db84349",
     "index": "molt_index__molt_context_b975588d9db84349",
@@ -22842,41 +22639,6 @@
     "molt_importlib_read_file__molt_context_b975588d9db84349": "molt_importlib_read_file__molt_context_b975588d9db84349",
     "molt_importlib_reload__molt_context_b975588d9db84349": "molt_importlib_reload__molt_context_b975588d9db84349",
     "molt_importlib_resolve_name__molt_context_b975588d9db84349": "molt_importlib_resolve_name__molt_context_b975588d9db84349",
-    "molt_importlib_resources_as_file_enter__molt_context_b975588d9db84349": "molt_importlib_resources_as_file_enter__molt_context_b975588d9db84349",
-    "molt_importlib_resources_as_file_exit__molt_context_b975588d9db84349": "molt_importlib_resources_as_file_exit__molt_context_b975588d9db84349",
-    "molt_importlib_resources_contents_from_package__molt_context_b975588d9db84349": "molt_importlib_resources_contents_from_package__molt_context_b975588d9db84349",
-    "molt_importlib_resources_contents_from_package_parts__molt_context_b975588d9db84349": "molt_importlib_resources_contents_from_package_parts__molt_context_b975588d9db84349",
-    "molt_importlib_resources_files_payload__molt_context_b975588d9db84349": "molt_importlib_resources_files_payload__molt_context_b975588d9db84349",
-    "molt_importlib_resources_is_resource_from_package__molt_context_b975588d9db84349": "molt_importlib_resources_is_resource_from_package__molt_context_b975588d9db84349",
-    "molt_importlib_resources_is_resource_from_package_parts__molt_context_b975588d9db84349": "molt_importlib_resources_is_resource_from_package_parts__molt_context_b975588d9db84349",
-    "molt_importlib_resources_joinpath__molt_context_b975588d9db84349": "molt_importlib_resources_joinpath__molt_context_b975588d9db84349",
-    "molt_importlib_resources_loader_reader__molt_context_b975588d9db84349": "molt_importlib_resources_loader_reader__molt_context_b975588d9db84349",
-    "molt_importlib_resources_module_name__molt_context_b975588d9db84349": "molt_importlib_resources_module_name__molt_context_b975588d9db84349",
-    "molt_importlib_resources_normalize_path__molt_context_b975588d9db84349": "molt_importlib_resources_normalize_path__molt_context_b975588d9db84349",
-    "molt_importlib_resources_only__molt_context_b975588d9db84349": "molt_importlib_resources_only__molt_context_b975588d9db84349",
-    "molt_importlib_resources_open_mode_is_text__molt_context_b975588d9db84349": "molt_importlib_resources_open_mode_is_text__molt_context_b975588d9db84349",
-    "molt_importlib_resources_open_resource_bytes_from_package__molt_context_b975588d9db84349": "molt_importlib_resources_open_resource_bytes_from_package__molt_context_b975588d9db84349",
-    "molt_importlib_resources_open_resource_bytes_from_package_parts__molt_context_b975588d9db84349": "molt_importlib_resources_open_resource_bytes_from_package_parts__molt_context_b975588d9db84349",
-    "molt_importlib_resources_package_info__molt_context_b975588d9db84349": "molt_importlib_resources_package_info__molt_context_b975588d9db84349",
-    "molt_importlib_resources_package_leaf_name__molt_context_b975588d9db84349": "molt_importlib_resources_package_leaf_name__molt_context_b975588d9db84349",
-    "molt_importlib_resources_path_payload__molt_context_b975588d9db84349": "molt_importlib_resources_path_payload__molt_context_b975588d9db84349",
-    "molt_importlib_resources_read_text_from_package__molt_context_b975588d9db84349": "molt_importlib_resources_read_text_from_package__molt_context_b975588d9db84349",
-    "molt_importlib_resources_read_text_from_package_parts__molt_context_b975588d9db84349": "molt_importlib_resources_read_text_from_package_parts__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_child_names__molt_context_b975588d9db84349": "molt_importlib_resources_reader_child_names__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_contents__molt_context_b975588d9db84349": "molt_importlib_resources_reader_contents__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_contents_from_roots__molt_context_b975588d9db84349": "molt_importlib_resources_reader_contents_from_roots__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_exists__molt_context_b975588d9db84349": "molt_importlib_resources_reader_exists__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_files_traversable__molt_context_b975588d9db84349": "molt_importlib_resources_reader_files_traversable__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_is_dir__molt_context_b975588d9db84349": "molt_importlib_resources_reader_is_dir__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_is_resource__molt_context_b975588d9db84349": "molt_importlib_resources_reader_is_resource__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_is_resource_from_roots__molt_context_b975588d9db84349": "molt_importlib_resources_reader_is_resource_from_roots__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_open_resource_bytes__molt_context_b975588d9db84349": "molt_importlib_resources_reader_open_resource_bytes__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_open_resource_bytes_from_roots__molt_context_b975588d9db84349": "molt_importlib_resources_reader_open_resource_bytes_from_roots__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_resource_path__molt_context_b975588d9db84349": "molt_importlib_resources_reader_resource_path__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_resource_path_from_roots__molt_context_b975588d9db84349": "molt_importlib_resources_reader_resource_path_from_roots__molt_context_b975588d9db84349",
-    "molt_importlib_resources_reader_roots__molt_context_b975588d9db84349": "molt_importlib_resources_reader_roots__molt_context_b975588d9db84349",
-    "molt_importlib_resources_resource_path_from_package__molt_context_b975588d9db84349": "molt_importlib_resources_resource_path_from_package__molt_context_b975588d9db84349",
-    "molt_importlib_resources_resource_path_from_package_parts__molt_context_b975588d9db84349": "molt_importlib_resources_resource_path_from_package_parts__molt_context_b975588d9db84349",
     "molt_importlib_search_paths__molt_context_b975588d9db84349": "molt_importlib_search_paths__molt_context_b975588d9db84349",
     "molt_importlib_source_from_cache__molt_context_b975588d9db84349": "molt_importlib_source_from_cache__molt_context_b975588d9db84349",
     "molt_importlib_source_hash__molt_context_b975588d9db84349": "molt_importlib_source_hash__molt_context_b975588d9db84349",
@@ -22887,11 +22649,7 @@
     "molt_importlib_spec_from_file_location_payload__molt_context_b975588d9db84349": "molt_importlib_spec_from_file_location_payload__molt_context_b975588d9db84349",
     "molt_importlib_spec_from_loader__molt_context_b975588d9db84349": "molt_importlib_spec_from_loader__molt_context_b975588d9db84349",
     "molt_importlib_suffixes__molt_context_b975588d9db84349": "molt_importlib_suffixes__molt_context_b975588d9db84349",
-    "molt_importlib_validate_resource_name__molt_context_b975588d9db84349": "molt_importlib_validate_resource_name__molt_context_b975588d9db84349",
-    "molt_importlib_zip_archive_path__molt_context_b975588d9db84349": "molt_importlib_zip_archive_path__molt_context_b975588d9db84349",
     "molt_importlib_zip_path_hook__molt_context_b975588d9db84349": "molt_importlib_zip_path_hook__molt_context_b975588d9db84349",
-    "molt_importlib_zip_read_entry__molt_context_b975588d9db84349": "molt_importlib_zip_read_entry__molt_context_b975588d9db84349",
-    "molt_importlib_zip_source_exec_payload__molt_context_b975588d9db84349": "molt_importlib_zip_source_exec_payload__molt_context_b975588d9db84349",
     "molt_importlib_zip_source_loader_exec_module__molt_context_b975588d9db84349": "molt_importlib_zip_source_loader_exec_module__molt_context_b975588d9db84349",
     "molt_inc_ref__molt_context_b975588d9db84349": "molt_inc_ref__molt_context_b975588d9db84349",
     "molt_inc_ref_n__molt_context_b975588d9db84349": "molt_inc_ref_n__molt_context_b975588d9db84349",
@@ -23994,10 +23752,8 @@
     "molt_shutil_copytree__molt_context_b975588d9db84349": "molt_shutil_copytree__molt_context_b975588d9db84349",
     "molt_shutil_disk_usage__molt_context_b975588d9db84349": "molt_shutil_disk_usage__molt_context_b975588d9db84349",
     "molt_shutil_get_terminal_size__molt_context_b975588d9db84349": "molt_shutil_get_terminal_size__molt_context_b975588d9db84349",
-    "molt_shutil_make_archive__molt_context_b975588d9db84349": "molt_shutil_make_archive__molt_context_b975588d9db84349",
     "molt_shutil_move__molt_context_b975588d9db84349": "molt_shutil_move__molt_context_b975588d9db84349",
     "molt_shutil_rmtree__molt_context_b975588d9db84349": "molt_shutil_rmtree__molt_context_b975588d9db84349",
-    "molt_shutil_unpack_archive__molt_context_b975588d9db84349": "molt_shutil_unpack_archive__molt_context_b975588d9db84349",
     "molt_shutil_which__molt_context_b975588d9db84349": "molt_shutil_which__molt_context_b975588d9db84349",
     "molt_signal_alarm__molt_context_b975588d9db84349": "molt_signal_alarm__molt_context_b975588d9db84349",
     "molt_signal_default_int_handler__molt_context_b975588d9db84349": "molt_signal_default_int_handler__molt_context_b975588d9db84349",
@@ -25305,10 +25061,8 @@
     "shutil_copytree": "molt_shutil_copytree__molt_context_b975588d9db84349",
     "shutil_disk_usage": "molt_shutil_disk_usage__molt_context_b975588d9db84349",
     "shutil_get_terminal_size": "molt_shutil_get_terminal_size__molt_context_b975588d9db84349",
-    "shutil_make_archive": "molt_shutil_make_archive__molt_context_b975588d9db84349",
     "shutil_move": "molt_shutil_move__molt_context_b975588d9db84349",
     "shutil_rmtree": "molt_shutil_rmtree__molt_context_b975588d9db84349",
-    "shutil_unpack_archive": "molt_shutil_unpack_archive__molt_context_b975588d9db84349",
     "shutil_which": "molt_shutil_which__molt_context_b975588d9db84349",
     "signal_alarm": "molt_signal_alarm__molt_context_b975588d9db84349",
     "signal_default_int_handler": "molt_signal_default_int_handler__molt_context_b975588d9db84349",

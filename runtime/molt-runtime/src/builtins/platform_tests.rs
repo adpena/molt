@@ -1947,46 +1947,6 @@ fn importlib_find_in_path_resolves_zip_source_module_and_package() {
     std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
 }
 
-#[cfg(feature = "stdlib_archive")]
-#[test]
-#[cfg_attr(miri, ignore)]
-fn importlib_zip_source_exec_payload_reads_source_and_resolution() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = std::env::temp_dir().join(format!(
-        "molt_importlib_zip_exec_payload_{}_{}",
-        std::process::id(),
-        stamp
-    ));
-    std::fs::create_dir_all(&tmp).expect("create temp dir");
-    let archive = tmp.join("mods.zip");
-    let file = std::fs::File::create(&archive).expect("create zip file");
-    let mut writer = zip::ZipWriter::new(file);
-    let options: zip::write::SimpleFileOptions =
-        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    writer
-        .start_file("zipmod.py", options)
-        .expect("start module zip entry");
-    writer
-        .write_all(b"value = 41\n")
-        .expect("write module source");
-    writer.finish().expect("finish zip file");
-
-    let archive_text = archive.to_string_lossy().into_owned();
-    let payload = importlib_zip_source_exec_payload("zipmod", &archive_text, "zipmod.py", false)
-        .expect("build zip source exec payload");
-    assert!(!payload.is_package);
-    assert_eq!(payload.module_package, "");
-    assert_eq!(payload.package_root, None);
-    assert!(payload.origin.ends_with("mods.zip/zipmod.py"));
-    let text = String::from_utf8(payload.source.clone()).expect("decode source text");
-    assert!(text.contains("value = 41"));
-
-    std::fs::remove_dir_all(&tmp).expect("cleanup temp dir");
-}
-
 #[test]
 fn importlib_search_paths_includes_bootstrap_roots_and_stdlib_candidates() {
     let sep = if sys_platform().is_windows() {

@@ -569,8 +569,6 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/path_finder.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/payloads.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/reload_bootstrap.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_resources/ffi.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_resources/legacy.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_mod.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/pprint_ext.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/punycode.rs",

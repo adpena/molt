@@ -459,10 +459,6 @@ pub enum OperationId {
     NetWebsocketConnect,
     ProcessExec,
     ProcessAsyncio,
-    ShutilMakeArchive,
-    ShutilMakeArchiveExternal,
-    ShutilUnpackArchive,
-    ShutilUnpackArchiveExternal,
     FcntlFcntl,
     SignalSignal,
     SignalGetsignal,
@@ -536,26 +532,7 @@ pub enum OperationId {
     ImportlibMetadataRecordPayload,
     ImportlibNamespacePaths,
     ImportlibReadFile,
-    ImportlibResourcesContentsFromPackage,
-    ImportlibResourcesContentsFromPackageParts,
-    ImportlibResourcesFilesPayload,
-    ImportlibResourcesIsResourceFromPackage,
-    ImportlibResourcesIsResourceFromPackageParts,
-    ImportlibResourcesOpenResourceBytesFromPackage,
-    ImportlibResourcesOpenResourceBytesFromPackageParts,
-    ImportlibResourcesPackageInfo,
-    ImportlibResourcesPathPayload,
-    ImportlibResourcesReadTextFromPackage,
-    ImportlibResourcesReadTextFromPackageParts,
-    ImportlibResourcesReaderContentsFromRoots,
-    ImportlibResourcesReaderIsResourceFromRoots,
-    ImportlibResourcesReaderOpenResourceBytesFromRoots,
-    ImportlibResourcesReaderResourcePathFromRoots,
-    ImportlibResourcesResourcePathFromPackage,
-    ImportlibResourcesResourcePathFromPackageParts,
     ImportlibSpecExtension,
-    ImportlibZipArchivePath,
-    ImportlibZipReadEntry,
     ImportlibZipSourceExecPayload,
     OsLinkAt,
     OsLstatAt,
@@ -667,10 +644,6 @@ impl OperationId {
             "net.websocket_connect" => Some(Self::NetWebsocketConnect),
             "process.exec" => Some(Self::ProcessExec),
             "process.asyncio" => Some(Self::ProcessAsyncio),
-            "shutil.make_archive" => Some(Self::ShutilMakeArchive),
-            "shutil.make_archive.external" => Some(Self::ShutilMakeArchiveExternal),
-            "shutil.unpack_archive" => Some(Self::ShutilUnpackArchive),
-            "shutil.unpack_archive.external" => Some(Self::ShutilUnpackArchiveExternal),
             "fcntl.fcntl" => Some(Self::FcntlFcntl),
             "signal.signal" => Some(Self::SignalSignal),
             "signal.getsignal" => Some(Self::SignalGetsignal),
@@ -752,54 +725,7 @@ impl OperationId {
             "importlib.metadata.record_payload" => Some(Self::ImportlibMetadataRecordPayload),
             "importlib.namespace_paths" => Some(Self::ImportlibNamespacePaths),
             "importlib.read_file" => Some(Self::ImportlibReadFile),
-            "importlib.resources.contents_from_package" => {
-                Some(Self::ImportlibResourcesContentsFromPackage)
-            }
-            "importlib.resources.contents_from_package_parts" => {
-                Some(Self::ImportlibResourcesContentsFromPackageParts)
-            }
-            "importlib.resources.files_payload" => Some(Self::ImportlibResourcesFilesPayload),
-            "importlib.resources.is_resource_from_package" => {
-                Some(Self::ImportlibResourcesIsResourceFromPackage)
-            }
-            "importlib.resources.is_resource_from_package_parts" => {
-                Some(Self::ImportlibResourcesIsResourceFromPackageParts)
-            }
-            "importlib.resources.open_resource_bytes_from_package" => {
-                Some(Self::ImportlibResourcesOpenResourceBytesFromPackage)
-            }
-            "importlib.resources.open_resource_bytes_from_package_parts" => {
-                Some(Self::ImportlibResourcesOpenResourceBytesFromPackageParts)
-            }
-            "importlib.resources.package_info" => Some(Self::ImportlibResourcesPackageInfo),
-            "importlib.resources.path_payload" => Some(Self::ImportlibResourcesPathPayload),
-            "importlib.resources.read_text_from_package" => {
-                Some(Self::ImportlibResourcesReadTextFromPackage)
-            }
-            "importlib.resources.read_text_from_package_parts" => {
-                Some(Self::ImportlibResourcesReadTextFromPackageParts)
-            }
-            "importlib.resources.reader.contents_from_roots" => {
-                Some(Self::ImportlibResourcesReaderContentsFromRoots)
-            }
-            "importlib.resources.reader.is_resource_from_roots" => {
-                Some(Self::ImportlibResourcesReaderIsResourceFromRoots)
-            }
-            "importlib.resources.reader.open_resource_bytes_from_roots" => {
-                Some(Self::ImportlibResourcesReaderOpenResourceBytesFromRoots)
-            }
-            "importlib.resources.reader.resource_path_from_roots" => {
-                Some(Self::ImportlibResourcesReaderResourcePathFromRoots)
-            }
-            "importlib.resources.resource_path_from_package" => {
-                Some(Self::ImportlibResourcesResourcePathFromPackage)
-            }
-            "importlib.resources.resource_path_from_package_parts" => {
-                Some(Self::ImportlibResourcesResourcePathFromPackageParts)
-            }
             "importlib.spec.extension" => Some(Self::ImportlibSpecExtension),
-            "importlib.zip.archive_path" => Some(Self::ImportlibZipArchivePath),
-            "importlib.zip.read_entry" => Some(Self::ImportlibZipReadEntry),
             "importlib.zip.source_exec_payload" => Some(Self::ImportlibZipSourceExecPayload),
             "os.link_at" => Some(Self::OsLinkAt),
             "os.lstat_at" => Some(Self::OsLstatAt),
@@ -914,10 +840,6 @@ impl OperationId {
             Self::NetWebsocketConnect => "net.websocket_connect",
             Self::ProcessExec => "process.exec",
             Self::ProcessAsyncio => "process.asyncio",
-            Self::ShutilMakeArchive => "shutil.make_archive",
-            Self::ShutilMakeArchiveExternal => "shutil.make_archive.external",
-            Self::ShutilUnpackArchive => "shutil.unpack_archive",
-            Self::ShutilUnpackArchiveExternal => "shutil.unpack_archive.external",
             Self::FcntlFcntl => "fcntl.fcntl",
             Self::SignalSignal => "signal.signal",
             Self::SignalGetsignal => "signal.getsignal",
@@ -997,54 +919,7 @@ impl OperationId {
             Self::ImportlibMetadataRecordPayload => "importlib.metadata.record_payload",
             Self::ImportlibNamespacePaths => "importlib.namespace_paths",
             Self::ImportlibReadFile => "importlib.read_file",
-            Self::ImportlibResourcesContentsFromPackage => {
-                "importlib.resources.contents_from_package"
-            }
-            Self::ImportlibResourcesContentsFromPackageParts => {
-                "importlib.resources.contents_from_package_parts"
-            }
-            Self::ImportlibResourcesFilesPayload => "importlib.resources.files_payload",
-            Self::ImportlibResourcesIsResourceFromPackage => {
-                "importlib.resources.is_resource_from_package"
-            }
-            Self::ImportlibResourcesIsResourceFromPackageParts => {
-                "importlib.resources.is_resource_from_package_parts"
-            }
-            Self::ImportlibResourcesOpenResourceBytesFromPackage => {
-                "importlib.resources.open_resource_bytes_from_package"
-            }
-            Self::ImportlibResourcesOpenResourceBytesFromPackageParts => {
-                "importlib.resources.open_resource_bytes_from_package_parts"
-            }
-            Self::ImportlibResourcesPackageInfo => "importlib.resources.package_info",
-            Self::ImportlibResourcesPathPayload => "importlib.resources.path_payload",
-            Self::ImportlibResourcesReadTextFromPackage => {
-                "importlib.resources.read_text_from_package"
-            }
-            Self::ImportlibResourcesReadTextFromPackageParts => {
-                "importlib.resources.read_text_from_package_parts"
-            }
-            Self::ImportlibResourcesReaderContentsFromRoots => {
-                "importlib.resources.reader.contents_from_roots"
-            }
-            Self::ImportlibResourcesReaderIsResourceFromRoots => {
-                "importlib.resources.reader.is_resource_from_roots"
-            }
-            Self::ImportlibResourcesReaderOpenResourceBytesFromRoots => {
-                "importlib.resources.reader.open_resource_bytes_from_roots"
-            }
-            Self::ImportlibResourcesReaderResourcePathFromRoots => {
-                "importlib.resources.reader.resource_path_from_roots"
-            }
-            Self::ImportlibResourcesResourcePathFromPackage => {
-                "importlib.resources.resource_path_from_package"
-            }
-            Self::ImportlibResourcesResourcePathFromPackageParts => {
-                "importlib.resources.resource_path_from_package_parts"
-            }
             Self::ImportlibSpecExtension => "importlib.spec.extension",
-            Self::ImportlibZipArchivePath => "importlib.zip.archive_path",
-            Self::ImportlibZipReadEntry => "importlib.zip.read_entry",
             Self::ImportlibZipSourceExecPayload => "importlib.zip.source_exec_payload",
             Self::OsLinkAt => "os.link_at",
             Self::OsLstatAt => "os.lstat_at",
@@ -1167,18 +1042,6 @@ impl OperationId {
             Self::NetWebsocketConnect => &[CapabilityId::WebsocketConnect],
             Self::ProcessExec => &[CapabilityId::ProcessExec],
             Self::ProcessAsyncio => &[CapabilityId::ProcessAsyncio],
-            Self::ShutilMakeArchive => &[CapabilityId::FsRead, CapabilityId::FsWrite],
-            Self::ShutilMakeArchiveExternal => &[
-                CapabilityId::FsRead,
-                CapabilityId::FsWrite,
-                CapabilityId::ProcessExec,
-            ],
-            Self::ShutilUnpackArchive => &[CapabilityId::FsRead, CapabilityId::FsWrite],
-            Self::ShutilUnpackArchiveExternal => &[
-                CapabilityId::FsRead,
-                CapabilityId::FsWrite,
-                CapabilityId::ProcessExec,
-            ],
             Self::FcntlFcntl => &[CapabilityId::FcntlFcntl],
             Self::SignalSignal => &[CapabilityId::SignalSignal],
             Self::SignalGetsignal => &[CapabilityId::SignalSignal],
@@ -1254,26 +1117,7 @@ impl OperationId {
             Self::ImportlibMetadataRecordPayload => &[CapabilityId::FsRead],
             Self::ImportlibNamespacePaths => &[CapabilityId::FsRead],
             Self::ImportlibReadFile => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesContentsFromPackage => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesContentsFromPackageParts => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesFilesPayload => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesIsResourceFromPackage => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesIsResourceFromPackageParts => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesOpenResourceBytesFromPackage => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesOpenResourceBytesFromPackageParts => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesPackageInfo => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesPathPayload => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesReadTextFromPackage => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesReadTextFromPackageParts => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesReaderContentsFromRoots => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesReaderIsResourceFromRoots => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesReaderOpenResourceBytesFromRoots => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesReaderResourcePathFromRoots => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesResourcePathFromPackage => &[CapabilityId::FsRead],
-            Self::ImportlibResourcesResourcePathFromPackageParts => &[CapabilityId::FsRead],
             Self::ImportlibSpecExtension => &[CapabilityId::FsRead],
-            Self::ImportlibZipArchivePath => &[CapabilityId::FsRead],
-            Self::ImportlibZipReadEntry => &[CapabilityId::FsRead],
             Self::ImportlibZipSourceExecPayload => &[CapabilityId::FsRead],
             Self::OsLinkAt => &[CapabilityId::FsWrite],
             Self::OsLstatAt => &[CapabilityId::FsRead],
@@ -1397,10 +1241,6 @@ impl OperationId {
             | Self::NetWebsocketConnect
             | Self::ProcessExec
             | Self::ProcessAsyncio
-            | Self::ShutilMakeArchive
-            | Self::ShutilMakeArchiveExternal
-            | Self::ShutilUnpackArchive
-            | Self::ShutilUnpackArchiveExternal
             | Self::FcntlFcntl
             | Self::SignalSignal
             | Self::SignalGetsignal
@@ -1464,26 +1304,7 @@ impl OperationId {
             | Self::ImportlibMetadataRecordPayload
             | Self::ImportlibNamespacePaths
             | Self::ImportlibReadFile
-            | Self::ImportlibResourcesContentsFromPackage
-            | Self::ImportlibResourcesContentsFromPackageParts
-            | Self::ImportlibResourcesFilesPayload
-            | Self::ImportlibResourcesIsResourceFromPackage
-            | Self::ImportlibResourcesIsResourceFromPackageParts
-            | Self::ImportlibResourcesOpenResourceBytesFromPackage
-            | Self::ImportlibResourcesOpenResourceBytesFromPackageParts
-            | Self::ImportlibResourcesPackageInfo
-            | Self::ImportlibResourcesPathPayload
-            | Self::ImportlibResourcesReadTextFromPackage
-            | Self::ImportlibResourcesReadTextFromPackageParts
-            | Self::ImportlibResourcesReaderContentsFromRoots
-            | Self::ImportlibResourcesReaderIsResourceFromRoots
-            | Self::ImportlibResourcesReaderOpenResourceBytesFromRoots
-            | Self::ImportlibResourcesReaderResourcePathFromRoots
-            | Self::ImportlibResourcesResourcePathFromPackage
-            | Self::ImportlibResourcesResourcePathFromPackageParts
             | Self::ImportlibSpecExtension
-            | Self::ImportlibZipArchivePath
-            | Self::ImportlibZipReadEntry
             | Self::ImportlibZipSourceExecPayload
             | Self::OsLinkAt
             | Self::OsLstatAt

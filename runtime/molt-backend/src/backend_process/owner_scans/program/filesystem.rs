@@ -2452,7 +2452,6 @@ impl OwnerSession {
         }
         let machinery = module_names(&input.machinery_roots)?;
         let machinery_implementation = module_names(&input.machinery_implementation)?;
-        let normal_none_intrinsics = super::normal_none_intrinsics(&input.normal_none_intrinsics)?;
         // The driver's diagnostic authority answers each rejected generation
         // it was shown. An unanswered rejection is returned, not guessed.
         let mut assessments = Vec::with_capacity(input.assessments.len());
@@ -2509,7 +2508,6 @@ impl OwnerSession {
                         context: Some(name.to_owned()),
                         canonical_imports: input.canonical_imports,
                         native_class_preparation: true,
-                        normal_none_intrinsics,
                     },
                 }))
             },

@@ -480,7 +480,6 @@ impl ProgramSource {
             noncanonical_imports: &[],
             callback_member_writes: Bits([u64::MAX; 3]),
             entry_invalid_members: Bits([u64::MAX; 3]),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: true,
             target_minor: self.target().minor(),
             target_sys_platform: platform,
@@ -2107,7 +2106,6 @@ mod tests {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3505,73 +3503,6 @@ ref()",
     }
 
     #[test]
-    fn selected_intrinsic_normal_result_preserves_handler_and_requalifies_on_profile_change() {
-        use molt_python_identity::{IdentityMask, PythonIdentity};
-
-        let text = concat!(
-            "import neutral\n",
-            "from _intrinsics import require_intrinsic\n",
-            "probe = require_intrinsic('molt_importlib_zip_archive_path')\n",
-            "try:\n",
-            "    if probe('example.zip') is not None:\n",
-            "        import archive_provider\n",
-            "except Exception:\n",
-            "    import handled_provider\n",
-        );
-        let revision = Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
-        let neutral = Arc::new(ProgramSource::parse("value = 1\n", TargetMinor::Py312).unwrap());
-        let callback = closed_callback();
-        let mut cache = ProgramScanCache::default();
-        for (mask, archive, evaluations) in [
-            (IdentityMask::EMPTY, true, 2),
-            (
-                PythonIdentity::INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH.mask(),
-                false,
-                3,
-            ),
-            (IdentityMask::EMPTY, true, 3),
-        ] {
-            let mut policy = premise_policy(&callback);
-            policy.normal_none_intrinsics = mask;
-            let modules = [
-                ProgramModule {
-                    name: "entry",
-                    source: &revision,
-                    context: ModuleContext {
-                        module_name: Some("entry"),
-                        is_package: false,
-                    },
-                    policy: &policy,
-                    opaque_activation_sources: None,
-                },
-                ProgramModule {
-                    name: "neutral",
-                    source: &neutral,
-                    context: ModuleContext {
-                        module_name: Some("neutral"),
-                        is_package: false,
-                    },
-                    policy: &policy,
-                    opaque_activation_sources: None,
-                },
-            ];
-            let catalog = ProgramCatalog::new(&modules).unwrap();
-            let retained = cache.settle(&catalog, &[ENTRY]).unwrap();
-            let fresh = ProgramScanCache::default()
-                .settle(&catalog, &[ENTRY])
-                .unwrap();
-            assert_eq!(retained.demand(), fresh.demand());
-            assert_eq!(cache.evaluations, evaluations);
-            let imports = &retained.demand().modules[&ENTRY].initializer.scan.imports;
-            assert_eq!(
-                imports.iter().any(|name| name == "archive_provider"),
-                archive
-            );
-            assert!(imports.iter().any(|name| name == "handled_provider"));
-        }
-    }
-
-    #[test]
     fn cached_scans_reject_changed_consumed_callback_reads() {
         let revision = Arc::new(
             ProgramSource::parse(
@@ -4094,7 +4025,6 @@ ref()",
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,

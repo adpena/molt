@@ -111,68 +111,6 @@ pub unsafe extern "C" fn molt_shutil_get_terminal_size(__context: u64, fallback_
     molt_shutil_get_terminal_size_attached_body(_py, fallback_bits)
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[unsafe(export_name = "molt_shutil_make_archive__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_shutil_make_archive(
-    __context: u64,
-    base_name_bits: u64,
-    format_bits: u64,
-    root_dir_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_shutil_make_archive,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_shutil_make_archive_attached_body(_py, base_name_bits, format_bits, root_dir_bits)
-}
-#[cfg(target_arch = "wasm32")]
-#[unsafe(export_name = "molt_shutil_make_archive__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_shutil_make_archive(
-    __context: u64,
-    _base_name_bits: u64,
-    _format_bits: u64,
-    _root_dir_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_shutil_make_archive,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_shutil_make_archive_attached_body(_py, _base_name_bits, _format_bits, _root_dir_bits)
-}
-#[cfg(not(target_arch = "wasm32"))]
-#[unsafe(export_name = "molt_shutil_unpack_archive__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_shutil_unpack_archive(
-    __context: u64,
-    filename_bits: u64,
-    extract_dir_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_shutil_unpack_archive,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_shutil_unpack_archive_attached_body(_py, filename_bits, extract_dir_bits)
-}
-#[cfg(target_arch = "wasm32")]
-#[unsafe(export_name = "molt_shutil_unpack_archive__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_shutil_unpack_archive(
-    __context: u64,
-    _filename_bits: u64,
-    _extract_dir_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_shutil_unpack_archive,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_shutil_unpack_archive_attached_body(_py, _filename_bits, _extract_dir_bits)
-}
-#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(export_name = "molt_shutil_chown__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_shutil_chown(
