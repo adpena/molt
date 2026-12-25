@@ -154,11 +154,7 @@ unsafe fn raw_write<T: ?Sized>(
             let handle = &*file_handle_ptr(pointer);
             file_handle_require_attached(py, handle)?;
             if file_handle_is_closed(handle) {
-                return Err(raise_exception(
-                    py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                ));
+                return Err(closed::refuse_raw(py, pointer, crate::NameId::Write));
             }
             if !handle.writable {
                 return Err(raise_exception(
@@ -171,11 +167,7 @@ unsafe fn raw_write<T: ?Sized>(
             let mem = memory_backend_bits(handle);
             let mut backend = state.backend.lock().unwrap();
             let Some(backend) = backend.as_mut() else {
-                return Err(raise_exception(
-                    py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                ));
+                return Err(closed::refuse_raw(py, pointer, crate::NameId::Write));
             };
             let bytes = if len == 0 {
                 &[]
@@ -349,7 +341,7 @@ pub(super) unsafe fn write(
         Ok(owner) => owner,
         Err(error) => return error,
     };
-    let raw = match unsafe { checked_raw(py, pointer, "write to closed file") } {
+    let raw = match unsafe { checked_raw(py, pointer, crate::NameId::Write) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -429,7 +421,7 @@ pub(super) unsafe fn flush(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64
         Ok(owner) => owner,
         Err(error) => return error,
     };
-    let raw = match unsafe { checked_raw(py, pointer, "flush of closed file") } {
+    let raw = match unsafe { checked_raw(py, pointer, crate::NameId::Flush) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -495,17 +487,10 @@ pub(super) unsafe fn seek(
     if let Err(error) = unsafe { raw_owner(py, pointer) } {
         return error;
     }
-    let supported = (0..=2).contains(&whence);
-    #[cfg(unix)]
-    let supported = supported || whence == libc::SEEK_HOLE || whence == libc::SEEK_DATA;
-    if !supported {
-        return raise_exception(
-            py,
-            BuiltinExc::ValueError,
-            &format!("whence value {whence} unsupported"),
-        );
+    if let Err(error) = buffered::require_whence(py, whence) {
+        return error;
     }
-    let raw = match unsafe { checked_raw(py, pointer, "seek of closed file") } {
+    let raw = match unsafe { checked_raw(py, pointer, crate::NameId::Seek) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -577,7 +562,7 @@ pub(super) unsafe fn seek(
 
 pub(super) unsafe fn truncate(py: &PyToken<'_>, bits: u64, pointer: *mut u8, size: u64) -> u64 {
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
-    let _checked_raw = match unsafe { checked_raw(py, pointer, "truncate of closed file") } {
+    let _checked_raw = match unsafe { checked_raw(py, pointer, crate::NameId::Truncate) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };

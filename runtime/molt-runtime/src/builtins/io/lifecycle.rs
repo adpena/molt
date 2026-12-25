@@ -245,11 +245,9 @@ pub(super) unsafe fn open_source(
     let stream = unsafe { &*handle };
     file_handle_require_attached(py, stream)?;
     if file_handle_is_closed(stream) {
-        return Err(raise_exception(
-            py,
-            BuiltinExc::ValueError,
-            "I/O operation on closed file.",
-        ));
+        // The capability queries of the initializer reach this answer first.
+        let object = obj_from_bits(source).as_ptr().expect("a native stream");
+        return Err(unsafe { closed::refuse(py, object, crate::NameId::Seekable) });
     }
     if stream.text {
         return Err(raise_exception(

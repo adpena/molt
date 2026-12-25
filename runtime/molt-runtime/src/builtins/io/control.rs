@@ -16,17 +16,13 @@ pub(crate) extern "C" fn io_base_check_closed(__context: u64, object: u64) -> u6
             Err(error) => return error,
         };
         if let Some(value) = value {
-            let closed = is_truthy(py, obj_from_bits(value));
+            let is_closed = is_truthy(py, obj_from_bits(value));
             dec_ref_bits(py, value);
             if exception_pending(py) {
                 return MoltObject::none().bits();
             }
-            if closed {
-                return raise_exception::<_>(
-                    py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file.",
-                );
+            if is_closed {
+                return closed::refuse_base(py);
             }
         }
         MoltObject::none().bits()
@@ -134,6 +130,12 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
+            if matches!(
+                closed::native_class(_py, object_class_bits(ptr)),
+                closed::Declarer::BytesIO | closed::Declarer::StringIO
+            ) {
+                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "detach");
+            }
             if let Err(error) = buffered::prepare(_py, ptr, &[crate::NameId::Write], true) {
                 return error;
             }
@@ -145,23 +147,7 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
-            }
-            let builtins = builtin_classes(_py);
-            let class_bits = object_class_bits(ptr);
-            if [builtins.bytes_io, builtins.string_io]
-                .iter()
-                .any(|&base| crate::object::class_layout::is_real_subtype(_py, class_bits, base))
-            {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::UnsupportedOperation,
-                    "detach is unsupported for in-memory streams",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Flush);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -169,11 +155,8 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Flush);
             };
             if !handle.write_buf.is_empty()
                 && let Err(bits) = flush_write_buffer(_py, handle, backend)
@@ -259,11 +242,7 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Reconfigure);
             }
             if !handle.text {
                 return raise_exception::<_>(
@@ -278,11 +257,8 @@ pub(crate) fn molt_file_reconfigure_attached_body(
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Reconfigure);
             };
             if !handle.write_buf.is_empty()
                 && let Err(bits) = flush_write_buffer(_py, handle, backend)
@@ -479,22 +455,34 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
         if buffered::applies(ptr) {
             return buffered_writer::seek(_py, handle_bits, ptr, offset_bits, whence_bits);
         }
-        let handle = &mut *handle_ptr;
-        if let Err(bits) = file_handle_require_attached(_py, handle) {
-            return bits;
-        }
-        if file_handle_is_closed(handle) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
-        }
         // Index callbacks may close/detach the stream; no backing borrow or
         // mutex is retained across argument conversion.
         let Some(whence) = crate::builtins::numbers::index_c_int_from_obj(_py, whence_bits) else {
             return MoltObject::none().bits();
         };
+        let declarer = closed::native_class(_py, object_class_bits(ptr));
+        if declarer == closed::Declarer::Buffered {
+            if let Err(error) = file_handle_require_attached(_py, &*handle_ptr) {
+                return error;
+            }
+            if let Err(error) = buffered::require_whence(_py, whence) {
+                return error;
+            }
+        }
+        // Only the memory streams declare a converted offset. The others read
+        // theirs from an object, after the stream proved to be open.
+        if !matches!(
+            declarer,
+            closed::Declarer::BytesIO | closed::Declarer::StringIO
+        ) {
+            let handle = &*handle_ptr;
+            if let Err(bits) = file_handle_require_attached(_py, handle) {
+                return bits;
+            }
+            if file_handle_is_closed(handle) {
+                return closed::refuse(_py, ptr, crate::NameId::Seek);
+            }
+        }
         let whence = i64::from(whence);
         let Some(value) = index_bigint_from_obj(
             _py,
@@ -508,11 +496,7 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
             return bits;
         }
         if file_handle_is_closed(handle) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            return closed::refuse(_py, ptr, crate::NameId::Seek);
         }
         let flush_text = if handle.text {
             let state = Arc::clone(match file_handle_physical_state(_py, handle) {
@@ -521,11 +505,8 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
             });
             let mut guard = state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Seek);
             };
             if matches!(backend, MoltFileBackend::Text(_)) {
                 false
@@ -590,11 +571,7 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
             return bits;
         }
         if file_handle_is_closed(handle) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            return closed::refuse(_py, ptr, crate::NameId::Seek);
         }
         let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
             Ok(state) => state,
@@ -602,11 +579,8 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
         });
         let mut guard = backend_state.backend.lock().unwrap();
         let Some(backend) = guard.as_mut() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            drop(guard);
+            return closed::refuse(_py, ptr, crate::NameId::Seek);
         };
         // BytesIO/StringIO admit target Py_ssize_t before any flush/position
         // mutation. Text wrappers over memory still accept their opaque cookie.
@@ -750,11 +724,7 @@ fn file_tell(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Tell);
             }
             let state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -762,11 +732,8 @@ fn file_tell(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
             });
             let mut guard = state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Tell);
             };
             let flush_text = handle.text && !matches!(backend, MoltFileBackend::Text(_));
             if flush_text {
@@ -795,11 +762,7 @@ fn file_tell(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
             return bits;
         }
         if file_handle_is_closed(handle) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            return closed::refuse(_py, ptr, crate::NameId::Tell);
         }
         let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
             Ok(state) => state,
@@ -807,11 +770,8 @@ fn file_tell(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
         });
         let mut guard = backend_state.backend.lock().unwrap();
         let Some(backend) = guard.as_mut() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            drop(guard);
+            return closed::refuse(_py, ptr, crate::NameId::Tell);
         };
         if handle.text
             && let MoltFileBackend::Text(_) = backend
@@ -881,11 +841,7 @@ pub(crate) fn molt_file_fileno_attached_body(_py: &crate::PyToken<'_>, handle_bi
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Fileno);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -893,11 +849,8 @@ pub(crate) fn molt_file_fileno_attached_body(_py: &crate::PyToken<'_>, handle_bi
             });
             let guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_ref() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Fileno);
             };
             match backend {
                 #[cfg(unix)]
@@ -952,7 +905,7 @@ pub(crate) fn molt_file_truncate_attached_body(
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
             if buffered::is_reader(_py, ptr) {
-                return match buffered::checked_raw(_py, ptr, "truncate of closed file") {
+                return match buffered::checked_raw(_py, ptr, crate::NameId::Truncate) {
                     Ok(_) => raise_exception(_py, BuiltinExc::UnsupportedOperation, "truncate"),
                     Err(error) => error,
                 };
@@ -983,11 +936,7 @@ pub(crate) fn molt_file_truncate_attached_body(
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Truncate);
             }
             if !handle.writable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "truncate");
@@ -998,11 +947,8 @@ pub(crate) fn molt_file_truncate_attached_body(
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Truncate);
             };
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
@@ -1103,11 +1049,7 @@ pub(crate) fn molt_file_readable_attached_body(_py: &crate::PyToken<'_>, handle_
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Readable);
             }
             MoltObject::from_bool(handle.readable).bits()
         }
@@ -1145,11 +1087,7 @@ pub(crate) fn molt_file_writable_attached_body(_py: &crate::PyToken<'_>, handle_
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Writable);
             }
             MoltObject::from_bool(handle.writable).bits()
         }
@@ -1186,11 +1124,7 @@ pub(crate) fn molt_file_seekable_attached_body(_py: &crate::PyToken<'_>, handle_
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Seekable);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -1198,11 +1132,8 @@ pub(crate) fn molt_file_seekable_attached_body(_py: &crate::PyToken<'_>, handle_
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Seekable);
             };
             let seekable = match backend {
                 MoltFileBackend::File(file) => {
@@ -1246,11 +1177,7 @@ pub(crate) fn molt_file_isatty_attached_body(_py: &crate::PyToken<'_>, handle_bi
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Isatty);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -1258,11 +1185,8 @@ pub(crate) fn molt_file_isatty_attached_body(_py: &crate::PyToken<'_>, handle_bi
             });
             let guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_ref() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Isatty);
             };
             match backend {
                 MoltFileBackend::File(file) => {
@@ -1298,32 +1222,9 @@ pub(crate) fn molt_file_isatty_attached_body(_py: &crate::PyToken<'_>, handle_bi
     })
 }
 
+/// `BytesIO.__iter__` is the stream itself, also when it is closed.
 pub(crate) fn molt_file_iter_attached_body(_py: &crate::PyToken<'_>, handle_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let handle_obj = obj_from_bits(handle_bits);
-        let Some(ptr) = handle_obj.as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "expected file handle");
-        };
-        unsafe {
-            if object_type_id(ptr) != TYPE_ID_FILE_HANDLE {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "expected file handle");
-            }
-            let handle_ptr = file_handle_ptr(ptr);
-            if handle_ptr.is_null() {
-                return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
-            }
-            let handle = &*handle_ptr;
-            if let Err(bits) = file_handle_require_attached(_py, handle) {
-                return bits;
-            }
-            if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
-            }
-        }
         inc_ref_bits(_py, handle_bits);
         handle_bits
     })

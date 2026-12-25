@@ -1,6 +1,31 @@
 use super::*;
 use crate::BuiltinExc;
 
+/// Convert a size before its method reads the stream: the conversion can run
+/// Python, and CPython reports a bad size before a closed stream. The inner
+/// `None` is a negative size, which has no limit.
+unsafe fn size_argument(
+    py: &PyToken<'_>,
+    stream: *mut u8,
+    operation: crate::NameId,
+    size: u64,
+) -> Option<Option<usize>> {
+    use crate::NameId;
+    use crate::builtins::numbers::{index_ssize_from_obj, optional_index_ssize_from_obj};
+    use closed::Declarer;
+    if let Some(size) = obj_from_bits(size).as_int() {
+        return Some(usize::try_from(size).ok());
+    }
+    let declarer = closed::native_class(py, unsafe { object_class_bits(stream) });
+    let size = match (declarer, operation) {
+        // These declare a plain `Py_ssize_t`, which refuses `None`.
+        (Declarer::Buffered, NameId::Read1 | NameId::Peek)
+        | (Declarer::TextIOWrapper, NameId::Readline) => index_ssize_from_obj(py, size),
+        _ => optional_index_ssize_from_obj(py, size, -1)?,
+    };
+    (!exception_pending(py)).then(|| usize::try_from(size).ok())
+}
+
 pub(crate) fn molt_file_read_attached_body(
     _py: &crate::PyToken<'_>,
     handle_bits: u64,
@@ -22,16 +47,15 @@ pub(crate) fn molt_file_read_attached_body(
             if buffered::is_reader(_py, ptr) {
                 return buffered_reader::read(_py, handle_bits, ptr, size_bits, false);
             }
+            let Some(size) = size_argument(_py, ptr, crate::NameId::Read, size_bits) else {
+                return MoltObject::none().bits();
+            };
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Read);
             }
             if !handle.readable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
@@ -42,25 +66,8 @@ pub(crate) fn molt_file_read_attached_body(
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
-            };
-            let size_obj = obj_from_bits(size_bits);
-            let size = if size_obj.is_none() {
-                None
-            } else {
-                match to_i64(size_obj) {
-                    Some(val) if val < 0 => None,
-                    Some(val) => Some(val as usize),
-                    None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
-                        let msg = format!("argument should be integer or None, not '{type_name}'");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
-                }
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Read);
             };
             if size == Some(0) {
                 if handle.text {
@@ -278,16 +285,15 @@ pub(crate) fn molt_file_read1_attached_body(
             if buffered::is_reader(_py, ptr) {
                 return buffered_reader::read(_py, handle_bits, ptr, size_bits, true);
             }
+            let Some(size) = size_argument(_py, ptr, crate::NameId::Read1, size_bits) else {
+                return MoltObject::none().bits();
+            };
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Read1);
             }
             if !handle.readable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
@@ -298,25 +304,8 @@ pub(crate) fn molt_file_read1_attached_body(
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
-            };
-            let size_obj = obj_from_bits(size_bits);
-            let size = if size_obj.is_none() {
-                None
-            } else {
-                match to_i64(size_obj) {
-                    Some(val) if val < 0 => None,
-                    Some(val) => Some(val as usize),
-                    None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
-                        let msg = format!("argument should be integer or None, not '{type_name}'");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
-                }
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Read1);
             };
             if size == Some(0) {
                 if handle.text {
@@ -533,11 +522,7 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Readall);
             }
             if !handle.readable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
@@ -548,11 +533,8 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Readall);
             };
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
@@ -677,46 +659,27 @@ pub(crate) fn molt_file_readline_attached_body(
             if buffered::is_reader(_py, ptr) {
                 return buffered_reader::readline(_py, handle_bits, ptr, size_bits);
             }
+            let Some(size) = size_argument(_py, ptr, crate::NameId::Readline, size_bits) else {
+                return MoltObject::none().bits();
+            };
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Readline);
             }
             if !handle.readable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
             }
-            let size_obj = obj_from_bits(size_bits);
-            let size = if size_obj.is_none() {
-                None
-            } else {
-                match to_i64(size_obj) {
-                    Some(val) if val < 0 => None,
-                    Some(val) => Some(val as usize),
-                    None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
-                        let msg =
-                            format!("'{type_name}' object cannot be interpreted as an integer");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
-                }
-            };
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
                 Err(error) => return error,
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Readline);
             };
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
@@ -897,11 +860,7 @@ pub(crate) fn molt_file_readlines_attached_body(
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Readlines);
             }
             if !handle.readable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
@@ -926,11 +885,8 @@ pub(crate) fn molt_file_readlines_attached_body(
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Readlines);
             };
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
@@ -1221,11 +1177,7 @@ fn file_readinto_impl(_py: &PyToken<'_>, handle_bits: u64, buffer_bits: u64, nam
             return bits;
         }
         if file_handle_is_closed(handle) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            return closed::refuse(_py, ptr, crate::NameId::Readinto);
         }
         if !handle.readable {
             return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "read");
@@ -1239,11 +1191,8 @@ fn file_readinto_impl(_py: &PyToken<'_>, handle_bits: u64, buffer_bits: u64, nam
         });
         let mut guard = backend_state.backend.lock().unwrap();
         let Some(backend) = guard.as_mut() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            drop(guard);
+            return closed::refuse(_py, ptr, crate::NameId::Readinto);
         };
         let n = match buffered_read_into(_py, handle, backend, &buffer) {
             Ok(n) => n,
@@ -1295,16 +1244,15 @@ pub(crate) fn molt_file_peek_attached_body(
             if buffered::is_reader(_py, ptr) {
                 return buffered_reader::peek(_py, handle_bits, ptr, size_bits);
             }
+            let Some(size) = size_argument(_py, ptr, crate::NameId::Peek, size_bits) else {
+                return MoltObject::none().bits();
+            };
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Peek);
             }
             if !handle.readable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
@@ -1315,32 +1263,14 @@ pub(crate) fn molt_file_peek_attached_body(
             if handle.buffer_size <= 0 {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "peek");
             }
-            let size_obj = obj_from_bits(size_bits);
-            let size = if size_obj.is_none() {
-                None
-            } else {
-                match to_i64(size_obj) {
-                    Some(val) if val < 0 => None,
-                    Some(val) => Some(val as usize),
-                    None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
-                        let msg =
-                            format!("'{type_name}' object cannot be interpreted as an integer");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
-                }
-            };
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
                 Err(error) => return error,
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Peek);
             };
             if !handle.write_buf.is_empty()
                 && let Err(bits) = flush_write_buffer(_py, handle, backend)
@@ -1400,11 +1330,7 @@ pub(crate) fn molt_file_getvalue_attached_body(_py: &crate::PyToken<'_>, handle_
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Getvalue);
             }
             let builtins = builtin_classes(_py);
             let class_bits = object_class_bits(ptr);
@@ -1421,11 +1347,8 @@ pub(crate) fn molt_file_getvalue_attached_body(_py: &crate::PyToken<'_>, handle_
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Getvalue);
             };
             if !handle.write_buf.is_empty()
                 && let Err(bits) = flush_write_buffer(_py, handle, backend)
@@ -1478,11 +1401,7 @@ pub(crate) fn molt_file_getbuffer_attached_body(_py: &crate::PyToken<'_>, handle
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Getbuffer);
             }
             let builtins = builtin_classes(_py);
             if !crate::object::class_layout::is_real_subtype(

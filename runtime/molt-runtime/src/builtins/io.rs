@@ -74,6 +74,8 @@ use handle::{
     VfsWritebackEntry, alloc_file_handle_with_state, file_handle_mode, file_handle_raw_bits,
     vfs_writeback_register, vfs_writeback_take,
 };
+#[path = "io/closed.rs"]
+mod closed;
 #[path = "io/lifecycle.rs"]
 mod lifecycle;
 use lifecycle::physical_state as file_handle_physical_state;

@@ -335,7 +335,7 @@ pub(super) unsafe fn raw_owner<'a>(
 pub(super) unsafe fn checked_raw<'a>(
     py: &'a PyToken<'_>,
     pointer: *mut u8,
-    message: &str,
+    operation: crate::NameId,
 ) -> Result<OwnedRuntimeValue<'a>, u64> {
     let raw = unsafe { raw_owner(py, pointer) }?;
     let is_closed = unsafe { (*file_handle_ptr(pointer)).lifecycle } == StreamLifecycle::Closed
@@ -345,7 +345,7 @@ pub(super) unsafe fn checked_raw<'a>(
     let buffered_read =
         unsafe { is_reader(py, pointer) && unread_bytes(&*file_handle_ptr(pointer)) != 0 };
     if is_closed && !buffered_read {
-        return Err(raise_exception(py, BuiltinExc::ValueError, message));
+        return Err(unsafe { closed::refuse(py, pointer, operation) });
     }
     // A descriptor getter may detach the wrapper while observing raw.closed.
     unsafe { file_handle_require_attached(py, &*file_handle_ptr(pointer)) }?;
@@ -479,7 +479,7 @@ pub(super) unsafe fn initialize(
             return error;
         }
         if file_handle_is_closed(raw_handle) {
-            return raise_exception(py, BuiltinExc::ValueError, "I/O operation on closed file.");
+            return unsafe { closed::refuse_raw(py, raw_pointer, query) };
         }
         if !(if readable {
             raw_handle.readable
@@ -637,6 +637,21 @@ pub(super) unsafe fn initialize_random(
     }
 }
 
+/// `whence` as `_io._Buffered.seek` admits it, before it reads its stream.
+pub(super) fn require_whence(py: &PyToken<'_>, whence: i32) -> Result<(), u64> {
+    let supported = (0..=2).contains(&whence);
+    #[cfg(unix)]
+    let supported = supported || whence == libc::SEEK_HOLE || whence == libc::SEEK_DATA;
+    if supported {
+        return Ok(());
+    }
+    Err(raise_exception(
+        py,
+        BuiltinExc::ValueError,
+        &format!("whence value {whence} unsupported"),
+    ))
+}
+
 pub(super) fn off_t(py: &PyToken<'_>, value: u64) -> Option<i64> {
     if let Some(value) = crate::builtins::numbers::index_i64_integral_bits(value) {
         return Some(value);
@@ -785,7 +800,9 @@ pub(super) unsafe fn query(
         Err(error) => return error,
     };
     let implicit = raw.bits() == bits && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 };
+    // A closed raw stream answers for itself.
     if [crate::NameId::Readable, crate::NameId::Writable].contains(&name)
+        && !unsafe { file_handle_is_closed(&*file_handle_ptr(pointer)) }
         && (implicit
             || !raw_callbacks(
                 py,
@@ -797,9 +814,6 @@ pub(super) unsafe fn query(
         let handle = unsafe { &*file_handle_ptr(obj_from_bits(raw.bits()).as_ptr().unwrap()) };
         if let Err(error) = file_handle_require_attached(py, handle) {
             return error;
-        }
-        if file_handle_is_closed(handle) {
-            return raise_exception(py, BuiltinExc::ValueError, "I/O operation on closed file");
         }
         return MoltObject::from_bool(if name == crate::NameId::Readable {
             handle.readable

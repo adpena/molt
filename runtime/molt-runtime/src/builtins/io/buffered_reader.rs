@@ -66,11 +66,8 @@ unsafe fn raw_read<T: ?Sized>(
             let handle = &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap());
             file_handle_require_attached(py, handle)?;
             if file_handle_is_closed(handle) {
-                return Err(raise_exception(
-                    py,
-                    BuiltinExc::ValueError,
-                    "read of closed file",
-                ));
+                let raw = obj_from_bits(raw).as_ptr().unwrap();
+                return Err(closed::refuse_raw(py, raw, crate::NameId::Readinto));
             }
             (
                 file_handle_physical_state(py, handle)?.clone(),
@@ -81,7 +78,8 @@ unsafe fn raw_read<T: ?Sized>(
             let result = unsafe {
                 let mut backend = state.backend.lock().unwrap();
                 let backend = backend.as_mut().ok_or_else(|| {
-                    raise_exception::<u64>(py, BuiltinExc::ValueError, "read of closed file")
+                    let raw = obj_from_bits(raw).as_ptr().unwrap();
+                    closed::refuse_raw(py, raw, crate::NameId::Readinto)
                 })?;
                 super::buffer::backend_read_bytes(py, memory.bits(), backend, destination, length)
             };
@@ -348,7 +346,7 @@ pub(super) unsafe fn read(
             "read length must be non-negative or -1",
         );
     }
-    let _checked_raw = match unsafe { checked_raw(py, pointer, "read of closed file") } {
+    let _checked_raw = match unsafe { checked_raw(py, pointer, crate::NameId::Read) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -470,7 +468,7 @@ pub(super) unsafe fn readinto(
     once: bool,
 ) -> u64 {
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
-    let _checked_raw = match unsafe { checked_raw(py, pointer, "readinto of closed file") } {
+    let _checked_raw = match unsafe { checked_raw(py, pointer, crate::NameId::Readinto) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -568,7 +566,7 @@ pub(super) unsafe fn peek(py: &PyToken<'_>, bits: u64, pointer: *mut u8, size: u
         Ok(operation) => operation,
         Err(error) => return error,
     };
-    let raw = match unsafe { checked_raw(py, pointer, "peek of closed file") } {
+    let raw = match unsafe { checked_raw(py, pointer, crate::NameId::Peek) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -592,7 +590,7 @@ pub(super) unsafe fn readline(py: &PyToken<'_>, bits: u64, pointer: *mut u8, siz
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    let _checked_raw = match unsafe { checked_raw(py, pointer, "readline of closed file") } {
+    let _checked_raw = match unsafe { checked_raw(py, pointer, crate::NameId::Readline) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -681,7 +679,8 @@ unsafe fn raw_tell(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> Result<i64, 
             let state = file_handle_physical_state(py, handle)?.clone();
             let mut backend = state.backend.lock().unwrap();
             let backend = backend.as_mut().ok_or_else(|| {
-                raise_exception::<u64>(py, BuiltinExc::ValueError, "I/O operation on closed file")
+                let raw = obj_from_bits(raw).as_ptr().unwrap();
+                closed::refuse_raw(py, raw, crate::NameId::Tell)
             })?;
             backend_tell(py, &state, backend)?
         };
@@ -750,15 +749,8 @@ pub(super) unsafe fn seek(
     if let Err(error) = unsafe { file_handle_require_attached(py, &*file_handle_ptr(pointer)) } {
         return error;
     }
-    let supported = (0..=2).contains(&whence);
-    #[cfg(unix)]
-    let supported = supported || whence == libc::SEEK_HOLE || whence == libc::SEEK_DATA;
-    if !supported {
-        return raise_exception(
-            py,
-            BuiltinExc::ValueError,
-            &format!("whence value {whence} unsupported"),
-        );
+    if let Err(error) = buffered::require_whence(py, whence) {
+        return error;
     }
     if let Err(error) = unsafe {
         buffered::prepare(
@@ -774,7 +766,7 @@ pub(super) unsafe fn seek(
     } {
         return error;
     }
-    let raw = match unsafe { checked_raw(py, pointer, "seek of closed file") } {
+    let raw = match unsafe { checked_raw(py, pointer, crate::NameId::Seek) } {
         Ok(raw) => raw,
         Err(error) => return error,
     };
@@ -892,10 +884,29 @@ pub(super) unsafe fn seek(
     int_bits_from_i64(py, position)
 }
 
+/// A reader has nothing to write, so its `flush` is the raw stream's.
 pub(super) unsafe fn flush(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64 {
     let _owner = OwnedRuntimeValue::retain(py.core_token(), bits);
-    match unsafe { checked_raw(py, pointer, "flush of closed file") } {
-        Ok(_) => MoltObject::none().bits(),
-        Err(error) => error,
+    let mut raw = match unsafe { raw_owner(py, pointer) } {
+        Ok(raw) => raw,
+        Err(error) => return error,
+    };
+    let implicit = raw.bits() == bits && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 };
+    let native = implicit
+        || !buffered::raw_callbacks(
+            py,
+            builtin_classes(py).buffered_reader,
+            raw.bits(),
+            &[crate::NameId::Flush],
+        );
+    if native && !unsafe { file_handle_is_closed(&*file_handle_ptr(pointer)) } {
+        return MoltObject::none().bits();
     }
+    if implicit {
+        raw = match unsafe { file_handle_raw_bits(py, pointer) } {
+            Some(raw) => owned(py, raw),
+            None => return MoltObject::none().bits(),
+        };
+    }
+    call(py, raw.bits(), crate::NameId::Flush, None)
 }

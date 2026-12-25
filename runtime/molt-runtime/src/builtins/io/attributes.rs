@@ -333,6 +333,19 @@ pub(super) unsafe fn io_member_value(
         if let Some(refused) = refuse_member(py, &*handle_ptr, operation) {
             return refused;
         }
+        // A closed `StringIO` answers for its codec, not for its newlines.
+        let decoder = match operation {
+            IoOperation::Newlines => Some(crate::NameId::Newlines),
+            IoOperation::LineBuffering => Some(crate::NameId::LineBuffering),
+            _ => None,
+        };
+        if let Some(name) = decoder
+            && file_handle_is_closed(&*handle_ptr)
+            && closed::native_class(py, object_class_bits(object)) == closed::Declarer::StringIO
+        {
+            closed::refuse(py, object, name);
+            return None;
+        }
         if matches!(
             operation,
             IoOperation::Name | IoOperation::Mode | IoOperation::Closed

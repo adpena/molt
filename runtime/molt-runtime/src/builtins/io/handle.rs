@@ -385,8 +385,12 @@ pub(super) unsafe fn file_handle_raw_bits(py: &PyToken<'_>, object: *mut u8) -> 
         handle.backing = StreamBacking::Child;
         let memory = std::mem::replace(&mut handle.mem_bits, 0);
         (*file_handle_ptr(raw)).owns_fd = handle.owns_fd;
+        let closed = handle.lifecycle == StreamLifecycle::Closed;
         inc_ref_bits(py, bits);
         dec_ref_bits(py, memory);
+        if closed {
+            super::write::mark_base_closed(py, bits);
+        }
         Some(bits)
     }
 }

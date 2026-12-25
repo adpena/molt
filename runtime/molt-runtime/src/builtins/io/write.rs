@@ -10,9 +10,7 @@ pub(crate) extern "C" fn io_base_flush(__context: u64, object: u64) -> u64 {
     crate::with_attached_entry_nopanic!(__attached_py, py, {
         match io_base_is_closed(py, object) {
             Ok(false) => MoltObject::none().bits(),
-            Ok(true) => {
-                raise_exception::<_>(py, BuiltinExc::ValueError, "I/O operation on closed file.")
-            }
+            Ok(true) => closed::refuse_base(py),
             Err(error) => error,
         }
     })
@@ -32,19 +30,36 @@ pub(crate) extern "C" fn io_base_close(__context: u64, object: u64) -> u64 {
         let error = crate::builtins::exceptions::take_raised(py);
         // Publish closed even after a failed flush. A user setter may itself
         // fail, in which case that error takes precedence and retains context.
-        if let Some(name) = crate::NameId::PrivateIOBaseClosed.owned_bits(py) {
-            let _name = PtrDropGuard::new(py, obj_from_bits(name).as_ptr().unwrap());
-            molt_setattr_builtin_attached_body(
-                py,
-                object,
-                name,
-                MoltObject::from_bool(true).bits(),
-            );
-        }
+        mark_base_closed(py, object);
         io_chain_close_error(py, error);
         dec_ref_bits(py, result);
         MoltObject::none().bits()
     })
+}
+
+/// The marker that the methods of `IOBase` read.
+pub(super) fn mark_base_closed(py: &PyToken<'_>, object: u64) {
+    if let Some(name) = crate::NameId::PrivateIOBaseClosed.owned_bits(py) {
+        let _name = PtrDropGuard::new(py, obj_from_bits(name).as_ptr().unwrap());
+        molt_setattr_builtin_attached_body(py, object, name, MoltObject::from_bool(true).bits());
+    }
+}
+
+/// A text stream takes a `str`, and says so before it reads its own state.
+#[cold]
+fn refuse_text_argument(py: &PyToken<'_>, stream: *mut u8, data: u64) -> u64 {
+    let string = closed::native_class(py, unsafe { object_class_bits(stream) })
+        == closed::Declarer::StringIO;
+    let message = if string {
+        let found = class_name_for_error(type_of_bits(py, data));
+        format!("string argument expected, got '{found}'")
+    } else if obj_from_bits(data).is_none() {
+        "write() argument must be str, not None".to_owned()
+    } else {
+        let found = class_name_for_error(type_of_bits(py, data));
+        format!("write() argument must be str, not {found}")
+    };
+    raise_exception(py, BuiltinExc::TypeError, &message)
 }
 
 // FileIO makes one successful write system call. EINTR retries only after
@@ -61,7 +76,7 @@ unsafe fn file_write_once(
                 return error;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception(py, BuiltinExc::ValueError, "I/O operation on closed file");
+                return closed::refuse(py, pointer, crate::NameId::Write);
             }
             if !handle.writable {
                 return raise_exception(py, BuiltinExc::UnsupportedOperation, "not writable");
@@ -72,7 +87,8 @@ unsafe fn file_write_once(
             };
             let mut guard = state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception(py, BuiltinExc::ValueError, "I/O operation on closed file");
+                drop(guard);
+                return closed::refuse(py, pointer, crate::NameId::Write);
             };
             backend_write_bytes(py, memory_backend_bits(handle), backend, input.as_slice())
         };
@@ -124,16 +140,19 @@ pub(crate) fn molt_file_write_attached_body(
             inc_ref_bits(_py, handle_bits);
             let _owner = PtrDropGuard::new(_py, ptr);
             let text = (*handle_ptr).text;
+            if text
+                && !obj_from_bits(data_bits)
+                    .as_ptr()
+                    .is_some_and(|data| object_type_id(data) == TYPE_ID_STRING)
+            {
+                return refuse_text_argument(_py, ptr, data_bits);
+            }
             let memory_stream =
                 !text && (*handle_ptr).mem_bits != 0 && (*handle_ptr).buffer_bits == 0;
-            if memory_stream && !crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
+            if memory_stream && !crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
                 let handle = &*handle_ptr;
                 if file_handle_is_closed(handle) {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "I/O operation on closed file",
-                    );
+                    return closed::refuse(_py, ptr, crate::NameId::Write);
                 }
                 let memory = match super::buffer::memory_backend_ptr_from_bits(
                     _py,
@@ -190,11 +209,7 @@ pub(crate) fn molt_file_write_attached_body(
                 return bits;
             }
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Write);
             }
             if !handle.writable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not writable");
@@ -205,25 +220,15 @@ pub(crate) fn molt_file_write_attached_body(
             });
             let mut guard = backend_state.backend.lock().unwrap();
             let Some(backend) = guard.as_mut() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                drop(guard);
+                return closed::refuse(_py, ptr, crate::NameId::Write);
             };
             let data_obj = obj_from_bits(data_bits);
             if handle.text
                 && let MoltFileBackend::Text(_) = backend
             {
-                let text = match string_obj_to_owned(data_obj) {
-                    Some(text) => text,
-                    None => {
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "write expects str for text mode",
-                        );
-                    }
+                let Some(text) = string_obj_to_owned(data_obj) else {
+                    return refuse_text_argument(_py, ptr, data_bits);
                 };
                 let written = match text_backend_write(_py, handle, backend, &text) {
                     Ok(count) => count,
@@ -238,20 +243,7 @@ pub(crate) fn molt_file_write_attached_body(
                 return bits;
             }
             let (bytes, written_len, flush_newline): (Cow<'_, [u8]>, usize, bool) = if handle.text {
-                let Some(data_ptr) = data_obj.as_ptr() else {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "write expects str for text mode",
-                    );
-                };
-                if object_type_id(data_ptr) != TYPE_ID_STRING {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "write expects str for text mode",
-                    );
-                }
+                let data_ptr = data_obj.as_ptr().expect("the argument is a str");
                 let raw = std::slice::from_raw_parts(string_bytes(data_ptr), string_len(data_ptr));
                 let errors = handle.errors.as_deref().unwrap_or("strict");
                 let newline = handle.newline.as_deref();
@@ -409,11 +401,7 @@ pub(crate) fn molt_file_writelines_attached_body(
             }
             let handle = &mut *handle_ptr;
             if file_handle_is_closed(handle) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "I/O operation on closed file",
-                );
+                return closed::refuse(_py, ptr, crate::NameId::Writelines);
             }
             if !handle.writable {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not writable");
@@ -488,11 +476,7 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
             return bits;
         }
         if file_handle_is_closed(handle) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            return closed::refuse(_py, ptr, crate::NameId::Flush);
         }
         let buffer_bits = handle.buffer_bits;
         let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
@@ -501,11 +485,8 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
         });
         let mut guard = backend_state.backend.lock().unwrap();
         let Some(backend) = guard.as_mut() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "I/O operation on closed file",
-            );
+            drop(guard);
+            return closed::refuse(_py, ptr, crate::NameId::Flush);
         };
         // A `Text` backend (e.g. StringIO) holds its content directly and has
         // no raw write buffer to drain, so its own flush is a no-op. We still
