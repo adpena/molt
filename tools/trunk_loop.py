@@ -1571,14 +1571,18 @@ def under_registry_lock(host, script: str) -> str:
     verify``, ``bundle unbundle``, ``fetch``) dies on "bad object" and reports
     its prerequisites as not connected (2026-12-24: a candidate and its base
     replay prepared one checkout one second apart, and the base was refused).
-    Every writer of the registry and every walk of all refs on a farm checkout
-    takes this lock. It ends with the subshell, before the run starts.
+    Every writer of the registry takes this lock: both adds, the bundle import
+    and the retirement's listing and removals. It ends with the subshell,
+    before the run starts. Provision's ``git fetch`` walks the refs outside
+    it; a null HEAD there fails loudly and a retry clears it (HF-1126).
 
     Only Linux hosts run concurrent runs on one checkout and ship ``flock``.
+    A lock that cannot be taken stops the script: it never runs unlocked.
     """
     if host.os is not authorities().HostOS.LINUX:
         return script
-    return f"(\nexec 9<{shlex.quote(host.checkout)}\nflock -x 9\n{script}\n)"
+    held = shlex.quote(host.checkout)
+    return f"(\nexec 9<{held} || exit 1\nflock -x 9 || exit 1\n{script}\n)"
 
 
 def prepare_checkouts(

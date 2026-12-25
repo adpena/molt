@@ -1085,7 +1085,10 @@ def test_prepare_checkouts_holds_the_worktree_registry_on_a_linux_host(
 ) -> None:
     """``git worktree add`` writes a null HEAD first, and a sibling's walk of
     all refs dies on it (2026-12-24: a base replay was refused as "not
-    connected"). Each add holds the registry. The run that follows does not."""
+    connected"). Each add holds the registry. The run that follows does not.
+    Each removal at retirement holds it again."""
+    import shutil
+
     from tests.process_guard_common import run_custody_subject_process
 
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
@@ -1132,6 +1135,22 @@ def test_prepare_checkouts_holds_the_worktree_registry_on_a_linux_host(
     )
     assert described == "described"
     assert seen.read_text(encoding="utf-8").split() == ["held", "held", "free"]
+
+    # ``git worktree remove`` runs no hook, so a ``git`` in front probes there.
+    front = tmp_path / "bin"
+    front.mkdir()
+    (front / "git").write_text(
+        '#!/bin/sh\ncase "$*" in *"worktree remove"*) {} ;; esac\nexec {} "$@"\n'.format(
+            probe, shlex.quote(shutil.which("git") or "git")
+        ),
+        encoding="utf-8",
+    )
+    (front / "git").chmod(0o755)
+    env["PATH"] = str(front) + os.pathsep + env["PATH"]
+    trees = [(str(tmp_path / "s"), commit), (str(tmp_path / "c"), commit)]
+    run(["bash", "-c", trunk_loop.worktree_retirement_script(host, trees)])
+    assert seen.read_text(encoding="utf-8").split()[3:] == ["held", "held"]
+    assert not (tmp_path / "s").exists() and not (tmp_path / "c").exists()
 
 
 def test_farm_hosts_run_no_command_that_needs_a_runner_image_toolchain():
