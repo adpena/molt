@@ -4585,15 +4585,22 @@ traceback time, in `traceback_caret_anchor` and
   default `sys.excepthook` (`sys.py:464`, intrinsic
   `molt_traceback_format_exception`), the two WASM hosts
   (`molt_traceback_format_exc`) and the C API (`print_c_traceback`).
+- **Two places drop the facts the printer needs.** The first entry takes
+  the top frame from `frame_stack_top_info`, which returns two strings
+  and three numbers (`frames.rs:876-899`): no code object and no row.
+  `TracebackPayloadFrame` holds text and numbers too. Both must carry
+  the code object and the row (`LocationId`) as typed values, or the
+  printer cannot find a record.
 - **Seven dead intrinsics.** `molt_traceback_payload`,
   `_exception_chain_payload`, `_format_exception_only`, `_format_tb`,
   `_format_stack`, `_extract_tb` and `_exception_suppress_context` have no
   caller. They served Molt's own `traceback.py`, which the pinned
   `Lib/traceback.py` replaced (HF-902). With them goes the frame source
   that takes text from the program: tuples, lists and mappings read by
-  `traceback_payload_from_entries`. A program can still reach it in one
-  way, by passing such a list as the traceback to `sys.excepthook`, where
-  CPython prints no frame at all.
+  `traceback_payload_from_entries`. A program could still reach it in
+  one way, by passing such a list as the traceback to `sys.excepthook`.
+  CPython reads no frame from such an argument: it prints the
+  exception's own traceback (step A, 6787141ae9).
 - **One frame source carries columns.** The lazy payload chain holds a
   code object and a location index, and reads line and columns from the
   code's own table (`frames/locations.rs`). A real traceback object and a
@@ -4629,9 +4636,19 @@ equal: the position of a match pattern such as `Point(x=1)` or `1 | 2`
 parses as a call or a binary operation.
 
 - *One function*, in Rust, with Ruff's parser: text, row and minor in;
-  `none`, or two character offsets and the bit that hides the carets,
-  out. It is the present runtime function moved to the build, so the
-  3.12 rule keeps its mix of byte and character columns.
+  a record or nothing out. It is the present runtime function moved to
+  the build. The build never runs `traceback.py`: that would be a
+  crossing into Python. `traceback.py` on each pinned minor is the
+  oracle of the differential.
+- *Most rows need no parse.* An anchor needs a binary operator, a `[` or
+  a `(` in the text of the row, and so does the rule that hides the
+  carets (it matches a call). A row whose text has none of them gets no
+  record, by a test on the text and not on the kind of a node. The
+  critic ran CPython 3.15.2 over 152 top-level `Lib` files (4.9 MB):
+  271,366 distinct positions; 198,443 (73%) have no such character;
+  40,107 (15%) have an anchor. CPython's own anchor function took 1.6 s
+  for all of them. Molt's row counts and Ruff's parse time are not
+  measured.
 - *One writer*: `FrameLocations` in `source_bodies/publication.rs`, the
   type that already writes the table from the same typed rows. Its
   inputs are the text, the rows and the minor, and nothing else. The
@@ -4660,72 +4677,142 @@ parses as a call or a binary operation.
 
 | | A field of the code object | Image data keyed by the code slot |
 | --- | --- | --- |
-| What it is | An owned `bytes` beside `co_linetable`, set at construction | One read-only table of the program: for each code slot the offset of its records; for each row one record |
-| Bytes for each code object | 8 in the object, plus one `bytes` object (header and records) on the heap | 0 on the heap; 4 for the offset and the records in read-only data |
+| What it is | An owned `bytes` beside `co_linetable`, set at construction | Read-only data of the program: one index entry for each code slot, one records object for each code symbol |
+| Bytes for each code object | 8 in the object, plus one `bytes` object (header and records) on the heap | 0 on the heap; one pointer in the index and the records in read-only data |
 | At code construction | One more constant made and one more argument for each of the three constructors | Nothing |
-| At startup | The cost above for every code object the program makes, used or not | Nothing if the linker places the table; one call in the application entry if it is registered |
-| Runtime ABI | A new payload field (`runtime_abi.toml`, generated layouts), three constructor signatures, `replace`, every backend | One read-only symbol or one registration; the code object does not change |
+| At startup | The cost above for every code object the program makes, used or not | No instruction of the program |
+| Runtime ABI | A new payload field (`runtime_abi.toml`, generated layouts), three constructor signatures, `replace`, every backend | One read-only symbol; the code object does not change |
 | At print time | One load | One load through the slot index |
 
-I recommend the image data. The records are immutable whole-program
-facts and only the printer reads them, on a cold path. A code object
-that the build made already carries its typed identity: the program's
-dense code slot (`code_frame_slot_id`, set by `CodeSlotSet`; the
-application entry sizes the table with `CodeSlotsInit`). The module
-registry image is the precedent: one packed, read-only blob of the
-program with its codec in `molt-codegen-abi`, read in place.
+The image data is the design. The critic's pass agrees (record
+`caret_anchor_carrier_critic_20261224.md`). The records are immutable
+whole-program facts and only the printer reads them, on a cold path. A
+code object that the build made already carries its typed identity: the
+program's dense code slot (`code_frame_slot_id`, set by `CodeSlotSet`;
+the application entry sizes the table with `CodeSlotsInit`).
 
-- *Shape.* Each module's object carries the records of its own code
-  constructors, keyed by code symbol, with no slot number in it, so a
-  cached object stays valid across programs. The final program assigns
-  the slots, as it does today, and writes the index from slot to
-  records. Record: one byte `0` for no anchor; otherwise the hide bit and
-  two character offsets as varints. The codec is one module of
-  `molt-codegen-abi`, used by the writer and the printer.
-- *A code object with no build records is a typed state, not a null.*
-  The printer asks one question of the frame's code object and gets
-  `Built(records)` or `ProgramText`. `Built` holds when the code object
-  holds a published slot, the slot has records, and its file name and
-  first line are the ones the slot's own code object has. `replace()` can change only the file
-  name, the name, the qualified name and the first line of executable
-  code (`CodeReplacementMetadata`); it cannot change the table. So
-  `ProgramText` is exactly a clone that moved to another file or line.
-  CPython parses that text at run time, and so does Molt: with the old
-  parser until slice 3, then with `admit_text`. A code object that never
-  got a slot (`types.CodeType`, a C extension's inspection object) never
-  executes, so it never appears in a frame.
-- *WASM.* The table is a data segment in linear memory and the same
-  printer reads it. The two hosts call `molt_traceback_format_exc` and
-  see only text. No host code changes.
-- *Free threading.* The table is written by the build and never by the
-  program. A reader takes no lock and no reference. `Built` or
-  `ProgramText` is decided from fields of the code object that are
-  immutable after publication.
-- *How the records reach the image.* Two forms, and the second is the
-  one I can ground in what I read. (1) The linker places one table of
-  addresses indexed by slot. That needs a data relocation from the
-  program's table to each module's blob on Cranelift, LLVM and WASM; I
-  did not trace whether all three have it. (2) The records ride on the
-  operation that already binds a code object to its slot, `CodeSlotSet`,
-  as its read-only byte payload. The backend passes the address and
-  length of that data, as it already does for a bytes constant, and the
-  runtime stores the two words in the slot beside the code object
-  (`CompiledCodeSlot`). Cost: 16 bytes for each slot in the slot table,
-  two stores inside a call that already runs, no allocation and no copy.
-  A `CodeSlotSet` with no payload, which is what the frozen lowering
-  emits, leaves the slot without records, and that is the `ProgramText`
-  state. Form 2 changes one runtime entry (`molt_code_slot_set`) and the
-  lowering of one operation in each backend. Not traced: how each
-  backend lowers `CodeSlotSet` today, and whether a payload on it keeps
-  one late-TIR body for the operation.
+- *One records object for each code symbol.* The module's object defines
+  it, named from the code symbol, with no slot number in it. So a cached
+  object stays valid across programs, the reuse key stays with the owner
+  of the code, and a function that leaves the program takes its records
+  with it. One blob for each module would keep the records of removed
+  functions.
+- *Sparse records.* The object lists only the rows that have a record,
+  in row order. On the critic's count that is about 100 KB for the 152
+  files, against about 350 KB for one record for every row; the position
+  tables of the same files are 958 KB. A record is: the distance from
+  the previous recorded row, one kind byte, one offset. The kind says
+  binary operator of one character, binary operator of two characters,
+  subscript or call, and carries the bit that hides the carets. The one
+  offset is the left end. The right end follows from the kind: the end
+  of the operator, or the end of the segment for a bracket. In all
+  33,694 bracket anchors of the count the right end is the end of the
+  segment. The build checks that for every record. Where it does not
+  hold, the build writes the full form, marked in the kind byte, with
+  both offsets. The short form is never written for a row it does not
+  describe. The codec is one module of `molt-codegen-abi`, used by the
+  writer and the printer.
+- *The origin of an offset, for each minor.* 3.13 and later: the offset
+  counts characters from the row's start column over the lines of the
+  row, each stripped on the right, with one for each newline, and with
+  the indentation of the later lines counted. That is the segment before
+  CPython dedents it, so the printer needs no dedent and a row of
+  several lines needs no line number in the record. 3.12: a record
+  exists only for a row on one line, and the offset counts characters
+  from the row's start column on that line (`traceback.py` 3.12.16,
+  lines 483-490).
+- *The index.* The final program assigns the slots, as it does today,
+  and writes one index in the application entry's object: one word for
+  each slot. The word is the address of the records object, or one of
+  two typed marks: `no build records`, or `not code`. Class statements
+  share the slot space (`code_slots.rs:1-6`), and their slots get `not
+  code`. The final program must know which code symbols have a records
+  object. That is a typed mark on the operation that binds the symbol to
+  its slot (`CodeSlotSet`). The program's bindings are checked against
+  those operations today (`CodeSlotBindings::validate_functions`,
+  `code_slots.rs:125`). Not traced: where the final program first sees
+  the operations of a cached object job, which is where the mark must be
+  read. The frozen lowering sets no mark, so its slots get `no build
+  records`. A code symbol of the Rust
+  lowering with no recorded row still has an object, of one byte.
+- *The printer asks one question and gets one of three typed answers.*
+  `Built(records)`: the code object holds a published slot, the index
+  word is an address, and the file name and first line are the ones the
+  slot's own code object has. `ProgramText`: the slot says `no build
+  records`, or the code object is a clone that moved to another file or
+  line. `replace()` can change only the file name, the name, the
+  qualified name and the first line (`CodeReplacementMetadata`), and it
+  keeps the slot and the table (`builders.rs:2430-2511`). CPython parses
+  that text at run time, and so does Molt: with the old parser until
+  slice 3, then with `admit_text`. `NoRecords`: the code object has no
+  slot. I wrote that such a code object never appears in a frame. That
+  was false: an extension can call `PyCode_NewEmpty`, `PyFrame_New` and
+  `PyTraceBack_Here` (`cpython_abi_hooks.rs:8041-8065`). For `NoRecords`
+  the printer prints no anchor and parses nothing.
+- *Free threading.* The build writes the index and the records, and the
+  program never does. A reader takes no lock and no reference. The
+  answer is decided from fields of the code object that are immutable
+  after publication.
+- *The relocation, on all three backends.* The index holds addresses of
+  data that other objects define. Every generated object already holds
+  one such word, the generated-object ABI anchor: on Cranelift by
+  `declare_data_in_data` and `write_data_addr`
+  (`native_backend/mod.rs:209-232`), on LLVM by a global whose
+  initializer is another global's address (`llvm_backend/mod.rs:328-347`),
+  and WASM objects come from the same LLVM path, position independent,
+  with wasm-ld resolving the address (`llvm_backend/mod.rs:197-203`). The
+  application's resolver table is a second precedent with many such
+  words (`app_resolver.rs:103-112`). So no backend needs a new
+  relocation form. I read this; I linked nothing.
+- *WASM.* The index and the records are data in linear memory and the
+  same printer reads them. The two hosts call
+  `molt_traceback_format_exc` and see only text, so no host code
+  changes. An address in the index needs the data at a fixed place, so
+  the records sit in an active segment, as the bytes of the position
+  tables do today. They cost download bytes and memory at start in every
+  program. Step B measures both on hello before and after. A passive
+  segment, copied at the first print, is a choice for all the cold
+  read-only data of the image together: the position tables are 9 times
+  larger on the critic's count. It is not part of this slice. In a side
+  module (`-shared`) the loader applies one relocation for each index
+  word at instantiation; in a static link there is none.
+
+*The two ways to deliver the records, and the one that stays.* I wrote a
+second form in 95d5071328: the address and length ride on `CodeSlotSet`
+as an operand and the runtime stores them in the slot. I withdraw it.
+
+| For each code slot | Index placed by the linker (the design) | Operand on `CodeSlotSet` (withdrawn) |
+| --- | --- | --- |
+| Read-only image | One word: 8 bytes native, 4 on wasm32 | 0 |
+| Code in the image | 0 | The address and the length made at each of the constructor sites: about 2 instructions |
+| Heap | 0 | 16 bytes in the slot table (`CompiledCodeSlot`) |
+| Instructions at startup | 0 in the program. In a position-independent native executable the loader relocates one word for each slot. In a static WASM link, none | About 4 for each code object the program publishes: 2 for the operands and 2 stores, in a call that already runs |
+| Dead code | The records object and the index word leave with the slot | The same |
+| Runtime ABI | No entry changes | `molt_code_slot_set` and the operation's lowering in each backend |
+
+The index wins for three reasons. Startup instructions on hello are a
+counted number, and the operand form adds some for every code object in
+every run. The records are constants of the whole program, and the
+contract says such facts are fixed-offset loads with no run-time
+binding. The operand form widens a runtime entry and one operation in
+each backend, and the index widens none. Neither form is measured. One
+cost of the index is not in the table's favour: the loader's
+relocations cover every slot of the program, and the operand form pays
+only for modules that run. Step B counts startup instructions on hello
+before and after, with the loader's work included. If the relocations
+show there, the finding goes to the integrator with the number; the
+slice adds no second form on its own.
 
 *What slice 1 does not do.* It does not shrink hello. `compile` holds
 the old parser in every program until slice 3. Slice 1 removes the parse
 at traceback time for code the build made, and it removes one of the two
 readers that keep the parser. The cost at build is one small parse for
-each distinct row. If a probe over the pinned `Lib` shows that it
-matters, an index from range to expression node answers the rows that
-are exactly one expression, and only the others are parsed.
+each distinct row that passes the text test, about 27% of the rows on
+the critic's count.
+
+Modules that the frozen Python publishes keep the run-time parse until
+the hard switch. Their share of the code objects of a real program is
+not measured.
 
 One named difference from CPython: CPython reads the file again at
 traceback time and parses what it finds. Molt's record belongs to the
