@@ -757,9 +757,20 @@ impl RuntimeTestTransaction {
             }
         };
         // Threads the body left waiting resume once the restart owner withdraws.
-        // They finish here, still in custody. A runtime they start stays Ready
-        // like any test's runtime; the next transaction retires it in custody.
-        epilogue(value)
+        // They finish here, still in custody. A runtime they start took this
+        // lifecycle's environment, with its grants and its random hash secret:
+        // it ends here and never becomes the shared runtime of later tests.
+        let value = epilogue(value);
+        if crate::state::runtime_state::runtime_is_initialized() {
+            assert_eq!(
+                crate::state::runtime_state::molt_runtime_shutdown(),
+                1,
+                "runtime lifecycle transaction could not retire its epilogue's runtime"
+            );
+            crate::state::runtime_state::molt_runtime_reset_for_testing();
+            PendingCallTestCustody::enter().reset();
+        }
+        value
     }
 
     fn enter(isolate_gc: bool) -> Self {
