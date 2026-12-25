@@ -989,8 +989,12 @@ pub(crate) fn molt_frame_locals_set_attached_body(_py: &crate::PyToken<'_>, dict
         };
         let body = crate::builtins::module_table::InitializingBody::current(_py);
         if let Some(body) = &body
-            && !body.is_program_entry()
-            && body.publish_metadata(_py, dict_bits).is_err()
+            && if body.is_program_entry() {
+                unsafe { crate::builtins::modules::publish_main_annotations(_py, dict_ptr) }
+            } else {
+                body.publish_metadata(_py, dict_bits)
+            }
+            .is_err()
         {
             return MoltObject::none().bits();
         }

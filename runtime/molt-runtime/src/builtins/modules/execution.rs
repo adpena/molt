@@ -654,6 +654,24 @@ pub(crate) fn publish_execution_metadata<'a, 'py>(
     }
 }
 
+/// `add_main_module`: before 3.14 `__main__` starts with its annotations.
+pub(crate) unsafe fn publish_main_annotations(
+    _py: &PyToken<'_>,
+    dict_ptr: *mut u8,
+) -> Result<(), u64> {
+    if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
+        return Ok(());
+    }
+    let annotations = alloc_dict_with_pairs(_py, &[]);
+    if annotations.is_null() {
+        return Err(MoltObject::none().bits());
+    }
+    let bits = MoltObject::from_ptr(annotations).bits();
+    let stored = unsafe { set_module_dict_name(_py, dict_ptr, NameId::DunderAnnotations, bits) };
+    dec_ref_bits(_py, bits);
+    stored
+}
+
 /// `python file.py`: a file, a loader, and no spec.
 pub(crate) fn publish_script_metadata(
     _py: &PyToken<'_>,

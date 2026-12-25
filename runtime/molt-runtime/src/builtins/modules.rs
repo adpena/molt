@@ -50,7 +50,7 @@ pub(crate) use type_protocol::publish_module_methods;
 
 pub(crate) use execution::{
     ExecutionMetadata, clear_module_execution_tls_storage, execute_compiled_module,
-    publish_execution_metadata, publish_script_metadata,
+    publish_execution_metadata, publish_main_annotations, publish_script_metadata,
 };
 use execution::{copy_dict_entries, execution_sys_path_entries, module_dict_ptr};
 pub use type_attributes::*;
