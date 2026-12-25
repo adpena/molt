@@ -220,15 +220,14 @@ mod tests {
     fn exception_builtin_methods_match_runtime_symbols() {
         let _test = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let new_bits =
-                crate::builtins::exceptions::exception_method_bits(_py, crate::NameId::DunderNew)
-                    .expect("method lookup succeeds");
+            let new_bits = crate::builtins::types::native_constructors::constructor_bits(
+                _py,
+                crate::builtin_classes(_py).base_exception,
+            );
             let init_bits =
                 crate::builtins::exceptions::exception_method_bits(_py, crate::NameId::DunderInit)
                     .expect("method lookup succeeds");
-            assert!(unsafe {
-                callable_matches_runtime_symbol(new_bits, fn_key!(molt_exception_new_bound))
-            });
+            assert!(unsafe { callable_matches_runtime_symbol(new_bits, fn_key!(exception_new)) });
             assert!(unsafe {
                 callable_matches_runtime_symbol(init_bits, fn_key!(molt_exception_init_owned))
             });

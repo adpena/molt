@@ -205,7 +205,6 @@ crate::builtins::methods::native_method_table!(exception_method_bits, publish_ex
 
 }, {
         crate::NameId::DunderInit => exception_method_bits_for_owner(_py, builtin_classes(_py).base_exception, crate::NameId::DunderInit)?,
-        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).base_exception),
         crate::NameId::AddNote => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).base_exception, crate::NameId::AddNote),
@@ -318,7 +317,6 @@ crate::builtins::methods::native_method_table!(exception_group_method_bits, publ
 
 }, {
         crate::NameId::DunderInit => exception_method_bits_for_owner(_py, builtin_classes(_py).base_exception_group, crate::NameId::DunderInit)?,
-        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).base_exception_group),
         crate::NameId::Subgroup => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).base_exception_group, crate::NameId::Subgroup),
@@ -4536,18 +4534,27 @@ pub(crate) fn molt_exception_new_from_class_attached_body(
     })
 }
 
-pub(crate) fn molt_exception_new_bound_attached_body(
-    _py: &crate::PyToken<'_>,
-    class_bits: u64,
-    args_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let out = molt_exception_new_from_class_attached_body(_py, class_bits, args_bits);
-        if !obj_from_bits(args_bits).is_none() {
-            dec_ref_bits(_py, args_bits);
+/// Whether `__new__` of the exception `class` may ignore keyword arguments.
+/// `OSError` alone refuses them, except when `class` keeps `OSError.__new__`
+/// and has an `__init__` of its own, which then reads them.
+pub(crate) fn new_reads_keywords(py: &PyToken<'_>, class: u64) -> Result<bool, ()> {
+    let pointer = obj_from_bits(class).as_ptr().expect("admitted class");
+    if unsafe { crate::object::class_exception_layout_root(pointer) }
+        != ExceptionLayoutRoot::OSError
+    {
+        return Ok(true);
+    }
+    unsafe {
+        if crate::object::class_storage::has_python_new(py, pointer)? {
+            return Ok(false);
         }
-        out
-    })
+        let init =
+            crate::class_attr_lookup_raw_mro(py, pointer, crate::NameId::DunderInit.bits(py))?;
+        Ok(!crate::call::type_policy::callable_matches_runtime_symbol(
+            init,
+            fn_key!(molt_exception_init_owned),
+        ))
+    }
 }
 
 pub(crate) fn molt_exception_init_attached_body(

@@ -140,17 +140,12 @@ pub(super) unsafe fn builtin_call_binding(
         {
             return Some(BuiltinCallBinding::Arguments(bind_builtin_named));
         }
-        if matches_builtin!(molt_exception_new_bound) {
-            return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_exception_args(_py, args, true)
-            }));
-        }
         if matches_builtin!(molt_exception_init_owned) {
             return Some(BuiltinCallBinding::OwnedExceptionInit);
         }
         if matches_builtin!(molt_exception_init) || matches_builtin!(molt_exceptiongroup_init) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_exception_args(_py, args, false)
+                bind_builtin_exception_args(_py, args)
             }));
         }
         if matches_builtin!(molt_type_prepare) {
@@ -648,15 +643,11 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
     }
 }
 
-fn bind_builtin_exception_args(
-    _py: &PyToken<'_>,
-    args: &CallArgumentView<'_>,
-    allow_keywords: bool,
-) -> Option<Vec<u64>> {
+fn bind_builtin_exception_args(_py: &PyToken<'_>, args: &CallArgumentView<'_>) -> Option<Vec<u64>> {
     if args.pos.is_empty() {
         return raise_exception::<_>(_py, BuiltinExc::TypeError, "missing required arguments");
     }
-    if !allow_keywords && !args.kw_names.is_empty() {
+    if !args.kw_names.is_empty() {
         let head = obj_from_bits(args.pos[0]);
         let class_name = if head
             .as_ptr()

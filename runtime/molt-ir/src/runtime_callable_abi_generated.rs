@@ -3708,11 +3708,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_exception_new_bound",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_exception_new_builtin_kw",
         arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -17958,10 +17953,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_exception_new" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_exception_new__molt_context_b975588d9db84349",
-        },
-        "molt_exception_new_bound" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_exception_new_bound__molt_context_b975588d9db84349",
         },
         "molt_exception_new_builtin" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

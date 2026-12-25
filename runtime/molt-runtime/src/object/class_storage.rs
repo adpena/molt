@@ -613,42 +613,117 @@ unsafe fn uninstantiable_name(py: &PyToken<'_>, class: *mut u8) -> String {
     }
 }
 
+/// Whether `class` finds a `__new__` that is not a native one, as CPython's
+/// `slot_tp_new`.
+pub(crate) unsafe fn has_python_new(py: &PyToken<'_>, class: *mut u8) -> Result<bool, ()> {
+    use crate::builtins::functions::native_callable::NativeCallableKind;
+    unsafe {
+        let name = crate::NameId::DunderNew.bits(py);
+        let found = crate::class_attr_lookup_raw_mro(py, class, name)?;
+        Ok(found.is_some_and(|new| {
+            !crate::obj_from_bits(new).as_ptr().is_some_and(|new| {
+                NativeCallableKind::from_class(py, crate::object_class_bits(new))
+                    == Some(NativeCallableKind::Function)
+            })
+        }))
+    }
+}
+
+/// The builtin `__new__` body of an exception class. A layout with fields fixes
+/// it, as CPython's `tp_base` does; the other classes take the first builtin
+/// exception of their MRO.
+unsafe fn exception_new_slot(
+    py: &PyToken<'_>,
+    class: *mut u8,
+) -> Option<molt_obj_model::ExceptionNewSlot> {
+    use molt_obj_model::{ExceptionLayoutRoot, ExceptionNewSlot};
+    unsafe {
+        match super::class_exception_layout_root(class) {
+            ExceptionLayoutRoot::OSError => return Some(ExceptionNewSlot::OSError),
+            ExceptionLayoutRoot::BaseExceptionGroup => return Some(ExceptionNewSlot::Group),
+            _ => {}
+        }
+        crate::class_mro_view(py, class)
+            .iter()
+            .find_map(|&base| class_builtin_exception_kind(crate::obj_from_bits(base).as_ptr()?))
+            .map(|kind| kind.spec().effective_new_slot())
+    }
+}
+
 /// Refuse `declaring.__new__(class)` for a class that `declaring` cannot make:
-/// a type that has no `__new__`, or one that has its own. The text for the first
-/// is the text of a call since 3.13 (gh-78465), and the unsafe-base text on 3.12.
+/// a type that has no `__new__`, or one whose instances another body makes. The
+/// text for the first is the text of a call since 3.13 (gh-78465).
 pub(crate) unsafe fn refuse_inherited_new(
     py: &PyToken<'_>,
     declaring: u64,
     class: *mut u8,
 ) -> bool {
     unsafe {
-        let refused = class_declares(class, ClassDeclaration::DisallowInstantiation);
-        if refused && crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
-            return refuse_instantiation(py, class);
-        }
-        if !refused {
-            let bits = MoltObject::from_ptr(class).bits();
+        let bits = MoltObject::from_ptr(class).bits();
+        if class_declares(class, ClassDeclaration::DisallowInstantiation) {
+            if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+                return refuse_instantiation(py, class);
+            }
+        } else if bits == declaring {
+            return false;
+        } else if let Some(kind) = crate::obj_from_bits(declaring)
+            .as_ptr()
+            .and_then(|declaring| class_builtin_exception_kind(declaring))
+        {
+            if exception_new_slot(py, class) == Some(kind.spec().effective_new_slot()) {
+                return false;
+            }
+        } else if !class_declares(class, ClassDeclaration::StructSequence) {
             let builtins = crate::builtin_classes(py);
             let declares = |class| {
                 crate::builtins::types::native_constructors::declares_constructor(builtins, class)
             };
-            if bits == declaring
-                || !class_declares(class, ClassDeclaration::StructSequence)
-                    && !(class_declares(class, ClassDeclaration::BuiltinClass)
-                        && declares(bits)
-                        && declares(declaring))
+            if !(class_declares(class, ClassDeclaration::BuiltinClass)
+                && declares(bits)
+                && declares(declaring))
             {
                 return false;
             }
         }
+        refuse_unsafe_new(py, declaring, class)
+    }
+}
+
+/// CPython's `tp_new_wrapper` text. The class to use is the nearest one, from
+/// `class` along its layout bases, whose `__new__` is native.
+pub(crate) unsafe fn refuse_unsafe_new(py: &PyToken<'_>, declaring: u64, class: *mut u8) -> bool {
+    unsafe {
+        let mut maker = class;
+        loop {
+            match has_python_new(py, maker) {
+                Ok(false) => break,
+                Ok(true) => {}
+                Err(()) => return true,
+            }
+            maker = match super::class_layout::class_best_base(py, maker) {
+                Ok(Some(base)) => crate::obj_from_bits(base.direct).as_ptr().unwrap(),
+                Ok(None) => break,
+                Err(()) => return true,
+            };
+        }
         let base = crate::builtins::classes::class_tp_name_text(py, declaring);
-        let name = uninstantiable_name(py, class);
+        let name = unsafe_new_name(py, class);
+        let maker = unsafe_new_name(py, maker);
         crate::raise_exception::<u64>(
             py,
             crate::BuiltinExc::TypeError,
-            &format!("{base}.__new__({name}) is not safe, use {name}.__new__()"),
+            &format!("{base}.__new__({name}) is not safe, use {maker}.__new__()"),
         );
         true
+    }
+}
+
+unsafe fn unsafe_new_name(py: &PyToken<'_>, class: *mut u8) -> String {
+    let bits = MoltObject::from_ptr(class).bits();
+    if unsafe { class_declares(class, ClassDeclaration::StructSequence) } {
+        crate::builtins::structseq::native_name(py, bits)
+    } else {
+        crate::builtins::classes::class_tp_name_text(py, bits)
     }
 }
 

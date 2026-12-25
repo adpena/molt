@@ -84,7 +84,9 @@ STR_SLOTS = {
     "UnicodeEncode",
     "UnicodeTranslate",
 }
+NEW_SLOTS = {"Base", "Group", "OSError", "MemoryError"}
 BUILTIN_KEYS = {
+    "new_slot",
     "name",
     "variant",
     "bases",
@@ -235,6 +237,12 @@ def load_table(path: Path = TABLE) -> dict:
             _fail(f"builtin {name!r} has unknown layout_root")
         if row.get("str_slot") not in (None, *STR_SLOTS):
             _fail(f"builtin {name!r} has unknown str_slot")
+        if row["heap_type"] == ("new_slot" in row):
+            _fail(f"builtin {name!r}: a static type, and only one, states new_slot")
+        if row.get("new_slot", "inherited") not in {"inherited", *NEW_SLOTS}:
+            _fail(f"builtin {name!r} has unknown new_slot")
+        if not bases and row["new_slot"] == "inherited":
+            _fail(f"builtin {name!r} is the root and has no new_slot to inherit")
         if row.get("repr_slot") not in (None, "Base", "Group"):
             _fail(f"builtin {name!r} has unknown repr_slot")
         if ("former_name" in row) != ("renamed_minor" in row):
@@ -571,7 +579,7 @@ def render_model(table: dict) -> str:
     out.append(
         "use crate::exception_layout::{BuiltinExceptionSpec, ExceptionBaseSpec, "
         "ExceptionFieldPolicy, ExceptionFieldStorage, "
-        "ExceptionMissingRead, ExceptionReprSlot, ExceptionStrSlot, exception_alias, "
+        "ExceptionMissingRead, ExceptionNewSlot, ExceptionReprSlot, ExceptionStrSlot, exception_alias, "
         "exception_spec};\n"
     )
     out.append(render_payload_layout(table))
@@ -780,6 +788,8 @@ def render_model(table: dict) -> str:
             f"    exception_spec({_rust_str(row['name'])}, BuiltinExc::{row['variant']}, "
             f"{base}, {root})"
         )
+        if row.get("new_slot", "inherited") != "inherited":
+            expr += f"\n        .with_new_slot(ExceptionNewSlot::{row['new_slot']})"
         if row.get("str_slot"):
             expr += f"\n        .with_str_slot(ExceptionStrSlot::{row['str_slot']})"
         if row.get("repr_slot"):

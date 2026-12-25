@@ -259,7 +259,7 @@ pub(crate) unsafe fn construct_exception_from_args(
         };
         let (inst_bits, initialized_by_default_new) = if let Some(new_bits) = new {
             let default_new =
-                callable_matches_runtime_symbol(Some(new_bits), fn_key!(molt_exception_new_bound));
+                callable_matches_runtime_symbol(Some(new_bits), fn_key!(exception_new));
             let result = if default_new {
                 let args_ptr = alloc_tuple(_py, arguments.positional());
                 if args_ptr.is_null() {

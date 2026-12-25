@@ -18,8 +18,8 @@ enum Constructor {
     Fixed(RuntimeCallableRef, u64),
     Type,
     Io,
-    /// The exception schema declares it, as for every builtin exception.
-    Exception,
+    /// The exception table states whether the class has one.
+    Exception(BuiltinExc),
     /// `type.__call__` owns the one construction body of the exact class.
     Exact,
     /// The class has no `__new__` of its own, as a NULL `tp_new` in CPython.
@@ -65,10 +65,10 @@ builtin_constructors! {
     not_implemented_type => Exact, Inspect;
     ellipsis_type => Exact, Inspect;
     encoding_map => None, Inspect;
-    base_exception => Exception, Inspect;
-    exception => Exception, Inspect;
-    base_exception_group => Exception, Inspect;
-    exception_group => Exception, Inspect;
+    base_exception => Exception(BuiltinExc::BaseException), Inspect;
+    exception => Exception(BuiltinExc::Exception), Inspect;
+    base_exception_group => Exception(BuiltinExc::BaseExceptionGroup), Inspect;
+    exception_group => Exception(BuiltinExc::ExceptionGroup), Inspect;
     int => Variadic(fn_ref!(int_new)), Phases;
     float => Variadic(fn_ref!(float_new)), Phases;
     complex => Variadic(fn_ref!(complex_new)), Phases;
@@ -154,18 +154,31 @@ builtin_constructors! {
 
 /// Whether `class` of the builtin family has its own `__new__`.
 pub(crate) fn declares_constructor(classes: &BuiltinClasses, class: u64) -> bool {
-    !matches!(constructor(classes, class), Constructor::None)
+    match constructor(classes, class) {
+        Constructor::None => false,
+        Constructor::Exception(kind) => kind.spec().declared_new_slot().is_some(),
+        _ => true,
+    }
 }
 
-/// The published `__new__` of a class of the builtin family. Borrowed.
+/// The published `__new__` of a class of the builtin family or of a builtin
+/// exception. Borrowed.
 pub(crate) fn constructor_bits(py: &PyToken<'_>, class: u64) -> Option<u64> {
     use crate::builtins::methods;
     let spec =
         NativeCallableSpec::constructor(class).with_text_signature("($type, *args, **kwargs)");
-    Some(match constructor(builtin_classes(py), class) {
+    let exception = obj_from_bits(class).as_ptr().and_then(|class| unsafe {
+        crate::object::class_storage::class_builtin_exception_kind(class)
+    });
+    let constructor = match exception {
+        Some(kind) => Constructor::Exception(kind),
+        None => constructor(builtin_classes(py), class),
+    };
+    Some(match constructor {
         Constructor::None => return None,
-        Constructor::Exception => {
-            methods::builtin_func_bits(py, spec, fn_ref!(molt_exception_new_bound), 2)
+        Constructor::Exception(kind) => {
+            kind.spec().declared_new_slot()?;
+            methods::builtin_owner_context_func_bits(py, spec, fn_ref!(exception_new))
         }
         Constructor::Variadic(body) => methods::builtin_variadic_func_bits(py, spec, body),
         Constructor::Fixed(body, arity) => methods::builtin_func_bits(py, spec, body, arity),
@@ -220,6 +233,55 @@ pub(crate) extern "C" fn exact_new(__context: u64, declaring: u64, args: u64, kw
             return MoltObject::none().bits();
         };
         unsafe { crate::call::bind::call_exact_builtin_class(py, class, call.values(), kwargs) }
+    })
+}
+
+/// `X.__new__` of a builtin exception. The class fixes the layout and the
+/// fields; the slot of `X` decides, before the arguments are read, whether `X`
+/// may make it. Only `OSError` refuses keywords, unless a Python `__init__`
+/// reads them (CPython's `oserror_use_init`).
+pub(crate) extern "C" fn exception_new(
+    __context: u64,
+    declaring: u64,
+    args: u64,
+    kwargs: u64,
+) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let none = MoltObject::none().bits();
+        let Some(call) = Arguments::read(py, "exception", args, kwargs) else {
+            return none;
+        };
+        let Some(class) = call.new_receiver(py, declaring) else {
+            return none;
+        };
+        if call.keyword_pairs().next().is_some() {
+            match crate::builtins::exceptions::new_reads_keywords(py, class) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let name = crate::builtins::classes::class_tp_name_text(py, class);
+                    return raise_exception(
+                        py,
+                        BuiltinExc::TypeError,
+                        &format!("{name}() takes no keyword arguments"),
+                    );
+                }
+                Err(()) => return none,
+            }
+        }
+        let values = alloc_tuple(py, call.values());
+        if values.is_null() {
+            return none;
+        }
+        let values = MoltObject::from_ptr(values).bits();
+        let instance = alloc_exception_from_class_bits(py, class, values);
+        dec_ref_bits(py, values);
+        if instance.is_null() {
+            none
+        } else {
+            MoltObject::from_ptr(instance).bits()
+        }
     })
 }
 

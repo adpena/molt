@@ -202,7 +202,6 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::exceptions::exception_group::molt_exceptiongroup_subgroup;
     pub(crate) use crate::builtins::exceptions::molt_exception_add_note;
     pub(crate) use crate::builtins::exceptions::molt_exception_init_owned;
-    pub(crate) use crate::builtins::exceptions::molt_exception_new_bound;
     pub(crate) use crate::builtins::exceptions::molt_exception_reduce;
     pub(crate) use crate::builtins::exceptions::molt_exception_setstate;
     pub(crate) use crate::builtins::exceptions::molt_exception_with_traceback;
@@ -478,6 +477,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::native_constructors::dict_init;
     pub(crate) use crate::builtins::types::native_constructors::dict_new;
     pub(crate) use crate::builtins::types::native_constructors::exact_new;
+    pub(crate) use crate::builtins::types::native_constructors::exception_new;
     pub(crate) use crate::builtins::types::native_constructors::float_new;
     pub(crate) use crate::builtins::types::native_constructors::frozendict_new;
     pub(crate) use crate::builtins::types::native_constructors::frozenset_new;
@@ -2345,7 +2345,6 @@ macro_rules! attached_word_targets {
         ExceptionMatchHandler(a0, a1) -> u64 = "molt_exception_match_handler__molt_context_b975588d9db84349",
         ExceptionMessage(a0) -> u64 = "molt_exception_message__molt_context_b975588d9db84349",
         ExceptionNew(a0, a1) -> u64 = "molt_exception_new__molt_context_b975588d9db84349",
-        ExceptionNewBound(a0, a1) -> u64 = "molt_exception_new_bound__molt_context_b975588d9db84349",
         ExceptionNewBuiltinKw(a0, a1, a2, a3) -> u64 = "molt_exception_new_builtin_kw__molt_context_b975588d9db84349",
         ExceptionPrepareRaise(a0, a1) -> u64 = "molt_exception_prepare_raise__molt_context_b975588d9db84349",
         ExceptionResolveCaptured(a0) -> u64 = "molt_exception_resolve_captured__molt_context_b975588d9db84349",

@@ -478,6 +478,16 @@ pub enum ExceptionReprSlot {
     Group,
 }
 
+/// The body that a builtin's own `__new__` runs, as CPython's `tp_new`. One
+/// body may make the instances of a class only when both have the same slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExceptionNewSlot {
+    Base,
+    Group,
+    OSError,
+    MemoryError,
+}
+
 /// Canonical rows own inheritance and physical layout. Compatibility aliases
 /// own only their public name and canonical identity, so alias rows cannot
 /// silently fork the canonical class's hierarchy or storage.
@@ -509,6 +519,7 @@ pub struct BuiltinExceptionSpec {
     windows_only: bool,
     builtin_binding: bool,
     name_lookup: bool,
+    declared_new_slot: Option<ExceptionNewSlot>,
     declared_str_slot: Option<ExceptionStrSlot>,
     declared_repr_slot: Option<ExceptionReprSlot>,
     heap_type: bool,
@@ -533,6 +544,7 @@ pub(crate) const fn exception_spec(
         windows_only: false,
         builtin_binding: true,
         name_lookup: true,
+        declared_new_slot: None,
         declared_str_slot: None,
         declared_repr_slot: None,
         heap_type: false,
@@ -552,6 +564,7 @@ pub(crate) const fn exception_alias(
         windows_only: false,
         builtin_binding: true,
         name_lookup: true,
+        declared_new_slot: None,
         declared_str_slot: None,
         declared_repr_slot: None,
         heap_type: false,
@@ -594,6 +607,11 @@ impl BuiltinExceptionSpec {
         self.canonical().module
     }
 
+    pub(crate) const fn with_new_slot(mut self, slot: ExceptionNewSlot) -> Self {
+        self.declared_new_slot = Some(slot);
+        self
+    }
+
     pub(crate) const fn with_str_slot(mut self, slot: ExceptionStrSlot) -> Self {
         self.declared_str_slot = Some(slot);
         self
@@ -615,6 +633,24 @@ impl BuiltinExceptionSpec {
     /// inherit through their ordinary bases, including explicit slot calls.
     pub fn declared_str_slot(&'static self) -> Option<ExceptionStrSlot> {
         self.canonical().declared_str_slot
+    }
+
+    pub fn declared_new_slot(&'static self) -> Option<ExceptionNewSlot> {
+        self.canonical().declared_new_slot
+    }
+
+    /// The slot of the class, its own or the one of its layout base.
+    pub fn effective_new_slot(&'static self) -> ExceptionNewSlot {
+        let mut current = self.canonical();
+        loop {
+            if let Some(slot) = current.declared_new_slot {
+                return slot;
+            }
+            current = match current.bases() {
+                ExceptionBaseSpec::Root => unreachable!("the root declares its new slot"),
+                ExceptionBaseSpec::One(parent) | ExceptionBaseSpec::Two(parent, _) => parent.spec(),
+            };
+        }
     }
 
     pub fn declared_repr_slot(&'static self) -> Option<ExceptionReprSlot> {

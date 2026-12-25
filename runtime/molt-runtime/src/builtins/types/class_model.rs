@@ -813,9 +813,8 @@ pub(crate) unsafe fn admit_object_new(
         if admitted {
             return Some(class);
         }
-        let name = crate::builtins::classes::class_tp_name_text(py, bits);
-        let message = format!("object.__new__({name}) is not safe, use {name}.__new__()");
-        raise_exception(py, BuiltinExc::TypeError, &message)
+        crate::object::class_storage::refuse_unsafe_new(py, builtin_classes(py).object, class);
+        None
     }
 }
 

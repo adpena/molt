@@ -2162,12 +2162,6 @@ runtime_name = "molt_object_init_subclass"
 callable_arity = 1
 
 [[import]]
-name = "exception_new_bound"
-type = 3
-runtime_name = "molt_exception_new_bound"
-callable_arity = 2
-
-[[import]]
 name = "exception_init"
 type = 3
 runtime_name = "molt_exception_init"
@@ -11029,6 +11023,10 @@ name = "exact_new"
 path = "crate::builtins::types::native_constructors::exact_new"
 
 [[runtime_callable]]
+name = "exception_new"
+path = "crate::builtins::types::native_constructors::exception_new"
+
+[[runtime_callable]]
 name = "frame_locals_proxy_new"
 path = "crate::builtins::frames::locals_proxy::frame_locals_proxy_new"
 
@@ -12335,10 +12333,6 @@ name = "molt_exception_member_get"
 
 [[runtime_callable]]
 name = "molt_exception_member_set"
-
-[[runtime_callable]]
-name = "molt_exception_new_bound"
-path = "crate::builtins::exceptions::molt_exception_new_bound"
 
 [[runtime_callable]]
 name = "molt_exception_reduce"

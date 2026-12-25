@@ -14,6 +14,10 @@
 #   variant       the Rust variant (default: name)
 #   bases         zero (the root), one or two builtin row names
 #   layout_root   the ExceptionLayoutRoot this row introduces (default: inherited)
+#   new_slot      the ExceptionNewSlot (CPython's `tp_new`) this row declares, or
+#                 "inherited"; required for a static type, absent for a heap type,
+#                 which never declares one. CPython's SimpleExtendsException
+#                 repeats BaseException_new; its other two macros do not
 #   str_slot      the ExceptionStrSlot this row declares (default: inherited)
 #   repr_slot     the ExceptionReprSlot this row declares (default: inherited)
 #   module        the class __module__ (default "builtins"); another module makes
@@ -182,12 +186,14 @@ members = [
 [[builtin]]
 name = "BaseException"
 bases = []
+new_slot = "Base"
 str_slot = "Base"
 repr_slot = "Base"
 
 [[builtin]]
 name = "BaseExceptionGroup"
 bases = ["BaseException"]
+new_slot = "Group"
 layout_root = "BaseExceptionGroup"
 str_slot = "Group"
 repr_slot = "Group"
@@ -195,6 +201,7 @@ repr_slot = "Group"
 [[builtin]]
 name = "Exception"
 bases = ["BaseException"]
+new_slot = "Base"
 
 [[builtin]]
 name = "ExceptionGroup"
@@ -204,14 +211,17 @@ heap_type = true
 [[builtin]]
 name = "GeneratorExit"
 bases = ["BaseException"]
+new_slot = "Base"
 
 [[builtin]]
 name = "KeyboardInterrupt"
 bases = ["BaseException"]
+new_slot = "Base"
 
 [[builtin]]
 name = "SystemExit"
 bases = ["BaseException"]
+new_slot = "inherited"
 layout_root = "SystemExit"
 
 [[builtin]]
@@ -222,23 +232,28 @@ module = "asyncio.exceptions"
 [[builtin]]
 name = "ArithmeticError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "AssertionError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "AttributeError"
 bases = ["Exception"]
+new_slot = "inherited"
 layout_root = "AttributeError"
 
 [[builtin]]
 name = "BufferError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "EOFError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "PickleError"
@@ -258,25 +273,30 @@ module = "_pickle"
 [[builtin]]
 name = "ImportError"
 bases = ["Exception"]
+new_slot = "inherited"
 layout_root = "ImportError"
 str_slot = "Import"
 
 [[builtin]]
 name = "LookupError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "MemoryError"
 bases = ["Exception"]
+new_slot = "MemoryError"
 
 [[builtin]]
 name = "NameError"
 bases = ["Exception"]
+new_slot = "inherited"
 layout_root = "NameError"
 
 [[builtin]]
 name = "OSError"
 bases = ["Exception"]
+new_slot = "OSError"
 layout_root = "OSError"
 str_slot = "OSError"
 
@@ -295,10 +315,12 @@ module = "socket"
 [[builtin]]
 name = "ReferenceError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "RuntimeError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "_DeadlockError"
@@ -309,29 +331,35 @@ module = "_frozen_importlib"
 [[builtin]]
 name = "StopIteration"
 bases = ["Exception"]
+new_slot = "inherited"
 layout_root = "StopIteration"
 
 [[builtin]]
 name = "StopAsyncIteration"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "SyntaxError"
 bases = ["Exception"]
+new_slot = "inherited"
 layout_root = "SyntaxError"
 str_slot = "Syntax"
 
 [[builtin]]
 name = "SystemError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "TypeError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "ValueError"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "StatisticsError"
@@ -355,95 +383,118 @@ name_lookup = false
 [[builtin]]
 name = "Warning"
 bases = ["Exception"]
+new_slot = "Base"
 
 [[builtin]]
 name = "FloatingPointError"
 bases = ["ArithmeticError"]
+new_slot = "Base"
 
 [[builtin]]
 name = "OverflowError"
 bases = ["ArithmeticError"]
+new_slot = "Base"
 
 [[builtin]]
 name = "ZeroDivisionError"
 bases = ["ArithmeticError"]
+new_slot = "Base"
 
 [[builtin]]
 name = "ModuleNotFoundError"
 bases = ["ImportError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "IndexError"
 bases = ["LookupError"]
+new_slot = "Base"
 
 [[builtin]]
 name = "KeyError"
 bases = ["LookupError"]
+new_slot = "inherited"
 str_slot = "KeyError"
 
 [[builtin]]
 name = "UnboundLocalError"
 bases = ["NameError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "ConnectionError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "BrokenPipeError"
 bases = ["ConnectionError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "ConnectionAbortedError"
 bases = ["ConnectionError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "ConnectionRefusedError"
 bases = ["ConnectionError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "ConnectionResetError"
 bases = ["ConnectionError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "BlockingIOError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "ChildProcessError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "FileExistsError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "FileNotFoundError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "InterruptedError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "IsADirectoryError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "NotADirectoryError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "PermissionError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "ProcessLookupError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "TimeoutError"
 bases = ["OSError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "UnsupportedOperation"
@@ -453,89 +504,109 @@ module = "_io"
 [[builtin]]
 name = "NotImplementedError"
 bases = ["RuntimeError"]
+new_slot = "Base"
 
 [[builtin]]
 name = "PythonFinalizationError"
 bases = ["RuntimeError"]
+new_slot = "Base"
 since_minor = 13
 
 [[builtin]]
 name = "RecursionError"
 bases = ["RuntimeError"]
+new_slot = "Base"
 
 [[builtin]]
 name = "IndentationError"
 bases = ["SyntaxError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "TabError"
 bases = ["IndentationError"]
+new_slot = "inherited"
 
 [[builtin]]
 name = "UnicodeError"
 bases = ["ValueError"]
+new_slot = "Base"
 
 [[builtin]]
 name = "UnicodeDecodeError"
 bases = ["UnicodeError"]
+new_slot = "Base"
 layout_root = "UnicodeDecodeError"
 str_slot = "UnicodeDecode"
 
 [[builtin]]
 name = "UnicodeEncodeError"
 bases = ["UnicodeError"]
+new_slot = "Base"
 layout_root = "UnicodeEncodeError"
 str_slot = "UnicodeEncode"
 
 [[builtin]]
 name = "UnicodeTranslateError"
 bases = ["UnicodeError"]
+new_slot = "Base"
 layout_root = "UnicodeTranslateError"
 str_slot = "UnicodeTranslate"
 
 [[builtin]]
 name = "DeprecationWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "PendingDeprecationWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "RuntimeWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "SyntaxWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "UserWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "FutureWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "ImportWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "UnicodeWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "BytesWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "ResourceWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 [[builtin]]
 name = "EncodingWarning"
 bases = ["Warning"]
+new_slot = "Base"
 
 # Rows append here so earlier kind codes stay stable.
 [[builtin]]
@@ -550,6 +621,7 @@ renamed_minor = 13
 [[builtin]]
 name = "ImportCycleError"
 bases = ["ImportError"]
+new_slot = "inherited"
 since_minor = 15
 
 [[alias]]

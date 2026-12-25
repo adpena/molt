@@ -204,6 +204,7 @@ pub enum RuntimeCallable {
     dict_values_method = 0xFFFFFF72211391D5,
     exact_new = 0xFFFFFF0C8E64AE1F,
     exception_group_repr = 0xFFFFFFFEF600D47B,
+    exception_new = 0xFFFFFFA65377628A,
     exception_repr = 0xFFFFFFC905195EB6,
     exception_str = 0xFFFFFF479792F7C4,
     float_abs_slot = 0xFFFFFF2D0303824F,
@@ -1245,7 +1246,6 @@ pub enum RuntimeCallable {
     molt_exception_member_delete = 0xFFFFFFE8A7965D99,
     molt_exception_member_get = 0xFFFFFF5B15EA0552,
     molt_exception_member_set = 0xFFFFFF41D365C7AF,
-    molt_exception_new_bound = 0xFFFFFFCE806CA1A9,
     molt_exception_new_builtin_kw = 0xFFFFFF6E890738FB,
     molt_exception_prepare_raise = 0xFFFFFFB6E25CFAD6,
     molt_exception_reduce = 0xFFFFFF85BCB01913,
@@ -3627,6 +3627,7 @@ const _: () = {
     assert!(RuntimeCallable::dict_values_method.key() == runtime_callable_key("dict_values_method"));
     assert!(RuntimeCallable::exact_new.key() == runtime_callable_key("exact_new"));
     assert!(RuntimeCallable::exception_group_repr.key() == runtime_callable_key("exception_group_repr"));
+    assert!(RuntimeCallable::exception_new.key() == runtime_callable_key("exception_new"));
     assert!(RuntimeCallable::exception_repr.key() == runtime_callable_key("exception_repr"));
     assert!(RuntimeCallable::exception_str.key() == runtime_callable_key("exception_str"));
     assert!(RuntimeCallable::float_abs_slot.key() == runtime_callable_key("float_abs_slot"));
@@ -4668,7 +4669,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_exception_member_delete.key() == runtime_callable_key("molt_exception_member_delete"));
     assert!(RuntimeCallable::molt_exception_member_get.key() == runtime_callable_key("molt_exception_member_get"));
     assert!(RuntimeCallable::molt_exception_member_set.key() == runtime_callable_key("molt_exception_member_set"));
-    assert!(RuntimeCallable::molt_exception_new_bound.key() == runtime_callable_key("molt_exception_new_bound"));
     assert!(RuntimeCallable::molt_exception_new_builtin_kw.key() == runtime_callable_key("molt_exception_new_builtin_kw"));
     assert!(RuntimeCallable::molt_exception_prepare_raise.key() == runtime_callable_key("molt_exception_prepare_raise"));
     assert!(RuntimeCallable::molt_exception_reduce.key() == runtime_callable_key("molt_exception_reduce"));

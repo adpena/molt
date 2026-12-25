@@ -188,20 +188,6 @@ pub unsafe extern "C" fn molt_exception_new_from_class(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_exception_new_from_class_attached_body(_py, class_bits, args_bits)
 }
-#[unsafe(export_name = "molt_exception_new_bound__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_exception_new_bound(
-    __context: u64,
-    class_bits: u64,
-    args_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_exception_new_bound,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_exception_new_bound_attached_body(_py, class_bits, args_bits)
-}
 #[unsafe(export_name = "molt_exception_init__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_exception_init(
