@@ -452,8 +452,9 @@ Each row closes when its program passes on the new solver.
 | `premise.rs:294-297`, `replaced_hooks` | `None` means "not stated", but reads as "not replaced"; the owner-scan path (`owner_scans/mod.rs:592-598`) never states it |
 | `namespace_graph.rs`, `premise` and the `ComputedMemberStore` arm of `add` | A store of a computed name on a receiver it cannot name: `def put(t): setattr(t, input(), 1)`, then `put(victim)`. It joins only the stores with a known name to the names that others write into `victim` |
 
-The last row is HF-1508: read on main b2a1de724c on 2026-12-25, not run. Unlike the others, it does not wait for the new
-solver. `lane/discovery-cut` holds its repair. That lane also found routes that a flow of modules must follow. Main was not
+The last row is HF-1508: read on main b2a1de724c on 2026-12-25, not run. `verified_namespace_premises.md`
+puts a module object handed to a generic writer outside the contract, so the owner decides first whether it is a defect.
+`lane/discovery-cut` tried a repair. That lane also found routes that a flow of modules must follow. Main was not
 checked for them, so they are cases for the new solver's tests, not known defects. In each one `m` is a module, and code
 stores on it or calls it at the far end.
 
