@@ -69,3 +69,25 @@ pub(super) unsafe fn refuse_raw(py: &PyToken<'_>, raw: *mut u8, operation: NameI
         text(Some(declarer), operation).expect("a raw stream names its own text"),
     )
 }
+
+pub(super) enum Direction {
+    Read,
+    Write,
+}
+
+/// The answer of an open stream that cannot read or cannot write.
+#[cold]
+pub(super) unsafe fn refuse_direction(
+    py: &PyToken<'_>,
+    stream: *mut u8,
+    direction: Direction,
+) -> u64 {
+    let file = unsafe { StreamClass::of_stream(py, stream) } == Some(StreamClass::FileIO);
+    let text = match (direction, file) {
+        (Direction::Read, true) => "File not open for reading",
+        (Direction::Read, false) => "not readable",
+        (Direction::Write, true) => "File not open for writing",
+        (Direction::Write, false) => "not writable",
+    };
+    raise_exception(py, BuiltinExc::UnsupportedOperation, text)
+}

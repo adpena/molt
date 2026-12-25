@@ -59,7 +59,7 @@ pub(crate) fn molt_file_read_attached_body(
                 return closed::refuse(_py, ptr, crate::NameId::Read);
             }
             if !handle.readable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -297,7 +297,7 @@ pub(crate) fn molt_file_read1_attached_body(
                 return closed::refuse(_py, ptr, crate::NameId::Read1);
             }
             if !handle.readable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -526,7 +526,7 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
                 return closed::refuse(_py, ptr, crate::NameId::Readall);
             }
             if !handle.readable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -671,7 +671,7 @@ pub(crate) fn molt_file_readline_attached_body(
                 return closed::refuse(_py, ptr, crate::NameId::Readline);
             }
             if !handle.readable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -864,7 +864,7 @@ pub(crate) fn molt_file_readlines_attached_body(
                 return closed::refuse(_py, ptr, crate::NameId::Readlines);
             }
             if !handle.readable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
             let hint_obj = obj_from_bits(hint_bits);
             let hint = if hint_obj.is_none() {
@@ -1256,7 +1256,7 @@ pub(crate) fn molt_file_peek_attached_body(
                 return closed::refuse(_py, ptr, crate::NameId::Peek);
             }
             if !handle.readable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not readable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
             if handle.text {
                 return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "peek");

@@ -17,6 +17,8 @@ use molt_runtime_core::OwnedRuntimeValue;
 pub(super) struct Released {
     /// The underlying stream that `detach` gives away.
     pub(super) stream: u64,
+    /// The operating system refused to close the descriptor.
+    pub(super) close_error: Option<PathIoError>,
     memory: u64,
 }
 
@@ -52,6 +54,7 @@ pub(super) fn enter(handle: &mut MoltFileHandle, to: StreamLifecycle) -> Release
     let from = std::mem::replace(&mut handle.lifecycle, to);
     let mut released = Released {
         stream: none,
+        close_error: None,
         memory: none,
     };
     match to {
@@ -59,7 +62,7 @@ pub(super) fn enter(handle: &mut MoltFileHandle, to: StreamLifecycle) -> Release
         StreamLifecycle::Closed => {
             handle.buffered_raw_position = None;
             if from != StreamLifecycle::Closed && handle.owns_fd {
-                close_resource(handle);
+                released.close_error = close_resource(handle);
             }
         }
         StreamLifecycle::Uninitialized | StreamLifecycle::Detached => {
@@ -76,22 +79,47 @@ pub(super) fn enter(handle: &mut MoltFileHandle, to: StreamLifecycle) -> Release
     released
 }
 
-/// Close the resource of a stream that owns one.
-fn close_resource(handle: &MoltFileHandle) {
+/// Close the resource of a stream that owns one. The descriptor is gone in
+/// every case; the answer is the error of the operating system.
+fn close_resource(handle: &MoltFileHandle) -> Option<PathIoError> {
     let StreamBacking::Owned(state) = &handle.backing else {
-        return;
+        return None;
     };
-    let had_backend = state.backend.lock().unwrap().take().is_some();
+    let backend = state.backend.lock().unwrap().take();
+    let had_backend = backend.is_some();
     if crate::runtime_flags::enabled(crate::runtime_flags::RuntimeFlag::MOLT_DEBUG_FILE_CLOSE) {
         eprintln!(
             "molt file_handle_close handle={handle:p} closefd={} had_backend={had_backend}",
             handle.closefd,
         );
     }
-    #[cfg(windows)]
-    if had_backend && let Some(fd) = state.crt_fd.lock().unwrap().take() {
-        unsafe { libc::close(fd as libc::c_int) };
+    let Some(MoltFileBackend::File(file)) = backend else {
+        return None;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        if unsafe { libc::close(file.into_raw_fd()) } < 0 {
+            return Some(PathIoError::from_native(std::io::Error::last_os_error()));
+        }
     }
+    #[cfg(windows)]
+    {
+        // The file has its own duplicate of the handle.
+        drop(file);
+        let descriptor = state.crt_fd.lock().unwrap().take();
+        if let Some(descriptor) = descriptor
+            && unsafe { libc::close(descriptor as libc::c_int) } < 0
+        {
+            return Some(PathIoError::canonical(
+                unsafe { *crate::windows_abi::_errno() },
+                "",
+            ));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    drop(file);
+    None
 }
 
 /// The first step of every `__init__`, after its arguments converted. A stream

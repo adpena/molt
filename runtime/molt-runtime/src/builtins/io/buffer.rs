@@ -260,44 +260,71 @@ pub(super) fn seek_error(error: std::io::Error) -> PathIoError {
     PathIoError::from_native(error)
 }
 
+/// `lseek`. The operating system judges the origin and the position.
+fn host_file_lseek(
+    state: &MoltFileState,
+    file: &mut std::fs::File,
+    offset: i64,
+    whence: libc::c_int,
+) -> Result<u64, PathIoError> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let _ = state;
+        let position = unsafe { libc::lseek(file.as_raw_fd(), offset as libc::off_t, whence) };
+        u64::try_from(position).map_err(|_| seek_error(std::io::Error::last_os_error()))
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::SeekFrom;
+        let from = match whence {
+            0 => u64::try_from(offset).ok().map(SeekFrom::Start),
+            1 => Some(SeekFrom::Current(offset)),
+            2 => Some(SeekFrom::End(offset)),
+            _ => None,
+        };
+        let from = from.ok_or_else(|| PathIoError::canonical(libc::EINVAL, "Invalid argument"))?;
+        host_file_seek(state, file, from).map_err(seek_error)
+    }
+}
+
+/// Move the position of a file of the host or of the virtual file system.
 pub(super) unsafe fn backend_seek(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
-    from: std::io::SeekFrom,
+    offset: i64,
+    whence: libc::c_int,
 ) -> Result<u64, u64> {
-    unsafe {
-        match backend {
-            MoltFileBackend::File(file) => {
-                match host_file_seek(file_handle_physical_state(_py, handle)?, file, from) {
-                    Ok(pos) => Ok(pos),
-                    Err(error) => Err(seek_error(error).raise_errno(_py, None)),
-                }
-            }
-            MoltFileBackend::Memory(mem) => {
-                // Memory stream positions are target Py_ssize_t values, not
-                // OS file offsets. Widen before adding and commit only after
-                // checking the target bound; negative relative seeks clamp.
-                let pos = match from {
-                    std::io::SeekFrom::Start(pos) => i128::from(pos),
-                    std::io::SeekFrom::Current(delta) => mem.pos as i128 + i128::from(delta),
-                    std::io::SeekFrom::End(delta) => {
-                        memory_backend_bytes(_py, handle)?.len() as i128 + i128::from(delta)
-                    }
-                }
-                .max(0);
-                let pos = isize::try_from(pos).map_err(|_| {
-                    raise_exception::<u64>(_py, BuiltinExc::OverflowError, "new position too large")
-                })?;
-                mem.pos = pos as usize;
-                Ok(mem.pos as u64)
-            }
-            MoltFileBackend::Text(_) => Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::UnsupportedOperation,
-                "seek on text backend",
-            )),
+    match backend {
+        MoltFileBackend::File(file) => {
+            let state = file_handle_physical_state(py, handle)?;
+            host_file_lseek(state, file, offset, whence)
+                .map_err(|error| error.raise_errno(py, None))
         }
+        MoltFileBackend::Memory(memory) => {
+            let base = match whence {
+                0 => Some(0),
+                1 => Some(memory.pos),
+                2 => Some(unsafe { memory_backend_bytes(py, handle) }?.len()),
+                _ => None,
+            };
+            let position = base
+                .map(|base| base as i128 + i128::from(offset))
+                .and_then(|position| usize::try_from(position).ok())
+                .filter(|&position| isize::try_from(position).is_ok());
+            let Some(position) = position else {
+                let error = PathIoError::canonical(libc::EINVAL, "Invalid argument");
+                return Err(error.raise_errno(py, None));
+            };
+            memory.pos = position;
+            Ok(position as u64)
+        }
+        MoltFileBackend::Text(_) => Err(raise_exception(
+            py,
+            BuiltinExc::UnsupportedOperation,
+            "seek on text backend",
+        )),
     }
 }
 
@@ -334,7 +361,7 @@ pub(super) unsafe fn backend_truncate(
                 Ok(()) => Ok(()),
                 Err(error) => Err(PathIoError::from_native(error).raise_errno(_py, None)),
             },
-            MoltFileBackend::Memory(mem) => {
+            MoltFileBackend::Memory(_) => {
                 let ptr = memory_backend_ptr_from_bits(_py, memory_backend_bits(handle))?;
                 crate::object::buffer_exports::bytearray_require_unexported(_py, ptr)?;
                 let size_usize = usize::try_from(size).map_err(|_| {
@@ -348,9 +375,6 @@ pub(super) unsafe fn backend_truncate(
                     data.resize(size_usize, 0);
                 })
                 .ok_or_else(|| MoltObject::none().bits())?;
-                if mem.pos > size_usize {
-                    mem.pos = size_usize;
-                }
                 Ok(())
             }
             MoltFileBackend::Text(_) => Err(raise_exception::<_>(

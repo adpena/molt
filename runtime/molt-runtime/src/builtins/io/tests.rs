@@ -899,7 +899,6 @@ fn text_positions_preserve_raw_offsets_and_disjoint_decoder_cookies() {
 fn memory_positions_use_target_ssize_bounds_and_preserve_failure_position() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let classes = crate::builtin_classes(py);
         let data = crate::MoltObject::from_ptr(crate::alloc_bytes(py, b"abc")).bits();
         let text = io_string(py, "abc");
         let newline = io_string(py, "\n");

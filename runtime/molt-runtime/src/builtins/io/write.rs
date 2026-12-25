@@ -78,7 +78,7 @@ unsafe fn file_write_once(
                 return closed::refuse(py, pointer, crate::NameId::Write);
             }
             if !handle.writable {
-                return raise_exception(py, BuiltinExc::UnsupportedOperation, "not writable");
+                return closed::refuse_direction(py, pointer, closed::Direction::Write);
             }
             let state = match file_handle_physical_state(py, handle) {
                 Ok(state) => state.clone(),
@@ -217,7 +217,7 @@ pub(crate) fn molt_file_write_attached_body(
                 return closed::refuse(_py, ptr, crate::NameId::Write);
             }
             if !handle.writable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not writable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Write);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -409,7 +409,7 @@ pub(crate) fn molt_file_writelines_attached_body(
                 return closed::refuse(_py, ptr, crate::NameId::Writelines);
             }
             if !handle.writable {
-                return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "not writable");
+                return closed::refuse_direction(_py, ptr, closed::Direction::Write);
             }
         }
         let Some(mut iterator) = crate::object::iterable::OwnedIterator::new(_py, lines_bits)
@@ -518,12 +518,8 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
 }
 
 /// Close a stream that holds its own resource. A writable file of the virtual
-/// file system gets its bytes first, once. A failure of that step leaves no
-/// open resource; the caller raises it.
-pub(super) unsafe fn close_storage(
-    py: &PyToken<'_>,
-    pointer: *mut u8,
-) -> Result<Option<(crate::vfs::VfsError, String)>, u64> {
+/// file system gets its bytes first, once. A failure leaves no open resource.
+pub(super) unsafe fn close_storage(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
     let handle = || unsafe { &mut *file_handle_ptr(pointer) };
     let entry = vfs_writeback_take(py, file_handle_physical_state(py, handle())?);
     let published = entry
@@ -536,8 +532,16 @@ pub(super) unsafe fn close_storage(
                 .map(|error| (error, path)))
         })
         .transpose();
-    lifecycle::enter(handle(), StreamLifecycle::Closed).release(py);
-    Ok(published?.flatten())
+    let mut released = lifecycle::enter(handle(), StreamLifecycle::Closed);
+    let close_error = released.close_error.take();
+    released.release(py);
+    if let Some((error, path)) = published?.flatten() {
+        return Err(raise_vfs_error(py, error, &path));
+    }
+    match close_error {
+        Some(error) => Err(error.raise_errno(py, None)),
+        None => Ok(()),
+    }
 }
 
 /// The close that `FileIO.__init__` makes before it opens again.
@@ -545,10 +549,7 @@ pub(super) unsafe fn close_file(py: &PyToken<'_>, pointer: *mut u8) -> Result<()
     if unsafe { (*file_handle_ptr(pointer)).lifecycle } != StreamLifecycle::Open {
         return Ok(());
     }
-    match unsafe { close_storage(py, pointer) }? {
-        Some((error, path)) => Err(raise_vfs_error(py, error, &path)),
-        None => Ok(()),
-    }
+    unsafe { close_storage(py, pointer) }
 }
 
 pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bits: u64) -> u64 {
@@ -678,11 +679,9 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
             // The leaf of a native chain owns both the publication and the
             // physical close.
             match unsafe { close_storage(_py, ptr) } {
-                Ok(Some((error, path))) => return raise_vfs_error(_py, error, &path),
-                Err(error) => return error,
-                Ok(None) => {}
+                Ok(()) => MoltObject::none().bits(),
+                Err(error) => error,
             }
-            MoltObject::none().bits()
         })();
         io_chain_close_error(_py, flush_error);
         if exception_pending(_py) {

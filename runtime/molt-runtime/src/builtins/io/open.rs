@@ -1,6 +1,5 @@
 use super::*;
 use crate::BuiltinExc;
-use crate::object::StreamLifecycle;
 use crate::runtime_flags::{self, RuntimeFlag};
 use molt_runtime_core::OwnedRuntimeValue;
 #[cfg(not(windows))]
@@ -1002,10 +1001,9 @@ fn initialize_file(
     })();
     if published.is_err() {
         opened.disown();
-        if handle().lifecycle == StreamLifecycle::Open {
-            // The first error stays the one that the caller sees.
-            let _ = unsafe { super::write::close_storage(py, pointer) };
-        }
+        let error = crate::builtins::exceptions::take_raised(py);
+        let _ = unsafe { super::write::close_file(py, pointer) };
+        super::io_chain_close_error(py, error);
     }
     published
 }

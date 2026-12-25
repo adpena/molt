@@ -157,10 +157,10 @@ unsafe fn raw_write<T: ?Sized>(
                 return Err(closed::refuse_raw(py, pointer, crate::NameId::Write));
             }
             if !handle.writable {
-                return Err(raise_exception(
+                return Err(closed::refuse_direction(
                     py,
-                    BuiltinExc::UnsupportedOperation,
-                    "not writable",
+                    pointer,
+                    closed::Direction::Write,
                 ));
             }
             let state = file_handle_physical_state(py, handle)?.clone();
