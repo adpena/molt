@@ -6,6 +6,15 @@ events = []
 module = types.ModuleType("probe")
 
 
+class Flag:
+    def __init__(self, busy):
+        self.busy = busy
+
+    def __bool__(self):
+        events.append("flag tested")
+        return self.busy
+
+
 class Spec:
     def __init__(self, busy):
         self.busy = busy
@@ -14,7 +23,7 @@ class Spec:
     def _initializing(self):
         del module.__spec__
         events.append("spec read")
-        return self.busy
+        return Flag(self.busy)
 
     def __del__(self):
         events.append(f"spec freed {self.busy}")
