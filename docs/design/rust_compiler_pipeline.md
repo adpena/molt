@@ -3464,7 +3464,7 @@ CPython evaluates 50 texts at `dataclasses.py:499` when it imports the Lib (HF-1
 
 1. *It is not trusted.* A wrong text is a refusal. A wrong record fails its check, and the site takes the runtime call. So an error in the evaluator cannot give a wrong result.
 2. *The step is small and closed.* Up to the store of the methods, `dataclasses.py` runs at most 24 functions, 772 lines, and the first branch of `annotationlib.get_annotations`. They use 12 kinds of statement. The evaluator lacks one, `match`.
-   They call 20 native operations. It has 5. It lacks frames for library calls, instances, classes and dictionaries.
+   They call 20 native operations. It has 6. It lacks frames for library calls, instances, classes and dictionaries.
 3. *The other executors do not serve the record.* See the options.
 
 **Its end.** Native operations get one body each at object level (`discovery_value_flow.md`, "Native code: the end state"). Then the
