@@ -347,6 +347,8 @@ class FarmHeld(DriverError):
 # The longest a client waits for holders to finish: one post-submit run.
 FARM_HOLDER_WAIT_SECONDS = 3600
 FARM_HOLDER_POLL_SECONDS = 30
+# A short network break must not pass as an absent host.
+SILENCE_CONFIRM_SECONDS = 5
 
 
 def silent_hosts(
@@ -355,13 +357,15 @@ def silent_hosts(
     gates: Sequence[SelectedGate],
     *,
     config: GateConfig,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[str, ...]:
     """The hosts whose cells admit ``gates``, when no such host answers.
 
-    Silence is two failed SSH connections in a row. A host that answers late,
-    refuses or fails its probe is not silent: placement judges it."""
+    Silence is two probes, some seconds apart, that reach no machine. A host
+    that answers late, refuses or fails its probe is not silent: placement
+    judges it."""
     from molt.uv_environment import pinned_python
-    from tools.cross_run import HostUnreachable
+    from tools.cross_run import HostSilent
 
     pin = pinned_python(repo)
     hosts = [
@@ -371,10 +375,12 @@ def silent_hosts(
         and not config.refused(host.identity(pin), gates)
     ]
     for host in hosts:
-        for _ in range(2):
+        for pause in (0, SILENCE_CONFIRM_SECONDS):
+            if pause:
+                sleep(pause)
             try:
                 farm_state(host)
-            except HostUnreachable:
+            except HostSilent:
                 continue
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                 return ()

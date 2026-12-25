@@ -14422,6 +14422,7 @@ def test_a_farm_share_goes_only_to_a_host_that_admits_it_whole(
         Host,
         HostOS,
         HostUnreachable,
+        refuse_lost_connection,
     )
     from tools.molt_dev_policy import SelectedGate
 
@@ -14483,8 +14484,8 @@ profile = "portability"
             tmp_path, FarmPurpose.PRECHECK, [x86, arm], config=config
         )
 
-    # 2026-12-25: the only x86_64 host left the network. Only refused SSH
-    # connections make a host silent. A slow or failing probe does not.
+    # 2026-12-25: the only x86_64 host left the network. Only two probes that
+    # reach no machine make a host silent. SSH also exits 255 for a live host.
     def silent(
         *gates: SelectedGate, **faults: Exception | tuple[Exception, ...]
     ) -> tuple[str, ...]:
@@ -14499,11 +14500,33 @@ profile = "portability"
         with monkeypatch.context() as patch:
             patch.setattr(trunk_landing, "farm_state", probe)
             return trunk_landing.silent_hosts(
-                tmp_path, FarmPurpose.PRECHECK, gates, config=config
+                tmp_path,
+                FarmPurpose.PRECHECK,
+                gates,
+                config=config,
+                sleep=lambda _: None,
             )
 
-    gone = HostUnreachable("could not resolve")
+    def ssh_fault(stderr: str) -> Exception:
+        with pytest.raises(HostUnreachable) as caught:
+            refuse_lost_connection(
+                "gate", subprocess.CompletedProcess(["ssh"], 255, "", stderr)
+            )
+        return caught.value
+
+    gone = ssh_fault("ssh: Could not resolve hostname h: not known\r\n")
     assert silent(x86, gate=gone) == ("gate",)
+    down = ssh_fault("ssh: connect to host h port 22: Operation timed out\r\n")
+    assert silent(x86, gate=(gone, down)) == ("gate",)
+    for alive in (
+        "ssh: connect to host h port 22: Connection refused\r\n",
+        "u@h: Permission denied (publickey).\r\n",
+        "Host key verification failed.\r\n",
+        "Connection timed out during banner exchange\r\n",
+        "Read from remote host h: Connection reset by peer\r\n",
+        "Wsl/Service/E_UNEXPECTED",
+    ):
+        assert silent(x86, gate=ssh_fault(alive)) == ()
     assert silent(x86) == ()
     assert silent(x86, gate=(gone,)) == ()
     assert silent(x86, gate=subprocess.TimeoutExpired("ssh", 1)) == ()

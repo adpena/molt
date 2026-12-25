@@ -826,8 +826,12 @@ def compare_selection(
     remaining_seconds: float,
     approval: OwnerApproval | None = None,
     parallel_base: Sequence[PrecheckResult] = (),
+    unanswered: Sequence[SelectedGate] = (),
 ) -> Decision:
-    """Measure the same affected work on the pinned parent, never on a moving ref."""
+    """Measure the same affected work on the pinned parent, never on a moving ref.
+
+    ``unanswered`` gates have no observation: no host of their cell answers.
+    The base cannot run them either, so they enter no comparison."""
     from tools.molt_dev_policy import (
         changed_test_files,
         landing_gate_config,
@@ -938,7 +942,7 @@ def compare_selection(
     # whole here.
     named = {
         argument.partition("::")[0]
-        for gate in trials
+        for gate in (*trials, *unanswered)
         if gate.precheck
         for argument in gate.argv
         if argument.startswith("tests/")

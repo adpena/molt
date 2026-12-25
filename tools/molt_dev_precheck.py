@@ -697,9 +697,8 @@ def precheck_landing(
 
         # A gate this host can run, or that has no cell, is never left out.
         here = config.foreign_cells()
-        for group in config.farm_groups(farm_host, remote):
-            if any(config.runs_on(gate, here) for gate in group):
-                continue
+        bound = [gate for gate in remote if not config.runs_on(gate, here)]
+        for group in config.farm_groups(farm_host, bound):
             silent = silent_hosts(
                 controller_repo, FarmPurpose.PRECHECK, group, config=config
             )

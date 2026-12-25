@@ -302,12 +302,16 @@ run `811a05d7` deferred two Linux x86_64 gates on macOS before farm placement.
 base run on the same farm host. A busy host waits within the admission budget.
 If a selected cell has no eligible executor, precheck reports the missing
 requirement and owner and cannot certify the landing. One case differs (owner,
-2026-12-25): `trunk_landing.silent_hosts` finds that every host of the cell
-refuses the SSH connection twice. `land --fast` then runs all other gates and
-names each gate of that cell, with the silent host, as unproven in the receipt
-and the commit. Postsubmit selects that gate again from last-green and proves
-it when the host answers. A busy, slow or failing host is not silent, and a
-forced landing admits no deferral. The current Linux
+2026-12-25): `trunk_landing.silent_hosts` finds no machine at the address of
+any host of the cell, in two probes some seconds apart. `land --fast` then runs
+all other gates and names each gate of that cell, with the silent host, as
+unproven in the receipt and the commit. The next postsubmit run after the host
+returns selects the gate again, because last-green has not moved. Nothing
+starts that run by itself, and HF-1130 owns a last-green that moves past a
+deferred gate. A host that refuses, or is busy, slow or failing, is not silent.
+A DNS or network fault of the workstation looks the same as an absent host. A
+forced landing admits no deferral, and a receipt that names one is not reused.
+The current Linux
 portability cells all fit on molt-gate. A farm share requires one host.
 
 The Mac serializes the farm's `SelectedGate` values and their

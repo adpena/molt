@@ -749,6 +749,8 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             and receipt["status"] == landing_receipt.ReceiptStatus.PASSED
             and head in receipt["commits"]
             and mode is PrecheckMode.LAND
+            # Its silent host may answer now.
+            and not receipt["deferred"]
             and all(
                 gate.get("backend_profile") != LandingBackendCargoProfile.RELEASE
                 for gate in receipt["gates"]
@@ -911,6 +913,11 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
                             (run.output_dir, run.farm_host) for run in precheck.runs
                         ),
                         parallel_base=precheck.parallel_base,
+                        unanswered=tuple(
+                            item.command
+                            for item in precheck.deferred
+                            if item.unanswered
+                        ),
                         incomplete=bool(failed_gates)
                         and not all(item.unanswered for item in precheck.deferred),
                         advanced=advanced.is_set,
