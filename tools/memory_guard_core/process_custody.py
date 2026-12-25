@@ -710,7 +710,8 @@ class ChildExecutionClock:
         self.exit_census_samples: Mapping[int, ProcessSample] | None = None
         self.exit_census_error: str | None = None
         # Set under ``reap_signal_lock`` when the guard SIGKILLs the reserved
-        # group; the exit census then drains survivors before the reap.
+        # group, or aborts its root alone; the exit census then drains
+        # survivors before the reap.
         self.group_killed = False
         self.reserved_group_kills = 0
         self.done = threading.Event()
@@ -900,12 +901,24 @@ class ChildExecutionClock:
         if self.exit_census is None:
             return
         pgid = self.proc.pid
+
+        def kill_group() -> None:
+            with self.reap_signal_lock:
+                # "missing" or "refused" (XNU EPERM: every member is exiting)
+                # leaves nothing to kill; the next census observes that.
+                action = _send_process_group_signal_action(pgid, fallback_kill_signal())
+            if action.result == "sent":
+                self.reserved_group_kills += 1
+
         for round_ in range(_RESERVED_GROUP_KILL_ROUNDS + 1):
             try:
                 census = self.exit_census()
             except (KeyboardInterrupt, Exception) as exc:
-                # The census is evidence, never a precondition: the reap goes on.
+                # The census is evidence, never a precondition: the reap goes
+                # on, and so does the kill. No later signal can name the group.
                 self.exit_census_error = f"{type(exc).__name__}: {exc}"
+                if self.group_killed:
+                    kill_group()
                 return
             self.exit_census_samples = census
             if (
@@ -917,12 +930,7 @@ class ChildExecutionClock:
                 )
             ):
                 return
-            with self.reap_signal_lock:
-                # "missing" or "refused" (XNU EPERM: every member is exiting)
-                # leaves nothing to kill; the next census observes that.
-                action = _send_process_group_signal_action(pgid, fallback_kill_signal())
-            if action.result == "sent":
-                self.reserved_group_kills += 1
+            kill_group()
             time.sleep(_EXIT_PROBE_INTERVAL_S)
 
     def _internal_poll(self, *_args, **_kwargs):
@@ -1021,7 +1029,10 @@ def owned_root_group_signal(
             if diagnostic:
                 # The unreaped child reserves this PID even after exec or a
                 # disabled handler. Abort is a fatal timeout signal, not a
-                # harmless diagnostic request. Never send it to descendants.
+                # harmless diagnostic request. Never send it to descendants:
+                # the exit census kills them while the dead root still
+                # reserves their group, which no later signal can name.
+                clock.group_killed = True
                 actions.append(
                     replace(
                         _send_pid_signal_action(proc.pid, signal.SIGABRT),
