@@ -1,4 +1,8 @@
-"""One revision-addressed copy of the CPython sources that a build may read."""
+"""One revision-addressed copy of the pinned CPython sources.
+
+A build reads `Lib` and the C sources. The reference and test-input files have
+their own directories, and no function here gives a build their place.
+"""
 
 from __future__ import annotations
 
@@ -8,12 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
-    from molt._stdlib_members_generated import (
-        Member,
-        ReleaseIndex,
-        SourcePin,
-        SourceUse,
-    )
+    from molt._stdlib_members_generated import Member, ReleaseIndex, SourcePin
+    from molt._stdlib_reference_pins_generated import ReferencePin, ReferenceUse
 
 
 def source_index(release: str) -> ReleaseIndex:
@@ -52,37 +52,55 @@ class _SourceTree(NamedTuple):
 
     root: Path
     upstream: str
-    files: Mapping[str, Member | SourcePin]
-    # None for `Lib`, which every build reads.
-    use: SourceUse | None = None
+    files: Mapping[str, Member | SourcePin | ReferencePin]
+    # Set for a tree that no build reads.
+    use: ReferenceUse | None = None
 
 
-def _use_tree(checkout: Path, index: ReleaseIndex, use: SourceUse) -> _SourceTree:
-    """One directory for each use, so a build's root holds only build files."""
-    from molt._stdlib_members_generated import SourceUse
-
-    files = {path: pin for path, pin in index.pinned_sources.items() if pin.use is use}
+def _pinned_name(prefix: str, files: Mapping[str, SourcePin | ReferencePin]) -> str:
     # The admitted files change without a new revision, so their pins name
     # the directory.
     pins = "".join(f"{path} {pin.git_object}\n" for path, pin in sorted(files.items()))
-    prefix = {
-        SourceUse.BUILD: "c",
-        SourceUse.REFERENCE: "reference",
-        SourceUse.TEST_INPUT: "test-input",
-    }[use]
-    name = f"{prefix}-{hashlib.sha256(pins.encode('ascii')).hexdigest()[:16]}"
-    return _SourceTree(_directory(checkout, index) / name, "", files, use)
+    return f"{prefix}-{hashlib.sha256(pins.encode('ascii')).hexdigest()[:16]}"
 
 
-def upstream_sources(checkout: Path, release: str, use: SourceUse) -> Path:
-    """The root of the pinned files of one use, with their upstream paths.
+def _c_tree(checkout: Path, index: ReleaseIndex) -> _SourceTree:
+    name = _pinned_name("c", index.c_sources)
+    return _SourceTree(_directory(checkout, index) / name, "", index.c_sources)
 
-    `BUILD` holds `Include` and `Modules`. A build reads no other use.
-    """
-    root = _use_tree(checkout, source_index(release), use).root
+
+def _reference_trees(checkout: Path, index: ReleaseIndex) -> tuple[_SourceTree, ...]:
+    """One directory for each use, apart from every root a build admits."""
+    from molt._stdlib_reference_pins_generated import REFERENCE_PINS, ReferenceUse
+
+    pins = REFERENCE_PINS.get(index.release, {})
+    trees = []
+    for use in ReferenceUse:
+        files = {path: pin for path, pin in pins.items() if pin.use is use}
+        if files:
+            name = _pinned_name(use.value.replace("_", "-"), files)
+            trees.append(
+                _SourceTree(_directory(checkout, index) / name, "", files, use)
+            )
+    return tuple(trees)
+
+
+def _installed(tree: _SourceTree) -> bool:
+    """Absent, or a real directory. Anything else at the root is refused."""
+    root = tree.root
+    if not root.is_symlink() and not root.exists():
+        return False
+    if not root.is_dir() or root.resolve(strict=True) != root:
+        raise ValueError(f"invalid pinned CPython source root at {root}")
+    return True
+
+
+def upstream_c_sources(checkout: Path, release: str) -> Path:
+    """The root of the pinned `Include` and `Modules` files."""
+    root = _c_tree(checkout, source_index(release)).root
     if not root.is_dir() or root.resolve(strict=True) != root:
         raise RuntimeError(
-            f"missing pinned CPython {release} {use.value} sources at {root}. "
+            f"missing pinned CPython {release} C sources at {root}. "
             f"Run molt setup --install-stdlib-sources {release}"
         )
     return root
@@ -94,7 +112,9 @@ def git_blob_id(data: bytes) -> str:
     return payload.hexdigest()
 
 
-def verify_member(path: str, pin: Member | SourcePin, data: bytes) -> None:
+def verify_member(
+    path: str, pin: Member | SourcePin | ReferencePin, data: bytes
+) -> None:
     observed = git_blob_id(data)
     sha256 = hashlib.sha256(data).hexdigest()
     if observed != pin.git_object or sha256 != pin.sha256:
@@ -124,29 +144,23 @@ def verified_stdlib_sources(index: ReleaseIndex, lib: Path) -> Iterator[Path]:
 
 
 def _source_trees(checkout: Path, index: ReleaseIndex) -> tuple[_SourceTree, ...]:
-    from molt._stdlib_members_generated import SourceUse
-
     lib = _lib_tree(index, _directory(checkout, index) / "Lib")
-    uses = (_use_tree(checkout, index, use) for use in SourceUse)
-    return (lib, *(tree for tree in uses if tree.files))
+    return (lib, _c_tree(checkout, index)) if index.c_sources else (lib,)
 
 
 def verify_stdlib(checkout: Path, release: str) -> str:
-    """Verify what a build reads, and any other pinned use that is installed.
+    """Verify what a build reads, and each reference tree that is installed.
 
-    A build needs `Lib` and the build files. Reference and test-input files
-    are for generators and tests, which name the missing root themselves
-    (`upstream_sources`), so their absence is reported here and is no failure.
+    A build needs `Lib` and the C sources, so their absence fails. No build
+    reads a reference tree, so its absence is reported and does not fail.
     """
-    from molt._stdlib_members_generated import SourceUse
-
     index = source_index(release)
     upstream_lib(checkout, release)
+    if index.c_sources:
+        upstream_c_sources(checkout, release)
     counts = []
-    for tree in _source_trees(checkout, index):
-        if tree.use is SourceUse.BUILD:
-            upstream_sources(checkout, release, tree.use)
-        elif tree.use is not None and not tree.root.is_dir():
+    for tree in (*_source_trees(checkout, index), *_reference_trees(checkout, index)):
+        if tree.use is not None and not _installed(tree):
             counts.append(f"{tree.use.value} files not installed")
             continue
         counts.append(
@@ -162,8 +176,8 @@ def install_stdlib(checkout: Path, release: str) -> str:
     store.mkdir(parents=True, exist_ok=True)
     if store.resolve(strict=True) != store:
         raise ValueError(f"unsafe CPython source store at {store}")
-    for tree in _source_trees(checkout, index):
-        if not tree.root.exists():
+    for tree in (*_source_trees(checkout, index), *_reference_trees(checkout, index)):
+        if not _installed(tree):
             _install_tree(tree, index.revision)
     return verify_stdlib(checkout, release)
 

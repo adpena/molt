@@ -91,9 +91,9 @@ uv run --locked molt setup --install-stdlib-sources 3.15.2
 Setup downloads only the listed files of the pinned revision: the Python
 library and, for the primary target, the C headers and the admitted C modules.
 For 3.12.16 and 3.15.2 it also downloads CPython's parser and tokenizer C
-text and five of its syntax tests. Molt's own generators and tests read
-those as reference. No build reads them, and they stay in their own
-directories.
+text and five of its syntax tests: 13 and 24 files. They are reference for
+the work on one syntax authority (HF-1416). Nothing in Molt reads them yet.
+No build reads them, and they stay in their own directories.
 It checks their Git blob IDs and SHA-256 digests before publication. The source
 store is shared by checkouts under the same toolchain root. Doctor audits
 each installed revision. Builds make no source downloads.

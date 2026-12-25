@@ -423,6 +423,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/src/molt/_runtime_feature_gates.py" merge=binary
 "/src/molt/_runtime_profile_schema_generated.py" merge=binary
 "/src/molt/_stdlib_members_generated.py" merge=binary
+"/src/molt/_stdlib_reference_pins_generated.py" merge=binary
 "/src/molt/_target_feature_manifest.py" merge=binary
 "/src/molt/_version.py" merge=binary
 "/src/molt/_wasm_abi_generated.py" merge=binary
