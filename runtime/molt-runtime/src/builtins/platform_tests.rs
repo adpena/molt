@@ -195,10 +195,14 @@ fn import_attempt_reports_a_resolver_miss_without_manufacturing_an_exception() {
         let _resolver = crate::test_support::EmptyImportResolver::new(_py);
         let name = dynamic_attr_name_bits(_py, b"molt_absent_import_outcome_probe").unwrap();
         let outcome = crate::builtins::modules::module_import_attempt(name);
-        assert!(matches!(
-            outcome,
-            Ok(crate::builtins::modules::ModuleImportOutcome::Missing { .. })
-        ));
+        assert!(
+            matches!(
+                outcome,
+                Ok(crate::builtins::modules::ModuleImportOutcome::Missing { .. })
+            ),
+            "{:?}",
+            crate::builtins::exceptions::pending_exception_diagnostic(_py)
+        );
         assert!(!exception_pending(_py));
         dec_ref_bits(_py, name);
     });
