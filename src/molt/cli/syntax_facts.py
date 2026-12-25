@@ -64,6 +64,7 @@ from molt.backend_protocol_generated import (
     LinkReleaseRequest,
     ProgramRevisionRequest,
     ProgramRevisionResponse,
+    ProgramTexts,
     SourceKey,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
@@ -1187,18 +1188,18 @@ class SyntaxFactsTable:
         target: TargetPythonVersion,
         platform: str | None,
         plan: ProgramApplicationEntries,
-    ) -> tuple[Path, tuple[ProgramInitializerBody, ...]]:
+    ) -> tuple[Path, tuple[ProgramInitializerBody, ...], ProgramTexts]:
         from msgspec.structs import replace
 
         store = self.publication_store()
         response = self._program_step(
             target, platform, application_entries=replace(plan, store=str(store))
         )
-        if response.application_entries is None:
+        if response.application_entries is None or response.texts is None:
             raise SyntaxFactsError(
                 "the compiler omitted its synthetic application bodies"
             )
-        return store, response.application_entries
+        return store, response.application_entries, response.texts
 
     def source_request(
         self,

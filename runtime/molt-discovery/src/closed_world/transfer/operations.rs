@@ -1102,7 +1102,13 @@ impl<'a> Evaluator<'a> {
         let mut fields = results.fields_of(owner);
         fields.kind = crate::facts::result::Kind::Dict;
         let mapping = results.make(fields);
-        let shape = builtin_method_call_shape(results, mapping, method, &shaped[1..])?;
+        let shape = builtin_method_call_shape(
+            results,
+            self.tree.target.unicode(),
+            mapping,
+            method,
+            &shaped[1..],
+        )?;
         let selected = SourceKey {
             kind: SourceKind::CallMappingValue,
             ..self.tree.source_key(node)

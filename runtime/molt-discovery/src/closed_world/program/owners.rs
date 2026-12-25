@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use super::{ModuleId, ProgramModule, ProgramSource};
+use super::{ModuleId, OwnedSourceIdentity, ProgramModule, ProgramSource, SourceIdentity};
 use crate::TargetMinor;
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ScanUnit, UnitScan, scan_unit};
@@ -171,8 +171,14 @@ pub enum OwnerQueryError {
 
 /// The observer cannot provide an answer or extend the lifetime of any tree.
 pub enum SolveEvent<'a> {
-    Initializer { module: &'a str, context: usize },
-    Demand { catalog: u64, work: DemandWork },
+    Initializer {
+        source: SourceIdentity<&'a str>,
+        context: usize,
+    },
+    Demand {
+        catalog: u64,
+        work: DemandWork,
+    },
 }
 
 /// Cumulative work of the operation when a demand wave settles. Clocks are
@@ -208,7 +214,7 @@ struct Inputs {
 }
 
 pub(super) struct SolveProfile {
-    contexts: HashMap<Box<str>, Vec<Inputs>>,
+    contexts: HashMap<OwnedSourceIdentity, Vec<Inputs>>,
     pub(super) observe: Box<Observer>,
 }
 
@@ -220,7 +226,7 @@ impl SolveProfile {
         module: &ProgramModule<'_, '_>,
         policy: &UnitPolicy<'_>,
     ) -> usize {
-        let rows = self.contexts.entry(module.name.into()).or_default();
+        let rows = self.contexts.entry(module.identity.to_owned()).or_default();
         let inputs = UnitPolicyInputs::from(policy);
         let generation = Arc::downgrade(module.source);
         if let Some(id) = rows.iter().position(|prior| {
@@ -311,7 +317,7 @@ impl OwnerEvaluationCache {
             self.profile_us += start.elapsed().as_micros() as u64;
             (profile.observe)(
                 SolveEvent::Initializer {
-                    module: module.name,
+                    source: module.identity,
                     context,
                 },
                 elapsed,

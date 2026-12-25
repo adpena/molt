@@ -18,10 +18,10 @@ use std::sync::Arc;
 use molt_discovery::closed_world::premise::CallbackWritable;
 use molt_discovery::closed_world::program::{
     OwnerEvaluationCache, OwnerQuery, OwnerTransferKind, ProgramModule, ProgramSource,
-    ProgramSourceRefusal, ProgramSyntax,
+    ProgramSourceRefusal, ProgramSyntax, SourceIdentity,
 };
 use molt_discovery::closed_world::scan::ModuleContext;
-use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
+use molt_discovery::closed_world::transfer::{CodeRebinding, UnitEntry, UnitPolicy};
 use molt_discovery::namespace_summary::{
     InitializerBuiltinWrites, NamespaceSummary, namespace_summary,
 };
@@ -625,13 +625,13 @@ impl OwnerSession {
             }),
             target_minor: target.minor(),
             target_sys_platform: request.target_sys_platform.as_deref(),
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: true,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
         };
         let module = ProgramModule {
-            name: request.module_name.as_deref().unwrap_or("__main__"),
+            identity: SourceIdentity::Module(request.module_name.as_deref().unwrap_or("__main__")),
             source,
             context: ModuleContext {
                 module_name: request.module_name.as_deref(),

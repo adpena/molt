@@ -6,6 +6,10 @@ use crate::{
 
 pub(crate) enum CompatibilityError<'a> {
     MarshalCodeObject,
+    EvaluatedTextNotCompiled {
+        builtin: &'a str,
+        reason: &'a str,
+    },
     DataclassReplaceInitFalse {
         field: &'a str,
     },
@@ -65,6 +69,9 @@ impl CompatibilityError<'_> {
             Self::MarshalCodeObject => {
                 "cannot unmarshal code objects across Molt's AOT boundary".to_owned()
             }
+            Self::EvaluatedTextNotCompiled { builtin, reason } => format!(
+                "MOLT_COMPAT_ERROR: {builtin}() is unsupported in compiled Molt binaries; dynamic code execution is outside the verified subset. {reason} Use static modules or pre-generated code paths instead."
+            ),
             Self::DataclassReplaceInitFalse { field } => {
                 format!(
                     "field {field} is declared with init=False, it cannot be specified with replace()"
@@ -135,6 +142,7 @@ impl CompatibilityError<'_> {
     fn exception_kind(&self, py: &PyToken<'_>) -> BuiltinExc {
         match self {
             Self::MarshalCodeObject => BuiltinExc::ValueError,
+            Self::EvaluatedTextNotCompiled { .. } => BuiltinExc::NotImplementedError,
             Self::DataclassReplaceInitFalse { .. }
             | Self::DataclassReplaceMissingInitVar { .. } => {
                 let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(py));

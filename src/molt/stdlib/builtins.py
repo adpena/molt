@@ -36,23 +36,6 @@ def compile(
     return intrinsic(source, filename, mode, flags, dont_inherit, optimize)
 
 
-def _dynamic_execution_unavailable(name: str) -> RuntimeError:
-    return RuntimeError(
-        "MOLT_COMPAT_ERROR: "
-        f"{name}() is unsupported in compiled Molt binaries; "
-        "dynamic code execution is outside the verified subset. "
-        "Use static modules or pre-generated code paths instead."
-    )
-
-
-def eval(source, globals=None, locals=None):
-    raise _dynamic_execution_unavailable("eval")
-
-
-def exec(source, globals=None, locals=None, *, closure=None):
-    raise _dynamic_execution_unavailable("exec")
-
-
 def input(prompt: object = "", /) -> str:
     intrinsic = _require_intrinsic("molt_input_builtin")
     return intrinsic(prompt)
@@ -65,24 +48,14 @@ def breakpoint(*args: object, **kws: object) -> object:
     return hook(*args, **kws)
 
 
-# Policy-deferred: dynamic execution (`eval`/`exec`/`compile`) remains intentionally unsupported for compiled binaries; `compile` currently provides parser-backed validation only and any broader execution support requires explicit capability-gated approval with utility/performance evidence.
-
 # Complete construction metadata before sealing the public builtin role.
 # Native callable metadata is readonly after finalization; initialization must
 # propagate its original failure instead of exposing a partially initialized API.
 # The runtime can run this body while sys's body is still running (a frame
 # needs builtins); sys binds version_info last, so ask the target fact itself.
 if _require_intrinsic("molt_sys_version_info")()[:2] >= (3, 13):
-    eval.__text_signature__ = "($module, source, /, globals=None, locals=None)"  # type: ignore[attr-defined]
-    exec.__text_signature__ = (  # type: ignore[attr-defined]
-        "($module, source, /, globals=None, locals=None, *, closure=None)"
-    )
     breakpoint.__text_signature__ = "($module, /, *args, **kws)"  # type: ignore[attr-defined]
 else:
-    eval.__text_signature__ = "($module, source, globals=None, locals=None, /)"  # type: ignore[attr-defined]
-    exec.__text_signature__ = (  # type: ignore[attr-defined]
-        "($module, source, globals=None, locals=None, /, *, closure=None)"
-    )
     breakpoint.__text_signature__ = None  # type: ignore[attr-defined]
 compile.__text_signature__ = (  # type: ignore[attr-defined]
     "($module, /, source, filename, mode, flags=0,\n"
@@ -94,5 +67,3 @@ _molt_function_set_builtin = _require_intrinsic("molt_function_set_builtin")
 _molt_function_set_builtin(compile)
 _molt_function_set_builtin(input)
 _molt_function_set_builtin(breakpoint)
-_molt_function_set_builtin(eval)
-_molt_function_set_builtin(exec)

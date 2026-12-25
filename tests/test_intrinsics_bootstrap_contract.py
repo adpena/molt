@@ -85,8 +85,6 @@ def test_builtins_facade_only_acquires_its_wrapper_dependencies(
         "compile",
         "input",
         "breakpoint",
-        "eval",
-        "exec",
     }
     # Runtime publication owns pow; the facade neither reacquires nor wraps it.
     assert "pow" not in namespace

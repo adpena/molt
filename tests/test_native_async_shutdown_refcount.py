@@ -17,7 +17,6 @@ _HANDLE_FINALIZERS = [
     ("_sqlite3.py", "Cursor", "_handle", "_MOLT_SQLITE3_CURSOR_DROP"),
     ("_sqlite3.py", "Connection", "_handle", "_MOLT_SQLITE3_CLOSE"),
     ("_queue.py", "SimpleQueue", "_handle", "_MOLT_QUEUE_DROP"),
-    ("_collections.py", "OrderedDict", "_handle", "_MOLT_ORDEREDDICT_DROP"),
     ("_multiprocessing.py", "SemLock", "_handle", "_molt_semlock_drop"),
     ("_thread.py", "LockType", "_handle", "_lock_drop"),
     ("_thread.py", "RLock", "_handle", "_rlock_drop"),
@@ -99,14 +98,12 @@ _SUPPRESSED_FINALIZERS = {
     ("_sqlite3.py", "Cursor"),
     ("_sqlite3.py", "Connection"),
     ("_queue.py", "SimpleQueue"),
-    ("_collections.py", "OrderedDict"),
     ("_multiprocessing.py", "SemLock"),
 }
 _MIGRATED_FINALIZERS = {
     ("_sqlite3.py", "Cursor"),
     ("_sqlite3.py", "Connection"),
     ("_queue.py", "SimpleQueue"),
-    ("_collections.py", "OrderedDict"),
     ("_multiprocessing.py", "SemLock"),
     ("_thread.py", "LockType"),
     ("_thread.py", "RLock"),
@@ -430,12 +427,7 @@ _SUPPRESSED_ATTRIBUTE_READS = {
 
 @pytest.mark.parametrize(
     "relative_path,class_name,field,drop_name",
-    [
-        row
-        for row in _HANDLE_FINALIZERS
-        if row[:2] in _SUPPRESSED_ATTRIBUTE_READS
-        or row[:2] == ("_collections.py", "OrderedDict")
-    ],
+    [row for row in _HANDLE_FINALIZERS if row[:2] in _SUPPRESSED_ATTRIBUTE_READS],
 )
 def test_finalizer_preserves_attribute_read_failure_policy(
     relative_path, class_name, field, drop_name

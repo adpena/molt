@@ -19,6 +19,52 @@ pub fn code_points(bytes: &[u8]) -> CodePoints<'_> {
     }
 }
 
+/// Bytes of the code point whose first byte is `first`; one for a byte that
+/// starts none, so a scan always advances.
+pub const fn code_point_width(first: u8) -> usize {
+    if first < 0xC0 {
+        1
+    } else if first < 0xE0 {
+        2
+    } else if first < 0xF0 {
+        3
+    } else if first < 0xF8 {
+        4
+    } else {
+        1
+    }
+}
+
+/// Step over one code point at a known code point boundary in either direction.
+pub fn step(bytes: &[u8], cursor: usize, from_right: bool) -> Option<(usize, u32)> {
+    let start = if from_right {
+        if cursor == 0 {
+            return None;
+        }
+        let mut start = cursor - 1;
+        while start > 0 && bytes[start] & 0xc0 == 0x80 {
+            start -= 1;
+        }
+        start
+    } else {
+        if cursor == bytes.len() {
+            return None;
+        }
+        cursor
+    };
+    let code = if bytes[start].is_ascii() {
+        u32::from(bytes[start])
+    } else {
+        code_points(&bytes[start..]).next().unwrap()
+    };
+    let next = if from_right {
+        start
+    } else {
+        start + code_point_width(bytes[start])
+    };
+    Some((next, code))
+}
+
 #[derive(Clone)]
 pub struct CodePoints<'a> {
     bytes: std::slice::Iter<'a, u8>,

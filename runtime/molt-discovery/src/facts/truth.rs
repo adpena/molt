@@ -21,8 +21,8 @@ use super::result::{
 
 /// Bounds checked before allocation: beyond them a fold forgets the
 /// constant and keeps the exact kind and mandatory evaluation.
-const BINARY_FOLD_MAX_SEQUENCE_LENGTH: u64 = 4096;
-const BINARY_FOLD_MAX_INTEGER_BITS: u64 = 4096;
+pub(super) const BINARY_FOLD_MAX_SEQUENCE_LENGTH: u64 = 4096;
+pub(super) const BINARY_FOLD_MAX_INTEGER_BITS: u64 = 4096;
 
 /// Alternatives and inert facts that name no value symbol.
 pub(super) fn non_symbol_identities() -> IdentityMask {
@@ -1089,19 +1089,8 @@ impl Results {
                     let (owner, prefix) = (*owner, args[0]);
                     let owner = child!(owner);
                     let prefix = child!(prefix);
-                    let (o, p) = (self.data(owner), self.data(prefix));
-                    if let (Some(ov), Some(pv)) = (&o.value, &p.value)
-                        && o.kind == Kind::Str
-                        && p.kind == Kind::Str
-                        && let (Scalar::Str(ov), Scalar::Str(pv)) = (&ov.0, &pv.0)
-                    {
-                        return self.scalar(
-                            Scalar::Bool(
-                                ov.as_surrogatepass_bytes()
-                                    .starts_with(pv.as_surrogatepass_bytes()),
-                            ),
-                            true,
-                        );
+                    if let Some(result) = self.starts_with(owner, prefix) {
+                        return result;
                     }
                 }
                 self.unknown
@@ -1392,6 +1381,16 @@ impl Results {
         fields.evaluation_required = true;
         fields.release_may_call = false;
         self.make(fields)
+    }
+
+    /// A tuple or list of exactly these elements.
+    pub fn sequence(&mut self, kind: Kind, elements: &[ResultId]) -> ResultId {
+        let mut display = Display::default();
+        display.start();
+        for &element in elements {
+            display.member(self, element, true);
+        }
+        self.display(kind, display)
     }
 
     fn display(&mut self, kind: Kind, display: Display) -> ResultId {
