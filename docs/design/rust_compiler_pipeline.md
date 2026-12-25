@@ -3638,7 +3638,7 @@ The Lib classes hardly test `ClassVar`, `InitVar`, user generics and a slots bas
 | **3. The evaluator of HF-1408 leaves.** Its table of 6 native operations and its rules for statements go. The same requests go to the judge | 2 | `evaluated_text.rs` (1,190 lines) holds no meaning of Python |
 | **4. Code objects from `compile`.** See "A code object from `compile`" | 2, and the text values that reach `compile` | `typing.get_type_hints` and `singledispatch.register` with string annotations equal CPython |
 
-**Slices 3 and 4 have no owner and no date today.** Until it lands, two evaluators of Python stay in the build: the tree evaluator and the judge.
+**Slice 3 has no owner and no date today.** Slice 4 is HF-1546 and has no date. Until slice 3 lands, two evaluators of Python stay in the build: the tree evaluator and the judge.
 
 **The start cost stays after slice 2.** The program still runs all of `_process_class` for each class when it starts: about 73 µs for each class on CPython 3.15.2, which is 58 ms for 788 classes. Molt's cost is not measured. The image heap ends it: the finished class is then data in the image
 (`discovery_value_flow.md`, "Sound build-time initialization", eight conditions). It can hold a class only when no user code runs in its statement. No slice of this page does it, and it has no date.
@@ -3657,7 +3657,7 @@ There is no slice for the constructor site here. The solver owns it.
 
 ### A code object from `compile`
 
-`typing.get_type_hints` and `singledispatch.register` with a string annotation do not give a text to `eval`. The library calls `compile(text, "<string>", "eval")` and keeps the code object (`annotationlib.py:302` on 3.15, `typing.py:904` on 3.12). Later it calls `eval` on that object. The runtime refuses each code object today (`NotText` in `text_calls.rs`). **This is open work, not an exclusion.**
+`typing.get_type_hints` and `singledispatch.register` with a string annotation do not give a text to `eval`. The library calls `compile(text, "<string>", "eval")` and keeps the code object (`annotationlib.py:302` on 3.15, `typing.py:904` on 3.12). Later it calls `eval` on that object. The runtime refuses each code object today (`NotText` in `text_calls.rs`). **This is open work (HF-1546), not an exclusion.**
 
 The same mechanism covers it with one move: **the text enters at `compile`.**
 
