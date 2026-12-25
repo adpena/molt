@@ -526,9 +526,11 @@ then define the name exactly once, written as plain `fn name`; that file must
 be in a selected package and the new identity must pass. The search is by
 name, on the safe side: any other function of the same name in the tree, or
 any other use of the name in a Rust file the change touched, refuses the
-retirement. It reads text. A change that builds the test's name from parts
-inside a macro, or hides the text in a file Git treats as binary, is outside
-it; the owner's row for that exact test is the control there.
+retirement. It reads text, so three rewrites pass it, each open on HF-1505:
+a macro call in an included file that is not Rust; in a same-name rename, the
+original left as a macro call in the row's own file; and a macro that builds
+the test's name from parts. The owner's row for that exact test is the only
+control there.
 Inline tests share a file with their code:
 the citing commit deletes the code and its tests together, and no other
 commit of the lane changes that file. The count rule below does not apply to

@@ -367,7 +367,8 @@ def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
     if not git._run(["ls-tree", "-z", "--name-only", commit, "--", source]).stdout:
         return 0
     text = git._run(["show", f"{commit}:{source}"]).stdout
-    between = r"(?:\s|//[^\n]*|/\*.*?\*/)+"
+    # Possessive: a run of slashes after ``fn`` must not backtrack.
+    between = r"(?:\s|//[^\n]*+|/\*(?>.*?\*/))++"
     return len(re.findall(rf"\bfn{between}{re.escape(leaf)}\b", text, re.S))
 
 
@@ -379,7 +380,7 @@ def _holders(git: Git, base: str, head: str, leaf: str) -> Iterator[str]:
     change may have turned the test into a macro call.
     """
     found = git._run(
-        ["grep", "--no-color", "-I", "-z", "-l", "-w", "-F", "-e", leaf, head],
+        ["grep", "--no-color", "-a", "-z", "-l", "-w", "-F", "-e", leaf, head],
         check=False,
     )
     if found.returncode not in (0, 1):
