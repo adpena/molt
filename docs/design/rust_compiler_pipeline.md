@@ -1080,9 +1080,8 @@ not a replay of inlining or a record of all module transformations.
 (Apache-2.0) and [incremental computation with names](https://arxiv.org/abs/1503.07792)
 motivate one stream with stable work identities. Sampling alone cannot
 count exact duplicate solves. The translation validator now shares the
-pass reader. Existing `profile_hotspots` measures guard telemetry,
-`profile_source_extension_set` measures extension production and
-`profile_typing_lazy_once` measures lazy values. Python binding flow,
+pass reader. Existing `profile_hotspots` measures guard telemetry and
+`profile_source_extension_set` measures extension production. Python binding flow,
 source closure and frontend hot-pass scripts still measure live Python
 producers. Retire each with its producer. None read this Rust stream.
 
