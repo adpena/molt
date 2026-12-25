@@ -651,6 +651,10 @@ pub(crate) fn decode_text(
     errors: Option<u64>,
 ) -> Result<u64, Pending> {
     let view = checked(py, crate::molt_memoryview_new_attached_body(py, data))?;
+    let view = checked(
+        py,
+        crate::molt_memoryview_toreadonly_attached_body(py, view.bits()),
+    )?;
     let value = call_codec(py, Direction::Decode, view.bits(), encoding, errors, true)?;
     let object = obj_from_bits(value.bits());
     if object
