@@ -3033,12 +3033,8 @@ pub(crate) fn parse_codec_arg(
         return Some(default.to_string());
     }
     let obj = obj_from_bits(bits);
-    if obj.is_none() {
-        let msg = format!("{func_name}() argument '{arg_name}' must be str, not None");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    }
     let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
+        let type_name = crate::object::ops::argument_type_name(_py, bits);
         let msg = format!("{func_name}() argument '{arg_name}' must be str, not {type_name}");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };

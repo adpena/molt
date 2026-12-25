@@ -11,12 +11,8 @@ fn codec_arg_to_str(
     arg_name: &str,
 ) -> Option<String> {
     let obj = obj_from_bits(bits);
-    if obj.is_none() {
-        let msg = format!("{func_name}() argument '{arg_name}' must be str, not None");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    }
     let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
+        let type_name = crate::object::ops::argument_type_name(_py, bits);
         let msg = format!("{func_name}() argument '{arg_name}' must be str, not {type_name}");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -25,15 +21,8 @@ fn codec_arg_to_str(
 
 fn lookup_arg_to_str(_py: &PyToken<'_>, bits: u64) -> Option<String> {
     let obj = obj_from_bits(bits);
-    if obj.is_none() {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "lookup() argument must be str, not None",
-        );
-    }
     let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
+        let type_name = crate::object::ops::argument_type_name(_py, bits);
         let msg = format!("lookup() argument must be str, not {type_name}");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
