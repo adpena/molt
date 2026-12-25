@@ -65,6 +65,19 @@ pub unsafe extern "C" fn molt_class_finish_statement(
     let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_class_finish_statement_attached_body(_py, name, original_bases, prepared)
 }
+#[unsafe(export_name = "molt_class_publish_statement__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_class_publish_statement(
+    __context: u64,
+    class: u64,
+    namespace: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_class_publish_statement,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_class_publish_statement_attached_body(_py, class, namespace)
+}
 #[unsafe(export_name = "molt_class_verify_cell__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_class_verify_cell(

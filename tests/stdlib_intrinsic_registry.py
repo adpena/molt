@@ -2,8 +2,8 @@
 
 A Molt stdlib module asks ``_intrinsics.require_intrinsic`` for its runtime
 hooks, and the host interpreter has no runtime to answer. A test therefore
-installs a registry: the real resolver (``src/molt/stdlib/_intrinsics.py``) in
-strict mode, reading ``builtins._molt_intrinsics``. The registry always grants
+installs a registry: the host resolver (``src/_intrinsics.py``) in strict
+mode, reading ``builtins._molt_intrinsics``. The registry always grants
 the capability checks (``molt_capabilities_has``, ``molt_capabilities_trusted``);
 a test passes only the behavior it exercises. There are no readiness anchors:
 spec 0016 admits no intrinsic that exists only to make a module count.
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from tests.process_guard_common import ModuleView
 
 ROOT = Path(__file__).resolve().parents[1]
-RESOLVER = ROOT / "src" / "molt" / "stdlib" / "_intrinsics.py"
+RESOLVER = ROOT / "src" / "_intrinsics.py"
 
 _CAPABILITY_CHECKS = ("molt_capabilities_has", "molt_capabilities_trusted")
 _REGISTRY_BUILTINS = ("_molt_intrinsics", "_molt_intrinsics_strict")

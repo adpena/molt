@@ -108,11 +108,10 @@ mod publication;
 pub use code_symbols::{CodeSite, reserve_code_symbols};
 use module_initializer::ImportDependency;
 pub use module_initializer::{
-    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
-    ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal, ModuleInvocation,
-    ModulePublicationRefusal, NamedEntry, NestedBody, TextBody, TextInput, TextRow,
-    emit_text_table, emit_tuple_constants, lower_module_initializer, lower_text,
-    valid_global_layout,
+    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleEntry,
+    ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal,
+    ModulePublicationRefusal, NestedBody, TextBody, TextInput, TextRow, emit_text_table,
+    emit_tuple_constants, lower_module_initializer, lower_text, valid_global_layout,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -3814,7 +3813,7 @@ mod tests {
                 module: "test",
                 symbol: "pyinit.test",
                 filename: "test.py",
-                invocation: ModuleInvocation::Script,
+                entry: ModuleEntry::Main,
                 code_symbols: &BTreeMap::new(),
                 imports: ModuleImportPolicy {
                     fixed_rows: &BTreeMap::new(),
@@ -3824,6 +3823,7 @@ mod tests {
                 frame_locals_may_be_written: false,
                 target_sys_platform: None,
                 own_namespace_deletes: &[],
+                pinned_classes: &[],
             },
         )
     }

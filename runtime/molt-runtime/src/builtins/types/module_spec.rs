@@ -8,12 +8,11 @@
 //! subclassable heap type cached in the `types` runtime state; shutdown
 //! releases it with the other mutable runtime classes.
 
+use super::pinned_members::{NativeBody, positional, publish_pinned_members};
 use super::*;
 use crate::RuntimeName;
-use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
-
-const MODULE_SPEC_INIT_ARGUMENT_NAMES: &[&[u8]] =
-    &[b"self", b"name", b"loader", b"origin", b"is_package"];
+use crate::intrinsics::generated::IntrinsicDefaultValue;
+use crate::intrinsics::public_objects_generated::{PublicObjectId, PublicSignatureSpec};
 
 /// Return the borrowed canonical class, or zero with an exception pending.
 fn module_spec_class(py: &PyToken<'_>) -> u64 {
@@ -23,7 +22,7 @@ fn module_spec_class(py: &PyToken<'_>) -> u64 {
         &state.module_spec_class,
         crate::NameId::ModuleSpec.as_str(),
         RuntimeClassLayout::PYTHON_HEAP_DICT,
-        |class_bits, dict_ptr| configure_module_spec_class(py, state, class_bits, dict_ptr),
+        |_, dict_ptr| configure_module_spec_class(py, dict_ptr),
     )
 }
 
@@ -57,6 +56,7 @@ pub(crate) fn alloc_module_spec(
         name_bits,
         loader_bits,
         origin_bits,
+        MoltObject::none().bits(),
         is_package_bits,
     ) {
         dec_ref_bits(py, spec_bits);
@@ -65,12 +65,26 @@ pub(crate) fn alloc_module_spec(
     Some(spec_bits)
 }
 
-fn configure_module_spec_class(
-    py: &PyToken<'_>,
-    state: &TypesRuntimeState,
-    class_bits: u64,
-    dict_ptr: *mut u8,
-) -> bool {
+/// The owned spec of a built-in module, as `BuiltinImporter.find_spec` makes
+/// it: no location, and the class itself as the loader.
+pub(crate) fn builtin_module_spec(py: &PyToken<'_>, name_bits: u64) -> Option<u64> {
+    let origin = alloc_string(py, b"built-in");
+    if origin.is_null() {
+        return None;
+    }
+    let origin = MoltObject::from_ptr(origin).bits();
+    let spec = alloc_module_spec(
+        py,
+        name_bits,
+        super::compiled_loader_builtin_class(py),
+        origin,
+        MoltObject::from_bool(false).bits(),
+    );
+    dec_ref_bits(py, origin);
+    spec
+}
+
+fn configure_module_spec_class(py: &PyToken<'_>, dict_ptr: *mut u8) -> bool {
     let module_ptr = alloc_string(py, b"_frozen_importlib");
     if module_ptr.is_null() {
         return false;
@@ -81,125 +95,74 @@ fn configure_module_spec_class(
     if !published {
         return false;
     }
-    let init_bits = module_spec_init_bits(py, state, class_bits);
-    if !set_class_method(py, dict_ptr, crate::NameId::DunderInit, init_bits) {
-        return false;
-    }
-    let repr_bits = builtin_func_bits(
+    // The pinned class body defines `__eq__` and no `__hash__`.
+    if !set_class_method(
         py,
-        NativeCallableSpec::declared(
-            NativeCallableKind::MethodDescriptor,
-            class_bits,
-            crate::NameId::DunderRepr,
-        ),
-        fn_ref!(molt_importlib_module_spec_repr),
-        1,
-    );
-    if !set_class_method(py, dict_ptr, crate::NameId::DunderRepr, repr_bits) {
+        dict_ptr,
+        crate::NameId::DunderHash,
+        MoltObject::none().bits(),
+    ) {
         return false;
     }
-    let parent_bits = builtin_func_bits(
+    const SELF: PublicSignatureSpec = positional(&[b"self"]);
+    const SET_CACHED: PublicSignatureSpec = positional(&[b"self", b"cached"]);
+    const SET_LOCATION: PublicSignatureSpec = positional(&[b"self", b"value"]);
+    // `__init__(self, name, loader, *, origin=None, loader_state=None,
+    // is_package=None)`.
+    const INIT: PublicSignatureSpec = PublicSignatureSpec {
+        arity: 6,
+        positional: &[b"self", b"name", b"loader"],
+        kwonly: &["origin", "loader_state", "is_package"],
+        kwdefaults: &[
+            IntrinsicDefaultValue::None,
+            IntrinsicDefaultValue::None,
+            IntrinsicDefaultValue::None,
+        ],
+        ..positional(&[])
+    };
+    let property = |name, getter, setter, signature| NativeBody {
+        setter: Some((setter, signature)),
+        ..NativeBody::new(name, getter, SELF)
+    };
+    publish_pinned_members(
         py,
-        NativeCallableSpec::function(&state.module_spec_parent_fn),
-        fn_ref!(molt_importlib_module_spec_parent),
-        1,
-    );
-    if parent_bits == 0 || exception_pending(py) {
-        return false;
-    }
-    let none = MoltObject::none().bits();
-    let property_ptr = alloc_property_obj(py, parent_bits, none, none);
-    if property_ptr.is_null() {
-        return false;
-    }
-    let property_bits = MoltObject::from_ptr(property_ptr).bits();
-    let published = set_class_method(py, dict_ptr, crate::NameId::Parent, property_bits);
-    dec_ref_bits(py, property_bits);
-    if !published {
-        return false;
-    }
-    for (name, get_slot, get_callable, set_slot, set_callable) in [
-        (
-            crate::NameId::Cached,
-            &state.module_spec_cached_get_fn,
-            fn_ref!(molt_importlib_module_spec_cached_get),
-            &state.module_spec_cached_set_fn,
-            fn_ref!(molt_importlib_module_spec_cached_set),
-        ),
-        (
-            crate::NameId::HasLocation,
-            &state.module_spec_has_location_get_fn,
-            fn_ref!(molt_importlib_module_spec_has_location_get),
-            &state.module_spec_has_location_set_fn,
-            fn_ref!(molt_importlib_module_spec_has_location_set),
-        ),
-    ] {
-        let getter = builtin_func_bits(py, NativeCallableSpec::function(get_slot), get_callable, 1);
-        if getter == 0 || exception_pending(py) {
-            return false;
-        }
-        let setter = builtin_func_bits(py, NativeCallableSpec::function(set_slot), set_callable, 2);
-        if setter == 0 || exception_pending(py) {
-            return false;
-        }
-        let property_ptr = alloc_property_obj(py, getter, setter, none);
-        if property_ptr.is_null() {
-            return false;
-        }
-        let property_bits = MoltObject::from_ptr(property_ptr).bits();
-        let published = set_class_method(py, dict_ptr, name, property_bits);
-        dec_ref_bits(py, property_bits);
-        if !published {
-            return false;
-        }
-    }
-    true
-}
-
-/// `__init__(self, name, loader=None, origin=None, is_package=None)`: the
-/// positional-or-keyword signature every existing runtime and compiled
-/// consumer binds against.
-fn module_spec_init_bits(py: &PyToken<'_>, state: &TypesRuntimeState, class_bits: u64) -> u64 {
-    if exception_pending(py) {
-        return 0;
-    }
-    init_atomic_bits(py, &state.module_spec_init_fn, || {
-        let none = MoltObject::none().bits();
-        let bits = crate::builtins::methods::alloc_builtin_function_with_defaults(
-            py,
-            fn_ref!(molt_importlib_module_spec_init),
-            5,
-            &[none, none, none],
-        );
-        if bits == 0 {
-            return 0;
-        }
-        if !unsafe {
-            crate::builtins::functions::native_callable::configure_native_callable(
-                py,
-                obj_from_bits(bits).as_ptr().unwrap(),
-                NativeCallableSpec::declared(
-                    NativeCallableKind::MethodDescriptor,
-                    class_bits,
-                    crate::NameId::DunderInit,
-                ),
-            )
-        } {
-            dec_ref_bits(py, bits);
-            return 0;
-        }
-        if !crate::builtins::methods::configure_builtin_signature(
-            py,
-            bits,
-            MODULE_SPEC_INIT_ARGUMENT_NAMES,
-            false,
-            false,
-        ) {
-            dec_ref_bits(py, bits);
-            return 0;
-        }
-        bits
-    })
+        PublicObjectId::ImportlibModuleSpecType,
+        dict_ptr,
+        &[
+            NativeBody::new(
+                crate::NameId::DunderInit,
+                fn_ref!(molt_importlib_module_spec_init),
+                INIT,
+            ),
+            NativeBody::new(
+                crate::NameId::DunderRepr,
+                fn_ref!(molt_importlib_module_spec_repr),
+                SELF,
+            ),
+            NativeBody::new(
+                crate::NameId::DunderEq,
+                fn_ref!(molt_importlib_module_spec_eq),
+                positional(&[b"self", b"other"]),
+            ),
+            NativeBody::new(
+                crate::NameId::Parent,
+                fn_ref!(molt_importlib_module_spec_parent),
+                SELF,
+            ),
+            property(
+                crate::NameId::Cached,
+                fn_ref!(molt_importlib_module_spec_cached_get),
+                fn_ref!(molt_importlib_module_spec_cached_set),
+                SET_CACHED,
+            ),
+            property(
+                crate::NameId::HasLocation,
+                fn_ref!(molt_importlib_module_spec_has_location_get),
+                fn_ref!(molt_importlib_module_spec_has_location_set),
+                SET_LOCATION,
+            ),
+        ],
+    )
 }
 
 fn exact_str_ptr(py: &PyToken<'_>, bits: u64) -> Option<*mut u8> {
@@ -232,39 +195,29 @@ fn get_spec_attr(py: &PyToken<'_>, obj_bits: u64, name: crate::NameId) -> Option
 }
 
 /// The one initializer shared by `ModuleSpec.__init__` and runtime
-/// construction. Statement order, `str(name)` coercion and truthiness of
-/// `is_package` follow the facade class this replaces.
+/// construction, in the pinned statement order.
 fn initialize_module_spec(
     py: &PyToken<'_>,
     spec_bits: u64,
     name_bits: u64,
     loader_bits: u64,
     origin_bits: u64,
+    loader_state_bits: u64,
     is_package_bits: u64,
 ) -> bool {
     if exception_pending(py) {
         return false;
     }
-    let name = if exact_str_ptr(py, name_bits).is_some() {
-        inc_ref_bits(py, name_bits);
-        name_bits
-    } else {
-        let bits = unsafe { call_callable1(py, builtin_classes(py).str, name_bits) };
-        if exception_pending(py) {
-            dec_ref_bits(py, bits);
+    let none = MoltObject::none().bits();
+    for (name, value) in [
+        (crate::NameId::Name, name_bits),
+        (crate::NameId::Loader, loader_bits),
+        (crate::NameId::Origin, origin_bits),
+        (crate::NameId::LoaderState, loader_state_bits),
+    ] {
+        if !set_spec_attr(py, spec_bits, name, value) {
             return false;
         }
-        bits
-    };
-    let named = set_spec_attr(py, spec_bits, crate::NameId::Name, name);
-    dec_ref_bits(py, name);
-    let none = MoltObject::none().bits();
-    if !named
-        || !set_spec_attr(py, spec_bits, crate::NameId::Loader, loader_bits)
-        || !set_spec_attr(py, spec_bits, crate::NameId::Origin, origin_bits)
-        || !set_spec_attr(py, spec_bits, crate::NameId::LoaderState, none)
-    {
-        return false;
     }
     let is_package = is_truthy(py, obj_from_bits(is_package_bits));
     if exception_pending(py) {
@@ -286,10 +239,25 @@ fn initialize_module_spec(
         locations_bits,
     );
     dec_ref_bits(py, locations_bits);
+    if !located {
+        return false;
+    }
+    let submodules = alloc_list(py, &[]);
+    if submodules.is_null() {
+        return false;
+    }
+    let submodules = MoltObject::from_ptr(submodules).bits();
+    let stored = set_spec_attr(
+        py,
+        spec_bits,
+        crate::NameId::PrivateUninitializedSubmodules,
+        submodules,
+    );
+    dec_ref_bits(py, submodules);
     // ModuleSpec's origin is descriptive. File factories separately admit
     // has_location from their actual file provenance, as CPython _set_fileattr.
     let has_location = MoltObject::from_bool(false).bits();
-    located
+    stored
         && set_spec_attr(
             py,
             spec_bits,
@@ -299,168 +267,39 @@ fn initialize_module_spec(
         && set_spec_attr(py, spec_bits, crate::NameId::PrivateCached, none)
 }
 
-// Before the defining frozen-external body runs, this dictionary owns its
-// initial list objects. Binding transfers those objects into the verified
-// defining globals and retires the bootstrap dictionary; later reads use
-// those globals, never a rediscovered sys.modules entry.
-fn new_module_spec_suffix_namespace(py: &PyToken<'_>) -> u64 {
-    use crate::builtins::exceptions::ExceptionValue;
-    let mut owners = Vec::new();
-    let mut pairs = Vec::new();
-    for (name, suffixes) in [
-        (
-            crate::NameId::SourceSuffixes,
-            if crate::builtins::platform::sys_platform().is_windows() {
-                &[".py", ".pyw"][..]
-            } else {
-                &[".py"][..]
-            },
-        ),
-        (crate::NameId::BytecodeSuffixes, &[".pyc"][..]),
-    ] {
-        let Some(key) = name.owned_bits(py) else {
-            return 0;
-        };
-        owners.push(ExceptionValue::adopt(py, key));
-        let mut values = Vec::new();
-        for suffix in suffixes {
-            let ptr = alloc_string(py, suffix.as_bytes());
-            if ptr.is_null() {
-                return 0;
-            }
-            let value = MoltObject::from_ptr(ptr).bits();
-            owners.push(ExceptionValue::adopt(py, value));
-            values.push(value);
-        }
-        let ptr = alloc_list(py, &values);
-        if ptr.is_null() {
-            return 0;
-        }
-        let list = MoltObject::from_ptr(ptr).bits();
-        owners.push(ExceptionValue::adopt(py, list));
-        pairs.extend_from_slice(&[key, list]);
-    }
-    let ptr = alloc_dict_with_pairs(py, &pairs);
-    if ptr.is_null() {
-        0
-    } else {
-        MoltObject::from_ptr(ptr).bits()
-    }
-}
-
-fn module_spec_suffix_namespace(py: &PyToken<'_>) -> u64 {
-    let state = types_state(py);
-    init_atomic_bits(py, &state.module_spec_suffix_namespace, || {
-        state
-            .module_spec_suffix_bound
-            .store(MoltObject::from_bool(false).bits(), AtomicOrdering::Release);
-        new_module_spec_suffix_namespace(py)
-    })
-}
-
-pub(crate) fn module_spec_suffix_value_from_namespace(
-    py: &PyToken<'_>,
-    namespace: u64,
-    name: crate::NameId,
-) -> Option<u64> {
-    let key = name.owned_bits(py)?;
-    let ptr = obj_from_bits(namespace).as_ptr()?;
-    let result = unsafe { dict_get_in_place(py, ptr, key) };
-    dec_ref_bits(py, key);
-    if exception_pending(py) {
-        return None;
-    }
-    let Some(result) = result.ok()? else {
-        let _ = crate::builtins::exceptions::raise_name_error::<u64>(py, name.as_str());
-        return None;
-    };
-    inc_ref_bits(py, result);
-    Some(result)
-}
-
+/// The suffix list `name` of `_frozen_importlib_external` (owned). A program
+/// can change or rebind it, so the module's own globals decide once its body
+/// has completed. Before that no program can reach the list, and the runtime
+/// makes the pinned value.
 pub(crate) fn module_spec_suffix_value(py: &PyToken<'_>, name: crate::NameId) -> Option<u64> {
-    let namespace = module_spec_suffix_namespace(py);
-    if namespace == 0 {
-        return None;
-    }
-    module_spec_suffix_value_from_namespace(py, namespace, name)
+    let root = molt_runtime_core::RuntimeRoot::PrivateFrozenImportlibExternal;
+    let Some(globals) = crate::builtins::module_table::completed_globals(py, root) else {
+        return pinned_suffixes(py, name);
+    };
+    crate::builtins::module_table::completed_global(py, globals, name)
 }
 
-/// Owned staging namespace. No defining globals or canonical root are changed.
-pub(crate) fn stage_module_spec_suffix_namespace(py: &PyToken<'_>) -> u64 {
-    let state = types_state(py);
-    let current = module_spec_suffix_namespace(py);
-    if current == 0 {
-        return 0;
-    }
-    // Re-executing the defining body creates fresh defaults, as its Python
-    // assignments do; machinery keeps any previously exported list objects.
-    if state.module_spec_suffix_bound.load(AtomicOrdering::Acquire)
-        == MoltObject::from_bool(true).bits()
-    {
-        new_module_spec_suffix_namespace(py)
+fn pinned_suffixes(py: &PyToken<'_>, name: crate::NameId) -> Option<u64> {
+    let suffixes: &[&str] = match name {
+        crate::NameId::BytecodeSuffixes => &[".pyc"],
+        _ if crate::builtins::platform::sys_platform().is_windows() => &[".py", ".pyw"],
+        _ => &[".py"],
+    };
+    let values: Vec<u64> = suffixes
+        .iter()
+        .map(|suffix| alloc_string(py, suffix.as_bytes()))
+        .take_while(|ptr| !ptr.is_null())
+        .map(|ptr| MoltObject::from_ptr(ptr).bits())
+        .collect();
+    let list = if values.len() == suffixes.len() {
+        alloc_list(py, &values)
     } else {
-        inc_ref_bits(py, current);
-        current
+        std::ptr::null_mut()
+    };
+    for value in values {
+        dec_ref_bits(py, value);
     }
-}
-
-/// The verified defining body calls this only after its assignments succeed.
-/// Reload assignments already modify the bound dictionary incrementally; a
-/// different later defining module cannot replace the first successful owner.
-pub(crate) fn commit_module_spec_suffix_namespace(py: &PyToken<'_>, globals: u64) -> bool {
-    use crate::builtins::exceptions::ExceptionValue;
-    let state = types_state(py);
-    if state.module_spec_suffix_bound.load(AtomicOrdering::Acquire)
-        == MoltObject::from_bool(true).bits()
-    {
-        return true;
-    }
-    for name in [
-        crate::NameId::SourceSuffixes,
-        crate::NameId::BytecodeSuffixes,
-    ] {
-        let Some(value) = module_spec_suffix_value_from_namespace(py, globals, name) else {
-            return false;
-        };
-        let _value = ExceptionValue::adopt(py, value);
-    }
-    if state.module_spec_suffix_bound.load(AtomicOrdering::Acquire)
-        == MoltObject::from_bool(true).bits()
-    {
-        return true;
-    }
-    inc_ref_bits(py, globals);
-    let displaced = state
-        .module_spec_suffix_namespace
-        .swap(globals, AtomicOrdering::AcqRel);
-    state
-        .module_spec_suffix_bound
-        .store(MoltObject::from_bool(true).bits(), AtomicOrdering::Release);
-    if displaced != 0 {
-        dec_ref_bits(py, displaced);
-    }
-    !exception_pending(py)
-}
-
-pub(crate) fn molt_importlib_suffixes_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        use crate::builtins::exceptions::ExceptionValue;
-        let Some(source) = module_spec_suffix_value(py, crate::NameId::SourceSuffixes) else {
-            return MoltObject::none().bits();
-        };
-        let source = ExceptionValue::adopt(py, source);
-        let Some(bytecode) = module_spec_suffix_value(py, crate::NameId::BytecodeSuffixes) else {
-            return MoltObject::none().bits();
-        };
-        let bytecode = ExceptionValue::adopt(py, bytecode);
-        let ptr = alloc_tuple(py, &[source.bits(), bytecode.bits()]);
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
-        }
-    })
+    (!list.is_null()).then(|| MoltObject::from_ptr(list).bits())
 }
 
 /// CPython's `_get_cached`: suffix dispatch is a Python method call, while
@@ -489,8 +328,7 @@ fn module_spec_cached_from_origin(py: &PyToken<'_>, origin: u64) -> Option<u64> 
             inc_ref_bits(py, origin);
             return Some(origin);
         }
-        let cached =
-            crate::builtins::platform::molt_importlib_cache_from_source_attached_body(py, origin);
+        let cached = crate::builtins::platform::cache_from_source(py, origin);
         if exception_pending(py) {
             dec_ref_bits(py, cached);
             if crate::builtins::platform::clear_pending_if_kind(
@@ -633,6 +471,7 @@ pub(crate) fn molt_importlib_module_spec_init_attached_body(
     name_bits: u64,
     loader_bits: u64,
     origin_bits: u64,
+    loader_state_bits: u64,
     is_package_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
@@ -642,6 +481,7 @@ pub(crate) fn molt_importlib_module_spec_init_attached_body(
             name_bits,
             loader_bits,
             origin_bits,
+            loader_state_bits,
             is_package_bits,
         );
         MoltObject::none().bits()
@@ -670,6 +510,69 @@ pub(crate) fn molt_importlib_module_spec_parent_attached_body(
         let parent_bits = module_parent_of_name(py, name_bits);
         dec_ref_bits(py, name_bits);
         parent_bits
+    })
+}
+
+/// `ModuleSpec.__eq__`: six attribute comparisons in the pinned order. An
+/// AttributeError from any of them means NotImplemented.
+pub(crate) fn molt_importlib_module_spec_eq_attached_body(
+    _py: &crate::PyToken<'_>,
+    self_bits: u64,
+    other_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        use crate::builtins::exceptions::ExceptionValue;
+        use crate::object::ops_compare::{CompareValueOutcome, compare_object_eq_value};
+        let result = (|| -> Option<u64> {
+            // The pinned body reads the search locations of `self` first.
+            let locations = ExceptionValue::adopt(
+                py,
+                get_spec_attr(py, self_bits, crate::NameId::SubmoduleSearchLocations)?,
+            );
+            let names = [
+                crate::NameId::Name,
+                crate::NameId::Loader,
+                crate::NameId::Origin,
+                crate::NameId::SubmoduleSearchLocations,
+                crate::NameId::Cached,
+                crate::NameId::HasLocation,
+            ];
+            for (index, name) in names.into_iter().enumerate() {
+                let own = (name != crate::NameId::SubmoduleSearchLocations)
+                    .then(|| get_spec_attr(py, self_bits, name))
+                    .map(|bits| bits.map(|bits| ExceptionValue::adopt(py, bits)));
+                let own = match &own {
+                    Some(Some(value)) => value.bits(),
+                    Some(None) => return None,
+                    None => locations.bits(),
+                };
+                let other = ExceptionValue::adopt(py, get_spec_attr(py, other_bits, name)?);
+                let CompareValueOutcome::Value(outcome) =
+                    compare_object_eq_value(py, obj_from_bits(own), obj_from_bits(other.bits()))
+                else {
+                    return None;
+                };
+                let outcome = ExceptionValue::adopt(py, outcome);
+                // `and` returns the first false operand, or the last one.
+                if index + 1 == names.len()
+                    || !crate::object::ops::truth_value(py, obj_from_bits(outcome.bits())).ok()?
+                {
+                    let bits = outcome.bits();
+                    inc_ref_bits(py, bits);
+                    return Some(bits);
+                }
+            }
+            None
+        })();
+        match result {
+            Some(bits) => bits,
+            None if crate::builtins::attr::clear_attribute_error_if_pending(py) => {
+                let bits = crate::builtins::methods::not_implemented_bits(py);
+                inc_ref_bits(py, bits);
+                bits
+            }
+            None => MoltObject::none().bits(),
+        }
     })
 }
 

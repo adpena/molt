@@ -322,26 +322,6 @@ pub unsafe extern "C" fn molt_importlib_read_file(__context: u64, path_bits: u64
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_importlib_read_file_attached_body(_py, path_bits)
 }
-#[unsafe(export_name = "molt_importlib_cache_from_source__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_cache_from_source(__context: u64, path_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_cache_from_source,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_cache_from_source_attached_body(_py, path_bits)
-}
-#[unsafe(export_name = "molt_importlib_decode_source__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_decode_source(__context: u64, source_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_decode_source,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_decode_source_attached_body(_py, source_bits)
-}
 #[unsafe(export_name = "molt_importlib_source_hash__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_source_hash(__context: u64, source_bits: u64) -> u64 {
@@ -351,14 +331,4 @@ pub unsafe extern "C" fn molt_importlib_source_hash(__context: u64, source_bits:
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_importlib_source_hash_attached_body(_py, source_bits)
-}
-#[unsafe(export_name = "molt_importlib_source_from_cache__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_importlib_source_from_cache(__context: u64, path_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_importlib_source_from_cache,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_source_from_cache_attached_body(_py, path_bits)
 }

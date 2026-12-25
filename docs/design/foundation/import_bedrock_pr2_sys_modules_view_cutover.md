@@ -238,9 +238,9 @@ The full public-loader cutover still needs the following observations.
   runtime raise identities remain unchanged. Class origin and public namespace
   membership are separate declared facts; the frontend drift projection reads
   the same explicit binding declaration.
-- The compiler supplies its exact spec SSA value through
-  `molt_module_initialization_spec`; ordinary `__spec__` assignment cannot claim
-  that producer role. The original spec owns True/body/False lifetime even when
+- The runtime makes the spec from the registry row when the body publishes its
+  namespace (`InitializingBody::publish_metadata`); ordinary `__spec__`
+  assignment cannot claim that producer role. The original spec owns True/body/False lifetime even when
   the body replaces module metadata. It is retained only in the lazy active-init
   record and moved with existing nested execution snapshots. Foreign waiting
   follows the owned public value's actual spec truth, with exact namespace

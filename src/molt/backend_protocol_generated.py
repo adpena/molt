@@ -252,9 +252,7 @@ type ProgramFrameLocals = Literal["stable", "may_write"]
 type ProgramImportHook = Literal["canonical", "observe_frame"]
 
 # How the admitted module enters the program.
-type ProgramInitializerMode = Literal[
-    "script", "script_unless_spawning", "imported", "main", "main_unless_spawning"
-]
+type ProgramInitializerMode = Literal["imported", "main", "main_unless_spawning"]
 
 # The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
 type ProgramProviderKind = Literal[
@@ -927,7 +925,6 @@ class ProgramInitializerContext(
     mode: ProgramInitializerMode
     # This entry must publish its final host callable binding decisions.
     requires_app_bindings: bool
-    package_directory: str | None
     global_layout: tuple[str, ...]
     import_hook: ProgramImportHook
     frame_locals: ProgramFrameLocals

@@ -631,7 +631,7 @@ pub(crate) fn compare_value_for_op(
     }
 }
 
-fn compare_object_eq_value(
+pub(crate) fn compare_object_eq_value(
     _py: &PyToken<'_>,
     lhs: MoltObject,
     rhs: MoltObject,

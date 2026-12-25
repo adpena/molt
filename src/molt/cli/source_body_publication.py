@@ -106,7 +106,7 @@ def inline_callable_bodies(
     module: str,
     filename: str,
     version: tuple[int, int],
-    mode: ProgramInitializerMode,
+    execution_kind: str,
     premise: PythonNamespacePremise | None,
 ) -> SourceCallableBodies | None:
     """Use the selected source producer for an in-memory compilation unit."""
@@ -120,7 +120,12 @@ def inline_callable_bodies(
     target = _parse_target_python_version(f"{version[0]}.{version[1]}")
     try:
         publication = publish_callable_source(
-            lease, module, filename, target, mode, premise
+            lease,
+            module,
+            filename,
+            target,
+            "imported" if execution_kind == "imported" else "main",
+            premise,
         )
     except SyntaxFactsRefusal:
         diagnose_rejected_source(text, filename=filename, target_python=target)
@@ -149,7 +154,6 @@ def publish_callable_source(
         filename=filename,
         mode=mode,
         requires_app_bindings=False,
-        package_directory=None,
         global_layout=(),
         import_hook="observe_frame",
         frame_locals=_frame_locals(premise),
@@ -466,8 +470,6 @@ def publish_module_initializers(
         mode: ProgramInitializerMode
         if module != entry_module:
             mode = "imported"
-        elif metadata.module_execution_kind_by_module[module] == "script":
-            mode = "script_unless_spawning" if frontend.spawn_enabled else "script"
         elif frontend.spawn_enabled:
             mode = "main_unless_spawning"
         else:
@@ -479,11 +481,6 @@ def publish_module_initializers(
             filename=filename,
             mode=mode,
             requires_app_bindings=requires_app_bindings and module == entry_module,
-            package_directory=(
-                Path(filename).parent.as_posix()
-                if metadata.module_is_package_by_module[module]
-                else None
-            ),
             global_layout=row.globals,
             import_hook=import_hook,
             frame_locals=_frame_locals(premise),

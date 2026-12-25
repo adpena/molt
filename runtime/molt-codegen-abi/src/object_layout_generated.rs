@@ -3290,7 +3290,6 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     1,
     2,
     4,
-    0,
     1,
     2,
     3,
@@ -3356,7 +3355,6 @@ macro_rules! define_class_declarations {
         #[derive(Clone, Copy)]
         #[repr(u64)]
         pub(crate) enum ClassDeclaration {
-            ExtensionLoader = 1 << 0,
             IntrinsicLayout = 1 << 1,
             IntValue = 1 << 2,
             FloatValue = 1 << 3,
@@ -7437,12 +7435,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x39e5319d0bbbc345;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x300d7f0770c994fe;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_39e5319d0bbbc345_", $mode)
+        concat!("molt_generated_object_abi_300d7f0770c994fe_", $mode)
     };
 }

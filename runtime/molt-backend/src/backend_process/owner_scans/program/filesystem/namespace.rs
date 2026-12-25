@@ -3,7 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{CallbackWritable, Input, reached_bodies, source_key};
-use super::{DiscoveryStage, ModuleId, ModuleName, SettledProgram, SupportRole, inputs, wire};
+use super::{
+    DiscoveryStage, ModuleId, ModuleName, ProgramLeafKind, SettledProgram, SourceAdmission,
+    SupportRole, inputs, wire,
+};
+use molt_codegen_abi::{CompletionStep, RuntimeRoot};
 use molt_discovery::SourceKey;
 use molt_discovery::catalog_generated::{
     BUILTINS_MODULE_NAME, CANONICAL_IMPORT_MODULES, DemandPhase,
@@ -38,7 +42,9 @@ pub(super) struct ReachedWrites {
 
 impl ReachedWrites {
     /// Only a reached import operation or mutation outside its own
-    /// implementation roots the target import machinery.
+    /// implementation, or a reached namespace package, roots the target
+    /// import machinery. The spec of a namespace package holds the
+    /// machinery's own path class.
     pub(super) fn needs_machinery<'a>(
         &self,
         answer: &SettledProgram,
@@ -49,7 +55,12 @@ impl ReachedWrites {
             canonical_member_writes_of(module, name)
                 .intersects(PythonMember::BUILTINS_IMPORT.mask())
         };
-        self.mappings.iter().any(|row| {
+        answer.reached_providers().any(|(_, _, provider)| {
+            matches!(
+                provider,
+                SourceAdmission::Leaf(_, ProgramLeafKind::Namespace)
+            )
+        }) || self.mappings.iter().any(|row| {
             matches!(row.target, MappingOwner::Builtins)
                 && match row
                     .key
@@ -287,6 +298,38 @@ pub(super) fn close(
                         writes.add((input.name(), &input.id), &shadow, resolve);
                     }
                 }
+            }
+        }
+    }
+    if let Some(program) = answer {
+        for root in RuntimeRoot::COMPLETED {
+            let Some(writer) = sources
+                .get(root.name())
+                .map(|source| &source.input)
+                .filter(|input| program.demand().modules.contains_key(&input.id))
+            else {
+                continue;
+            };
+            for step in root.completion() {
+                let CompletionStep::Store { name, into } = *step else {
+                    continue;
+                };
+                let row = WriteRow {
+                    module: Some(into.name().into()),
+                    name: Some(name.as_str().into()),
+                    line: 1,
+                    operation: None,
+                    stores_boolean: false,
+                    site: None,
+                    construct: WriteConstruct::Attribute,
+                    source_owner: None,
+                    key_bound: None,
+                    key_source: None,
+                    initialized: Vec::new(),
+                    borrowed_if: Vec::new(),
+                    name_premises: None,
+                };
+                writes.add((writer.name(), &writer.id), &row, resolve);
             }
         }
     }

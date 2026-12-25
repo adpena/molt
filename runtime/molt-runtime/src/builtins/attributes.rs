@@ -1014,6 +1014,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                     if builtin_classes(_py).is_builtin_callable_class(object_class_bits(obj_ptr)) {
                         return Ok(None);
                     }
+                    crate::builtins::types::complete_pinned_function(_py, obj_ptr)?;
                     let code_bits = ensure_function_code_bits(_py, obj_ptr);
                     if !obj_from_bits(code_bits).is_none() {
                         inc_ref_bits(_py, code_bits);
@@ -1025,6 +1026,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                     if builtin_classes(_py).is_builtin_callable_class(object_class_bits(obj_ptr)) {
                         return Ok(None);
                     }
+                    crate::builtins::types::complete_pinned_function(_py, obj_ptr)?;
                     if function_call_abi(obj_ptr) == FunctionCallAbi::OpaqueContextFirst {
                         return Ok(Some(MoltObject::none().bits()));
                     }
@@ -2404,8 +2406,9 @@ mod tests {
 
     #[test]
     fn attributes_runtime_state_is_owned_and_clearable() {
-        let _guard = crate::test_support::RuntimeTestTransaction::new();
-        crate::with_gil_entry_nopanic!(_py, {
+        // The classes keep their published members, so a cleared version is
+        // true only for a runtime that ends here.
+        crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |_py| {
             let state = runtime_state(_py);
             attributes_clear_runtime_state(_py, state);
             let attributes = &state.attributes;
@@ -2526,8 +2529,7 @@ mod tests {
 
     #[test]
     fn attr_site_name_cache_releases_replaced_and_cleared_names() {
-        let _guard = crate::test_support::RuntimeTestTransaction::new();
-        crate::with_gil_entry_nopanic!(_py, {
+        crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |_py| {
             let state = runtime_state(_py);
             attributes_clear_runtime_state(_py, state);
             let first = unsafe { attr_name_bits_for_site(_py, 42, b"first-name") }.unwrap();
@@ -2606,7 +2608,6 @@ mod tests {
             );
             assert!(!crate::exception_pending(_py));
 
-            attributes_clear_runtime_state(_py, runtime_state(_py));
             dec_ref_bits(_py, second_name);
             dec_ref_bits(_py, first_name);
             dec_ref_bits(_py, instance_bits);
@@ -2671,7 +2672,6 @@ mod tests {
             );
             assert!(!crate::exception_pending(_py));
 
-            attributes_clear_runtime_state(_py, runtime_state(_py));
             dec_ref_bits(_py, name_bits);
             dec_ref_bits(_py, second);
             dec_ref_bits(_py, first);
@@ -2726,7 +2726,6 @@ mod tests {
             assert_eq!(CUSTOM_GETATTRIBUTE_CALLS.load(Ordering::SeqCst), 2);
             assert!(!crate::exception_pending(_py));
 
-            attributes_clear_runtime_state(_py, runtime_state(_py));
             dec_ref_bits(_py, instance_bits);
             dec_ref_bits(_py, class_bits);
         });

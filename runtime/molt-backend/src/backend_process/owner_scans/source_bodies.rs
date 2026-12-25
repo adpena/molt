@@ -145,6 +145,7 @@ impl OwnerSession {
                     imports,
                     None,
                     &deletes,
+                    &selected.pinned_classes,
                 );
                 let bodies = lower_callable_bodies(program, &input_context);
                 let record =

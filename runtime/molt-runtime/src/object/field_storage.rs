@@ -464,7 +464,7 @@ pub(super) unsafe fn insert_out_of_order(
 
 /// Stage a first dictionary, including its first insertion, before publishing
 /// any owner. Public reads and private callable writers share this transition.
-unsafe fn materialize_with_pairs(
+pub(crate) unsafe fn materialize_with_pairs(
     py: &PyToken<'_>,
     object: *mut u8,
     initial_pairs: &[u64],

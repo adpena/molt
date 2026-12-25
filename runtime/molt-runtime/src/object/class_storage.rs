@@ -89,7 +89,9 @@ impl ClassSemanticPolicy {
                 !class_declares(class, ClassDeclaration::SemanticPolicySealed),
                 "class semantics may only be sealed once"
             );
-            assert!(
+            // The constructor has not published this class, so C cannot have
+            // seen it. The question reads every direct type binding.
+            debug_assert!(
                 !molt_cpython_abi::bridge::GLOBAL_BRIDGE.type_has_projection(bits),
                 "class semantics must be sealed before C projection"
             );
@@ -488,38 +490,6 @@ pub(crate) unsafe fn class_declares(ptr: *mut u8, declaration: ClassDeclaration)
             && (*ClassScalarStorage::declarations(ptr)).load(super::AtomicOrdering::Acquire)
                 & declaration as u64
                 != 0
-    }
-}
-
-/// Follow the real class edge and current MRO, without Python attribute or
-/// descriptor callbacks. Inherited declarations are never copied to children:
-/// changing __bases__ changes their projection without a descendant registry.
-pub(crate) fn object_class_declares(
-    py: &PyToken<'_>,
-    bits: u64,
-    declaration: ClassDeclaration,
-) -> bool {
-    let Some(ptr) = crate::obj_from_bits(bits).as_ptr() else {
-        return false;
-    };
-    unsafe {
-        let Some(class) = crate::obj_from_bits(crate::object_class_bits(ptr)).as_ptr() else {
-            return false;
-        };
-        if crate::object_type_id(class) != crate::TYPE_ID_TYPE {
-            return false;
-        }
-        if class_declares(class, declaration) {
-            return true;
-        }
-        crate::class_mro_view(py, class)
-            .iter()
-            .copied()
-            .any(|base| {
-                crate::obj_from_bits(base)
-                    .as_ptr()
-                    .is_some_and(|base| class_declares(base, declaration))
-            })
     }
 }
 

@@ -759,6 +759,7 @@ pub enum RuntimeCallable {
     molt_class_frame_set_location = 0xFFFFFFDE65B14444,
     molt_class_new = 0xFFFFFFEF9D0BB4F8,
     molt_class_prepare_statement = 0xFFFFFF989D54028F,
+    molt_class_publish_statement = 0xFFFFFFF5F4CF97A5,
     molt_class_set_base = 0xFFFFFF415A643EC8,
     molt_class_verify_cell = 0xFFFFFF23F1B5DAB6,
     molt_classmethod_get = 0xFFFFFFFAD6DE981B,
@@ -1578,44 +1579,43 @@ pub enum RuntimeCallable {
     molt_imghdr_test = 0xFFFFFFB07D384B31,
     molt_imghdr_what = 0xFFFFFFD1D7A27FC9,
     molt_imp_acquire_lock = 0xFFFFFFBB220EF4FB,
+    molt_imp_find_frozen = 0xFFFFFFF94A3889B6,
     molt_imp_lock_held = 0xFFFFFF75B68D315E,
+    molt_imp_override_multi_interp_extensions_check = 0xFFFFFF32ABB6F4C5,
+    molt_imp_pyc_magic_number_token = 0xFFFFFFEBC196904D,
     molt_imp_release_lock = 0xFFFFFF35D7D0CF9C,
+    molt_imp_set_lazy_attributes = 0xFFFFFF5C7E8A621E,
+    molt_importlib_bootstrap_external_function = 0xFFFFFF1E4D48E2DE,
+    molt_importlib_bootstrap_function = 0xFFFFFF79259041C2,
     molt_importlib_bootstrap_payload = 0xFFFFFF2627F9537A,
-    molt_importlib_cache_from_source = 0xFFFFFF4163986ABB,
+    molt_importlib_builtin_importer_type = 0xFFFFFFF2E0EC74E4,
     molt_importlib_coerce_module_name = 0xFFFFFFF8726F82AB,
-    molt_importlib_compiled_loader = 0xFFFFFFC453904E4A,
     molt_importlib_compiled_loader_create_module = 0xFFFFFF905B280CFB,
     molt_importlib_compiled_loader_exec_module = 0xFFFFFFA9030F1405,
     molt_importlib_compiled_loader_find_spec = 0xFFFFFFA40526AB58,
     molt_importlib_compiled_loader_load_module = 0xFFFFFF1D42B58CD0,
-    molt_importlib_compiled_loader_types = 0xFFFFFFAF43C23B6C,
-    molt_importlib_decode_source = 0xFFFFFF2F293C7669,
     molt_importlib_extension_loader_create_module = 0xFFFFFF7EE7F2F3E2,
     molt_importlib_extension_loader_exec_module = 0xFFFFFF20C8AB5DBC,
     molt_importlib_extension_loader_payload = 0xFFFFFF29F8645F4A,
-    molt_importlib_file_finder_find_spec = 0xFFFFFF8B333CEE73,
-    molt_importlib_file_finder_init = 0xFFFFFF5F22548675,
-    molt_importlib_file_finder_invalidate_caches = 0xFFFFFF2FEDE61477,
-    molt_importlib_file_finder_path_hook = 0xFFFFFFC74B8C2F41,
-    molt_importlib_file_finder_path_hook_call = 0xFFFFFFB895ACD254,
-    molt_importlib_file_finder_repr = 0xFFFFFF6B3036449E,
-    molt_importlib_file_loader_types_declare = 0xFFFFFF60115804C8,
-    molt_importlib_find_in_path_package_context = 0xFFFFFFF94ADFA3EF,
+    molt_importlib_file_path_hook = 0xFFFFFF392F3404CD,
     molt_importlib_find_spec = 0xFFFFFF2BBA0C9303,
-    molt_importlib_frozen_external_commit = 0xFFFFFF63CE563A38,
-    molt_importlib_frozen_external_payload = 0xFFFFFF426F2727AE,
+    molt_importlib_frozen_importer_create_module = 0xFFFFFF5792B9B7BB,
     molt_importlib_frozen_importer_find_spec = 0xFFFFFF0FFAADCB15,
-    molt_importlib_frozen_payload = 0xFFFFFF2D8C3D7C16,
+    molt_importlib_frozen_importer_type = 0xFFFFFFB003BA8013,
     molt_importlib_import_module = 0xFFFFFFEB3B8B88C2,
     molt_importlib_import_optional = 0xFFFFFFEA61F5C8A7,
     molt_importlib_import_or_fallback = 0xFFFFFFA5F41B3C59,
     molt_importlib_import_required = 0xFFFFFF7351DECDD4,
     molt_importlib_import_statement = 0xFFFFFFB8EC9997CC,
     molt_importlib_import_transaction = 0xFFFFFFE584486A1F,
+    molt_importlib_importer_create_module = 0xFFFFFFD4BAF8E0FD,
+    molt_importlib_importer_exec_module = 0xFFFFFFA2ED751E93,
     molt_importlib_lazy_import = 0xFFFFFFB3A726F57D,
     molt_importlib_lazy_statement = 0xFFFFFF2562FB9F8F,
     molt_importlib_load_module_from_spec = 0xFFFFFFB244FEEF30,
     molt_importlib_load_module_shim = 0xFFFFFF9BCB3AB608,
+    molt_importlib_loader_basics_exec_module = 0xFFFFFFF83A00060C,
+    molt_importlib_loader_basics_type = 0xFFFFFF74C94C646B,
     molt_importlib_metadata_dist_paths = 0xFFFFFFF78979B9E7,
     molt_importlib_metadata_distributions_payload = 0xFFFFFFED12594E96,
     molt_importlib_metadata_entry_points_filter_payload = 0xFFFFFF7279F7CAC4,
@@ -1624,21 +1624,20 @@ pub enum RuntimeCallable {
     molt_importlib_metadata_payload = 0xFFFFFF445C11F1E8,
     molt_importlib_metadata_record_payload = 0xFFFFFF69A6CAA28C,
     molt_importlib_metadata_types_payload = 0xFFFFFF6BC0688DEB,
-    molt_importlib_module_from_spec = 0xFFFFFF22C33DB6C1,
     molt_importlib_module_spec_cached_get = 0xFFFFFFA1E832769C,
     molt_importlib_module_spec_cached_set = 0xFFFFFFDEFC449A82,
+    molt_importlib_module_spec_eq = 0xFFFFFF49BBE6998B,
     molt_importlib_module_spec_has_location_get = 0xFFFFFF1EC1D0AAC7,
     molt_importlib_module_spec_has_location_set = 0xFFFFFF2BF50FAEBF,
     molt_importlib_module_spec_init = 0xFFFFFF60C30732CB,
     molt_importlib_module_spec_parent = 0xFFFFFF351CD4EC27,
     molt_importlib_module_spec_repr = 0xFFFFFF6BD5820187,
     molt_importlib_module_spec_type = 0xFFFFFF104C307C98,
-    molt_importlib_namespace_path_epoch = 0xFFFFFFEC5DBCF5C8,
     molt_importlib_package_root_from_origin = 0xFFFFFFEBC323EFD0,
     molt_importlib_path_finder_find_spec = 0xFFFFFF3C86DD312F,
     molt_importlib_path_finder_get_spec = 0xFFFFFF40F6A2D152,
     molt_importlib_path_finder_invalidate_caches = 0xFFFFFF614864DCD7,
-    molt_importlib_path_finder_types = 0xFFFFFF3E21AB1E20,
+    molt_importlib_path_finder_type = 0xFFFFFF896CC2FF09,
     molt_importlib_prepare_fromlist = 0xFFFFFF3822A668CC,
     molt_importlib_read_file = 0xFFFFFF3876EF2BE2,
     molt_importlib_reload = 0xFFFFFFA4B2DCF26D,
@@ -1678,13 +1677,9 @@ pub enum RuntimeCallable {
     molt_importlib_resources_reader_roots = 0xFFFFFFA35E94482C,
     molt_importlib_resources_resource_path_from_package = 0xFFFFFF425B8B0FC4,
     molt_importlib_resources_resource_path_from_package_parts = 0xFFFFFF2CEBF725A8,
-    molt_importlib_source_from_cache = 0xFFFFFF8F42B78755,
     molt_importlib_source_hash = 0xFFFFFFA180B936E0,
     molt_importlib_sourcefileloader_exec_module = 0xFFFFFF3A052CD1F8,
     molt_importlib_sourceless_loader_exec_module = 0xFFFFFF185E5B5854,
-    molt_importlib_spec_from_file_location = 0xFFFFFF2EF458A206,
-    molt_importlib_spec_from_loader = 0xFFFFFF00648651DE,
-    molt_importlib_suffixes = 0xFFFFFF5236BDFD92,
     molt_importlib_validate_resource_name = 0xFFFFFF82A7496C2B,
     molt_importlib_zip_archive_path = 0xFFFFFFADD6C77C32,
     molt_importlib_zip_path_hook = 0xFFFFFFFA6BDF8BAE,
@@ -1723,7 +1718,6 @@ pub enum RuntimeCallable {
     molt_int_is_integer = 0xFFFFFFFAA8149E13,
     molt_int_to_bytes = 0xFFFFFF20E280B145,
     molt_int_trunc_method = 0xFFFFFFA7E6B28C2E,
-    molt_intrinsic_resolve = 0xFFFFFF75B284513C,
     molt_io_class = 0xFFFFFFCD31CFA578,
     molt_io_default_buffer_size = 0xFFFFFF2523F11625,
     molt_io_member_get = 0xFFFFFF23132E281B,
@@ -2021,7 +2015,6 @@ pub enum RuntimeCallable {
     molt_module_getattribute = 0xFFFFFFF9879A4265,
     molt_module_import = 0xFFFFFF4F9DCDDC9F,
     molt_module_init = 0xFFFFFFE848382BB9,
-    molt_module_initialization_spec = 0xFFFFFFEBF2DFC9FE,
     molt_module_new = 0xFFFFFFCC7209AD87,
     molt_module_repr = 0xFFFFFF3ECD2148F1,
     molt_module_setattr = 0xFFFFFF0E18E28FCF,
@@ -4162,6 +4155,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_class_frame_set_location.key() == runtime_callable_key("molt_class_frame_set_location"));
     assert!(RuntimeCallable::molt_class_new.key() == runtime_callable_key("molt_class_new"));
     assert!(RuntimeCallable::molt_class_prepare_statement.key() == runtime_callable_key("molt_class_prepare_statement"));
+    assert!(RuntimeCallable::molt_class_publish_statement.key() == runtime_callable_key("molt_class_publish_statement"));
     assert!(RuntimeCallable::molt_class_set_base.key() == runtime_callable_key("molt_class_set_base"));
     assert!(RuntimeCallable::molt_class_verify_cell.key() == runtime_callable_key("molt_class_verify_cell"));
     assert!(RuntimeCallable::molt_classmethod_get.key() == runtime_callable_key("molt_classmethod_get"));
@@ -4981,44 +4975,43 @@ const _: () = {
     assert!(RuntimeCallable::molt_imghdr_test.key() == runtime_callable_key("molt_imghdr_test"));
     assert!(RuntimeCallable::molt_imghdr_what.key() == runtime_callable_key("molt_imghdr_what"));
     assert!(RuntimeCallable::molt_imp_acquire_lock.key() == runtime_callable_key("molt_imp_acquire_lock"));
+    assert!(RuntimeCallable::molt_imp_find_frozen.key() == runtime_callable_key("molt_imp_find_frozen"));
     assert!(RuntimeCallable::molt_imp_lock_held.key() == runtime_callable_key("molt_imp_lock_held"));
+    assert!(RuntimeCallable::molt_imp_override_multi_interp_extensions_check.key() == runtime_callable_key("molt_imp_override_multi_interp_extensions_check"));
+    assert!(RuntimeCallable::molt_imp_pyc_magic_number_token.key() == runtime_callable_key("molt_imp_pyc_magic_number_token"));
     assert!(RuntimeCallable::molt_imp_release_lock.key() == runtime_callable_key("molt_imp_release_lock"));
+    assert!(RuntimeCallable::molt_imp_set_lazy_attributes.key() == runtime_callable_key("molt_imp_set_lazy_attributes"));
+    assert!(RuntimeCallable::molt_importlib_bootstrap_external_function.key() == runtime_callable_key("molt_importlib_bootstrap_external_function"));
+    assert!(RuntimeCallable::molt_importlib_bootstrap_function.key() == runtime_callable_key("molt_importlib_bootstrap_function"));
     assert!(RuntimeCallable::molt_importlib_bootstrap_payload.key() == runtime_callable_key("molt_importlib_bootstrap_payload"));
-    assert!(RuntimeCallable::molt_importlib_cache_from_source.key() == runtime_callable_key("molt_importlib_cache_from_source"));
+    assert!(RuntimeCallable::molt_importlib_builtin_importer_type.key() == runtime_callable_key("molt_importlib_builtin_importer_type"));
     assert!(RuntimeCallable::molt_importlib_coerce_module_name.key() == runtime_callable_key("molt_importlib_coerce_module_name"));
-    assert!(RuntimeCallable::molt_importlib_compiled_loader.key() == runtime_callable_key("molt_importlib_compiled_loader"));
     assert!(RuntimeCallable::molt_importlib_compiled_loader_create_module.key() == runtime_callable_key("molt_importlib_compiled_loader_create_module"));
     assert!(RuntimeCallable::molt_importlib_compiled_loader_exec_module.key() == runtime_callable_key("molt_importlib_compiled_loader_exec_module"));
     assert!(RuntimeCallable::molt_importlib_compiled_loader_find_spec.key() == runtime_callable_key("molt_importlib_compiled_loader_find_spec"));
     assert!(RuntimeCallable::molt_importlib_compiled_loader_load_module.key() == runtime_callable_key("molt_importlib_compiled_loader_load_module"));
-    assert!(RuntimeCallable::molt_importlib_compiled_loader_types.key() == runtime_callable_key("molt_importlib_compiled_loader_types"));
-    assert!(RuntimeCallable::molt_importlib_decode_source.key() == runtime_callable_key("molt_importlib_decode_source"));
     assert!(RuntimeCallable::molt_importlib_extension_loader_create_module.key() == runtime_callable_key("molt_importlib_extension_loader_create_module"));
     assert!(RuntimeCallable::molt_importlib_extension_loader_exec_module.key() == runtime_callable_key("molt_importlib_extension_loader_exec_module"));
     assert!(RuntimeCallable::molt_importlib_extension_loader_payload.key() == runtime_callable_key("molt_importlib_extension_loader_payload"));
-    assert!(RuntimeCallable::molt_importlib_file_finder_find_spec.key() == runtime_callable_key("molt_importlib_file_finder_find_spec"));
-    assert!(RuntimeCallable::molt_importlib_file_finder_init.key() == runtime_callable_key("molt_importlib_file_finder_init"));
-    assert!(RuntimeCallable::molt_importlib_file_finder_invalidate_caches.key() == runtime_callable_key("molt_importlib_file_finder_invalidate_caches"));
-    assert!(RuntimeCallable::molt_importlib_file_finder_path_hook.key() == runtime_callable_key("molt_importlib_file_finder_path_hook"));
-    assert!(RuntimeCallable::molt_importlib_file_finder_path_hook_call.key() == runtime_callable_key("molt_importlib_file_finder_path_hook_call"));
-    assert!(RuntimeCallable::molt_importlib_file_finder_repr.key() == runtime_callable_key("molt_importlib_file_finder_repr"));
-    assert!(RuntimeCallable::molt_importlib_file_loader_types_declare.key() == runtime_callable_key("molt_importlib_file_loader_types_declare"));
-    assert!(RuntimeCallable::molt_importlib_find_in_path_package_context.key() == runtime_callable_key("molt_importlib_find_in_path_package_context"));
+    assert!(RuntimeCallable::molt_importlib_file_path_hook.key() == runtime_callable_key("molt_importlib_file_path_hook"));
     assert!(RuntimeCallable::molt_importlib_find_spec.key() == runtime_callable_key("molt_importlib_find_spec"));
-    assert!(RuntimeCallable::molt_importlib_frozen_external_commit.key() == runtime_callable_key("molt_importlib_frozen_external_commit"));
-    assert!(RuntimeCallable::molt_importlib_frozen_external_payload.key() == runtime_callable_key("molt_importlib_frozen_external_payload"));
+    assert!(RuntimeCallable::molt_importlib_frozen_importer_create_module.key() == runtime_callable_key("molt_importlib_frozen_importer_create_module"));
     assert!(RuntimeCallable::molt_importlib_frozen_importer_find_spec.key() == runtime_callable_key("molt_importlib_frozen_importer_find_spec"));
-    assert!(RuntimeCallable::molt_importlib_frozen_payload.key() == runtime_callable_key("molt_importlib_frozen_payload"));
+    assert!(RuntimeCallable::molt_importlib_frozen_importer_type.key() == runtime_callable_key("molt_importlib_frozen_importer_type"));
     assert!(RuntimeCallable::molt_importlib_import_module.key() == runtime_callable_key("molt_importlib_import_module"));
     assert!(RuntimeCallable::molt_importlib_import_optional.key() == runtime_callable_key("molt_importlib_import_optional"));
     assert!(RuntimeCallable::molt_importlib_import_or_fallback.key() == runtime_callable_key("molt_importlib_import_or_fallback"));
     assert!(RuntimeCallable::molt_importlib_import_required.key() == runtime_callable_key("molt_importlib_import_required"));
     assert!(RuntimeCallable::molt_importlib_import_statement.key() == runtime_callable_key("molt_importlib_import_statement"));
     assert!(RuntimeCallable::molt_importlib_import_transaction.key() == runtime_callable_key("molt_importlib_import_transaction"));
+    assert!(RuntimeCallable::molt_importlib_importer_create_module.key() == runtime_callable_key("molt_importlib_importer_create_module"));
+    assert!(RuntimeCallable::molt_importlib_importer_exec_module.key() == runtime_callable_key("molt_importlib_importer_exec_module"));
     assert!(RuntimeCallable::molt_importlib_lazy_import.key() == runtime_callable_key("molt_importlib_lazy_import"));
     assert!(RuntimeCallable::molt_importlib_lazy_statement.key() == runtime_callable_key("molt_importlib_lazy_statement"));
     assert!(RuntimeCallable::molt_importlib_load_module_from_spec.key() == runtime_callable_key("molt_importlib_load_module_from_spec"));
     assert!(RuntimeCallable::molt_importlib_load_module_shim.key() == runtime_callable_key("molt_importlib_load_module_shim"));
+    assert!(RuntimeCallable::molt_importlib_loader_basics_exec_module.key() == runtime_callable_key("molt_importlib_loader_basics_exec_module"));
+    assert!(RuntimeCallable::molt_importlib_loader_basics_type.key() == runtime_callable_key("molt_importlib_loader_basics_type"));
     assert!(RuntimeCallable::molt_importlib_metadata_dist_paths.key() == runtime_callable_key("molt_importlib_metadata_dist_paths"));
     assert!(RuntimeCallable::molt_importlib_metadata_distributions_payload.key() == runtime_callable_key("molt_importlib_metadata_distributions_payload"));
     assert!(RuntimeCallable::molt_importlib_metadata_entry_points_filter_payload.key() == runtime_callable_key("molt_importlib_metadata_entry_points_filter_payload"));
@@ -5027,21 +5020,20 @@ const _: () = {
     assert!(RuntimeCallable::molt_importlib_metadata_payload.key() == runtime_callable_key("molt_importlib_metadata_payload"));
     assert!(RuntimeCallable::molt_importlib_metadata_record_payload.key() == runtime_callable_key("molt_importlib_metadata_record_payload"));
     assert!(RuntimeCallable::molt_importlib_metadata_types_payload.key() == runtime_callable_key("molt_importlib_metadata_types_payload"));
-    assert!(RuntimeCallable::molt_importlib_module_from_spec.key() == runtime_callable_key("molt_importlib_module_from_spec"));
     assert!(RuntimeCallable::molt_importlib_module_spec_cached_get.key() == runtime_callable_key("molt_importlib_module_spec_cached_get"));
     assert!(RuntimeCallable::molt_importlib_module_spec_cached_set.key() == runtime_callable_key("molt_importlib_module_spec_cached_set"));
+    assert!(RuntimeCallable::molt_importlib_module_spec_eq.key() == runtime_callable_key("molt_importlib_module_spec_eq"));
     assert!(RuntimeCallable::molt_importlib_module_spec_has_location_get.key() == runtime_callable_key("molt_importlib_module_spec_has_location_get"));
     assert!(RuntimeCallable::molt_importlib_module_spec_has_location_set.key() == runtime_callable_key("molt_importlib_module_spec_has_location_set"));
     assert!(RuntimeCallable::molt_importlib_module_spec_init.key() == runtime_callable_key("molt_importlib_module_spec_init"));
     assert!(RuntimeCallable::molt_importlib_module_spec_parent.key() == runtime_callable_key("molt_importlib_module_spec_parent"));
     assert!(RuntimeCallable::molt_importlib_module_spec_repr.key() == runtime_callable_key("molt_importlib_module_spec_repr"));
     assert!(RuntimeCallable::molt_importlib_module_spec_type.key() == runtime_callable_key("molt_importlib_module_spec_type"));
-    assert!(RuntimeCallable::molt_importlib_namespace_path_epoch.key() == runtime_callable_key("molt_importlib_namespace_path_epoch"));
     assert!(RuntimeCallable::molt_importlib_package_root_from_origin.key() == runtime_callable_key("molt_importlib_package_root_from_origin"));
     assert!(RuntimeCallable::molt_importlib_path_finder_find_spec.key() == runtime_callable_key("molt_importlib_path_finder_find_spec"));
     assert!(RuntimeCallable::molt_importlib_path_finder_get_spec.key() == runtime_callable_key("molt_importlib_path_finder_get_spec"));
     assert!(RuntimeCallable::molt_importlib_path_finder_invalidate_caches.key() == runtime_callable_key("molt_importlib_path_finder_invalidate_caches"));
-    assert!(RuntimeCallable::molt_importlib_path_finder_types.key() == runtime_callable_key("molt_importlib_path_finder_types"));
+    assert!(RuntimeCallable::molt_importlib_path_finder_type.key() == runtime_callable_key("molt_importlib_path_finder_type"));
     assert!(RuntimeCallable::molt_importlib_prepare_fromlist.key() == runtime_callable_key("molt_importlib_prepare_fromlist"));
     assert!(RuntimeCallable::molt_importlib_read_file.key() == runtime_callable_key("molt_importlib_read_file"));
     assert!(RuntimeCallable::molt_importlib_reload.key() == runtime_callable_key("molt_importlib_reload"));
@@ -5081,13 +5073,9 @@ const _: () = {
     assert!(RuntimeCallable::molt_importlib_resources_reader_roots.key() == runtime_callable_key("molt_importlib_resources_reader_roots"));
     assert!(RuntimeCallable::molt_importlib_resources_resource_path_from_package.key() == runtime_callable_key("molt_importlib_resources_resource_path_from_package"));
     assert!(RuntimeCallable::molt_importlib_resources_resource_path_from_package_parts.key() == runtime_callable_key("molt_importlib_resources_resource_path_from_package_parts"));
-    assert!(RuntimeCallable::molt_importlib_source_from_cache.key() == runtime_callable_key("molt_importlib_source_from_cache"));
     assert!(RuntimeCallable::molt_importlib_source_hash.key() == runtime_callable_key("molt_importlib_source_hash"));
     assert!(RuntimeCallable::molt_importlib_sourcefileloader_exec_module.key() == runtime_callable_key("molt_importlib_sourcefileloader_exec_module"));
     assert!(RuntimeCallable::molt_importlib_sourceless_loader_exec_module.key() == runtime_callable_key("molt_importlib_sourceless_loader_exec_module"));
-    assert!(RuntimeCallable::molt_importlib_spec_from_file_location.key() == runtime_callable_key("molt_importlib_spec_from_file_location"));
-    assert!(RuntimeCallable::molt_importlib_spec_from_loader.key() == runtime_callable_key("molt_importlib_spec_from_loader"));
-    assert!(RuntimeCallable::molt_importlib_suffixes.key() == runtime_callable_key("molt_importlib_suffixes"));
     assert!(RuntimeCallable::molt_importlib_validate_resource_name.key() == runtime_callable_key("molt_importlib_validate_resource_name"));
     assert!(RuntimeCallable::molt_importlib_zip_archive_path.key() == runtime_callable_key("molt_importlib_zip_archive_path"));
     assert!(RuntimeCallable::molt_importlib_zip_path_hook.key() == runtime_callable_key("molt_importlib_zip_path_hook"));
@@ -5126,7 +5114,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_int_is_integer.key() == runtime_callable_key("molt_int_is_integer"));
     assert!(RuntimeCallable::molt_int_to_bytes.key() == runtime_callable_key("molt_int_to_bytes"));
     assert!(RuntimeCallable::molt_int_trunc_method.key() == runtime_callable_key("molt_int_trunc_method"));
-    assert!(RuntimeCallable::molt_intrinsic_resolve.key() == runtime_callable_key("molt_intrinsic_resolve"));
     assert!(RuntimeCallable::molt_io_class.key() == runtime_callable_key("molt_io_class"));
     assert!(RuntimeCallable::molt_io_default_buffer_size.key() == runtime_callable_key("molt_io_default_buffer_size"));
     assert!(RuntimeCallable::molt_io_member_get.key() == runtime_callable_key("molt_io_member_get"));
@@ -5424,7 +5411,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_module_getattribute.key() == runtime_callable_key("molt_module_getattribute"));
     assert!(RuntimeCallable::molt_module_import.key() == runtime_callable_key("molt_module_import"));
     assert!(RuntimeCallable::molt_module_init.key() == runtime_callable_key("molt_module_init"));
-    assert!(RuntimeCallable::molt_module_initialization_spec.key() == runtime_callable_key("molt_module_initialization_spec"));
     assert!(RuntimeCallable::molt_module_new.key() == runtime_callable_key("molt_module_new"));
     assert!(RuntimeCallable::molt_module_repr.key() == runtime_callable_key("molt_module_repr"));
     assert!(RuntimeCallable::molt_module_setattr.key() == runtime_callable_key("molt_module_setattr"));

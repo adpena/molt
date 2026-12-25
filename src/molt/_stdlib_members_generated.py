@@ -37,6 +37,7 @@ class ReleaseIndex(NamedTuple):
     missing: frozenset[str]
     standalone: StandaloneBuild | None
     revision: str
+    frozen: Mapping[str, str]
     c_sources: Mapping[str, SourcePin] = MappingProxyType({})
 
 
@@ -4979,6 +4980,12 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
                 ),
             ),
             "2c2462afc5d978d31f3d073001fc202d269917ff",
+            MappingProxyType(
+                {
+                    "_frozen_importlib": "importlib._bootstrap",
+                    "_frozen_importlib_external": "importlib._bootstrap_external",
+                }
+            ),
             MappingProxyType({}),
         ),
         "3.13": ReleaseIndex(
@@ -8862,6 +8869,12 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
             ),
             None,
             "0d4bd512fc429e3d4eacdd113c975e161f21644d",
+            MappingProxyType(
+                {
+                    "_frozen_importlib": "importlib._bootstrap",
+                    "_frozen_importlib_external": "importlib._bootstrap_external",
+                }
+            ),
             MappingProxyType({}),
         ),
         "3.14": ReleaseIndex(
@@ -12870,6 +12883,12 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
             ),
             None,
             "b703b2c5e704341d61e367b9b940b77ed11dded0",
+            MappingProxyType(
+                {
+                    "_frozen_importlib": "importlib._bootstrap",
+                    "_frozen_importlib_external": "importlib._bootstrap_external",
+                }
+            ),
             MappingProxyType({}),
         ),
         "3.15": ReleaseIndex(
@@ -17107,6 +17126,12 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
             ),
             None,
             "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+            MappingProxyType(
+                {
+                    "_frozen_importlib": "importlib._bootstrap",
+                    "_frozen_importlib_external": "importlib._bootstrap_external",
+                }
+            ),
             MappingProxyType(
                 {
                     "Include/Python.h": SourcePin(

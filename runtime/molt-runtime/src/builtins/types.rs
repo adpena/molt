@@ -42,6 +42,7 @@ pub(crate) mod keyword_metadata;
 pub(crate) mod module_spec;
 pub(crate) mod native_constructors;
 pub(crate) mod native_descriptors;
+mod pinned_members;
 #[cfg(test)]
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
@@ -63,22 +64,22 @@ pub(crate) use dynamic_class_attr::dynamic_class_attribute_class;
 pub use dynamic_class_attr::*;
 pub use keyword_metadata::*;
 pub(crate) use keyword_metadata::{HARD_KEYWORDS, keyword_contains};
-pub(crate) use module_spec::alloc_module_spec;
+pub(crate) use module_spec::module_spec_suffix_value;
 pub(crate) use module_spec::molt_importlib_module_spec_type_attached_body;
-pub(crate) use module_spec::{
-    commit_module_spec_suffix_namespace, module_spec_suffix_value,
-    module_spec_suffix_value_from_namespace, stage_module_spec_suffix_namespace,
-};
+pub(crate) use module_spec::{alloc_module_spec, builtin_module_spec};
 pub use native_descriptors::*;
+pub(crate) use pinned_members::complete_pinned_function;
+pub use pinned_members::{
+    molt_importlib_bootstrap_external_function, molt_importlib_bootstrap_function,
+};
 pub use wrappers::*;
 pub use {
     module_spec::molt_importlib_module_spec_cached_get,
-    module_spec::molt_importlib_module_spec_cached_set,
+    module_spec::molt_importlib_module_spec_cached_set, module_spec::molt_importlib_module_spec_eq,
     module_spec::molt_importlib_module_spec_has_location_get,
     module_spec::molt_importlib_module_spec_has_location_set,
     module_spec::molt_importlib_module_spec_init, module_spec::molt_importlib_module_spec_parent,
     module_spec::molt_importlib_module_spec_repr, module_spec::molt_importlib_module_spec_type,
-    module_spec::molt_importlib_suffixes,
 };
 
 macro_rules! define_types_runtime_state {
@@ -141,21 +142,13 @@ define_types_runtime_state! {
     cell_contents_set_fn,
     cell_contents_delete_fn,
     module_spec_class,
-    module_spec_init_fn,
-    module_spec_parent_fn,
-    module_spec_cached_get_fn,
-    module_spec_cached_set_fn,
-    module_spec_has_location_get_fn,
-    module_spec_has_location_set_fn,
-    module_spec_suffix_namespace,
-    module_spec_suffix_bound,
-    compiled_loader_base_class,
     compiled_loader_builtin_class,
     compiled_loader_frozen_class,
     compiled_loader_singleton,
     compiled_extension_loader_class,
     path_finder_class,
-    file_finder_class,
+    loader_basics_class,
+    pinned_functions,
 }
 
 fn types_state(_py: &PyToken<'_>) -> &'static TypesRuntimeState {

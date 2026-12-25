@@ -337,7 +337,7 @@ StartupOrder (a derived backend fact, emitted alongside the artifact):
   ordered list of symbol names on the cold path, hot-first:
     [ _main / entry,
       molt_runtime_init  (+ its static callee chain: runtime_reset_for_init,
-                           register_intrinsics_module, init_vtable×N,
+                           init_vtable×N,
                            molt_runtime_init_{resources,audit,io_mode},
                            is_trusted, has_capability),
       <entry-module top-level function symbol(s)>,

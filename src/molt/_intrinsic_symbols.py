@@ -1062,10 +1062,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_importlib_resources_reader_open_resource_bytes_from_roots": ("molt_importlib_resources_reader_open_resource_bytes_from_roots", 2),
     "molt_importlib_resources_reader_is_resource_from_roots": ("molt_importlib_resources_reader_is_resource_from_roots", 2),
     "molt_importlib_resources_reader_contents_from_roots": ("molt_importlib_resources_reader_contents_from_roots", 1),
-    "molt_importlib_cache_from_source": ("molt_importlib_cache_from_source", 1),
-    "molt_importlib_decode_source": ("molt_importlib_decode_source", 1),
     "molt_importlib_source_hash": ("molt_importlib_source_hash", 1),
-    "molt_importlib_source_from_cache": ("molt_importlib_source_from_cache", 1),
     "molt_importlib_resolve_name": ("molt_importlib_resolve_name", 2),
     "molt_importlib_import_module": ("molt_importlib_import_module", 2),
     "molt_importlib_import_optional": ("molt_importlib_import_optional", 1),
@@ -1073,9 +1070,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_importlib_import_required": ("molt_importlib_import_required", 1),
     "molt_importlib_load_module_shim": ("molt_importlib_load_module_shim", 3),
     "molt_importlib_load_module_from_spec": ("molt_importlib_load_module_from_spec", 3),
-    "molt_importlib_frozen_payload": ("molt_importlib_frozen_payload", 0),
-    "molt_importlib_frozen_external_payload": ("molt_importlib_frozen_external_payload", 2),
-    "molt_importlib_frozen_external_commit": ("molt_importlib_frozen_external_commit", 1),
     "molt_importlib_import_transaction": ("molt_importlib_import_transaction", 5),
     "molt_importlib_prepare_fromlist": ("molt_importlib_prepare_fromlist", 3),
     "molt_importlib_lazy_statement": ("molt_importlib_lazy_statement", 5),
@@ -1085,18 +1079,19 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_sys_set_lazy_imports_filter": ("molt_sys_set_lazy_imports_filter", 1),
     "molt_sys_lazy_modules": ("molt_sys_lazy_modules", 0),
     "molt_importlib_import_statement": ("molt_importlib_import_statement", 5),
-    "molt_importlib_find_in_path_package_context": ("molt_importlib_find_in_path_package_context", 2),
     "molt_importlib_module_spec_type": ("molt_importlib_module_spec_type", 0),
-    "molt_importlib_suffixes": ("molt_importlib_suffixes", 0),
-    "molt_importlib_compiled_loader": ("molt_importlib_compiled_loader", 0),
-    "molt_importlib_compiled_loader_types": ("molt_importlib_compiled_loader_types", 0),
-    "molt_importlib_path_finder_types": ("molt_importlib_path_finder_types", 0),
-    "molt_importlib_file_loader_types_declare": ("molt_importlib_file_loader_types_declare", 5),
-    "molt_importlib_namespace_path_epoch": ("molt_importlib_namespace_path_epoch", 0),
+    "molt_importlib_builtin_importer_type": ("molt_importlib_builtin_importer_type", 0),
+    "molt_importlib_frozen_importer_type": ("molt_importlib_frozen_importer_type", 0),
+    "molt_importlib_path_finder_type": ("molt_importlib_path_finder_type", 0),
+    "molt_importlib_loader_basics_type": ("molt_importlib_loader_basics_type", 0),
     "molt_importlib_find_spec": ("molt_importlib_find_spec", 3),
     "molt_imp_acquire_lock": ("molt_imp_acquire_lock", 0),
     "molt_imp_release_lock": ("molt_imp_release_lock", 0),
     "molt_imp_lock_held": ("molt_imp_lock_held", 0),
+    "molt_imp_pyc_magic_number_token": ("molt_imp_pyc_magic_number_token", 0),
+    "molt_imp_find_frozen": ("molt_imp_find_frozen", 2),
+    "molt_imp_override_multi_interp_extensions_check": ("molt_imp_override_multi_interp_extensions_check", 1),
+    "molt_imp_set_lazy_attributes": ("molt_imp_set_lazy_attributes", 2),
     "molt_importlib_reload": ("molt_importlib_reload", 3),
     "molt_importlib_bootstrap_payload": ("molt_importlib_bootstrap_payload", 2),
     "molt_importlib_resources_path_payload": ("molt_importlib_resources_path_payload", 1),
@@ -1132,9 +1127,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_importlib_metadata_distributions_payload": ("molt_importlib_metadata_distributions_payload", 2),
     "molt_importlib_metadata_record_payload": ("molt_importlib_metadata_record_payload", 1),
     "molt_importlib_metadata_packages_distributions_payload": ("molt_importlib_metadata_packages_distributions_payload", 2),
-    "molt_importlib_module_from_spec": ("molt_importlib_module_from_spec", 1),
-    "molt_importlib_spec_from_loader": ("molt_importlib_spec_from_loader", 5),
-    "molt_importlib_spec_from_file_location": ("molt_importlib_spec_from_file_location", 5),
     "molt_copyreg_bootstrap": ("molt_copyreg_bootstrap", 0),
     "molt_copyreg_pickle": ("molt_copyreg_pickle", 3),
     "molt_copyreg_newobj": ("molt_copyreg_newobj", 2),
@@ -1150,7 +1142,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_copyreg_remove_extension": ("molt_copyreg_remove_extension", 3),
     "molt_copyreg_clear_extension_cache": ("molt_copyreg_clear_extension_cache", 0),
     "molt_module_cache_set": ("molt_module_cache_set", 2),
-    "molt_module_initialization_spec": ("molt_module_initialization_spec", 2),
     "molt_exception_match_handler": ("molt_exception_match_handler", 2),
     "molt_exception_new_builtin_kw": ("molt_exception_new_builtin_kw", 4),
     "molt_exception_active": ("molt_exception_active", 0),
@@ -2391,7 +2382,7 @@ INTRINSICS_WITH_ARGUMENT_BINDERS = frozenset({
 
 
 # The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).
-RUNTIME_ROOTS: tuple[str, ...] = ("_warnings", "asyncio.futures", "copyreg", "datetime", "importlib.machinery", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "zipimport")
+RUNTIME_ROOTS: tuple[str, ...] = ("_frozen_importlib", "_frozen_importlib_external", "_imp", "_thread", "_warnings", "_weakref", "asyncio.futures", "copyreg", "datetime", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "zipimport")
 # The roots each declaring runtime entry's Rust body imports.
 INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_await_iterator_poll": ("asyncio.futures",),
@@ -2401,7 +2392,14 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_gpu_tensor__tensor_take_rows": ("molt.gpu.tensor",),
     "molt_gpu_tensor__zeros": ("molt.gpu.tensor",),
     "molt_http_client_connection_getresponse": ("socketserver",),
-    "molt_importlib_import_transaction": ("_warnings", "importlib.machinery", "sys", "zipimport"),
+    "molt_importlib_bootstrap_external_function": ("_frozen_importlib_external",),
+    "molt_importlib_bootstrap_function": ("_frozen_importlib",),
+    "molt_importlib_file_path_hook": ("_frozen_importlib_external",),
+    "molt_importlib_import_transaction": ("_frozen_importlib_external", "_warnings", "sys", "zipimport"),
+    "molt_importlib_path_finder_find_spec": ("_frozen_importlib_external",),
+    "molt_importlib_path_finder_get_spec": ("_frozen_importlib_external",),
+    "molt_importlib_path_finder_invalidate_caches": ("_frozen_importlib_external",),
+    "molt_importlib_zip_path_hook": ("zipimport",),
     "molt_object_reduce": ("copyreg",),
     "molt_object_reduce_ex": ("copyreg",),
     "molt_runpy_run_module": ("importlib.util",),
@@ -2410,8 +2408,8 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_select_poll": ("select",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0xba4d67df47b3c333
-INTRINSIC_MANIFEST_FINGERPRINT = 0xb1982f999c25c3f3
+RUNTIME_ROOTS_FINGERPRINT = 0x1bd6e320e3892eae
+INTRINSIC_MANIFEST_FINGERPRINT = 0xe9265697424bd5f4
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

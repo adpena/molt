@@ -999,6 +999,39 @@ unsafe fn lazy_wrapped_attribute(py: &PyToken<'_>, object: *mut u8, name: u64) -
     }
 }
 
+/// The copy for an exact wrapper without a dictionary and a Python function.
+/// Neither type can be changed, so each lookup would select a declared field of
+/// the function and each store would select the new dictionary. `None` means that
+/// the objects have another form.
+unsafe fn store_function_metadata(py: &PyToken<'_>, object: u64, target: u64) -> Option<bool> {
+    use crate::object::function_metadata::FunctionMetadataField as Field;
+    unsafe {
+        WrapperKind::exact_class(py, type_of_bits(py, object))?;
+        let wrapper = obj_from_bits(object).as_ptr()?;
+        let function = obj_from_bits(target).as_ptr()?;
+        if type_of_bits(py, target) != builtin_classes(py).function
+            || object_type_id(function) != TYPE_ID_FUNCTION
+            || instance_dict_bits(wrapper) != 0
+        {
+            return None;
+        }
+        let mut pairs = [0; 8];
+        for (pair, (name, field)) in pairs.as_chunks_mut::<2>().0.iter_mut().zip([
+            (crate::NameId::DunderModule, Field::Module),
+            (crate::NameId::DunderName, Field::Name),
+            (crate::NameId::DunderQualname, Field::QualName),
+            (crate::NameId::DunderDoc, Field::Doc),
+        ]) {
+            pair[0] = name.bits(py);
+            if pair[0] == 0 {
+                return Some(false);
+            }
+            pair[1] = field.load(function).unwrap_or(MoltObject::none().bits());
+        }
+        Some(crate::object::field_storage::materialize_with_pairs(py, wrapper, &pairs).is_some())
+    }
+}
+
 /// Constructor/reinitializer metadata policy for both function wrappers. Keep
 /// existing dictionary entries not overwritten by the wrapped object's actual
 /// attributes. Every read and write honors Python overrides and owns callbacks.
@@ -1007,6 +1040,11 @@ pub(crate) unsafe fn wrapper_copy_metadata(py: &PyToken<'_>, object: u64, target
     inc_ref_bits(py, object);
     inc_ref_bits(py, target);
     let result = (|| unsafe {
+        if pep649_enabled(py)
+            && let Some(stored) = store_function_metadata(py, object, target)
+        {
+            return stored;
+        }
         let names: &[crate::NameId] = if pep649_enabled(py) {
             &[
                 crate::NameId::DunderModule,

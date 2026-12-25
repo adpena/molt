@@ -516,14 +516,6 @@ name = "importlib.extension_loader_payload"
 capabilities = ["fs.read"]
 
 [[operation]]
-name = "importlib.filefinder.find_spec"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.find.in_path_payload"
-capabilities = ["fs.read"]
-
-[[operation]]
 name = "importlib.metadata.dist_paths"
 capabilities = ["fs.read"]
 
@@ -549,10 +541,6 @@ capabilities = ["fs.read"]
 
 [[operation]]
 name = "importlib.metadata.record_payload"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.namespace_paths"
 capabilities = ["fs.read"]
 
 [[operation]]

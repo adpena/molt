@@ -737,36 +737,13 @@ pub(crate) fn molt_sys_stdlib_module_names_attached_body(_py: &crate::PyToken<'_
     })
 }
 
-/// `sys.builtin_module_names` -> tuple of built-in module names
+/// `sys.builtin_module_names`: the modules that CPython implements in C and
+/// Molt provides for the target version.
 pub(crate) fn molt_sys_builtin_module_names_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let names: &[&str] = &[
-            "_abc",
-            "_ast",
-            "_codecs",
-            "_collections",
-            "_functools",
-            "_io",
-            "_operator",
-            "_signal",
-            "_sre",
-            "_stat",
-            "_string",
-            "_thread",
-            "_tracemalloc",
-            "_warnings",
-            "_weakref",
-            "atexit",
-            "builtins",
-            "errno",
-            "faulthandler",
-            "gc",
-            "itertools",
-            "marshal",
-            "posix",
-            "sys",
-            "time",
-        ];
+        let names = crate::builtins::platform::builtin_module_names(
+            crate::object::ops_sys::runtime_target_minor(_py),
+        );
         let mut bits_vec: Vec<u64> = Vec::with_capacity(names.len());
         for &name in names {
             let ptr = alloc_string(_py, name.as_bytes());
