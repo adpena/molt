@@ -17,7 +17,15 @@ mod cargo_test_artifacts {
     ));
 }
 
+mod executable_fixture {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../test_support/executable_fixture.rs"
+    ));
+}
+
 use cargo_test_artifacts::CargoTestArtifacts;
+use executable_fixture::install_executable;
 use molt_backend_native::{FunctionIR, ModuleRegistryIR, OpIR, SimpleBackend, SimpleIR};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -463,10 +471,13 @@ fn write_image(path: &Path, runtime_image: &Path, program: &[u8], diagnostics: D
     )
     .into_bytes();
     bytes.extend_from_slice(program);
-    std::fs::write(path, bytes).expect("write the JIT image");
+    let written = path.with_extension("written");
+    std::fs::write(&written, bytes).expect("write the JIT image");
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+    std::fs::set_permissions(&written, std::fs::Permissions::from_mode(0o755))
         .expect("make the JIT image executable");
+    install_executable(&written, path);
+    std::fs::remove_file(&written).expect("remove the written JIT image");
 }
 
 /// The TIR cache root `write_image` names for the image at `image`.
