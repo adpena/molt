@@ -658,7 +658,7 @@ impl AddressedProgram {
         let mut digests = Vec::with_capacity(functions.len());
         let mut shipped = HashMap::with_capacity_and_hasher(functions.len(), Default::default());
         let mut observations = Vec::with_capacity(functions.len());
-        for function in functions {
+        for mut function in functions {
             require_symbolic_body(&function)?;
             let execution = validate_function_transport_execution(&function)
                 .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
@@ -670,6 +670,10 @@ impl AddressedProgram {
                 digest,
                 execution.as_ref(),
             )?);
+            // Inserting location markers can double the emitter's buffer.
+            // The symbolic body is immutable once shared. Retire its spare
+            // capacity here, before it lives across modules and requests.
+            function.ops.shrink_to_fit();
             if shipped
                 .insert(
                     digest,
