@@ -363,41 +363,38 @@ def _rust_package(git: Git, commit: str, source: str) -> str | None:
 
 
 def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
-    """How often ``source`` in ``commit`` holds ``fn <leaf>``. A Git error raises."""
+    """How often ``source`` in ``commit`` defines ``fn <leaf>``. A Git error raises."""
     if not git._run(["ls-tree", "-z", "--name-only", commit, "--", source]).stdout:
         return 0
     text = git._run(["show", f"{commit}:{source}"]).stdout
-    return len(re.findall(rf"\bfn\s+{re.escape(leaf)}\b", text))
+    between = r"(?:\s|//[^\n]*|/\*.*?\*/)+"
+    return len(re.findall(rf"\bfn{between}{re.escape(leaf)}\b", text, re.S))
 
 
-def _definers(git: Git, commit: str, leaf: str) -> Iterator[str]:
-    """Every Rust file in ``commit`` that holds ``fn <leaf>``, in any package."""
+def _holders(git: Git, base: str, head: str, leaf: str) -> Iterator[str]:
+    """Every file at ``head`` that may still hold the test named ``leaf``.
+
+    A file of any kind that defines a function of that name holds it. So does
+    a Rust file the change touched that still has the name as a word: the
+    change may have turned the test into a macro call.
+    """
     found = git._run(
-        [
-            "grep",
-            "--no-color",
-            "-z",
-            "-l",
-            "-w",
-            "-F",
-            "-e",
-            leaf,
-            commit,
-            "--",
-            "*.rs",
-        ],
+        ["grep", "--no-color", "-I", "-z", "-l", "-w", "-F", "-e", leaf, head],
         check=False,
     )
     if found.returncode not in (0, 1):
-        raise RuntimeError(f"git grep failed in {commit}: {found.stderr.strip()}")
+        raise RuntimeError(f"git grep failed in {head}: {found.stderr.strip()}")
+    changed = git._run(["diff", "-z", "--name-only", "--no-renames", base, head])
+    touched = set(changed.stdout.split("\0"))
     for entry in found.stdout.split("\0"):
         path = entry.partition(":")[2]
         if not path:
             continue
-        held = git._run(["ls-tree", "-z", "--name-only", commit, "--", path]).stdout
+        held = git._run(["ls-tree", "-z", "--name-only", head, "--", path]).stdout
         if not held:
-            raise RuntimeError(f"git grep named {path!r}, which {commit} does not hold")
-        if _definitions(git, commit, path, leaf):
+            raise RuntimeError(f"git grep named {path!r}, which {head} does not hold")
+        rewritten = path.endswith(".rs") and path in touched
+        if rewritten or _definitions(git, head, path, leaf):
             yield path
 
 
@@ -415,10 +412,11 @@ def retired_rust_tests(
     file, then the whole identity. Source and the paired run establish absence,
     where pytest has collection. The paired run reports the identity under no
     status. The row's file is in a package the gate selects by name and held
-    ``fn <leaf>`` on the base. At the head no Rust file in the tree holds
-    ``fn <leaf>``, so a test that a ``cfg``, a feature, a filter or a move kept
-    from running is still a loss. The row and its citing commit then prove the
-    rest, as for pytest.
+    ``fn <leaf>`` on the base. At the head no file in the tree defines
+    ``fn <leaf>`` and no Rust file the change touched names it, so a test that
+    a ``cfg``, a feature, a filter, a move or a macro kept from running is
+    still a loss. The row and its citing commit then prove the rest, as for
+    pytest.
     """
     reported: set[str] = set()
     for unit in paired:
@@ -489,13 +487,13 @@ def retired_rust_tests(
         kept = next(
             (
                 path
-                for path in _definers(git, head, leaf)
+                for path in _holders(git, base, head, leaf)
                 if (path, renamed) != (moved, leaf)
                 or _definitions(git, head, path, leaf) != 1
             ),
             None,
         )
-        reasons[identity] = f"{kept} still defines the test" if kept else proof
+        reasons[identity] = f"{kept} still names the test" if kept else proof
     return reasons
 
 

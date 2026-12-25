@@ -517,17 +517,18 @@ absence in place of collection. The paired candidate run reports the identity
 under no status; an ignored case is reported. The gate selects its packages by
 name with `-p`, and the row's file is in one of them, so the same path in
 another crate answers nothing and a gate that names no package retires
-nothing. The row's file holds `fn name` on the base. At the head no Rust file
-in the tree holds `fn name`, in any package, so a test that a `cfg`, a
-feature, a filter or a move kept from running is still a loss. A `renamed to`
-row that keeps the name exempts its own file, which must then hold the name
-exactly once, written as plain `fn name`; that file must be in a selected
-package and the new identity must pass. The search is by name, on the safe side: any other function of
-the same name in the tree refuses the retirement. It reads `fn`, white space,
-then the name, in `.rs` files. It does not see a test that the lane rewrote
-into a macro call, moved by `include!` into a file of another kind, or
-split by a comment between `fn` and the name; the owner's row is the control
-for those.
+nothing. The row's file holds `fn name` on the base. At the head no file in
+the tree, of any kind and in any package, defines `fn name`, and no Rust file
+the change touched has the name as a word. So a test that a `cfg`, a feature,
+a filter, a move, an `include!` or a macro call kept from running is still a
+loss. A `renamed to` row that keeps the name exempts its own file, which must
+then define the name exactly once, written as plain `fn name`; that file must
+be in a selected package and the new identity must pass. The search is by
+name, on the safe side: any other function of the same name in the tree, or
+any other use of the name in a Rust file the change touched, refuses the
+retirement. It reads text. A change that builds the test's name from parts
+inside a macro, or hides the text in a file Git treats as binary, is outside
+it; the owner's row for that exact test is the control there.
 Inline tests share a file with their code:
 the citing commit deletes the code and its tests together, and no other
 commit of the lane changes that file. The count rule below does not apply to

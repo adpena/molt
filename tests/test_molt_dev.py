@@ -11143,7 +11143,7 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
         f"    #[test]\n    fn {name}() {{}}\n" for name in ("gone", "old", "kept")
     )
     body = "mod m {\n    #[test]\n    fn stable() {}\n" + gone + old + kept + "}\n"
-    module = "crates/shared/m.rs"
+    module = "crates/shared/m.inc"
     files = {
         str(LEDGER_PATH): (
             f"## Open\n\n| HF-1 | feature | retired-test `{lib}::m::gone` "
@@ -11228,12 +11228,17 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
     # A test that a cfg turned off is still in its file.
     gated = head(body.replace("fn gone", "#[cfg(any())]\n    fn gone"))
     assert retire(gated, stable) is admission.Outcome.REFUSED
-    # A module that moved out of the crate with its test still holds it.
+    # Text that moved out of the crate into an included file still holds it.
     away = head(
-        '#[path = "../../shared/m.rs"]\nmod m;\n',
+        'include!("../../shared/m.inc");\n',
         moved=body.replace("fn gone", "#[cfg(any())]\n    fn gone"),
     )
     assert retire(away, stable) is admission.Outcome.REFUSED
+    # So does a comment inside the definition, and a macro call with the name.
+    split = head(body.replace("fn gone", "#[cfg(any())]\n    fn /* x */ gone"))
+    assert retire(split, stable) is admission.Outcome.REFUSED
+    called = head(body.replace(gone, "    #[cfg(any())]\n    t!(gone);\n"))
+    assert retire(called, stable) is admission.Outcome.REFUSED
     # A rename keeps one definition; the old test left beside it is a loss.
     there = stable + suite("n::kept", "ok")
     renamed = head(body.replace(kept, "") + "mod n {\n" + kept + "}\n")
