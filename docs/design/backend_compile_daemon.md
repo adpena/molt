@@ -587,10 +587,13 @@ answered with no facts, and the CLI sends its text.
 
 The same JSON lines travel on two carriers. The daemon socket serves them with
 compile jobs. `molt-backend --stdio` reads one request line on stdin and writes
-one response line on stdout until stdin closes, so it never outlives the build
-that started it and needs no socket, which Windows lacks. The stdio carrier
-answers `ping` and `syntax_facts` and refuses compile jobs, whose cache lives
-in the daemon. Both carriers share the framing, the request parser and the
+one response line on stdout until stdin closes, and needs no socket, which
+Windows lacks. A client keeps stdin open until it has its answer. If stdin
+closes under an unanswered request, nobody waits for the work and the process
+ends at once (`backend_process/client.rs`), so it never outlives the build that
+started it. The stdio carrier answers `ping`, `syntax_facts` and the operations on a link it
+holds, and refuses cache-addressed compile jobs, whose cache lives in the
+daemon. Both carriers share the framing, the request parser and the
 response encoder (`backend_process/protocol`). A build admits its backend
 compiler once (`_ensure_backend_binary` memoizes a successful admission in the
 operation's fingerprint transaction), so discovery's facts and code generation
