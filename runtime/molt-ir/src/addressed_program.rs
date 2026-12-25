@@ -251,13 +251,6 @@ fn require_symbolic_body(function: &FunctionIR) -> Result<(), String> {
     Ok(())
 }
 
-/// A sealed body is immutable and lives across modules and requests, so it
-/// owns exactly the storage of its operations.
-fn seal(mut function: FunctionIR) -> Arc<FunctionIR> {
-    function.ops.shrink_to_fit();
-    Arc::new(function)
-}
-
 /// Decode and admit one body while the lease is read. The decoder can reuse
 /// its wire buffer for the next body once the typed function owns its data.
 struct AdmittedBody<R>(FunctionDigest, ShippedBody, PhantomData<R>);
@@ -289,7 +282,7 @@ impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBody<R> {
                 Ok(AdmittedBody(
                     digest,
                     ShippedBody {
-                        function: seal(function),
+                        function: Arc::new(function),
                         wire,
                         facts,
                         origin: BodyOrigin::ShippedWire,
@@ -681,7 +674,7 @@ impl AddressedProgram {
                 .insert(
                     digest,
                     ShippedBody {
-                        function: seal(function),
+                        function: Arc::new(function),
                         wire: None,
                         facts: Some(facts),
                         origin: BodyOrigin::CompilerOwned,
