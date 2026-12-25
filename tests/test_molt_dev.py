@@ -14489,7 +14489,7 @@ profile = "portability"
     ) -> tuple[str, ...]:
         left = {n: list(f) for n, f in faults.items() if isinstance(f, tuple)}
 
-        def probe(h):
+        def probe(h: Host) -> trunk_landing.FarmState:
             fault = left[h.name].pop(0) if left.get(h.name) else faults.get(h.name)
             if isinstance(fault, Exception):
                 raise fault
