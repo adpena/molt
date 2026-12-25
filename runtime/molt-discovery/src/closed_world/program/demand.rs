@@ -3,6 +3,7 @@
 //! must never turn a normal-exit candidate into proof of an actual import.
 
 use crate::SourceKind;
+use crate::closed_world::transfer::SourceOrigin;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
@@ -10,9 +11,9 @@ use super::ProgramSource;
 use super::demand_flow::{Callable, CallableFlow, Origin, Use, Value};
 use super::publication::InitializerPublication;
 use super::{
-    CatalogModules, CatalogReads, LocalScans, ModuleDiscovery, ModuleId, OwnerEvaluationCache,
-    OwnerQuery, OwnerQueryError, ProgramInputError, ProgramModule, ProgramScanCache,
-    ReachedProgram, ReachedState,
+    CatalogModules, CatalogReads, LocalScans, ModuleDiscovery, ModuleId, OwnedSourceIdentity,
+    OwnerEvaluationCache, OwnerQuery, OwnerQueryError, ProgramInputError, ProgramModule,
+    ProgramScanCache, ReachedProgram, ReachedState,
 };
 use crate::SourceKey;
 use crate::catalog_generated::{DemandPhase, ElementProtocol, IMPORT_CALLABLE_IDENTITIES};
@@ -487,6 +488,20 @@ pub struct OpenDemand {
     pub argument_call: Option<SourceKey>,
 }
 
+impl OpenDemand {
+    /// Unknown code holds the value `source` makes.
+    fn escape(module: ModuleId, source: SourceKey) -> Self {
+        Self {
+            module,
+            source,
+            phase: DemandPhase::Escape,
+            argument_count: None,
+            enclosing_owner: None,
+            argument_call: None,
+        }
+    }
+}
+
 /// A write to a namespace mapping transported as a value across call sites.
 /// The owner of the mapping can differ from the module executing the write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -509,6 +524,8 @@ pub struct MappingWrite {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DemandDiscovery {
+    /// The calls that enter each function whose body evaluates a text.
+    pub text_callers: BTreeMap<(ModuleId, SourceKey), BTreeSet<(ModuleId, SourceKey)>>,
     pub modules: BTreeMap<ModuleId, ModuleDiscovery>,
     pub read_callables: BTreeSet<(ModuleId, SourceKey)>,
     pub open_demands: BTreeSet<OpenDemand>,
@@ -678,6 +695,8 @@ struct SourceDemands {
     /// admissible when an ordinary call supplies another literal.
     awaiting_literal: BTreeSet<(Callable, usize, Binding, usize)>,
     initialized: HashSet<ModuleId>,
+    /// The pinned library's functions whose own body calls `eval` or `exec`.
+    evaluating: BTreeSet<Callable>,
     /// Retain only the inputs of the late shadow check. A new class
     /// origin can reach these receivers after the scan is gone.
     writes: HashSet<(Callable, Option<Vec<Box<str>>>)>,
@@ -1541,6 +1560,15 @@ impl SourceDemands {
                 continue;
             }
             arrived.insert(id);
+            let source = inputs[&id].source;
+            if inputs[&id].policy.entry.origin() == SourceOrigin::PinnedLibrary {
+                self.evaluating.extend(
+                    source
+                        .text_sites()
+                        .iter()
+                        .filter_map(|site| Some((id, source.tree().source_key(site.function()?)))),
+                );
+            }
             let batch = frontier.units.entry(id).or_default();
             batch.push((
                 Arc::new(DemandInput::project(&module.initializer.scan)),
@@ -1606,7 +1634,7 @@ impl SourceDemands {
         }
         let by_name: HashMap<Symbol, ModuleId> = graph
             .keys()
-            .map(|&id| (self.names.intern(inputs[&id].name), id))
+            .filter_map(|&id| Some((self.names.intern(inputs[&id].identity.module()?), id)))
             .collect();
         let mut children = HashMap::new();
         let mut submodules: HashMap<ModuleId, Vec<ModuleId>> = HashMap::new();
@@ -1629,7 +1657,10 @@ impl SourceDemands {
                         .collect()
                 });
             }
-            if let Some((parent, child)) = inputs[&id].name.rsplit_once('.')
+            if let Some((parent, child)) = inputs[&id]
+                .identity
+                .module()
+                .and_then(|name| name.rsplit_once('.'))
                 && let Some(&parent) = self.names.find(parent).and_then(|name| by_name.get(&name))
             {
                 children.insert((parent, self.names.intern(child)), id);
@@ -1670,6 +1701,11 @@ impl SourceDemands {
             }
         }
         self.bind_aliases(&members, &fresh);
+        for &id in &arrived {
+            if matches!(inputs[&id].identity, super::SourceIdentity::Text(_)) {
+                self.hold_text(&members, id);
+            }
+        }
         loop {
             self.propagate(&members);
             if self
@@ -2612,7 +2648,11 @@ impl SourceDemands {
     /// `m`'s namespace selects.
     fn bind_aliases(&mut self, members: &Members<'_, '_>, fresh: &Batches) {
         for &provider in fresh.keys() {
-            let name = self.names.intern(members.modules[&provider].name);
+            // No import reaches a text, so no registry row holds it.
+            let Some(name) = members.modules[&provider].identity.module() else {
+                continue;
+            };
+            let name = self.names.intern(name);
             self.flow
                 .publish(Value::Registry(name), members.root(provider));
             self.flow
@@ -3149,6 +3189,15 @@ impl SourceDemands {
         }
     }
 
+    /// The caller of `eval` or `exec` holds the globals and the result of a
+    /// text, so it holds everything the text makes.
+    fn hold_text(&mut self, members: &Members<'_, '_>, text: ModuleId) {
+        self.open_module(members, text);
+        for declaration in &members.graph[&text].initializer.scan().declarations {
+            self.activate(OpenDemand::escape(text, declaration.owner));
+        }
+    }
+
     /// A computed selector can reach every field on its actual receiver.
     /// Children are values: selecting one does not observe its dictionary.
     fn open_module(&mut self, members: &Members<'_, '_>, module: ModuleId) {
@@ -3166,16 +3215,7 @@ impl SourceDemands {
         {
             self.expose_stored(value);
         }
-        let escape = |source| {
-            Use::Demand(OpenDemand {
-                module,
-                source,
-                phase: DemandPhase::Escape,
-                argument_count: None,
-                enclosing_owner: None,
-                argument_call: None,
-            })
-        };
+        let escape = |source| Use::Demand(OpenDemand::escape(module, source));
         if let Some((names, _)) = members.exit_binding(module) {
             let scan = members.graph[&module].initializer.scan();
             for binding in names.iter().flatten() {
@@ -3658,7 +3698,7 @@ impl ProgramScanCache {
         for (&id, consumed) in &open.locals {
             let module = catalog.modules.get(&id)?;
             if !std::ptr::eq(consumed.source.as_ptr(), Arc::as_ptr(module.source))
-                || *consumed.name != *module.name
+                || consumed.identity.borrowed() != module.identity
                 || consumed.context.as_deref() != module.context.module_name
                 || consumed.package != module.context.is_package
                 || self.evaluate(module) != consumed.scans
@@ -3786,7 +3826,7 @@ impl ProgramScanCache {
                 let module = modules[&id];
                 let consumed = ConsumedLocal {
                     source: Arc::downgrade(module.source),
-                    name: module.name.into(),
+                    identity: module.identity.to_owned(),
                     context: module.context.module_name.map(Into::into),
                     package: module.context.is_package,
                     scans: self.evaluate(module),
@@ -3836,7 +3876,7 @@ impl ProgramScanCache {
 /// name that produced it.
 struct ConsumedLocal {
     source: Weak<ProgramSource>,
-    name: Box<str>,
+    identity: OwnedSourceIdentity,
     context: Option<Box<str>>,
     package: bool,
     scans: LocalScans,
@@ -3906,10 +3946,32 @@ impl OpenSolve {
 }
 
 impl SourceDemands {
+    fn text_callers(&self) -> BTreeMap<Callable, BTreeSet<(ModuleId, SourceKey)>> {
+        self.evaluating
+            .iter()
+            .filter_map(|&function| {
+                let calls = self
+                    .callers
+                    .get(&function)?
+                    .iter()
+                    .filter_map(|plan| self.bindings.get_index(plan.index()))
+                    .filter(|(key, _)| key.binding == Binding::Unbound)
+                    .flat_map(|(_, row)| &row.sites)
+                    .map(|&site| {
+                        let site = self.sites.get(site);
+                        (site.module, site.owner)
+                    })
+                    .collect();
+                Some((function, calls))
+            })
+            .collect()
+    }
+
     fn discovery(&self, modules: BTreeMap<ModuleId, ModuleDiscovery>) -> DemandDiscovery {
         let mut receivers = self.receiver_facts();
         let member_write_operands = self.member_writers(&mut receivers);
         DemandDiscovery {
+            text_callers: self.text_callers(),
             mapping_writes: self.mapping_writes(),
             runtime_calls: self.runtime_calls.clone(),
             modules,

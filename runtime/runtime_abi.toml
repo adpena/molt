@@ -2660,6 +2660,14 @@ boxed_call = true
 type = 3
 runtime_name = "molt_module_constant"
 
+# The dictionary of the texts that the build compiled for `eval` and `exec`:
+# (file, line, end line, column, end column, builtin, text) to code object.
+[[import]]
+name = "text_table_install"
+boxed_call = true
+type = 2
+runtime_name = "molt_text_table_install"
+
 [[import]]
 name = "module_ensure"
 # Import sites lower onto a direct call with a boxed ModuleId operand and an
@@ -4986,6 +4994,18 @@ name = "compile_builtin"
 type = 8
 runtime_name = "molt_compile_builtin"
 callable_arity = 6
+
+[[import]]
+name = "eval_builtin"
+type = 4
+runtime_name = "molt_eval_builtin"
+callable_arity = 3
+
+[[import]]
+name = "exec_builtin"
+type = 6
+runtime_name = "molt_exec_builtin"
+callable_arity = 4
 
 [[import]]
 name = "dir_builtin"

@@ -531,6 +531,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/function_abi.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/native_callable.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/opcode_payload.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/text_calls.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions/tokenize.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/functions_fnmatch.rs",

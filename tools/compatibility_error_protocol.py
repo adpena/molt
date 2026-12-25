@@ -93,6 +93,15 @@ OUTCOMES = {
         "tests/differential/stdlib/marshal_wire_format.py",
         provenance=OutcomeProvenance.AOT_BOUNDARY,
     ),
+    "EvaluatedTextNotCompiled": Outcome(
+        ("eval", "exec"),
+        TARGETS,
+        ("all",),
+        "the build compiled no code for this text at this call site",
+        "docs/spec/areas/compat/contracts/dynamic_execution_policy_contract.md",
+        "tests/cli/test_cli_smoke.py",
+        provenance=OutcomeProvenance.AOT_BOUNDARY,
+    ),
     "ImportlibCacheTagUnavailable": Outcome(
         ("importlib.util.cache_from_source",),
         TARGETS,
@@ -272,6 +281,7 @@ use crate::{
 
 pub(crate) enum CompatibilityError<'a> {
     MarshalCodeObject,
+    EvaluatedTextNotCompiled { builtin: &'a str, reason: &'a str },
     DataclassReplaceInitFalse { field: &'a str },
     DataclassReplaceMissingInitVar { field_repr: &'a str },
     ImportlibCacheTagUnavailable {
@@ -324,6 +334,7 @@ impl CompatibilityError<'_> {
         }
         let message = match self {
             Self::MarshalCodeObject => __MARSHAL_CODE_MESSAGE__.to_owned(),
+            Self::EvaluatedTextNotCompiled { builtin, reason } => format!(__EVALUATED_TEXT_MESSAGE__),
             Self::DataclassReplaceInitFalse { field } => {
                 format!("field {field} is declared with init=False, it cannot be specified with replace()")
             }
@@ -391,7 +402,8 @@ impl CompatibilityError<'_> {
 
     fn exception_kind(&self, py: &PyToken<'_>) -> BuiltinExc {
         match self {
-            Self::MarshalCodeObject => BuiltinExc::ValueError,
+            Self::MarshalCodeObject => BuiltinExc::__MARSHAL_CODE_EXCEPTION__,
+            Self::EvaluatedTextNotCompiled { .. } => BuiltinExc::__EVALUATED_TEXT_EXCEPTION__,
             Self::DataclassReplaceInitFalse { .. } | Self::DataclassReplaceMissingInitVar { .. } => {
                 let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(py));
                 if (target.major, target.minor) == (3, 12) {
@@ -630,7 +642,7 @@ def _parse_aot_boundaries(data: object) -> dict[str, dict[str, str]]:
         if (
             not isinstance(row, dict)
             or row.keys() != {"exception", "message", "contract"}
-            or row["exception"] != "ValueError"
+            or row["exception"] not in ("ValueError", "NotImplementedError")
             or not isinstance(row["message"], str)
             or not row["message"]
             or row["contract"] != expected[name].reference
@@ -648,9 +660,14 @@ def _aot_boundaries(root: Path) -> dict[str, dict[str, str]]:
 
 def projections() -> dict[str, str]:
     aot = _aot_boundaries(ROOT)
-    source = RUST_SOURCE.replace(
-        "__MARSHAL_CODE_MESSAGE__", json.dumps(aot["MarshalCodeObject"]["message"])
-    )
+    source = RUST_SOURCE
+    for outcome, prefix in (
+        ("MarshalCodeObject", "__MARSHAL_CODE_"),
+        ("EvaluatedTextNotCompiled", "__EVALUATED_TEXT_"),
+    ):
+        row = aot[outcome]
+        source = source.replace(prefix + "MESSAGE__", json.dumps(row["message"]))
+        source = source.replace(prefix + "EXCEPTION__", row["exception"])
     return {PYTHON_PATH: PYTHON_SOURCE, RUST_PATH: _rust_projection(source)}
 
 

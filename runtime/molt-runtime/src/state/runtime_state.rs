@@ -105,6 +105,9 @@ fn ensure_debug_sigtrap_handler() {}
 pub(crate) struct SpecialCache {
     pub(crate) awaitable_await: AtomicU64,
     pub(crate) weakref_callback_descriptor: AtomicU64,
+    /// The code of each text that the build compiled for one `eval` or
+    /// `exec` call (`builtins/functions/text_calls.rs`).
+    pub(crate) text_table: AtomicU64,
     /// CPython 3.15 shares one `__dict__` and one `__weakref__` getset,
     /// declared on `object`, among every heap type that adds the capability.
     pub(crate) instance_dict_descriptor: AtomicU64,
@@ -327,6 +330,7 @@ impl SpecialCache {
         Self {
             awaitable_await: AtomicU64::new(0),
             weakref_callback_descriptor: AtomicU64::new(0),
+            text_table: AtomicU64::new(0),
             instance_dict_descriptor: AtomicU64::new(0),
             instance_weakref_descriptor: AtomicU64::new(0),
         }

@@ -47,8 +47,8 @@ fn initializer_globals_inherit_the_frame_and_preserve_an_explicit_override() {
 
         inc_ref_bits(py, frame_builtins.bits);
         crate::builtins::frames::frame_stack_push_owned(py, 0, 0, frame_builtins.bits);
-        let inherited_result = prepare_globals(py, globals.bits);
-        let explicit_result = prepare_globals(py, explicit.bits);
+        let inherited_result = crate::builtins::frames::bind_missing_builtins(py, globals.bits);
+        let explicit_result = crate::builtins::frames::bind_missing_builtins(py, explicit.bits);
         crate::builtins::frames::frame_stack_pop(py);
 
         assert!(inherited_result.is_ok() && explicit_result.is_ok());

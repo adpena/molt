@@ -10,6 +10,7 @@ from molt.source_callable_bodies import (
     SourceInitializerFacts,
     may_contain_operations,
     published_facts,
+    string_operands,
 )
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
@@ -1929,6 +1930,7 @@ def _run_tir_materialization(
         SourceBodyPublicationError,
         publish_module_initializers,
         read_application_entries,
+        read_text_bodies,
     )
     from molt.cli.syntax_facts import SyntaxFactsError, close_producer_host
 
@@ -2000,6 +2002,8 @@ def _run_tir_materialization(
         stages["run_frontend_pipeline"] = round((selection_s + frontend_s) * 1000.0, 6)
         return issue
 
+    text_report: list[str] = []
+
     def publish_application_entries(
         plan: ProgramApplicationEntries,
     ) -> tuple[FunctionWireSeed, ...]:
@@ -2009,8 +2013,14 @@ def _run_tir_materialization(
                 "synthetic application entries require the admitted compiler"
             )
         platform = ticket.frontend_layer_execution_context.target_sys_platform
-        store, bodies = table.publish_application_entries(target_python, platform, plan)
-        return read_application_entries(store, plan, bodies)
+        store, bodies, texts = table.publish_application_entries(
+            target_python, platform, plan
+        )
+        text_report.extend(texts.report)
+        return (
+            *read_application_entries(store, plan, bodies),
+            *read_text_bodies(store, plan, texts.bodies),
+        )
 
     started = perf_counter()
     metadata = ticket.frontend_layer_execution_context.module_graph_metadata
@@ -2051,6 +2061,8 @@ def _run_tir_materialization(
     stages["prepare_backend_ir"] = round(
         (perf_counter() - started - frontend_s) * 1000.0, 6
     )
+    if prepared is not None:
+        prepared.binding_diagnostics += tuple(text_report)
     return prepared, issue
 
 
@@ -2219,6 +2231,12 @@ def _prepare_backend_ir(
     except (SyntaxFactsError, SourceBodyPublicationError) as error:
         return None, fail(str(error), json_output, command="build")
     entries = [seed.function for seed in entry_seeds]
+    # The bootstrap counts these slots: one for each text and for each
+    # function that a text makes.
+    for function in entries:
+        for _, kind, _, symbol in string_operands(function):
+            if kind == "code_slot_set":
+                register_global_code_id(symbol)
     functions.extend(entries)
     # Closed-world bindings (call_anatomy.md 4.5): proven module attribute
     # calls become direct intrinsic calls; every frontend module guess is

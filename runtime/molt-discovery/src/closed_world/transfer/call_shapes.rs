@@ -155,9 +155,13 @@ impl<'a> Evaluator<'a> {
                 | crate::effects_generated::PYTHON_EFFECT_INVOKES_COMPARISON_CALLBACK
                 | crate::effects_generated::PYTHON_EFFECT_RUNS_FINALIZER
                 | crate::effects_generated::PYTHON_EFFECT_RUNS_WEAKREF_CALLBACK;
-            if let Some(method) =
-                builtin_method_call_shape(results, receiver.result, &attr, &shaped)
-            {
+            if let Some(method) = builtin_method_call_shape(
+                results,
+                self.tree.target.unicode(),
+                receiver.result,
+                &attr,
+                &shaped,
+            ) {
                 // Releasing the evaluated bound method is safe when a live
                 // binding still owns its receiver, or when the exact receiver
                 // after the call retires without callbacks.

@@ -1309,6 +1309,14 @@ fields = [
 ]
 
 [[struct]]
+name = "ProgramTexts"
+doc = "The texts that the build compiled for `eval` and `exec`."
+fields = [
+  { name = "bodies", type = "[ProgramInitializerBody]" },
+  { name = "report", type = "[str]", doc = "One line for each call: how many texts it has, and why it has no more." },
+]
+
+[[struct]]
 name = "ProgramRevisionResponse"
 doc = "The resident program holds complete source coordinates and unresolved observations for each reported entry."
 fields = [
@@ -1316,6 +1324,7 @@ fields = [
   { name = "initializers", type = "[ProgramInitializerResult]" },
   { name = "callables", type = "[ProgramCallableResult]" },
   { name = "application_entries", type = "[ProgramInitializerBody]?" },
+  { name = "texts", type = "ProgramTexts?", doc = "Present with the application entries." },
   { name = "lowering", type = "ProgramLoweringResult?" },
   { name = "filesystem", type = "ProgramFilesystemResult?" },
 ]

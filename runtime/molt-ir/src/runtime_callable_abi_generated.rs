@@ -3488,6 +3488,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_eval_builtin",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_event_clear",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -3750,6 +3755,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_exceptiongroup_match",
         arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_exec_builtin",
+        arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -17790,6 +17800,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_errno_constants__molt_context_b975588d9db84349",
         },
+        "molt_eval_builtin" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_eval_builtin__molt_context_b975588d9db84349",
+        },
         "molt_event_clear" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_event_clear__molt_context_b975588d9db84349",
@@ -18137,6 +18151,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_exceptiongroup_subgroup" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_exceptiongroup_subgroup__molt_context_b975588d9db84349",
+        },
+        "molt_exec_builtin" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_exec_builtin__molt_context_b975588d9db84349",
         },
         "molt_fast_dict_get" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -26337,6 +26355,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_text_io_wrapper_new" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_text_io_wrapper_new__molt_context_b975588d9db84349",
+        },
+        "molt_text_table_install" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_text_table_install__molt_context_b975588d9db84349",
         },
         "molt_this_payload" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

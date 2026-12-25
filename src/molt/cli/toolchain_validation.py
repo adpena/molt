@@ -480,7 +480,7 @@ def _planned_validate_steps(
                 (
                     "test_cli_build_json_binary_executes_for_native_profiles "
                     "or test_cli_compare_json "
-                    "or test_cli_run_exec_eval_raise_runtime_error"
+                    "or test_cli_run_exec_eval_raise_not_implemented_error"
                 ),
             ],
             root,

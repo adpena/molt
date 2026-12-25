@@ -110,8 +110,9 @@ use module_initializer::ImportDependency;
 pub use module_initializer::{
     FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
     ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal, ModuleInvocation,
-    ModulePublicationRefusal, NamedEntry, NestedBody, emit_tuple_constants,
-    lower_module_initializer, valid_global_layout,
+    ModulePublicationRefusal, NamedEntry, NestedBody, TextBody, TextInput, TextRow,
+    emit_text_table, emit_tuple_constants, lower_module_initializer, lower_text,
+    valid_global_layout,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -508,7 +509,7 @@ struct ModuleCallableContext<'a> {
     variables: &'a [&'a str],
     scopes: &'a ScopeTree,
     scope: ScopeId,
-    module: &'a str,
+    module: Option<&'a str>,
     global_layout: &'a [String],
     imports: ModuleImportPolicy<'a>,
     reserved_code_symbols: &'a BTreeSet<&'a str>,
@@ -849,7 +850,8 @@ struct Emitter<'t> {
     used_global_slots: BTreeMap<String, Option<u32>>,
     module_imports: ModuleImportPolicy<'t>,
     source: &'t ProgramSource,
-    module_name: &'t str,
+    /// The module that owns the globals. A text has none: its caller does.
+    module_name: Option<&'t str>,
     global_layout: &'t [String],
     /// Module-scope statements the program proves are own-namespace deletes.
     own_namespace_deletes: &'t [SourceKey],
@@ -886,7 +888,7 @@ type Lowered<T> = Result<T, BodyRefusal>;
 impl<'t> Emitter<'t> {
     fn new(
         source: &'t ProgramSource,
-        module_name: &'t str,
+        module_name: Option<&'t str>,
         global_layout: &'t [String],
         slots: HashMap<FrameHome, usize>,
         module_imports: ModuleImportPolicy<'t>,
@@ -1039,7 +1041,7 @@ impl<'t> Emitter<'t> {
         };
         let mut emitter = Self::new(
             source,
-            namespace.input.module,
+            namespace.input.owner(),
             namespace.input.global_layout,
             HashMap::default(),
             namespace.input.imports,
