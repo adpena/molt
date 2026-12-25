@@ -846,6 +846,14 @@ impl Drop for RuntimeTestTransaction {
         }
         if let Some(snapshot) = self.gc.take() {
             crate::with_gil_entry_nopanic!(_py, {
+                // A callback of this test must not run in a later collection.
+                let callbacks = crate::runtime_state(_py)
+                    .gc
+                    .existing_api_root_bits(_py, true);
+                if callbacks != 0 {
+                    crate::molt_list_clear_attached_body(_py, callbacks);
+                    crate::dec_ref_bits(_py, callbacks);
+                }
                 let outcome = unsafe { crate::object::gc::collect_cycles(_py) };
                 if !std::thread::panicking() {
                     assert!(

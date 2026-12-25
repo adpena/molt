@@ -846,7 +846,7 @@ impl GcRuntimeState {
         self.api_root_bits(py, false)
     }
 
-    fn existing_api_root_bits(&self, py: &PyToken<'_>, callbacks: bool) -> u64 {
+    pub(crate) fn existing_api_root_bits(&self, py: &PyToken<'_>, callbacks: bool) -> u64 {
         Self::assert_custody();
         let roots = self
             .api_roots
@@ -4353,9 +4353,6 @@ mod tests {
     fn collection_is_quiescent_only_when_nothing_was_unreachable() {
         let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
         crate::with_gil_entry_nopanic!(py, {
-            // The first collection takes the garbage of earlier tests.
-            let earlier = unsafe { collect_cycles(py) };
-            assert_eq!(earlier.status, GcCollectStatus::Completed);
             let settled = unsafe { collect_cycles(py) };
             assert_eq!(settled.status, GcCollectStatus::Completed);
             assert!(settled.quiescent);
