@@ -465,6 +465,11 @@ class ErrorBoth(OSError):
         super().__init__(*args, **kwargs)
 
 
+class ErrorNew(OSError):
+    def __new__(cls, *args, **kwargs):
+        return super().__new__(cls, *args)
+
+
 class ErrorInit(OSError):
     def __init__(self, *args, **kwargs):
         print("  before", members(self, ["errno", "strerror", "filename"]))
@@ -505,6 +510,7 @@ print(OSError.__init__(error, 3, "other", "file"), error.errno, error.filename)
 print(OSError.__init__(error), members(error, ["errno", "strerror", "filename"]))
 attempt("ErrorInit keyword", lambda: ErrorInit(2, "text", unknown=1))
 attempt("ErrorBoth keyword", lambda: ErrorBoth(2, "text", unknown=1))
+attempt("ErrorNew keyword", lambda: ErrorNew(2, "text", unknown=1))
 error = OSError(2, "text")
 print(error.__init__(3, "other"), members(error, ["errno", "strerror"]))
 print(BaseException.__init__(error, 9), members(error, ["errno", "strerror"]))

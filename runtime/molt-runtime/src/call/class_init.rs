@@ -380,10 +380,17 @@ pub(crate) unsafe fn construct_exception_from_args(
             }
             let view = arguments.constructor_view();
             let (kw_names, kw_values) = (view.kw_names, view.kw_values);
+            // OSError's initializer ignores a call that `__new__` read.
             let failed = exception_pending(_py)
-                || apply_builtin_exception_keywords(
-                    _py, class_bits, inst_bits, kw_names, kw_values,
-                );
+                || match crate::builtins::exceptions::init_reads_call(_py, class_bits) {
+                    Ok(reads) => {
+                        reads
+                            && apply_builtin_exception_keywords(
+                                _py, class_bits, inst_bits, kw_names, kw_values,
+                            )
+                    }
+                    Err(()) => true,
+                };
             dec_ref_bits(_py, init_bits);
             if failed {
                 dec_ref_bits(_py, inst_bits);
