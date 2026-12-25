@@ -79,10 +79,9 @@ def controller_common_dir(root: Path) -> Path:
     controller = controller_for_source(root)
     if controller is None:
         raise DriverError(f"no controller source at {root}")
-    common_dir = custody_layout.controller_common_dir(controller.root)
-    if common_dir is None:
-        raise DriverError(f"controller source is absent: {root}")
-    return common_dir
+    return Path(
+        json.loads((root / RECORD_NAME).read_text(encoding="utf-8"))["common_dir"]
+    )
 
 
 def source_lock_path(root: Path) -> Path:

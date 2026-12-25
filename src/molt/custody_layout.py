@@ -694,7 +694,10 @@ def controller_common_dir(root: Path) -> Path | None:
         text = (root / CONTROLLER_RECORD_NAME).read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    record = json.loads(text)
+    try:
+        record = json.loads(text)
+    except ValueError:
+        record = None
     named = record.get("common_dir") if isinstance(record, dict) else None
     if (
         not isinstance(named, str)

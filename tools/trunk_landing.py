@@ -1220,12 +1220,13 @@ def farm_time(record: Mapping, collected: datetime) -> str:
 
     The gate summary counts commands only. On 2026-12-25 two runs of 3 s each
     held a landing for nine minutes, and no line of its output said so.
+    The middle two stamps are the host's clock, the others this machine's.
     """
     terminal = record["terminal"]
     events = (
         ("prepare", record["launch_attempted_at"]),
-        ("launch and slot", terminal["slot_acquired_at"]),
-        ("commands", terminal["finished_at"]),
+        ("launch, provision and slot", terminal["slot_acquired_at"]),
+        ("run and archive", terminal["finished_at"]),
         ("collect", collected.isoformat()),
     )
     last = datetime.fromisoformat(record["created_at"])
