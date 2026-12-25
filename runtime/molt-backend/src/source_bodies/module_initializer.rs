@@ -564,13 +564,6 @@ pub fn lower_module_initializer(
     }
     emit.check(SOURCE_FAILURE);
     emit.current_line = None;
-    let complete = emit.literal(&Constant::True, None);
-    emit.store_module_attribute(
-        &module,
-        molt_codegen_abi::NameId::DunderMoltModuleComplete.as_str(),
-        complete.name,
-        None,
-    );
     emit.push(OpIR::new(OpKind::TraceExit), None);
     emit.push(OpIR::new(OpKind::RetVoid), None);
     emit.module_failure(&input, SOURCE_FAILURE, true, is_main);
