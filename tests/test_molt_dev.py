@@ -14419,6 +14419,7 @@ def test_a_farm_share_goes_only_to_a_host_that_admits_it_whole(
     from tools.cross_run import (
         ExecutionIdentity,
         FarmPurpose,
+        Host,
         HostOS,
         HostUnreachable,
     )
