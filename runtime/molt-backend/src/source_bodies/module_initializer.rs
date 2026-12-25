@@ -2,7 +2,7 @@
 //! namespace publication. Program-level registry bindings are resolved later.
 
 use super::code_symbols::CodeSite;
-use super::publication::FrameLocations;
+use super::publication::{FrameLocations, location_marker};
 use super::{
     BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
     StatementExit,
@@ -639,17 +639,6 @@ fn global_slot_index(layout: &[String], name: &str) -> Option<u32> {
         .binary_search_by(|entry| entry.as_str().cmp(name))
         .ok()
         .and_then(|index| u32::try_from(index).ok())
-}
-
-fn located_operations(source: Vec<SourceOp>, locations: &mut FrameLocations) -> Vec<OpIR> {
-    let mut ops = Vec::with_capacity(source.len());
-    for row in source {
-        if let Some(marker) = locations.marker(&row) {
-            ops.push(marker);
-        }
-        ops.push(row.op);
-    }
-    ops
 }
 
 impl<'t> Emitter<'t> {

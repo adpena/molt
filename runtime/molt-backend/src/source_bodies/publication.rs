@@ -74,7 +74,8 @@ impl FrameLocations {
         }
     }
 
-    pub(super) fn marker(&mut self, row: &SourceOp) -> Option<OpIR> {
+    /// The location that a marker before `row` must publish, if one is due.
+    pub(super) fn locate(&mut self, row: &SourceOp) -> Option<i64> {
         let op = &row.op;
         let kind = op.kind;
         let restore = op.cold().exception_source == Some(ExceptionEdgeKind::Unwind)
@@ -87,7 +88,7 @@ impl FrameLocations {
             );
         let exit =
             matches!(kind, OpKind::Ret | OpKind::RetVoid) && self.previous == OpKind::TraceExit;
-        let mut marker = None;
+        let mut due = None;
         if let Some(site) = position(row)
             && !kind_omits_frame_location(kind)
             && !restore
@@ -95,24 +96,15 @@ impl FrameLocations {
         {
             let location = self.indices[&site];
             if self.last != Some(location) {
-                let mut update = OpIR::new(OpKind::FrameSetLocation);
-                update.value = Some(location);
-                update.source_line = Some(site[0]);
-                update.col_offset = Some(site[2]);
-                update.end_col_offset = Some(site[3]);
-                marker = Some(update);
-                self.last = Some(location);
+                due = Some(location);
+                self.last = due;
             }
         }
         if kind_resets_frame_location(kind) {
             self.last = None;
         }
         self.previous = kind;
-        marker
-    }
-
-    pub(super) fn from_body(ops: &[SourceOp]) -> Self {
-        Self::from_rows(ops.iter())
+        due
     }
 
     pub(super) fn from_rows<'a>(ops: impl Iterator<Item = &'a SourceOp>) -> Self {
@@ -152,6 +144,18 @@ impl FrameLocations {
     }
 }
 
+/// The operation that publishes `location` for the frame of `row`.
+pub(super) fn location_marker(row: &SourceOp, location: i64) -> OpIR {
+    let mut update = OpIR::new(OpKind::FrameSetLocation);
+    update.value = Some(location);
+    if let Some(site) = position(row) {
+        update.source_line = Some(site[0]);
+        update.col_offset = Some(site[2]);
+        update.end_col_offset = Some(site[3]);
+    }
+    update
+}
+
 fn write_location_varint(output: &mut Vec<u8>, mut value: u64) {
     while value >= 64 {
         output.push((value & 63) as u8 | 64);
@@ -188,11 +192,13 @@ impl CallableBody {
                 .filter(|(i, _)| !removed.contains(i))
         };
         let mut locations = FrameLocations::new(kept().filter_map(|(_, row)| position(row)));
-        let mut tail = Vec::with_capacity(self.ops.len());
+        // Markers first, so that the published body owns no spare operations.
+        let due: Vec<_> = kept().map(|(_, row)| locations.locate(row)).collect();
+        let mut tail = Vec::with_capacity(due.len() + due.iter().flatten().count());
         let mut facts = SourceOperationFacts::default();
         facts.observe(0, entry);
         let mut end_lines = Vec::new();
-        for (source_index, source) in kept() {
+        for ((source_index, source), due) in kept().zip(due) {
             // SourceOp carries columns exactly on located operations. Preserve
             // the exceptional multiline/missing end explicitly for an editable read.
             let usual_end = source.op.col_offset.and(source.op.source_line);
@@ -205,7 +211,8 @@ impl CallableBody {
                 return None;
             }
             let mut row = source.clone();
-            if let Some(marker) = locations.marker(source) {
+            if let Some(location) = due {
+                let marker = location_marker(source, location);
                 facts.observe(tail.len() + 1, &marker);
                 tail.push(SourceOp {
                     op: marker,
