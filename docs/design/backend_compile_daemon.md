@@ -591,7 +591,9 @@ one response line on stdout until stdin closes, and needs no socket, which
 Windows lacks. A client keeps stdin open until it has its answer. If stdin
 closes under an unanswered request, nobody waits for the work and the process
 ends at once (`backend_process/client.rs`), so it never outlives the build that
-started it. The stdio carrier answers `ping`, `syntax_facts` and the operations on a link it
+started it. A native batch worker ends the same way: its parent streams the
+job's length and bytes, then holds the stream open until the worker ends. The
+stdio carrier answers `ping`, `syntax_facts` and the operations on a link it
 holds, and refuses cache-addressed compile jobs, whose cache lives in the
 daemon. Both carriers share the framing, the request parser and the
 response encoder (`backend_process/protocol`). A build admits its backend

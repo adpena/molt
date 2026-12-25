@@ -1,10 +1,10 @@
 //! A compiler child lives no longer than the client that holds its stdin.
 //!
-//! `--stdio` is a private child: one client, and no reader for its answer once
-//! that client is gone. The client keeps stdin open until it has its answer, so
-//! stdin closing under an unanswered request means that nobody waits for the
-//! work. The process then ends at once: a compile holds gigabytes and has no
-//! point at which it could return early.
+//! `--stdio` and the batch worker are private children: one client, and no
+//! reader for their answer once it is gone. The client keeps stdin open until
+//! it has its answer, so stdin closing under an unanswered request means that
+//! nobody waits for the work. The process then ends at once: a compile holds
+//! gigabytes and has no point at which it could return early.
 
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
@@ -93,6 +93,17 @@ impl ClientRequests {
     pub(super) fn answered(&self) {
         self.unanswered.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// End this worker if its parent goes while the job it streamed is compiled.
+/// The parent holds stdin open, and writes nothing more, until it has read the
+/// receipt.
+#[cfg(feature = "native-backend")]
+pub(super) fn end_with_parent() -> io::Result<()> {
+    watch(|| {
+        let _ = io::Read::read(&mut io::stdin().lock(), &mut [0]);
+        end_unanswered()
+    })
 }
 
 #[cfg(test)]

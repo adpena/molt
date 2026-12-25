@@ -27,7 +27,8 @@ pub(crate) enum BackendCommand<'a> {
         emission_scope: Option<&'a str>,
     },
     /// `--native-batch-job-file JOB --output OBJECT`: one batch worker job, read
-    /// from stdin when JOB is `-` or from a preserved replay file.
+    /// from its parent's stdin stream when JOB is `-` or from a preserved
+    /// replay file.
     #[cfg(feature = "native-backend")]
     NativeBatchJob {
         job_file: &'a str,
