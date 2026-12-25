@@ -415,7 +415,8 @@ print('hook-error-calls', len(hook_error_calls), len(later_hook_calls))
 print('hook-error-uncached', 'molt://hook-error' not in sys.path_importer_cache)
 
 # The spec of the published module wins over the finder's, as in CPython. A
-# search reads no extension file, so it needs no capability; the load does.
+# search reads no extension file, so it needs no capability. The load of the
+# file fails.
 selected_name = '_molt_hf297_selected_extension'
 selected = types.ModuleType(selected_name)
 extension_path = '/__molt_hf297_uncreated_extension__.so'
@@ -435,6 +436,10 @@ class PublishingExtensionFinder:
 
 sys.meta_path[:] = [PublishingExtensionFinder()]
 show_error('selected-extension', lambda: importlib.util.find_spec(selected_name))
+try:
+    importlib.util.module_from_spec(selected_spec)
+except ImportError as error:
+    print('selected-extension-load', type(error).__name__)
 print('selected-extension-cache', sys.modules[selected_name] is selected,
       selected.__spec__ is selected_spec)
 """
@@ -490,6 +495,7 @@ print('selected-extension-cache', sys.modules[selected_name] is selected,
         "hook-error-calls 1 0",
         "hook-error-uncached True",
         "selected-extension no-error",
+        "selected-extension-load ImportError",
         "selected-extension-cache True True",
     ]
 
