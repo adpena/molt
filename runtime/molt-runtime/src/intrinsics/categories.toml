@@ -9,7 +9,7 @@
 # availability are declared once, in its `# cfg:` line in manifest.pyi; no
 # name prefix implies availability (HF-487).
 # Excluded by design (per molt parity contract):
-#   exec, eval, breakpoint, help, exit, quit, copyright, credits, license
+#   breakpoint, help, exit, quit, copyright, credits, license
 
 [builtin]
 functions = [
@@ -17,6 +17,7 @@ functions = [
     "molt_any_builtin", "molt_ascii_builtin", "molt_bin", "molt_bool",
     "molt_callable_builtin", "molt_chr", "molt_delattr_builtin",
     "molt_dir_builtin", "molt_divmod", "molt_enumerate",
+    "molt_eval_builtin", "molt_exec_builtin",
     "molt_filter_builtin", "molt_format_builtin", "molt_getattr_builtin",
     "molt_globals_builtin", "molt_hasattr", "molt_hash_builtin",
     "molt_hex", "molt_id_builtin", "molt_input_builtin",

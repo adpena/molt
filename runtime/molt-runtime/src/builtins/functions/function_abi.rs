@@ -406,7 +406,7 @@ pub(crate) fn alloc_python_builtin_function_bits(
     }
     let spec = super::native_callable::NativeCallableSpec {
         identity: Some(info.public.identity()),
-        text_signature: info.text_signature,
+        text_signature: signature_312(_py, info).or(info.text_signature),
         self_bits: Some(module_bits),
         ..super::native_callable::NativeCallableSpec::uncached_function()
     };
@@ -415,6 +415,15 @@ pub(crate) fn alloc_python_builtin_function_bits(
         return None;
     }
     Some(bits)
+}
+
+/// The 3.12 signature, if this program targets 3.12 and the builtin has one.
+fn signature_312(
+    py: &crate::PyToken<'_>,
+    info: runtime_callables::PythonBuiltinFunctionInfo,
+) -> Option<&'static str> {
+    info.text_signature_312
+        .filter(|_| !crate::object::ops_sys::runtime_target_at_least(py, 3, 13))
 }
 
 fn init_python_builtin_function_metadata(
@@ -487,7 +496,11 @@ fn alloc_python_builtin_metadata_tuple_bits(
             .copied(),
         &mut owned,
     )?;
-    let posonly_bits = MoltObject::from_int(info.posonly_params.len() as i64).bits();
+    let mut posonly = info.posonly_params.len();
+    if signature_312(_py, info).is_some() {
+        posonly += info.pos_or_kw_params.len();
+    }
+    let posonly_bits = MoltObject::from_int(posonly as i64).bits();
     let kwonly_bits =
         alloc_static_str_tuple_bits(_py, info.kwonly_params.iter().copied(), &mut owned)?;
     let vararg_bits = alloc_optional_static_str_bits(_py, info.vararg, &mut owned)?;

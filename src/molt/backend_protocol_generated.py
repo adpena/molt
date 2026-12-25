@@ -1536,6 +1536,16 @@ class ProgramLoweringResult(
     plan: ProgramLoweringPlan | None
 
 
+class ProgramTexts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The texts that the build compiled for `eval` and `exec`."""
+
+    bodies: tuple[ProgramInitializerBody, ...]
+    # One line for each call: how many texts it has, and why it has no more.
+    report: tuple[str, ...]
+
+
 class ProgramRevisionResponse(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -1545,6 +1555,8 @@ class ProgramRevisionResponse(
     initializers: tuple[ProgramInitializerResult, ...]
     callables: tuple[ProgramCallableResult, ...]
     application_entries: tuple[ProgramInitializerBody, ...] | None
+    # Present with the application entries.
+    texts: ProgramTexts | None
     lowering: ProgramLoweringResult | None
     filesystem: ProgramFilesystemResult | None
 

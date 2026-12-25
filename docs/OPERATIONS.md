@@ -584,7 +584,7 @@ that is documented by vision/break-policy constraints.
 #
 # 2) Run the differential lane as normal. The shared typed policy converts a
 #    Molt failure to XFAIL only when CPython passes and the source marker applies.
-uv run python -u tests/molt_diff.py tests/differential/basic/exec_locals_scope.py
+uv run python -u tests/molt_diff.py tests/differential/basic/exec_locals_mapping.py
 
 # 3) XPASS is a failure; remove the source-local expected-failure pair when Molt
 #    gains support. Dynamic-policy guards discover the physical suites from the

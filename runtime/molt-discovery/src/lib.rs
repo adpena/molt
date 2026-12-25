@@ -37,5 +37,6 @@ pub use molt_obj_model::python_version::TargetPythonFeature;
 pub use molt_python_text::python_string::PythonString;
 pub use molt_python_text::source_classes;
 pub use ruff_python_ast::{BoolOp, CmpOp, ConversionFlag, Operator, UnaryOp};
+pub(crate) use source::check_expression;
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
 pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, SourceKind, Tree};

@@ -8,14 +8,16 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 
+use crate::closed_world::evaluated_text::TextMode;
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
+use crate::closed_world::program_texts::{TextSite, text_sites};
 use crate::closed_world::scan::{
     Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, SourceAllExports,
     UnitBody, UnitScan, lowering_import_inventory, scan_unit,
 };
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
-use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
+use crate::closed_world::transfer::{ModuleEvaluation, UnitEntry, UnitPolicy, UnitPolicyInputs};
 use crate::module_names::ModuleFunction;
 use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
@@ -26,6 +28,8 @@ mod binding_uses;
 pub use binding_uses::BindingFact;
 mod call_sites;
 mod demand;
+mod identity;
+pub use identity::{OwnedSourceIdentity, SourceIdentity, TextId};
 mod demand_flow;
 mod schedule;
 mod settled;
@@ -61,6 +65,7 @@ pub struct ProgramSource {
     code_metadata: symtable::CodeMetadata,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
+    text_sites: OnceLock<Vec<TextSite>>,
     binding_uses: OnceLock<HashMap<BindingFact, Vec<BindingFact>>>,
     owners: OnceLock<owners::OwnerIndex>,
     call_sites: OnceLock<call_sites::CallSites>,
@@ -195,6 +200,24 @@ impl ProgramSyntax {
             return Err(ProgramSourceRefusal::Codegen(error));
         }
         Ok(syntax)
+    }
+
+    /// The source of a text. `eval` drops leading spaces and tabs and
+    /// takes one expression.
+    pub fn admit_text(
+        text: &str,
+        mode: TextMode,
+        target: TargetMinor,
+    ) -> Result<Self, ProgramSourceRefusal> {
+        let text = match mode {
+            TextMode::Exec => text,
+            TextMode::Eval => {
+                let text = text.trim_start_matches([' ', '\t']);
+                crate::check_expression(text, target).map_err(ProgramSourceRefusal::Parse)?;
+                text
+            }
+        };
+        Self::admit(text, target)
     }
 
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
@@ -444,6 +467,7 @@ impl CanonicalProgramSyntax {
                 call_sites: OnceLock::new(),
                 tuples: OnceLock::new(),
                 binding_uses: OnceLock::new(),
+                text_sites: OnceLock::new(),
             }),
             Err(error) => Err(Box::new((tree, error))),
         }
@@ -461,6 +485,17 @@ impl ProgramSource {
             .into_canonical()
             .into_program()
             .map_err(|refusal| ProgramSourceRefusal::SymbolTable(refusal.1))
+    }
+
+    /// The calls of `eval` and `exec`, in source order.
+    pub fn text_sites(&self) -> &[TextSite] {
+        self.text_sites.get_or_init(|| {
+            let names = &self.table().names;
+            if names.find("eval").is_none() && names.find("exec").is_none() {
+                return Vec::new();
+            }
+            text_sites(&self.tree)
+        })
     }
 
     pub fn tree(&self) -> &Tree {
@@ -484,7 +519,7 @@ impl ProgramSource {
             foreign_writes_builtins: true,
             target_minor: self.target().minor(),
             target_sys_platform: platform,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Possible {
@@ -826,8 +861,7 @@ impl ProgramSource {
 
 /// The inputs of one admitted module. Its policy is for the initializer.
 pub struct ProgramModule<'source, 'policy> {
-    /// Canonical name in the source catalog, including for script entries.
-    pub name: &'source str,
+    pub identity: SourceIdentity<&'source str>,
     pub source: &'source Arc<ProgramSource>,
     pub context: ModuleContext<'source>,
     pub policy: &'policy UnitPolicy<'policy>,
@@ -843,6 +877,8 @@ pub enum ProgramInputError {
         second: ModuleId,
     },
     ContextualModulePolicy(ModuleId),
+    /// A text starts in the globals of its caller, a module in its own.
+    EntryMismatch(ModuleId),
     TargetMismatch {
         module: ModuleId,
         source: TargetMinor,
@@ -1134,7 +1170,7 @@ impl CachedLocalScans {
 /// publications from another graph establish reachability here.
 #[derive(Default)]
 pub struct ProgramScanCache {
-    modules: HashMap<Box<str>, Vec<CachedLocalScans>>,
+    modules: HashMap<OwnedSourceIdentity, Vec<CachedLocalScans>>,
     lowering: schedule::InventoryCache,
     demands: DemandTransfers,
     settled: settled::SettledOutputs,
@@ -1163,9 +1199,9 @@ impl ProgramScanCache {
         // Every reached module just used or inserted its entry. Equal sizes
         // prove there is nothing to withdraw on an unchanged request.
         if self.modules.len() > discovered.len() {
-            let reached: HashSet<_> = discovered.keys().map(|id| modules[id.0].name).collect();
+            let reached: HashSet<_> = discovered.keys().map(|id| modules[id.0].identity).collect();
             self.modules
-                .retain(|name, _| reached.contains(name.as_ref()));
+                .retain(|identity, _| reached.contains(&identity.borrowed()));
         }
         Ok(discovered)
     }
@@ -1180,7 +1216,7 @@ impl ProgramScanCache {
 
     fn local(&self, module: &ProgramModule<'_, '_>) -> Option<LocalScans> {
         self.modules
-            .get(module.name)?
+            .get(&module.identity.to_owned())?
             .iter()
             .rev()
             .find(|row| row.holds(module))
@@ -1197,7 +1233,7 @@ impl ProgramScanCache {
         let scans = LocalScans::evaluate(module, Some(&log));
         self.local_us += start.elapsed().as_micros() as u64;
         let reads = log.finish();
-        let views = self.modules.entry(module.name.into()).or_default();
+        let views = self.modules.entry(module.identity.to_owned()).or_default();
         views.retain(|prior| {
             std::ptr::eq(
                 prior.observation.source.as_ptr(),
@@ -1373,11 +1409,21 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
             if slots.insert(id, module).is_some() {
                 return Err(ProgramInputError::InvalidModuleSlot(id));
             }
-            if module.name.is_empty() {
-                return Err(ProgramInputError::EmptyModuleName(id));
+            match module.identity {
+                SourceIdentity::Module("") => {
+                    return Err(ProgramInputError::EmptyModuleName(id));
+                }
+                SourceIdentity::Module(name) => {
+                    if let Some(first) = names.insert(name, id) {
+                        return Err(ProgramInputError::DuplicateModuleName { first, second: id });
+                    }
+                }
+                SourceIdentity::Text(_) => {}
             }
-            if let Some(first) = names.insert(module.name, id) {
-                return Err(ProgramInputError::DuplicateModuleName { first, second: id });
+            if matches!(module.identity, SourceIdentity::Text(_))
+                != (module.policy.entry == UnitEntry::PassedGlobals)
+            {
+                return Err(ProgramInputError::EntryMismatch(id));
             }
             if !module.policy.activation_arguments.is_empty() {
                 return Err(ProgramInputError::ContextualModulePolicy(id));
@@ -1491,7 +1537,7 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
     pub fn module_name(&self, id: ModuleId) -> Option<&str> {
         self.modules
             .get(&id)
-            .map(|module| module.name)
+            .and_then(|module| module.identity.module())
             .or_else(|| self.leaves.get(&id).copied())
     }
 
@@ -1698,12 +1744,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 let SourceAllExports::Known(names) = &exports.all_exports else {
                     continue;
                 };
-                let Some(unicode) = molt_obj_model::unicode::UnicodeData::for_version((
-                    3,
-                    i64::from(provider.source.target().minor()),
-                )) else {
-                    continue;
-                };
+                let unicode = provider.source.target().unicode();
                 for member in names.iter().filter(|name| {
                     name.split('.')
                         .all(|part| unicode.is_identifier(part.as_bytes()))
@@ -1953,7 +1994,7 @@ mod tests {
         .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
         let policy = premise_policy(&ANY_CALLBACK_WITHOUT_STORES);
         let modules = std::array::from_fn::<_, 4, _>(|i| ProgramModule {
-            name: names[i],
+            identity: SourceIdentity::Module(names[i]),
             source: &sources[i],
             context: ModuleContext {
                 module_name: Some(names[i]),
@@ -1994,7 +2035,7 @@ mod tests {
                 .unwrap(),
         );
         let edited_app = ProgramModule {
-            name: "app",
+            identity: SourceIdentity::Module("app"),
             source: &edited_source,
             context: ModuleContext {
                 module_name: Some("app"),
@@ -2046,7 +2087,7 @@ mod tests {
             .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
         let policy = premise_policy(&ANY_CALLBACK_WITHOUT_STORES);
         let modules = sources.each_ref().map(|source| ProgramModule {
-            name: "app",
+            identity: SourceIdentity::Module("app"),
             source,
             context: ModuleContext {
                 module_name: Some("app"),
@@ -2111,7 +2152,7 @@ mod tests {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
@@ -2516,7 +2557,7 @@ ref()",
             let source =
                 Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap());
             let module = ProgramModule {
-                name: "app",
+                identity: SourceIdentity::Module("app"),
                 source: &source,
                 context: ModuleContext {
                     module_name: Some("app"),
@@ -2539,6 +2580,9 @@ ref()",
         }
     }
 
+    /// The fixture name of a text, whose caller passes its globals.
+    const TEXT: &str = "<string>";
+
     fn closed_demands(texts: &[(&str, &str)]) -> DemandDiscovery {
         demands_with_activation(texts, None)
     }
@@ -2549,6 +2593,10 @@ ref()",
     ) -> DemandDiscovery {
         let callback = closed_callback();
         let policy = premise_policy(&callback);
+        let passed = UnitPolicy {
+            entry: UnitEntry::PassedGlobals,
+            ..premise_policy(&callback)
+        };
         let sources: Vec<_> = texts
             .iter()
             .map(|&(_, text)| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()))
@@ -2557,19 +2605,125 @@ ref()",
             .iter()
             .zip(&sources)
             .map(|(&(name, _), source)| ProgramModule {
-                name,
+                identity: match name {
+                    TEXT => SourceIdentity::Text(TextId {
+                        mode: TextMode::Exec,
+                        digest: [0; 32],
+                    }),
+                    name => SourceIdentity::Module(name),
+                },
                 source,
                 context: ModuleContext {
                     module_name: Some(name),
                     is_package: false,
                 },
-                policy: &policy,
+                policy: if name == TEXT { &passed } else { &policy },
                 opaque_activation_sources: opaque,
             })
             .collect();
         ProgramScanCache::default()
             .discover_demands(&modules, &[ENTRY])
             .unwrap()
+    }
+
+    /// The caller of a text can call what the text makes or imports, and no
+    /// scan shows the call. Without that demand these imports have no provider.
+    #[test]
+    fn the_caller_of_a_text_holds_every_function_it_binds() {
+        let body = "from library import held\ndef own(): import first\n";
+        let reached = |name| {
+            let texts = [
+                (name, body),
+                (
+                    "library",
+                    "def held(): import second\ndef idle(): import third\n",
+                ),
+                ("first", ""),
+                ("second", ""),
+                ("third", ""),
+            ];
+            let graph = demands_with_activation(&texts, Some(&[]));
+            [2, 3, 4].map(|id| graph.modules.contains_key(&ModuleId(id)))
+        };
+        assert_eq!(reached("entry"), [false, false, false]);
+        assert_eq!(reached(TEXT), [true, true, false]);
+    }
+
+    /// The build evaluates a function only when the pinned library holds it.
+    /// Every other site is a row with the cause of its refusal.
+    #[test]
+    fn only_a_library_function_gives_a_computed_text() {
+        use crate::closed_world::evaluated_text::MissCause;
+        use crate::closed_world::program_texts::{ProgramTexts, TextSource};
+        use crate::closed_world::transfer::SourceOrigin;
+
+        let entry = "from library import build\nbuild('1 + 1')\n";
+        let library = concat!(
+            "import builtins\n",
+            "def build(text):\n",
+            "    eval(text, {})\n",
+            "later = lambda text: eval(text, {})\n",
+            "eval(later, {})\n",
+            "eval('2', {})\n",
+            "alias = exec\n",
+            "builtins.exec('3', {})\n",
+        );
+        let rows = |origin| {
+            let callback = closed_callback();
+            let policy = premise_policy(&callback);
+            let held = UnitPolicy {
+                entry: UnitEntry::Module {
+                    imported_as: None,
+                    origin,
+                },
+                ..premise_policy(&callback)
+            };
+            let sources = [entry, library]
+                .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+            let names = ["entry", "library"];
+            let modules: [_; 2] = std::array::from_fn(|index| ProgramModule {
+                identity: SourceIdentity::Module(names[index]),
+                source: &sources[index],
+                context: ModuleContext {
+                    module_name: Some(names[index]),
+                    is_package: false,
+                },
+                policy: [&policy, &held][index],
+                opaque_activation_sources: None,
+            });
+            let demand = ProgramScanCache::default()
+                .discover_demands(&modules, &[ENTRY])
+                .unwrap();
+            let mut texts = ProgramTexts::default();
+            texts.extend(&demand, |id| TextSource {
+                identity: modules[id.0].identity,
+                origin: modules[id.0].policy.entry.origin(),
+                source: modules[id.0].source,
+            });
+            texts
+                .sites()
+                .iter()
+                .map(|((_, site), row)| {
+                    let texts: Vec<_> = row.texts.iter().filter_map(|t| t.as_utf8()).collect();
+                    let causes: Vec<_> = row.misses.iter().map(|(_, miss)| miss.cause).collect();
+                    (site.line, texts.join(","), causes)
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = |line, text: &str, causes: &[MissCause]| (line, text.to_owned(), causes.to_vec());
+        let shared = [
+            row(4, "", &[MissCause::Lambda]),
+            row(5, "", &[MissCause::ModuleBody]),
+            row(6, "2", &[]),
+            row(7, "", &[MissCause::Indirect]),
+            row(8, "", &[MissCause::Indirect]),
+        ];
+        let mut library = vec![row(3, "1 + 1", &[])];
+        library.extend(shared.clone());
+        assert_eq!(rows(SourceOrigin::PinnedLibrary), library);
+        let mut program = vec![row(3, "", &[MissCause::ProgramFunction])];
+        program.extend(shared);
+        assert_eq!(rows(SourceOrigin::Program), program);
     }
 
     #[test]
@@ -2631,7 +2785,7 @@ ref()",
                 .zip(&sources)
                 .enumerate()
                 .map(|(index, (&name, source))| ProgramModule {
-                    name,
+                    identity: SourceIdentity::Module(name),
                     source,
                     context: ModuleContext {
                         module_name: Some(name),
@@ -2748,7 +2902,7 @@ ref()",
                 Arc::new(ProgramSource::parse(text, TargetMinor::from_minor(12).unwrap()).unwrap())
             });
             let modules = [("app", 0), ("observed", 1)].map(|(name, index)| ProgramModule {
-                name,
+                identity: SourceIdentity::Module(name),
                 source: &sources[index],
                 context: ModuleContext {
                     module_name: Some(name),
@@ -2790,7 +2944,7 @@ ref()",
                 )
             });
             let modules = [("app", 0), ("observed", 1)].map(|(name, index)| ProgramModule {
-                name,
+                identity: SourceIdentity::Module(name),
                 source: &sources[index],
                 context: ModuleContext {
                     module_name: Some(name),
@@ -2842,7 +2996,7 @@ ref()",
                 ("second", 5),
             ]
             .map(|(name, source)| ProgramModule {
-                name,
+                identity: SourceIdentity::Module(name),
                 source: &sources[source],
                 context: ModuleContext {
                     module_name: Some(name),
@@ -2933,7 +3087,7 @@ ref()",
                     ("first", &effect, &narrow),
                 ]
                 .map(|(name, source, policy)| ProgramModule {
-                    name,
+                    identity: SourceIdentity::Module(name),
                     source,
                     context: ModuleContext {
                         module_name: Some(name),
@@ -3002,7 +3156,7 @@ ref()",
         let callback = closed_callback();
         let policy = premise_policy(&callback);
         let modules = std::array::from_fn::<_, 6, _>(|i| ProgramModule {
-            name: texts[i].0,
+            identity: SourceIdentity::Module(texts[i].0),
             source: &revisions[i],
             context: ModuleContext {
                 module_name: Some(texts[i].0),
@@ -3070,7 +3224,7 @@ ref()",
         let callback = closed_callback();
         let policy = premise_policy(&callback);
         let modules = std::array::from_fn::<_, 5, _>(|i| ProgramModule {
-            name: texts[i].0,
+            identity: SourceIdentity::Module(texts[i].0),
             source: &sources[i],
             context: ModuleContext {
                 module_name: Some(texts[i].0),
@@ -3110,7 +3264,7 @@ ref()",
         let cb = closed_callback();
         let policy = premise_policy(&cb);
         let input = |name: &'static str, source| ProgramModule {
-            name,
+            identity: SourceIdentity::Module(name),
             source,
             context: ModuleContext {
                 module_name: Some(name),
@@ -3130,7 +3284,10 @@ ref()",
                 .settle(&revision, &[ModuleId(0), ModuleId(0)])
                 .unwrap()
         ));
-        assert_eq!(a1.source(ModuleId(0)).unwrap().name(), "a");
+        assert_eq!(
+            a1.source(ModuleId(0)).unwrap().identity().module(),
+            Some("a")
+        );
         assert!(std::ptr::eq(
             a1.source(ModuleId(0)).unwrap().source(),
             Arc::as_ptr(&a)
@@ -3223,7 +3380,10 @@ ref()",
                 .discover_catalog_demands(&revision, &[ModuleId(0)])
                 .unwrap()
         );
-        assert_eq!(a2.source(ModuleId(2)).unwrap().name(), "optional");
+        assert_eq!(
+            a2.source(ModuleId(2)).unwrap().identity().module(),
+            Some("optional")
+        );
         assert!(restored.source(ModuleId(2)).is_none());
     }
 
@@ -3254,7 +3414,7 @@ ref()",
                 ("effect", &effect),
             ]
             .map(|(name, source)| ProgramModule {
-                name,
+                identity: SourceIdentity::Module(name),
                 source,
                 context: ModuleContext {
                     module_name: Some(name),
@@ -3311,7 +3471,7 @@ ref()",
         let callback = closed_callback();
         let policy = premise_policy(&callback);
         let module = ProgramModule {
-            name: "entry",
+            identity: SourceIdentity::Module("entry"),
             source: &revision,
             context: ModuleContext {
                 module_name: None,
@@ -3382,7 +3542,7 @@ ref()",
                    policy: &UnitPolicy<'_>| {
             let name = String::from("entry");
             let modules = [ProgramModule {
-                name: &name,
+                identity: SourceIdentity::Module(&name),
                 source: revision,
                 context: ModuleContext {
                     module_name: Some(&name),
@@ -3469,7 +3629,7 @@ ref()",
         for callback in [&whole, &view, &whole] {
             let policies = [premise_policy(&whole), premise_policy(callback)];
             let modules = [0, 1].map(|index| ProgramModule {
-                name: source[index].0,
+                identity: SourceIdentity::Module(source[index].0),
                 source: &revisions[index],
                 context: ModuleContext {
                     module_name: Some(source[index].0),
@@ -3487,7 +3647,7 @@ ref()",
         let policy = premise_policy(&whole);
         for (provider, evaluations) in [(&revisions[1], 2), (&replacement, 3)] {
             let mut modules = [1, 0].map(|index| ProgramModule {
-                name: source[index].0,
+                identity: SourceIdentity::Module(source[index].0),
                 source: &revisions[index],
                 context: ModuleContext {
                     module_name: Some(source[index].0),
@@ -3535,7 +3695,7 @@ ref()",
             policy.normal_none_intrinsics = mask;
             let modules = [
                 ProgramModule {
-                    name: "entry",
+                    identity: SourceIdentity::Module("entry"),
                     source: &revision,
                     context: ModuleContext {
                         module_name: Some("entry"),
@@ -3545,7 +3705,7 @@ ref()",
                     opaque_activation_sources: None,
                 },
                 ProgramModule {
-                    name: "neutral",
+                    identity: SourceIdentity::Module("neutral"),
                     source: &neutral,
                     context: ModuleContext {
                         module_name: Some("neutral"),
@@ -3594,7 +3754,7 @@ ref()",
         ] {
             let policy = premise_policy(callback);
             let modules = [ProgramModule {
-                name: "p.m",
+                identity: SourceIdentity::Module("p.m"),
                 source: &revision,
                 context: ModuleContext {
                     module_name: Some("p.m"),
@@ -3640,7 +3800,7 @@ ref()",
         ] {
             let policy = premise_policy(callback);
             let modules = [ProgramModule {
-                name: "provider",
+                identity: SourceIdentity::Module("provider"),
                 source: &revision,
                 context: ModuleContext {
                     module_name: Some("provider"),
@@ -3753,7 +3913,7 @@ ref()",
             ..premise_policy(&callback)
         };
         let modules = [("app", 0), ("helper", 1)].map(|(name, index)| ProgramModule {
-            name,
+            identity: SourceIdentity::Module(name),
             source: &sources[index],
             context: ModuleContext {
                 module_name: Some(name),
@@ -3809,7 +3969,7 @@ ref()",
             ..premise_policy(&callback)
         };
         let modules = [("app", 0), ("helper", 1)].map(|(name, index)| ProgramModule {
-            name,
+            identity: SourceIdentity::Module(name),
             source: &sources[index],
             context: ModuleContext {
                 module_name: Some(name),
@@ -3891,7 +4051,7 @@ ref()",
             ("plugins.sqlite", 5),
         ]
         .map(|(name, index)| ProgramModule {
-            name,
+            identity: SourceIdentity::Module(name),
             source: &sources[index],
             context: ModuleContext {
                 module_name: Some(name),
@@ -4098,7 +4258,7 @@ ref()",
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

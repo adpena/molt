@@ -5,4 +5,5 @@ pub mod builtin_shapes;
 pub mod effects;
 pub mod intern;
 pub mod result;
+pub mod text;
 pub mod truth;

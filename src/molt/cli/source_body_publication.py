@@ -225,6 +225,44 @@ def _read_module_body(
     return FunctionWireSeed(function, digest, encoded=load)
 
 
+def _read_application_body(
+    store: Path, plan: ProgramApplicationEntries, body: ProgramInitializerBody
+) -> FunctionWireSeed:
+    facts, header = msgspec.msgpack.decode(
+        bytes.fromhex(body.assembly),
+        type=tuple[SourceAssemblyFacts, dict[str, Any] | None],
+    )
+    if (
+        body.wire_size is None
+        or body.wire_size <= 0
+        or (header is not None) != plan.hold_for_link
+    ):
+        raise ValueError("synthetic application body has invalid lease custody")
+    return _read_module_body(
+        store, body, facts, header, None, retained=plan.hold_for_link
+    )
+
+
+def read_text_bodies(
+    store: Path,
+    plan: ProgramApplicationEntries,
+    records: tuple[ProgramInitializerBody, ...],
+) -> tuple[FunctionWireSeed, ...]:
+    """The bodies of the texts that `eval` and `exec` calls run."""
+    try:
+        seeds = tuple(_read_application_body(store, plan, body) for body in records)
+        for seed in seeds:
+            if (
+                not str(seed.function.get("name")).startswith("pytext.")
+                or seed.function.get("module") is not None
+                or seed.function.get("is_extern", False)
+            ):
+                raise ValueError("a text body has a different owner")
+        return seeds
+    except (OSError, ValueError, msgspec.DecodeError) as error:
+        raise SourceBodyPublicationError(str(error)) from error
+
+
 def read_application_entries(
     store: Path,
     plan: ProgramApplicationEntries,
@@ -242,19 +280,7 @@ def read_application_entries(
     try:
         seeds = []
         for body, (name, module, abi, params) in zip(records, expected, strict=True):
-            facts, header = msgspec.msgpack.decode(
-                bytes.fromhex(body.assembly),
-                type=tuple[SourceAssemblyFacts, dict[str, Any] | None],
-            )
-            if (
-                body.wire_size is None
-                or body.wire_size <= 0
-                or (header is not None) != plan.hold_for_link
-            ):
-                raise ValueError("synthetic application body has invalid lease custody")
-            seed = _read_module_body(
-                store, body, facts, header, None, retained=plan.hold_for_link
-            )
+            seed = _read_application_body(store, plan, body)
             function = seed.function
             if (
                 function.get("name") != name

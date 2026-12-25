@@ -163,7 +163,9 @@ impl Emitter<'_> {
                         return Err(BodyRefusal::syntax(tree, alias));
                     };
                     if name.as_ref() == "*"
-                        && (self.module.is_none() || self.class_namespace.is_some())
+                        && (self.module.is_none()
+                            || self.module_name.is_none()
+                            || self.class_namespace.is_some())
                     {
                         return Err(BodyRefusal::ImportDecision);
                     }

@@ -1522,6 +1522,7 @@ fn clear_special_cache(_py: &PyToken<'_>, state: &RuntimeState) -> bool {
     let slots = vec![
         &state.special_cache.awaitable_await,
         &state.special_cache.weakref_callback_descriptor,
+        &state.special_cache.text_table,
         &state.special_cache.instance_dict_descriptor,
         &state.special_cache.instance_weakref_descriptor,
     ];
