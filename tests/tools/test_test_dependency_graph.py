@@ -1299,6 +1299,16 @@ def test_gate_key_reruns_a_gate_whose_declared_input_changed(tmp_path: Path) -> 
     assert gate_result_cache.recorded_pass(changed, cache) is None
 
 
+def test_gate_key_takes_a_name_that_is_not_valid_unicode() -> None:
+    from tools import gate_result_cache
+
+    def key(code: int) -> str:
+        return gate_result_cache.gate_key({}, [(f"byte-name-{chr(code)}", "missing")])
+
+    assert key(0xDCFF) != key(0xDCFE)
+    assert key(0xD800) != key(0xDCFF)
+
+
 def test_first_postsubmit_without_last_green_selects_all_source(
     landing_graph, monkeypatch
 ):
