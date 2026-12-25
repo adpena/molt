@@ -18697,7 +18697,9 @@ class TestStorageAuthority:
         # the environment's list (2026-12-25: 31 s for each guarded command).
         controller = root / ("a" * 32)
         controller.mkdir(parents=True)
-        (controller / RECORD_NAME).write_text(json.dumps({"common_dir": str(common)}))
+        (controller / RECORD_NAME).write_text(
+            json.dumps({"common_dir": str(common)}), encoding="utf-8"
+        )
         listed = tmp_path / "listed"
         listed.mkdir()
         env = {"MOLT_EXTERNAL_ARTIFACT_ROOTS": str(listed)}
