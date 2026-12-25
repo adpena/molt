@@ -25,7 +25,7 @@ use crate::{
 
 static BUILTIN_CLASSES_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-struct BuiltinClassAnchorLifecycle(AtomicU8);
+pub(in crate::builtins) struct BuiltinClassAnchorLifecycle(AtomicU8);
 
 impl BuiltinClassAnchorLifecycle {
     fn published() -> Self {
@@ -53,7 +53,7 @@ impl BuiltinClassAnchorLifecycle {
 }
 
 pub(crate) struct BuiltinClasses {
-    anchor_lifecycle: BuiltinClassAnchorLifecycle,
+    pub(in crate::builtins) anchor_lifecycle: BuiltinClassAnchorLifecycle,
     pub(crate) object: u64,
     pub(crate) type_obj: u64,
     pub(crate) none_type: u64,

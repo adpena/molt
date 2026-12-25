@@ -434,9 +434,7 @@ fn published_native_constructors_own_raw_admission_and_argument_custody() {
                 ("memoryview", builtins.memoryview),
             ] {
                 assert!(
-                    crate::builtins::types::native_constructors::owns_constructor_descriptors(
-                        py, class
-                    )
+                    crate::builtins::types::native_constructors::call_runs_phases(builtins, class)
                 );
                 let function = crate::molt_get_attr_name_attached_body(py, class, key);
                 assert!(!exception_pending(py), "{name}.__new__ lookup");

@@ -3318,6 +3318,8 @@ pub enum RuntimeCallable {
     structseq_construct = 0xFFFFFF5AF88FF6B5,
     structseq_replace = 0xFFFFFFA4D16F9C8A,
     structseq_repr = 0xFFFFFF885263C56B,
+    super_init = 0xFFFFFFFD0C34A129,
+    super_new = 0xFFFFFFE3A8441927,
     syntax_str = 0xFFFFFF49D87DC5F3,
     text_base_readline = 0xFFFFFF5074C6AAD1,
     text_base_write = 0xFFFFFF6D3B4AD2F9,
@@ -6743,6 +6745,8 @@ const _: () = {
     assert!(RuntimeCallable::structseq_construct.key() == runtime_callable_key("structseq_construct"));
     assert!(RuntimeCallable::structseq_replace.key() == runtime_callable_key("structseq_replace"));
     assert!(RuntimeCallable::structseq_repr.key() == runtime_callable_key("structseq_repr"));
+    assert!(RuntimeCallable::super_init.key() == runtime_callable_key("super_init"));
+    assert!(RuntimeCallable::super_new.key() == runtime_callable_key("super_new"));
     assert!(RuntimeCallable::syntax_str.key() == runtime_callable_key("syntax_str"));
     assert!(RuntimeCallable::text_base_readline.key() == runtime_callable_key("text_base_readline"));
     assert!(RuntimeCallable::text_base_write.key() == runtime_callable_key("text_base_write"));

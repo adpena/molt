@@ -621,7 +621,7 @@ pub(crate) fn capsule_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &state.capsule_class,
-        crate::NameId::Capsule.as_str(),
+        crate::NameId::PyCapsule.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,

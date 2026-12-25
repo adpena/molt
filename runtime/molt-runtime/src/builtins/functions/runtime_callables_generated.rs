@@ -454,6 +454,8 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_repr;
     pub(crate) use crate::builtins::types::descriptor_objects::generic_alias_instancecheck;
     pub(crate) use crate::builtins::types::descriptor_objects::generic_alias_subclasscheck;
+    pub(crate) use crate::builtins::types::descriptor_objects::super_init;
+    pub(crate) use crate::builtins::types::descriptor_objects::super_new;
     pub(crate) use crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_attr_delete;
     pub(crate) use crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_attr_deleter;
     pub(crate) use crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_attr_get;

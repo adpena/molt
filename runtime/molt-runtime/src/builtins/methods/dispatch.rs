@@ -36,6 +36,9 @@ super::native_method_table!(builtin_special_method_bits, publish_special_methods
         fn_ref!(molt_function_descriptor_get), 3, &[none],
     )),
     crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(py, class_bits),
+    crate::NameId::DunderInit [if class_bits == builtins.super_type] => Some(crate::builtins::methods::builtin_variadic_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, class_bits, crate::NameId::DunderInit).with_text_signature("($self, /, *args, **kwargs)"), fn_ref!(super_init),
+    )),
     crate::NameId::DunderInit => io_constructor_bits(py, class_bits, false),
 });
 

@@ -1618,7 +1618,11 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 return "<property>".into();
             }
             if type_id == TYPE_ID_SUPER {
-                let owner = format_class_name_bytes(super_type_bits(ptr));
+                let owner = match super_type_bits(ptr) {
+                    // `super.__new__` makes an object that names no class yet.
+                    class if obj_from_bits(class).is_none() => b"NULL".to_vec(),
+                    class => format_class_name_bytes(class),
+                };
                 let receiver_class = super::layout::super_receiver_class_bits(ptr);
                 let mut out = FormatBuffer::from("<super: <class '");
                 out.push_bytes(&owner);

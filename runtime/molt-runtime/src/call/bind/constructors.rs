@@ -91,10 +91,7 @@ pub(super) unsafe fn call_type_with_arguments(
         }
         let builtin_fast = is_builtin_class_bits(_py, class_bits)
             && crate::object::class_is_immutable(_py, call_ptr)
-            && class_bits != builtins.module
-            && !crate::builtins::types::native_constructors::owns_constructor_descriptors(
-                _py, class_bits,
-            );
+            && !crate::builtins::types::native_constructors::call_runs_phases(builtins, class_bits);
         let metaclass_call =
             arguments.positional().len() == 3 && issubclass_bits(class_bits, builtins.type_obj);
         // Ordinary class forwarding needs the original mapping, not a keyword
@@ -290,24 +287,6 @@ pub(super) unsafe fn call_type_with_arguments(
                 return crate::object::ops::reversed_new_impl(_py, pos_args[0]);
             }
 
-            if class_bits == builtins.map {
-                if arguments.keyword_count() != 0 {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "map() takes no keyword arguments",
-                    );
-                }
-                if pos_args.len() < 2 {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "map() must have at least two arguments",
-                    );
-                }
-                return crate::object::ops::map_new_impl(_py, pos_args[0], &pos_args[1..]);
-            }
-
             if class_bits == builtins.filter {
                 if arguments.keyword_count() != 0 {
                     return raise_exception::<_>(
@@ -349,24 +328,31 @@ pub(super) unsafe fn call_type_with_arguments(
                 return crate::object::ops::enumerate_new_impl(_py, iterable_bits, start_opt);
             }
 
+            if class_bits == builtins.map {
+                let strict = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
+                    match strict_keyword(_py, "map", kw_names, kw_values) {
+                        Some(strict) => strict,
+                        None => return MoltObject::none().bits(),
+                    }
+                } else if kw_names.is_empty() {
+                    false
+                } else {
+                    return raise_exception::<_>(
+                        _py,
+                        BuiltinExc::TypeError,
+                        "map() takes no keyword arguments",
+                    );
+                };
+                let [function, iterables @ ..] = pos_args else {
+                    return crate::object::ops::map_arity_error(_py);
+                };
+                return crate::object::ops::map_new_impl(_py, *function, iterables, strict);
+            }
+
             if class_bits == builtins.zip {
-                let Some(bound) = bind_keyword_only::<1>(
-                    _py,
-                    "zip",
-                    // CPython parses the keywords of zip() with no positional arguments.
-                    KeywordOnlyCall::NoPositional(0),
-                    NativeKeywords::vector(kw_names, kw_values),
-                    &["strict"],
-                ) else {
+                let Some(strict) = strict_keyword(_py, "zip", kw_names, kw_values) else {
                     return MoltObject::none().bits();
                 };
-                let strict = match bound[0] {
-                    Some(bits) => is_truthy(_py, obj_from_bits(bits)),
-                    None => false,
-                };
-                if exception_pending(_py) {
-                    return MoltObject::none().bits();
-                }
                 return crate::object::ops::zip_new_impl(_py, pos_args, strict);
             }
 
@@ -379,6 +365,14 @@ pub(super) unsafe fn call_type_with_arguments(
                         kw_names,
                     ),
                 );
+            }
+
+            if let Some(result) = crate::call::class_init::singleton_call(
+                _py,
+                class_bits,
+                !pos_args.is_empty() || !kw_names.is_empty(),
+            ) {
+                return result;
             }
 
             if !kw_names.is_empty() {
@@ -410,6 +404,20 @@ pub(super) unsafe fn call_type_with_arguments(
             initializer_code,
         )
     }
+}
+
+/// The one keyword of `zip()` and `map()`. CPython parses it before it looks at
+/// the positional arguments. `None` when an error is pending.
+fn strict_keyword(py: &PyToken<'_>, function: &str, names: &[u64], values: &[u64]) -> Option<bool> {
+    let bound = bind_keyword_only::<1>(
+        py,
+        function,
+        KeywordOnlyCall::NoPositional(0),
+        NativeKeywords::vector(names, values),
+        &["strict"],
+    )?;
+    let strict = bound[0].is_some_and(|bits| is_truthy(py, obj_from_bits(bits)));
+    (!exception_pending(py)).then_some(strict)
 }
 
 /// Call a class whose construction `type.__call__` reads itself, for its

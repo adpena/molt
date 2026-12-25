@@ -394,14 +394,23 @@ pub(crate) fn molt_next_builtin_attached_body(
     })
 }
 
-pub(crate) unsafe fn map_new_impl(_py: &PyToken<'_>, func_bits: u64, iterables: &[u64]) -> u64 {
+pub(crate) fn map_arity_error(py: &PyToken<'_>) -> u64 {
+    raise_exception(
+        py,
+        BuiltinExc::TypeError,
+        "map() must have at least two arguments.",
+    )
+}
+
+pub(crate) unsafe fn map_new_impl(
+    _py: &PyToken<'_>,
+    func_bits: u64,
+    iterables: &[u64],
+    strict: bool,
+) -> u64 {
     unsafe {
         if iterables.is_empty() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "map() must have at least two arguments",
-            );
+            return map_arity_error(_py);
         }
         let mut iters = Vec::with_capacity(iterables.len());
         for &iterable_bits in iterables.iter() {
@@ -444,6 +453,7 @@ pub(crate) unsafe fn map_new_impl(_py: &PyToken<'_>, func_bits: u64, iterables: 
             .write(MapPayload {
                 function: func_bits,
                 iterators: iters_ptr,
+                strict: MoltObject::from_bool(strict).bits(),
                 pair: std::ptr::null_mut(),
             });
         inc_ref_bits(_py, func_bits);
@@ -460,7 +470,7 @@ pub(crate) fn molt_map_builtin_attached_body(
         let iterables_obj = obj_from_bits(iterables_bits);
         let Some(iterables_ptr) = iterables_obj.as_ptr() else {
             let single = [iterables_bits];
-            return unsafe { map_new_impl(_py, func_bits, &single) };
+            return unsafe { map_new_impl(_py, func_bits, &single, false) };
         };
         unsafe {
             if object_type_id(iterables_ptr) == TYPE_ID_TUPLE {
@@ -471,10 +481,10 @@ pub(crate) fn molt_map_builtin_attached_body(
                 ) else {
                     return MoltObject::none().bits();
                 };
-                return map_new_impl(_py, func_bits, &iterables);
+                return map_new_impl(_py, func_bits, &iterables, false);
             }
             let single = [iterables_bits];
-            map_new_impl(_py, func_bits, &single)
+            map_new_impl(_py, func_bits, &single, false)
         }
     })
 }
@@ -2247,15 +2257,16 @@ unsafe fn map_next(
             return exhausted();
         }
         let mut inputs = OwnedRow::new(py, count);
-        for index in 0..count {
-            match iteration_step(py, (&*iters_ptr)[index], exhaustion)? {
-                SpecialIterationStep::Item(value) => inputs.push(value),
-                // CPython map_next leaves the input's StopIteration set.
-                SpecialIterationStep::Exhausted(payload) => {
-                    return Ok(SpecialIterationStep::Exhausted(payload));
-                }
-                SpecialIterationStep::Missing => return not_an_iterator(py),
-            }
+        let strict = super::layout::map_strict_bits(ptr) == MoltObject::from_bool(true).bits();
+        if let Err(stop) = step_inputs(
+            py,
+            &*iters_ptr,
+            step_policy(strict, exhaustion),
+            |_, value| inputs.push(value),
+        ) {
+            // CPython's map_next checks the other inputs of a strict map, then
+            // releases the items it already took.
+            return step_stopped(py, "map", iters_ptr, strict, stop);
         }
         // Positional calls bind defaults (e.g. def f(x, y=...)) only when the
         // callee needs it, as CPython's map_next vectorcalls its function.
@@ -2331,21 +2342,26 @@ unsafe fn zip_next(
         else {
             return Err(());
         };
-        match zip_step_inputs(py, iters, zip_policy(strict, exhaustion), |index, value| {
-            let old = result.replace_owned(index, value);
-            dec_ref_bits(py, old);
-        }) {
+        match step_inputs(
+            py,
+            iters,
+            step_policy(strict, exhaustion),
+            |index, value| {
+                let old = result.replace_owned(index, value);
+                dec_ref_bits(py, old);
+            },
+        ) {
             Ok(()) => Ok(SpecialIterationStep::Item(result.into_bits())),
             Err(stop) => {
                 drop(result);
-                zip_stopped(py, iters_ptr, strict, stop)
+                step_stopped(py, "zip", iters_ptr, strict, stop)
             }
         }
     }
 }
 
-/// Why a zip step stopped before every input yielded.
-enum ZipStop {
+/// Why a step of a zip or a map stopped before every input yielded.
+enum StepStop {
     /// Input `index` ran out with its owned exhaustion payload.
     Exhausted { index: usize, payload: u64 },
     /// An input is not an iterator.
@@ -2355,7 +2371,7 @@ enum ZipStop {
 }
 
 #[inline]
-fn zip_policy(strict: bool, exhaustion: IterationExhaustion) -> IterationExhaustion {
+fn step_policy(strict: bool, exhaustion: IterationExhaustion) -> IterationExhaustion {
     if strict {
         IterationExhaustion::Normalize
     } else {
@@ -2363,37 +2379,38 @@ fn zip_policy(strict: bool, exhaustion: IterationExhaustion) -> IterationExhaust
     }
 }
 
-/// Step each zip input once, in order, handing each owned item to `put`. The
-/// tuple projection (`zip_next`) and the fused pair step share it; each
-/// releases its partial items and then reports the stop through `zip_stopped`.
-unsafe fn zip_step_inputs(
+/// Step each input once, in order, handing each owned item to `put`. `map_next`,
+/// the tuple projection (`zip_next`) and the fused pair step share it; each
+/// releases its partial items and then reports the stop through `step_stopped`.
+unsafe fn step_inputs(
     py: &PyToken<'_>,
     iters: &[u64],
     policy: IterationExhaustion,
     mut put: impl FnMut(usize, u64),
-) -> Result<(), ZipStop> {
+) -> Result<(), StepStop> {
     for (index, &iterator) in iters.iter().enumerate() {
         match iteration_step(py, iterator, policy) {
             Ok(SpecialIterationStep::Item(value)) => put(index, value),
             Ok(SpecialIterationStep::Exhausted(payload)) => {
-                return Err(ZipStop::Exhausted { index, payload });
+                return Err(StepStop::Exhausted { index, payload });
             }
-            Ok(SpecialIterationStep::Missing) => return Err(ZipStop::Missing),
-            Err(()) => return Err(ZipStop::Raised),
+            Ok(SpecialIterationStep::Missing) => return Err(StepStop::Missing),
+            Err(()) => return Err(StepStop::Raised),
         }
     }
     Ok(())
 }
 
-/// The outcome of a zip step that `stop` ended, as CPython's `zip_next`.
-unsafe fn zip_stopped(
+/// The outcome of a step that `stop` ended, as CPython's `zip_next` and `map_next`.
+unsafe fn step_stopped(
     py: &PyToken<'_>,
+    function: &str,
     iters_ptr: *mut crate::object::molt_vec::MoltVec<u64>,
     strict: bool,
-    stop: ZipStop,
+    stop: StepStop,
 ) -> IterationResult {
     match stop {
-        ZipStop::Exhausted { index, payload } => {
+        StepStop::Exhausted { index, payload } => {
             if exception_pending(py) {
                 molt_cpython_abi::api::errors::with_preserved_error(|| {
                     dec_ref_bits(py, payload);
@@ -2404,20 +2421,21 @@ unsafe fn zip_stopped(
                 molt_cpython_abi::api::errors::with_preserved_error(|| {
                     dec_ref_bits(py, payload);
                 });
-                unsafe { zip_strict_mismatch(py, iters_ptr, index) }
+                unsafe { strict_mismatch(py, function, iters_ptr, index) }
             } else {
                 Ok(SpecialIterationStep::Exhausted(payload))
             }
         }
-        ZipStop::Missing => not_an_iterator(py),
-        ZipStop::Raised => Err(()),
+        StepStop::Missing => not_an_iterator(py),
+        StepStop::Raised => Err(()),
     }
 }
 
 /// CPython's strict check: input `index` ran out first. A later input that
 /// still yields is "longer"; an earlier one that yielded makes this "shorter".
-unsafe fn zip_strict_mismatch(
+unsafe fn strict_mismatch(
     py: &PyToken<'_>,
+    function: &str,
     iters_ptr: *mut crate::object::molt_vec::MoltVec<u64>,
     index: usize,
 ) -> IterationResult {
@@ -2430,7 +2448,7 @@ unsafe fn zip_strict_mismatch(
     };
     if index > 0 {
         let msg = format!(
-            "zip() argument {} is shorter than {}",
+            "{function}() argument {} is shorter than {}",
             index + 1,
             preceding(index)
         );
@@ -2447,7 +2465,7 @@ unsafe fn zip_strict_mismatch(
             SpecialIterationStep::Item(value) => {
                 dec_ref_bits(py, value);
                 let msg = format!(
-                    "zip() argument {} is longer than {}",
+                    "{function}() argument {} is longer than {}",
                     other + 1,
                     preceding(other)
                 );
@@ -3160,13 +3178,13 @@ unsafe fn zip_pair_advance(
     unsafe {
         let strict = zip_strict_bits(ptr) == MoltObject::from_bool(true).bits();
         let mut items = [MoltObject::none().bits(); 2];
-        let policy = zip_policy(strict, IterationExhaustion::Normalize);
+        let policy = step_policy(strict, IterationExhaustion::Normalize);
         // As CPython's zip_next, an exclusive result tuple keeps each item until
         // the next step, including the items a stopped step already took.
         let cached = obj_from_bits(super::layout::zip_result_bits(ptr))
             .as_ptr()
             .unwrap_or(std::ptr::null_mut());
-        let stepped = zip_step_inputs(py, &*iters_ptr, policy, |index, value| {
+        let stepped = step_inputs(py, &*iters_ptr, policy, |index, value| {
             items[index] = value;
             if !cached.is_null()
                 && let Some([old]) =
@@ -3184,7 +3202,7 @@ unsafe fn zip_pair_advance(
                     }
                 });
                 // A stopped zip step is exhaustion or an error, never an item.
-                match zip_stopped(py, iters_ptr, strict, stop)? {
+                match step_stopped(py, "zip", iters_ptr, strict, stop)? {
                     SpecialIterationStep::Exhausted(payload) => Ok(Err(payload)),
                     SpecialIterationStep::Item(value) => {
                         dec_ref_bits(py, value);
@@ -3440,7 +3458,7 @@ mod tests {
                             ..Default::default()
                         })));
                         let result = if map {
-                            super::map_new_impl(py, none, &[first, second])
+                            super::map_new_impl(py, none, &[first, second], false)
                         } else {
                             super::zip_new_impl(py, &[first, second], false)
                         };
@@ -3461,7 +3479,7 @@ mod tests {
                         drop(reset);
                     }
                     let result = if map {
-                        super::map_new_impl(py, none, &[first, second])
+                        super::map_new_impl(py, none, &[first, second], false)
                     } else {
                         super::zip_new_impl(py, &[first, second], false)
                     };

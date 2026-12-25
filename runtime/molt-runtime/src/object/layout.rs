@@ -381,6 +381,10 @@ pub(crate) unsafe fn map_iters_ptr(ptr: *mut u8) -> *mut super::molt_vec::MoltVe
     unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).iterators }
 }
 
+pub(crate) unsafe fn map_strict_bits(ptr: *mut u8) -> u64 {
+    unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).strict }
+}
+
 pub(crate) unsafe fn map_cached_tuple(ptr: *mut u8) -> *mut u8 {
     unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).pair }
 }

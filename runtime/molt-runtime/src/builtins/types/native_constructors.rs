@@ -10,35 +10,6 @@ use crate::builtins::native_arguments::NativeArguments as Arguments;
 use crate::object::native_instance::NativePayload;
 use crate::*;
 
-/// These classes publish both phases through ordinary native descriptors.
-/// The binder uses this publication boundary, never a second argument parser.
-pub(crate) fn owns_constructor_descriptors(py: &PyToken<'_>, class: u64) -> bool {
-    let b = builtin_classes(py);
-    [
-        b.list,
-        b.dict,
-        b.frozendict,
-        b.set,
-        b.frozenset,
-        b.tuple,
-        b.str,
-        b.bytes,
-        b.bytearray,
-        b.int,
-        b.float,
-        b.complex,
-        b.memoryview,
-        b.file_io,
-        b.buffered_reader,
-        b.buffered_writer,
-        b.buffered_random,
-        b.text_io_wrapper,
-        b.bytes_io,
-        b.string_io,
-    ]
-    .contains(&class)
-}
-
 /// How a class of the builtin family makes its `__new__`.
 enum Constructor {
     /// The body reads its receiver and its arguments itself.
@@ -47,85 +18,155 @@ enum Constructor {
     Fixed(RuntimeCallableRef, u64),
     Type,
     Io,
+    /// The exception schema declares it, as for every builtin exception.
+    Exception,
     /// `type.__call__` owns the one construction body of the exact class.
     Exact,
+    /// The class has no `__new__` of its own, as a NULL `tp_new` in CPython.
+    None,
+}
+
+/// Who reads the arguments of a call of the class itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallArguments {
+    /// The published `__new__` and `__init__`, each its own phase.
+    Phases,
+    /// `type.__call__`, before it makes the instance.
+    Inspect,
 }
 
 macro_rules! builtin_constructors {
-    ($($field:ident => $constructor:expr,)*) => {
+    ($($field:ident => $constructor:expr, $arguments:ident;)*) => {
         /// The one declaration of `__new__` for the builtin family. The method
-        /// tables publish it, and the class seal reads it: a static type that
-        /// is not declared here has no `__new__`, as a NULL `tp_new` in CPython.
-        fn constructor(classes: &BuiltinClasses, class: u64) -> Option<Constructor> {
-            use Constructor::{Exact, Fixed, Io, Type, Variadic};
-            $(if class == classes.$field {
-                return Some($constructor);
+        /// tables publish it, and the class seal reads it. Every class has a
+        /// row: the pattern below names each field, so a class without a row
+        /// does not compile.
+        fn constructor(classes: &BuiltinClasses, class: u64) -> Constructor {
+            use Constructor::{Exact, Exception, Fixed, Io, None, Type, Variadic};
+            let &BuiltinClasses { anchor_lifecycle: _, $($field,)* } = classes;
+            $(if class == $field {
+                return $constructor;
             })*
             None
+        }
+
+        /// Whether a call of `class` hands its arguments to the published
+        /// `__new__` and `__init__`, with no second argument parser.
+        pub(crate) fn call_runs_phases(classes: &BuiltinClasses, class: u64) -> bool {
+            $((CallArguments::$arguments == CallArguments::Phases && class == classes.$field))||*
         }
     };
 }
 
 builtin_constructors! {
-    object => Fixed(fn_ref!(molt_object_new_bound), 1),
-    type_obj => Type,
-    none_type => Exact,
-    not_implemented_type => Exact,
-    ellipsis_type => Exact,
-    base_exception => Fixed(fn_ref!(molt_exception_new_bound), 2),
-    base_exception_group => Fixed(fn_ref!(molt_exception_new_bound), 2),
-    int => Variadic(fn_ref!(int_new)),
-    float => Variadic(fn_ref!(float_new)),
-    complex => Variadic(fn_ref!(complex_new)),
-    bool => Exact,
-    str => Variadic(fn_ref!(str_new)),
-    bytes => Variadic(fn_ref!(bytes_new)),
-    bytearray => Variadic(fn_ref!(bytearray_new)),
-    list => Variadic(fn_ref!(list_new)),
-    tuple => Variadic(fn_ref!(tuple_new)),
-    dict => Variadic(fn_ref!(dict_new)),
-    set => Variadic(fn_ref!(set_new)),
-    frozenset => Variadic(fn_ref!(frozenset_new)),
-    frozendict => Variadic(fn_ref!(frozendict_new)),
-    range => Exact,
-    slice => Exact,
-    memoryview => Variadic(fn_ref!(memoryview_new)),
-    file_io => Io,
-    buffered_reader => Io,
-    buffered_writer => Io,
-    buffered_random => Io,
-    text_io_wrapper => Io,
-    bytes_io => Io,
-    string_io => Io,
-    function => Variadic(fn_ref!(function_new)),
-    enumerate => Exact,
-    reversed => Exact,
-    zip => Exact,
-    map => Exact,
-    filter => Exact,
-    code => Variadic(fn_ref!(code_new)),
-    traceback => Variadic(fn_ref!(traceback_new)),
-    module => Variadic(fn_ref!(molt_module_type_new)),
-    super_type => Exact,
-    classmethod => Variadic(fn_ref!(molt_classmethod_type_new)),
-    staticmethod => Variadic(fn_ref!(molt_staticmethod_type_new)),
-    property => Variadic(fn_ref!(molt_property_type_new)),
-    generic_alias => Fixed(fn_ref!(molt_generic_alias_type_new), 3),
-    reference_type => Variadic(fn_ref!(weakref_new_method)),
+    object => Fixed(fn_ref!(molt_object_new_bound), 1), Phases;
+    type_obj => Type, Inspect;
+    none_type => Exact, Inspect;
+    not_implemented_type => Exact, Inspect;
+    ellipsis_type => Exact, Inspect;
+    encoding_map => None, Inspect;
+    base_exception => Exception, Inspect;
+    exception => Exception, Inspect;
+    base_exception_group => Exception, Inspect;
+    exception_group => Exception, Inspect;
+    int => Variadic(fn_ref!(int_new)), Phases;
+    float => Variadic(fn_ref!(float_new)), Phases;
+    complex => Variadic(fn_ref!(complex_new)), Phases;
+    bool => Exact, Inspect;
+    str => Variadic(fn_ref!(str_new)), Phases;
+    bytes => Variadic(fn_ref!(bytes_new)), Phases;
+    bytearray => Variadic(fn_ref!(bytearray_new)), Phases;
+    list => Variadic(fn_ref!(list_new)), Phases;
+    tuple => Variadic(fn_ref!(tuple_new)), Phases;
+    dict => Variadic(fn_ref!(dict_new)), Phases;
+    dict_keys => None, Inspect;
+    dict_items => None, Inspect;
+    dict_values => None, Inspect;
+    set => Variadic(fn_ref!(set_new)), Phases;
+    frozenset => Variadic(fn_ref!(frozenset_new)), Phases;
+    frozendict => Variadic(fn_ref!(frozendict_new)), Phases;
+    range => Exact, Inspect;
+    slice => Exact, Inspect;
+    memoryview => Variadic(fn_ref!(memoryview_new)), Phases;
+    io_base => None, Inspect;
+    raw_io_base => None, Inspect;
+    buffered_io_base => None, Inspect;
+    text_io_base => None, Inspect;
+    file => None, Inspect;
+    file_io => Io, Phases;
+    buffered_reader => Io, Phases;
+    buffered_writer => Io, Phases;
+    buffered_random => Io, Phases;
+    text_io_wrapper => Io, Phases;
+    bytes_io => Io, Phases;
+    string_io => Io, Phases;
+    function => Variadic(fn_ref!(function_new)), Inspect;
+    coroutine => None, Inspect;
+    coroutine_wrapper => None, Inspect;
+    generator => None, Inspect;
+    async_generator => None, Inspect;
+    async_generator_asend => None, Inspect;
+    async_generator_athrow => None, Inspect;
+    iterator => None, Inspect;
+    callable_iterator => None, Inspect;
+    bytes_iterator => None, Inspect;
+    bytearray_iterator => None, Inspect;
+    dict_keyiterator => None, Inspect;
+    dict_valueiterator => None, Inspect;
+    dict_itemiterator => None, Inspect;
+    dict_reversekeyiterator => None, Inspect;
+    dict_reversevalueiterator => None, Inspect;
+    dict_reverseitemiterator => None, Inspect;
+    list_iterator => None, Inspect;
+    list_reverseiterator => None, Inspect;
+    range_iterator => None, Inspect;
+    longrange_iterator => None, Inspect;
+    set_iterator => None, Inspect;
+    str_iterator => None, Inspect;
+    str_ascii_iterator => None, Inspect;
+    tuple_iterator => None, Inspect;
+    enumerate => Exact, Inspect;
+    reversed => Exact, Inspect;
+    zip => Exact, Inspect;
+    map => Exact, Inspect;
+    filter => Exact, Inspect;
+    builtin_function_or_method => None, Inspect;
+    builtin_method => None, Inspect;
+    method_descriptor => None, Inspect;
+    wrapper_descriptor => None, Inspect;
+    classmethod_descriptor => None, Inspect;
+    method_wrapper => None, Inspect;
+    code => Variadic(fn_ref!(code_new)), Phases;
+    frame => None, Inspect;
+    traceback => Variadic(fn_ref!(traceback_new)), Phases;
+    module => Variadic(fn_ref!(molt_module_type_new)), Phases;
+    super_type => Variadic(fn_ref!(super_new)), Inspect;
+    classmethod => Variadic(fn_ref!(molt_classmethod_type_new)), Inspect;
+    staticmethod => Variadic(fn_ref!(molt_staticmethod_type_new)), Inspect;
+    property => Variadic(fn_ref!(molt_property_type_new)), Inspect;
+    lazy_import => None, Inspect;
+    generic_alias => Fixed(fn_ref!(molt_generic_alias_type_new), 3), Inspect;
+    union_type => None, Inspect;
+    reference_type => Variadic(fn_ref!(weakref_new_method)), Inspect;
+    proxy_type => None, Inspect;
+    callable_proxy_type => None, Inspect;
 }
 
 /// Whether `class` of the builtin family has its own `__new__`.
 pub(crate) fn declares_constructor(classes: &BuiltinClasses, class: u64) -> bool {
-    constructor(classes, class).is_some()
+    !matches!(constructor(classes, class), Constructor::None)
 }
 
 /// The published `__new__` of a class of the builtin family. Borrowed.
 pub(crate) fn constructor_bits(py: &PyToken<'_>, class: u64) -> Option<u64> {
     use crate::builtins::methods;
-    let constructor = constructor(builtin_classes(py), class)?;
     let spec =
         NativeCallableSpec::constructor(class).with_text_signature("($type, *args, **kwargs)");
-    Some(match constructor {
+    Some(match constructor(builtin_classes(py), class) {
+        Constructor::None => return None,
+        Constructor::Exception => {
+            methods::builtin_func_bits(py, spec, fn_ref!(molt_exception_new_bound), 2)
+        }
         Constructor::Variadic(body) => methods::builtin_variadic_func_bits(py, spec, body),
         Constructor::Fixed(body, arity) => methods::builtin_func_bits(py, spec, body, arity),
         Constructor::Type => methods::builtin_func_bits_with_bind_kind(
@@ -142,9 +183,32 @@ pub(crate) fn constructor_bits(py: &PyToken<'_>, class: u64) -> Option<u64> {
     })
 }
 
+/// The receiver of `X.__new__` for a type whose payload has no room for the
+/// fields of a subclass, so a subclass is refused.
+pub(crate) fn exact_receiver(
+    py: &PyToken<'_>,
+    call: &Arguments<'_, '_>,
+    declaring: u64,
+) -> Option<*mut u8> {
+    let (class, ptr) = crate::builtins::type_ops::native_constructor_receiver(
+        py,
+        declaring,
+        call.positional.first().copied(),
+    )?;
+    if class != declaring {
+        let base = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        return raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            &format!("cannot create '{name}' instances: Molt cannot extend '{base}'"),
+        );
+    }
+    Some(ptr)
+}
+
 /// `X.__new__` of a class whose arguments `type.__call__` reads itself. The
-/// exact class takes that one body. Its payload has no room for the fields of
-/// a subclass, so a subclass is refused.
+/// exact class takes that one body.
 pub(crate) extern "C" fn exact_new(__context: u64, declaring: u64, args: u64, kwargs: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
@@ -152,23 +216,10 @@ pub(crate) extern "C" fn exact_new(__context: u64, declaring: u64, args: u64, kw
         let Some(call) = Arguments::read(py, "constructor", args, kwargs) else {
             return MoltObject::none().bits();
         };
-        let Some((class, ptr)) = crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            declaring,
-            call.positional.first().copied(),
-        ) else {
+        let Some(class) = exact_receiver(py, &call, declaring) else {
             return MoltObject::none().bits();
         };
-        if class != declaring {
-            let base = crate::builtins::classes::class_tp_name_text(py, declaring);
-            let name = crate::builtins::classes::class_tp_name_text(py, class);
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                &format!("cannot create '{name}' instances: Molt cannot extend '{base}'"),
-            );
-        }
-        unsafe { crate::call::bind::call_exact_builtin_class(py, ptr, call.values(), kwargs) }
+        unsafe { crate::call::bind::call_exact_builtin_class(py, class, call.values(), kwargs) }
     })
 }
 
@@ -196,7 +247,13 @@ pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
         let none = MoltObject::none().bits();
-        let Some(call) = Arguments::read(py, "TracebackType", args, kwargs) else {
+        // The type's Argument Clinic name changed with 3.13.
+        let label = if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+            "traceback"
+        } else {
+            "TracebackType"
+        };
+        let Some(call) = Arguments::read(py, label, args, kwargs) else {
             return none;
         };
         let classes = builtin_classes(py);
@@ -205,7 +262,7 @@ pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -
         }
         let Some(bound) = call.named(
             py,
-            "TracebackType",
+            label,
             ["tb_next", "tb_frame", "tb_lasti", "tb_lineno"],
             4,
         ) else {
@@ -223,7 +280,7 @@ pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!("TracebackType() argument 'tb_frame' must be frame, not {given}"),
+                &format!("{label}() argument 'tb_frame' must be frame, not {given}"),
             );
         }
         let Some(lasti) = crate::builtins::numbers::index_c_int_from_obj(py, lasti) else {

@@ -295,7 +295,7 @@ enumerate = [
   ["item", "tuple_pointer"], ["pair", "tuple_pointer"],
 ]
 call_iter = [["callable", "boxed"], ["sentinel", "boxed"], ["pair", "tuple_pointer"]]
-map = [["function", "boxed"], ["iterators", "vector_pointer"], ["pair", "tuple_pointer"]]
+map = [["function", "boxed"], ["iterators", "vector_pointer"], ["strict", "boxed"], ["pair", "tuple_pointer"]]
 zip = [["iterators", "vector_pointer"], ["strict", "boxed"], ["result", "boxed"]]
 filter = [["function", "boxed"], ["iterator", "boxed"]]
 
@@ -1752,7 +1752,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "8d212906be2f83a9"
+fingerprint = "68a6587a473ddae0"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -11827,6 +11827,14 @@ path = "crate::object::ops_list::list_getitem_slot"
 [[runtime_callable]]
 name = "list_iadd_slot"
 path = "crate::object::ops_list::list_iadd_slot"
+
+[[runtime_callable]]
+name = "super_init"
+path = "crate::builtins::types::descriptor_objects::super_init"
+
+[[runtime_callable]]
+name = "super_new"
+path = "crate::builtins::types::descriptor_objects::super_new"
 
 [[runtime_callable]]
 name = "list_init"

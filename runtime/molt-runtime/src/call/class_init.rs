@@ -383,6 +383,28 @@ pub(crate) unsafe fn construct_exception_from_args(
     }
 }
 
+/// A call of the class of `None`, `NotImplemented` or `Ellipsis`.
+pub(crate) fn singleton_call(py: &PyToken<'_>, class: u64, has_arguments: bool) -> Option<u64> {
+    let builtins = builtin_classes(py);
+    let (name, value) = if class == builtins.none_type {
+        ("NoneType", MoltObject::none().bits())
+    } else if class == builtins.not_implemented_type {
+        ("NotImplementedType", not_implemented_bits(py))
+    } else if class == builtins.ellipsis_type {
+        ("EllipsisType", ellipsis_bits(py))
+    } else {
+        return None;
+    };
+    if has_arguments {
+        return Some(raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            &format!("{name} takes no arguments"),
+        ));
+    }
+    Some(value)
+}
+
 pub(crate) unsafe fn call_class_init_with_args(
     _py: &PyToken<'_>,
     class_ptr: *mut u8,
@@ -391,35 +413,8 @@ pub(crate) unsafe fn call_class_init_with_args(
     unsafe {
         let class_bits = MoltObject::from_ptr(class_ptr).bits();
         let builtins = builtin_classes(_py);
-        if class_bits == builtins.none_type {
-            if !args.is_empty() {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "NoneType takes no arguments",
-                );
-            }
-            return MoltObject::none().bits();
-        }
-        if class_bits == builtins.not_implemented_type {
-            if !args.is_empty() {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "NotImplementedType takes no arguments",
-                );
-            }
-            return not_implemented_bits(_py);
-        }
-        if class_bits == builtins.ellipsis_type {
-            if !args.is_empty() {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "ellipsis takes no arguments",
-                );
-            }
-            return ellipsis_bits(_py);
+        if let Some(result) = singleton_call(_py, class_bits, !args.is_empty()) {
+            return result;
         }
         if class_bits == builtins.reference_type {
             return crate::builtins::weakref_type::new_from_positional(_py, class_bits, args);

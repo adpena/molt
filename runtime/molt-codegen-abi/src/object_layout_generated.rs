@@ -1426,25 +1426,28 @@ const _: () = {
 pub struct MapPayload<T> {
     pub function: u64,
     pub iterators: *mut T,
+    pub strict: u64,
     pub pair: *mut u8,
 }
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
-    assert!(::core::mem::size_of::<MapPayload<()>>() == 16);
+    assert!(::core::mem::size_of::<MapPayload<()>>() == 32);
     assert!(::core::mem::align_of::<MapPayload<()>>() == 8);
     assert!(::core::mem::offset_of!(MapPayload<()>, function) == 0);
     assert!(::core::mem::offset_of!(MapPayload<()>, iterators) == 8);
-    assert!(::core::mem::offset_of!(MapPayload<()>, pair) == 12);
+    assert!(::core::mem::offset_of!(MapPayload<()>, strict) == 16);
+    assert!(::core::mem::offset_of!(MapPayload<()>, pair) == 24);
 };
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(::core::mem::size_of::<MapPayload<()>>() == 24);
+    assert!(::core::mem::size_of::<MapPayload<()>>() == 32);
     assert!(::core::mem::align_of::<MapPayload<()>>() == 8);
     assert!(::core::mem::offset_of!(MapPayload<()>, function) == 0);
     assert!(::core::mem::offset_of!(MapPayload<()>, iterators) == 8);
-    assert!(::core::mem::offset_of!(MapPayload<()>, pair) == 16);
+    assert!(::core::mem::offset_of!(MapPayload<()>, strict) == 16);
+    assert!(::core::mem::offset_of!(MapPayload<()>, pair) == 24);
 };
 
 #[repr(C)]
@@ -1474,7 +1477,7 @@ const _: () = {
 
 pub const CACHED_ITERATOR_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     24, 8, 0, 16, 8, 24, 8, 0, 16, 8, 24, 8, 8, 16, 0, 20, 32, 8, 8, 16, 0, 24, 16, 8, 0, 8, 16, 8,
-    0, 8, 16, 8, 0, 8, 12, 24, 8, 0, 8, 16, 24, 8, 0, 16, 8, 24, 8, 0, 16, 8,
+    0, 8, 32, 8, 0, 8, 24, 16, 32, 8, 0, 8, 24, 16, 24, 8, 0, 16, 8, 24, 8, 0, 16, 8,
 ]);
 
 #[repr(u8)]
@@ -7647,12 +7650,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8d212906be2f83a9;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x68a6587a473ddae0;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_8d212906be2f83a9_", $mode)
+        concat!("molt_generated_object_abi_68a6587a473ddae0_", $mode)
     };
 }

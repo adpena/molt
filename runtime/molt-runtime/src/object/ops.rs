@@ -13,7 +13,8 @@ mod sequence_protocol_tests;
 mod unpack_transaction_tests;
 
 pub(crate) use crate::object::ops_iter::{
-    enumerate_new_impl, filter_new_impl, map_new_impl, reversed_new_impl, zip_new_impl,
+    enumerate_new_impl, filter_new_impl, map_arity_error, map_new_impl, reversed_new_impl,
+    zip_new_impl,
 };
 
 // Re-export compare functions for backward compatibility with crate::object::ops::* paths
