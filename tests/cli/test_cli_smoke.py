@@ -993,7 +993,9 @@ show("changed", fixed)
         encoding="utf-8",
     )
     run = [sys.executable, "-I", "-S", "-B", str(script)]
-    oracle = subprocess.run(run, capture_output=True, text=True, check=True).stdout
+    oracle = subprocess.run(
+        run, capture_output=True, text=True, check=True, encoding="utf-8"
+    ).stdout
     res = _run_cli(["run", str(script)])
     assert res.returncode == 0, res.stderr
     refused = {
