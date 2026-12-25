@@ -513,3 +513,90 @@ finds an extension by its file name. The cost of a missed import is not measured
 `importlib_default_finders_subclass`, `import_namespace_packages` and
 `import_namespace_packages_pep420`, and the two capability tests of
 `tests/test_native_importlib_public_api_regressions.py`.
+
+## 15. The loader of a compiled module (HF-1233, HF-534, HF-1407, 2026-12-25)
+
+**Status.** Design only. No code, no run. A critic reads it before the build.
+
+**The wrong result.** `json.__spec__.loader` is an instance of `BuiltinImporter`. CPython gives
+`SourceFileLoader('json', path)` and never makes an instance of `BuiltinImporter`.
+`BuiltinImporter.find_spec('json')` returns a spec, and CPython returns None. `modulefinder`, `pyclbr`,
+`doctest` and `linecache` in the pinned Lib read this loader.
+
+**The cause.** One class does two jobs. `BuiltinImporter` finds the built-in names and also the whole
+compiled catalog, so its loader stands for both.
+
+**The contract.** `sys.meta_path` keeps CPython's three entries. The registry row states the kind of
+its module. The kind selects the finder that answers and the loader, and nothing else does.
+
+| Kind of the row | Finder that answers | `spec.loader` | `origin`, `has_location` |
+| --- | --- | --- | --- |
+| Built-in: C in CPython | `BuiltinImporter` | the class `BuiltinImporter` | `built-in`, False |
+| Frozen: in `stdlib_modules` of the pinned `Python/frozen.c` | `FrozenImporter` | the class `FrozenImporter` | `frozen`, False; `loader_state` holds the file and the original name |
+| Source | `PathFinder` | a new `SourceFileLoader(name, origin)` for each module | the logical source path, True |
+| Namespace | `PathFinder` | `NamespaceLoader`, as today | None, False |
+| Static extension | `PathFinder` | `ExtensionFileLoader(name, origin)`; HF-569 owns its `create_module`, so this row keeps today's loader until then | the path, True |
+
+- **The catalog is a finder of its own, inside `PathFinder`.** `_get_spec` asks it before the path
+  entries. It is not an object that a program can reach. A program that removes `PathFinder` loses the
+  source modules, and one that removes `BuiltinImporter` keeps them, both as in CPython.
+- For a submodule, the catalog answers only when the directory of the row is an entry of the `path`
+  argument. For a top-level name `sys.path` still does not decide (owner, 2026-12-24).
+- `__main__` started from a file gets `SourceFileLoader('__main__', file)` and `__spec__` None.
+- `module.__loader__` is the loader of the spec for every kind, with `_io`, `builtins` and `sys` too.
+
+**How the start stays cheap.** The reads of a loader must not run `_bootstrap_external`, and the loader
+must be real from the first statement of a module. A value that is filled in at the first read cannot
+do both: `vars(m)`, `globals().values()` and the C API read the dictionary directly. That rule was
+tried for class members and deleted ([regret avoided](import_native_class_binding.md)).
+
+So `SourceLoader`, `FileLoader` and `SourceFileLoader` become native classes of the pinned module, as
+`_LoaderBasics` and `PathFinder` are. The runtime makes each class with all its functions. A function
+that stays pinned runs its module at the first call. Four members that every import calls need native
+bodies: `_LoaderBasics.create_module` and `exec_module`, `FileLoader.__init__` and `get_filename`.
+A program that only reads a loader, or imports a module, then runs no line of `_bootstrap_external`.
+Discovery adds `*.__loader__` and `*.__spec__` to the `importer` reads of
+`molt_importlib_bootstrap_external_function`. A program that calls a pinned member of a loader links
+the module, and a program that only reads one does not.
+
+**HF-1541 gets simpler.** The runtime makes `get_code`, `get_data` and `source_to_code`, so it can
+record each function when it makes the class, and its code object when the class statement moves the
+body in. `exec_module` compares both. This replaces the step after the module body that the row asks
+for. If the critic refuses this section, the row's own step stands.
+
+**What is deleted.**
+
+- `compiled_loader_singleton`, its state slot, and its three uses (`compiled_module_spec`,
+  `publish_script_metadata`, tests).
+- The catalog branch of `molt_importlib_compiled_loader_find_spec` and of
+  `molt_importlib_importer_create_module`, which today returns None for a compiled source module.
+- The instance rules of `exec_compiled_module`: the name that it takes from a loader without a module
+  name. `SourceFileLoader.exec_module` reads `module.__name__`, as CPython does.
+- The two empty answers `FrozenImporter.find_spec` and `_imp.find_frozen`. Both read the frozen rows.
+- In the contract, the sentences "`BuiltinImporter` on `sys.meta_path` serves the catalog" and
+  "`FrozenImporter.find_spec` returns `None`". That text is the owner's; the integrator takes it there.
+
+**Cost at start, by reading; nothing is measured.** Once for each program: three more classes, about 20
+function objects. `hello` pays this too, because `__main__` has a loader. For each source module that
+runs: one object with two entries, `name` and `path`, whose values the spec already owns. Nothing is
+read from a file. Measure `hello` and `import json` in retired instructions, before and after, and
+count the calls of the `_bootstrap_external` initializer. **Kill line:** one call of that initializer in
+a program that calls no loader member, or more than 1 % on `hello`. Over 1 %, the classes become
+constant data of the image. The loader does not become lazy.
+
+**What refutes it.** One program for all kinds, on 3.12 to 3.15, native and WASM: type and identity of
+the loader, `name`, the last part of `path`, `origin` kind, `has_location`, `__loader__ is
+__spec__.loader`, each finder asked for each kind, each finder removed in turn, and a submodule asked
+with a foreign `path`. It must fail on today's runtime. Then `stdlib/builtin_module_specs`,
+`stdlib/importlib_meta_path_member_demand` and the turtle spec program of HF-1233.
+
+**Open, for the critic.**
+
+1. CPython serves `os`, `abc`, `io` and the other frozen names from `FrozenImporter` by default
+   (`use_frozen_modules = 1` in a release build, `Python/initconfig.c`). HF-1407 says that CPython finds
+   `site` with the path finder. I read the source and did not run it. The oracle decides.
+2. The file of a frozen module comes from `sys._stdlib_dir`, which Molt does not have. It needs the
+   logical directory `/__molt__/stdlib`. A program can then see that name.
+3. `get_source` on a bundled module asks for a file that is not on the machine. It raises `ImportError`,
+   and CPython returns the text. The text is not in the image. This is a difference, not a limit that
+   I may set.
