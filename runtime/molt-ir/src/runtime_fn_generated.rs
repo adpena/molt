@@ -2673,9 +2673,13 @@ pub enum RuntimeFn {
     ThreadCurrentIdent,
     ThreadCurrentNativeId,
     ThreadDrop,
+    ThreadHandleNew,
+    ThreadHandleSetDone,
+    ThreadHandleStart,
     ThreadIdent,
     ThreadIsAlive,
     ThreadJoin,
+    ThreadMainIdent,
     ThreadNativeId,
     ThreadPoll,
     ThreadRegistryActiveCount,
@@ -2684,6 +2688,7 @@ pub enum RuntimeFn {
     ThreadRegistryRegister,
     ThreadRegistrySetMain,
     ThreadRegistrySnapshot,
+    ThreadShutdown,
     ThreadSpawn,
     ThreadSpawnShared,
     ThreadStackSizeGet,
@@ -5536,9 +5541,13 @@ impl RuntimeFn {
         Self::ThreadCurrentIdent,
         Self::ThreadCurrentNativeId,
         Self::ThreadDrop,
+        Self::ThreadHandleNew,
+        Self::ThreadHandleSetDone,
+        Self::ThreadHandleStart,
         Self::ThreadIdent,
         Self::ThreadIsAlive,
         Self::ThreadJoin,
+        Self::ThreadMainIdent,
         Self::ThreadNativeId,
         Self::ThreadPoll,
         Self::ThreadRegistryActiveCount,
@@ -5547,6 +5556,7 @@ impl RuntimeFn {
         Self::ThreadRegistryRegister,
         Self::ThreadRegistrySetMain,
         Self::ThreadRegistrySnapshot,
+        Self::ThreadShutdown,
         Self::ThreadSpawn,
         Self::ThreadSpawnShared,
         Self::ThreadStackSizeGet,
@@ -5857,7 +5867,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2859;
+    pub const COUNT: usize = 2864;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -5905,9 +5915,13 @@ impl RuntimeFn {
             Self::ThreadCurrentIdent
                 | Self::ThreadCurrentNativeId
                 | Self::ThreadDrop
+                | Self::ThreadHandleNew
+                | Self::ThreadHandleSetDone
+                | Self::ThreadHandleStart
                 | Self::ThreadIdent
                 | Self::ThreadIsAlive
                 | Self::ThreadJoin
+                | Self::ThreadMainIdent
                 | Self::ThreadNativeId
                 | Self::ThreadPoll
                 | Self::ThreadRegistryActiveCount
@@ -5916,6 +5930,7 @@ impl RuntimeFn {
                 | Self::ThreadRegistryRegister
                 | Self::ThreadRegistrySetMain
                 | Self::ThreadRegistrySnapshot
+                | Self::ThreadShutdown
                 | Self::ThreadSpawn
                 | Self::ThreadSpawnShared
                 | Self::ThreadStackSizeGet
@@ -48062,6 +48077,57 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_thread_handle_new",
+        linker_symbol: "molt_thread_handle_new__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF733E620C9D,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_thread_handle_set_done",
+        linker_symbol: "molt_thread_handle_set_done__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFE4DB2BB407,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_thread_handle_start",
+        linker_symbol: "molt_thread_handle_start__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 3,
+        param_types: PARAMS_WWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF352559D123,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_thread_ident",
         linker_symbol: "molt_thread_ident__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -48104,6 +48170,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFF8FE0B0322,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_thread_main_ident",
+        linker_symbol: "molt_thread_main_ident__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFAA1265F608,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -48240,6 +48323,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFAAF231F376,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_thread_shutdown",
+        linker_symbol: "molt_thread_shutdown__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFDC6E24FC16,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53564,7 +53664,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "00d60b4f0342d99bd008d41f76c76b68de4d6dbaf571493967313252df0ad1db";
+    "5d55b9a453c70e91f094706604a54c4e87f19144c4d405a327f3c1cd345e36f6";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

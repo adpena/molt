@@ -425,6 +425,8 @@ fn next_runtime_serial() -> u64 {
 }
 
 pub(crate) struct RuntimeState {
+    /// The thread that made this state, which `_thread` calls the main thread.
+    pub(crate) main_thread_ident: u64,
     policy: OnceLock<RuntimePolicy>,
     // Scoped to one cold replay, through shared worker cleanup.
     #[cfg(test)]
@@ -594,6 +596,7 @@ impl RuntimeState {
     fn with_process_registry(process_registry: ProcessRegistry) -> Self {
         let pending_work = std::sync::Arc::new(super::pending_work::PendingWork::new());
         Self {
+            main_thread_ident: crate::concurrency::current_thread_id(),
             policy: OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             thread_borrow_admission: AtomicUsize::new(0),
@@ -1805,9 +1808,8 @@ fn runtime_exit(code_bits: u64) -> u64 {
     let code = u32::try_from(code_bits).map_or(1, |raw| raw as i32);
     if !PROCESS_EXIT_FINALIZED.swap(true, AtomicOrdering::SeqCst) {
         let gil = GilGuard::new();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(ptr) = runtime_ready_ptr() {
-            crate::concurrency::isolates::join_non_daemon_threads_for_exit(unsafe { &*ptr });
+        if runtime_ready_ptr().is_some() {
+            crate::concurrency::isolates::shut_down_threading(gil.token());
         }
         let lifecycle = runtime_lifecycle();
         let owner = thread::current().id();

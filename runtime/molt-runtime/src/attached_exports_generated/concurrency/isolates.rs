@@ -24,6 +24,55 @@ pub unsafe extern "C" fn molt_thread_spawn_shared(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     unsafe { molt_thread_spawn_shared_attached_body(_py, callable_bits, args_bits, kwargs_bits) }
 }
+#[unsafe(export_name = "molt_thread_handle_new__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_thread_handle_new(__context: u64, ident_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_handle_new);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_thread_handle_new_attached_body(_py, ident_bits)
+}
+#[unsafe(export_name = "molt_thread_handle_start__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_thread_handle_start(
+    __context: u64,
+    handle_bits: u64,
+    function_bits: u64,
+    daemon_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_thread_handle_start,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_thread_handle_start_attached_body(_py, handle_bits, function_bits, daemon_bits)
+}
+#[unsafe(export_name = "molt_thread_handle_set_done__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_thread_handle_set_done(__context: u64, handle_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_thread_handle_set_done,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_thread_handle_set_done_attached_body(_py, handle_bits)
+}
+#[unsafe(export_name = "molt_thread_shutdown__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_thread_shutdown(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_shutdown);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_thread_shutdown_attached_body(_py)
+}
+#[unsafe(export_name = "molt_thread_main_ident__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_thread_main_ident(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_main_ident);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_thread_main_ident_attached_body(_py)
+}
 #[cfg(not(target_arch = "wasm32"))]
 #[unsafe(export_name = "molt_thread_join__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
@@ -297,31 +346,31 @@ pub unsafe extern "C" fn molt_thread_spawn_shared(
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_thread_join(
     __context: u64,
-    _handle_bits: u64,
-    _timeout_bits: u64,
+    handle_bits: u64,
+    timeout_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_join);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_thread_join_attached_body(_py, _handle_bits, _timeout_bits)
+    molt_thread_join_attached_body(_py, handle_bits, timeout_bits)
 }
 #[cfg(target_arch = "wasm32")]
 #[unsafe(export_name = "molt_thread_is_alive__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_thread_is_alive(__context: u64, _handle_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_thread_is_alive(__context: u64, handle_bits: u64) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_is_alive);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_thread_is_alive_attached_body(_py, _handle_bits)
+    molt_thread_is_alive_attached_body(_py, handle_bits)
 }
 #[cfg(target_arch = "wasm32")]
 #[unsafe(export_name = "molt_thread_ident__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_thread_ident(__context: u64, _handle_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_thread_ident(__context: u64, handle_bits: u64) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_thread_ident);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_thread_ident_attached_body(_py, _handle_bits)
+    molt_thread_ident_attached_body(_py, handle_bits)
 }
 #[cfg(target_arch = "wasm32")]
 #[unsafe(export_name = "molt_thread_native_id__molt_context_b975588d9db84349")]

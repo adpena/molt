@@ -3408,9 +3408,13 @@ macro_rules! attached_symbol {
     ("molt_thread_current_ident") => { "molt_thread_current_ident__molt_context_b975588d9db84349" };
     ("molt_thread_current_native_id") => { "molt_thread_current_native_id__molt_context_b975588d9db84349" };
     ("molt_thread_drop") => { "molt_thread_drop__molt_context_b975588d9db84349" };
+    ("molt_thread_handle_new") => { "molt_thread_handle_new__molt_context_b975588d9db84349" };
+    ("molt_thread_handle_set_done") => { "molt_thread_handle_set_done__molt_context_b975588d9db84349" };
+    ("molt_thread_handle_start") => { "molt_thread_handle_start__molt_context_b975588d9db84349" };
     ("molt_thread_ident") => { "molt_thread_ident__molt_context_b975588d9db84349" };
     ("molt_thread_is_alive") => { "molt_thread_is_alive__molt_context_b975588d9db84349" };
     ("molt_thread_join") => { "molt_thread_join__molt_context_b975588d9db84349" };
+    ("molt_thread_main_ident") => { "molt_thread_main_ident__molt_context_b975588d9db84349" };
     ("molt_thread_native_id") => { "molt_thread_native_id__molt_context_b975588d9db84349" };
     ("molt_thread_poll") => { "molt_thread_poll__molt_context_b975588d9db84349" };
     ("molt_thread_registry_active_count") => { "molt_thread_registry_active_count__molt_context_b975588d9db84349" };
@@ -3419,6 +3423,7 @@ macro_rules! attached_symbol {
     ("molt_thread_registry_register") => { "molt_thread_registry_register__molt_context_b975588d9db84349" };
     ("molt_thread_registry_set_main") => { "molt_thread_registry_set_main__molt_context_b975588d9db84349" };
     ("molt_thread_registry_snapshot") => { "molt_thread_registry_snapshot__molt_context_b975588d9db84349" };
+    ("molt_thread_shutdown") => { "molt_thread_shutdown__molt_context_b975588d9db84349" };
     ("molt_thread_spawn") => { "molt_thread_spawn__molt_context_b975588d9db84349" };
     ("molt_thread_spawn_shared") => { "molt_thread_spawn_shared__molt_context_b975588d9db84349" };
     ("molt_thread_stack_size_get") => { "molt_thread_stack_size_get__molt_context_b975588d9db84349" };
