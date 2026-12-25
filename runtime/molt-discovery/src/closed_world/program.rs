@@ -2540,7 +2540,7 @@ mod tests {
                 false,
             ),
             (
-                "def f(x, name): return getattr(x, name)\nf(object(), input()).items()",
+                "def f(x, name): return getattr(x, name)\nfor name, member in f(object(), input()).items(): member(object())",
                 true,
             ),
             (
