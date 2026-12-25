@@ -509,10 +509,6 @@ pub(super) unsafe fn seek(
     let Some(offset) = off_t(py, offset) else {
         return MoltObject::none().bits();
     };
-    let offset = owned(py, int_bits_from_i64(py, offset));
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
     let _operation = match unsafe { Operation::enter(py, pointer, true) } {
         Ok(owner) => owner,
         Err(error) => return error,
@@ -526,38 +522,10 @@ pub(super) unsafe fn seek(
         Ok(Some(errno)) => return blocking(py, errno, 0),
         Err(error) => return error,
     }
-    let Some(key) = crate::NameId::Seek.owned_bits(py) else {
-        return MoltObject::none().bits();
-    };
-    let _key = owned(py, key);
-    let function = molt_getattr_builtin_attached_body(py, raw.bits(), key, missing_bits(py));
-    let _function = owned(py, function);
-    if exception_pending(py) {
-        return MoltObject::none().bits();
+    match buffered::raw_seek(py, raw.bits(), offset, whence) {
+        Ok(position) => int_bits_from_i64(py, position),
+        Err(error) => error,
     }
-    let result = unsafe {
-        call_callable2(
-            py,
-            function,
-            offset.bits(),
-            MoltObject::from_int(whence as i64).bits(),
-        )
-    };
-    let _result = owned(py, result);
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
-    let Some(position) = off_t(py, result) else {
-        return MoltObject::none().bits();
-    };
-    if position < 0 {
-        return raise_exception(
-            py,
-            BuiltinExc::OSError,
-            &format!("Raw stream returned invalid position {position}"),
-        );
-    }
-    int_bits_from_i64(py, position)
 }
 
 pub(super) unsafe fn truncate(py: &PyToken<'_>, bits: u64, pointer: *mut u8, size: u64) -> u64 {

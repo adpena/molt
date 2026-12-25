@@ -405,6 +405,9 @@ pub(crate) fn molt_file_writelines_attached_body(
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
             let handle = &mut *handle_ptr;
+            if let Err(error) = file_handle_require_attached(_py, handle) {
+                return error;
+            }
             if file_handle_is_closed(handle) {
                 return closed::refuse(_py, ptr, crate::NameId::Writelines);
             }

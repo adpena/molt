@@ -526,7 +526,12 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
                 return closed::refuse(_py, ptr, crate::NameId::Readall);
             }
             if !handle.readable {
-                return closed::refuse_direction(_py, ptr, closed::Direction::Read);
+                if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+                    return closed::refuse_direction(_py, ptr, closed::Direction::Read);
+                }
+                // Through 3.14 `readall` lets the system refuse.
+                return PathIoError::canonical(libc::EBADF, "Bad file descriptor")
+                    .raise_errno(_py, None);
             }
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
@@ -802,9 +807,7 @@ pub(crate) fn molt_file_readline_attached_body(
                 encoding_kind,
             ) {
                 Ok(bytes) => bytes,
-                Err(_) => {
-                    return raise_exception::<_>(_py, BuiltinExc::OSError, "read failed");
-                }
+                Err(error) => return error,
             };
             if text {
                 let errors = handle.errors.as_deref().unwrap_or("strict");
@@ -1024,13 +1027,7 @@ pub(crate) fn molt_file_readlines_attached_body(
                             encoding_kind,
                         ) {
                             Ok(bytes) => bytes,
-                            Err(_) => {
-                                return raise_exception::<_>(
-                                    _py,
-                                    BuiltinExc::OSError,
-                                    "read failed",
-                                );
-                            }
+                            Err(error) => return error,
                         };
                         if bytes.is_empty() && pending_out.is_empty() {
                             break;
@@ -1071,9 +1068,7 @@ pub(crate) fn molt_file_readlines_attached_body(
                         encoding_kind,
                     ) {
                         Ok(bytes) => bytes,
-                        Err(_) => {
-                            return raise_exception::<_>(_py, BuiltinExc::OSError, "read failed");
-                        }
+                        Err(error) => return error,
                     };
                     if bytes.is_empty() {
                         break;
@@ -1181,7 +1176,7 @@ fn file_readinto_impl(_py: &PyToken<'_>, handle_bits: u64, buffer_bits: u64, nam
             return closed::refuse(_py, ptr, crate::NameId::Readinto);
         }
         if !handle.readable {
-            return raise_exception::<_>(_py, BuiltinExc::UnsupportedOperation, "read");
+            return closed::refuse_direction(_py, ptr, closed::Direction::Read);
         }
         if buffer.len() == 0 {
             return MoltObject::from_int(0).bits();

@@ -521,13 +521,7 @@ pub(super) unsafe fn buffered_read_bytes(
                 }
                 match file.read_to_end(&mut out) {
                     Ok(_) => return Ok((out, true)),
-                    Err(_) => {
-                        return Err(raise_exception::<_>(
-                            _py,
-                            BuiltinExc::OSError,
-                            "read failed",
-                        ));
-                    }
+                    Err(error) => return Err(BackendReadError::Io(error).raise(_py)),
                 }
             }
         }

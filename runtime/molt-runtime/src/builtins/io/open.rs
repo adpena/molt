@@ -440,6 +440,7 @@ impl FileTarget {
         }
         let (path, name, _) = path_and_name_from_bits(py, file)?;
         dec_ref_bits(py, name);
+        super::validate_metadata_path(py, &path)?;
         Ok(Self::Path(path))
     }
 }

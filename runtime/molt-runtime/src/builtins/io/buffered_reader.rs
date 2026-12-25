@@ -831,10 +831,6 @@ pub(super) unsafe fn seek(
     } else {
         offset
     };
-    let offset = owned(py, int_bits_from_i64(py, offset));
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
     // An implicit native raw is materialized only for the actual public seek
     // observation. Buffered seeks above neither allocate it nor call raw.seek.
     let raw = if raw.bits() == bits && unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 } {
@@ -845,38 +841,10 @@ pub(super) unsafe fn seek(
     } else {
         raw
     };
-    let Some(name) = crate::NameId::Seek.owned_bits(py) else {
-        return MoltObject::none().bits();
+    let position = match buffered::raw_seek(py, raw.bits(), offset, whence) {
+        Ok(position) => position,
+        Err(error) => return error,
     };
-    let _name = owned(py, name);
-    let method = owned(
-        py,
-        molt_getattr_builtin_attached_body(py, raw.bits(), name, missing_bits(py)),
-    );
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
-    let result = owned(py, unsafe {
-        call_callable2(
-            py,
-            method.bits(),
-            offset.bits(),
-            MoltObject::from_int(whence as i64).bits(),
-        )
-    });
-    if exception_pending(py) {
-        return MoltObject::none().bits();
-    }
-    let Some(position) = off_t(py, result.bits()) else {
-        return MoltObject::none().bits();
-    };
-    if position < 0 {
-        return raise_exception(
-            py,
-            BuiltinExc::OSError,
-            &format!("Raw stream returned invalid position {position}"),
-        );
-    }
     unsafe {
         reset(pointer);
         (*file_handle_ptr(pointer)).buffered_raw_position = Some(position);

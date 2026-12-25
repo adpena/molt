@@ -436,6 +436,17 @@ fn file_offset(py: &PyToken<'_>, value: u64) -> Result<i64, u64> {
     })
 }
 
+/// The raw stream of a buffered one that has it as an object. A stream that
+/// `open` made reads and writes the file itself until a program asks for `raw`.
+fn raw_object<'a>(
+    py: &'a PyToken<'_>,
+    handle: &MoltFileHandle,
+) -> Option<molt_runtime_core::OwnedRuntimeValue<'a>> {
+    let raw = handle.buffer_bits;
+    (raw != 0 && !obj_from_bits(raw).is_none())
+        .then(|| molt_runtime_core::OwnedRuntimeValue::retain(py.core_token(), raw))
+}
+
 /// `BytesIO.seek` and `StringIO.seek`. Both arguments convert before the stream
 /// is read. The two classes write their errors differently.
 unsafe fn memory_seek(
@@ -527,11 +538,22 @@ unsafe fn binary_seek(
         } else {
             offset
         };
+        if let Some(raw) = raw_object(py, handle) {
+            return Ok(Err((raw, offset)));
+        }
         let position = unsafe { backend_seek(py, handle, backend, offset, whence) }?;
         clear_read_buffer(handle);
-        Ok(int_bits_from_i128(py, i128::from(position)))
+        Ok(Ok(position as i64))
     };
-    unsafe { with_backend(py, pointer, Seek, step) }
+    let position = match unsafe { with_backend(py, pointer, Seek, step) }? {
+        Ok(position) => position,
+        Err((raw, offset)) => {
+            let position = buffered::raw_seek(py, raw.bits(), offset, whence)?;
+            clear_read_buffer(unsafe { &mut *file_handle_ptr(pointer) });
+            position
+        }
+    };
+    Ok(int_bits_from_i64(py, position))
 }
 
 /// Compare a cookie, which can be any object, with zero.
@@ -978,14 +1000,26 @@ unsafe fn memory_truncate(
     }
     let given = if obj_from_bits(size).is_none() {
         None
+    } else if state_first {
+        Some(file_offset(py, size)?)
     } else {
         let size = crate::builtins::numbers::optional_index_ssize_from_obj(py, size, 0);
         Some(size.ok_or_else(|| MoltObject::none().bits())?)
     };
+    // `StringIO` does not look again after the conversion, which can close it.
+    if let Some(size) = given.filter(|&size| text && state_first && size >= 0)
+        && file_handle_is_closed(unsafe { &*file_handle_ptr(pointer) })
+    {
+        return Ok(int_bits_from_i64(py, size));
+    }
     let step = |handle: &mut MoltFileHandle, _: &_, backend: &mut MoltFileBackend| {
         let refuse = |size: i64| {
-            let word = if text { "Negative" } else { "negative" };
-            let message = format!("{word} size value {size}");
+            let argument = match (text, state_first) {
+                (true, true) => "negative pos",
+                (true, false) => "Negative size",
+                (false, _) => "negative size",
+            };
+            let message = format!("{argument} value {size}");
             Err::<u64, u64>(raise_exception(py, BuiltinExc::ValueError, &message))
         };
         match backend {
@@ -1046,28 +1080,31 @@ unsafe fn binary_truncate(
             unsafe { closed::refuse_direction(py, pointer, closed::Direction::Write) }
         });
     }
+    let drain = |handle: &mut MoltFileHandle, _: &_, backend: &mut MoltFileBackend| {
+        if !handle.write_buf.is_empty() {
+            unsafe { flush_write_buffer(py, handle, backend) }?;
+        }
+        unsafe { super::buffer::rewind_read_buffer(py, handle, backend) }?;
+        Ok(raw_object(py, handle))
+    };
+    if let Some(raw) = unsafe { with_backend(py, pointer, Truncate, drain) }? {
+        return Ok(buffered::call(py, raw.bits(), Truncate, Some(size)));
+    }
     let given = if obj_from_bits(size).is_none() {
         None
     } else {
         Some(file_offset(py, size)?)
     };
     let step = |handle: &mut MoltFileHandle, state: &_, backend: &mut MoltFileBackend| {
-        if !handle.write_buf.is_empty() {
-            unsafe { flush_write_buffer(py, handle, backend) }?;
-        }
         let size = match given {
             Some(size) => size,
-            None => {
-                let position = unsafe { backend_tell(py, state, backend) }? as i64;
-                position - unread_bytes(handle) as i64
-            }
+            None => unsafe { backend_tell(py, state, backend) }? as i64,
         };
         let Ok(length) = u64::try_from(size) else {
             let error = PathIoError::canonical(libc::EINVAL, "Invalid argument");
             return Err(error.raise_errno(py, None));
         };
         unsafe { backend_truncate(py, handle, backend, length) }?;
-        clear_read_buffer(handle);
         Ok(int_bits_from_i64(py, size))
     };
     unsafe { with_backend(py, pointer, Truncate, step) }

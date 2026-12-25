@@ -270,7 +270,12 @@ print(list(zip.__new__(zip, "ab", "cd", strict=True)))
 print(list(map.__new__(map, str, [1])), list(filter.__new__(filter, None, [0, 1])))
 print(list(reversed.__new__(reversed, [1, 2])))
 print(type(None).__new__(type(None)), type(...).__new__(type(...)))
-print(outcome(range.__new__), outcome(range.__new__, 1), outcome(range.__new__, int), sep=" | ")
+print(
+    outcome(range.__new__),
+    outcome(range.__new__, 1),
+    outcome(range.__new__, int),
+    sep=" | ",
+)
 
 asend.close()
 athrow.close()
@@ -447,7 +452,9 @@ attempt("BaseException new", lambda: BaseException.__new__())
 attempt("BaseException new 1", lambda: BaseException.__new__(1))
 attempt("BaseException new int", lambda: BaseException.__new__(int))
 attempt("group new", lambda: BaseExceptionGroup.__new__(BaseExceptionGroup))
-attempt("group", lambda: BaseExceptionGroup.__new__(BaseExceptionGroup, "g", [ValueError()]))
+attempt(
+    "group", lambda: BaseExceptionGroup.__new__(BaseExceptionGroup, "g", [ValueError()])
+)
 
 
 # `__new__` of an exception stores its arguments; `__init__` fills the members.
@@ -619,7 +626,8 @@ for cls in [io.BufferedReader, io.BufferedWriter, io.BufferedRandom]:
 # A failed second `__init__` drops the old buffer and closes nothing.
 for cls in [io.BufferedReader, io.BufferedWriter, io.BufferedRandom, io.TextIOWrapper]:
     raw = io.BytesIO(b"abc")
-    stream = cls(raw)
+    below = io.BufferedRandom(raw) if cls is io.TextIOWrapper else raw
+    stream = cls(below)
     if cls is io.TextIOWrapper:
         stream.write("X")
     elif cls is not io.BufferedReader:
@@ -680,6 +688,7 @@ STREAM_CALLS = [
     ("seek", 0, 9),
     ("tell",),
     ("truncate",),
+    ("truncate", 1.5),
     ("flush",),
     ("detach",),
     ("reconfigure",),
@@ -727,6 +736,43 @@ class NameBroken(io.BufferedWriter):
         raise KeyError("name")
 
 
+class RawWriter(io.FileIO):
+    def __init__(self, path):
+        super().__init__(path, "w")
+
+
+class NoName(io.FileIO):
+    @property
+    def name(self):
+        return "fixed"
+
+
+class ClosingSize:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __index__(self):
+        self.stream.close()
+        return 1
+
+
+class NoStart(io.BytesIO):
+    def __init__(self):
+        pass
+
+
+def content(path):
+    with open(path, "rb") as stream:
+        return stream.read()
+
+
+def failure(label, call):
+    try:
+        call()
+    except OSError as error:
+        print(label, type(error).__name__, error.args, error.filename, error)
+
+
 class Closer:
     def __init__(self, stream):
         self.stream = stream
@@ -754,7 +800,9 @@ with tempfile.TemporaryDirectory() as directory:
         "BufferedRandom memory": lambda: io.BufferedRandom(io.BytesIO(b"ab")),
         "TextIOWrapper": lambda: open("file", encoding="utf-8"),
         "TextIOWrapper writer": lambda: open("file", "a", encoding="utf-8"),
-        "TextIOWrapper memory": lambda: io.TextIOWrapper(io.BytesIO(), encoding="utf-8"),
+        "TextIOWrapper memory": lambda: io.TextIOWrapper(
+            io.BytesIO(), encoding="utf-8"
+        ),
         "BytesIO": lambda: io.BytesIO(b"ab"),
         "StringIO": lambda: io.StringIO("ab"),
     }
@@ -772,7 +820,12 @@ with tempfile.TemporaryDirectory() as directory:
         for name in ["closed", "newlines", "line_buffering", "encoding", "errors"]:
             if hasattr(type(stream), name):
                 attempt(f"closed {label} .{name}", lambda: getattr(stream, name))
-    for cls in [io.BufferedReader, io.BufferedWriter, io.BufferedRandom, io.TextIOWrapper]:
+    for cls in [
+        io.BufferedReader,
+        io.BufferedWriter,
+        io.BufferedRandom,
+        io.TextIOWrapper,
+    ]:
         for label in ["FileIO", "BytesIO", "BufferedRandom"]:
             stream = STREAMS[label]()
             stream.close()
@@ -816,7 +869,11 @@ with tempfile.TemporaryDirectory() as directory:
             print("text", mode, "made again", repr(stream))
     for label in ["BytesIO", "StringIO"]:
         stream = STREAMS[label]()
-        print(label, repr(stream) == object.__repr__(stream), repr(stream).split(" at ")[0])
+        print(
+            label,
+            repr(stream) == object.__repr__(stream),
+            repr(stream).split(" at ")[0],
+        )
     descriptor = os.open("file", os.O_RDONLY)
     stream = io.FileIO(descriptor, closefd=False)
     del stream.name
@@ -861,7 +918,229 @@ with tempfile.TemporaryDirectory() as directory:
         io.StringIO,
     ]:
         print(cls.__name__, "__repr__" in cls.__dict__)
+
+    # `FileIO.__new__` makes a closed stream, and `__init__` opens it.
+    stream = RawWriter("made")
+    print(stream.write(b"one"), stream.mode, stream.name, stream.close())
+    print(content("made"))
+    stream = io.FileIO.__new__(RawWriter, 1, 2, 3, x=4)
+    print(stream.closed, stream.mode, stream.closefd, stream.__dict__, repr(stream))
+    attempt("new read", stream.read)
+    attempt("new close", stream.close)
+    stream.__init__("made")
+    print(stream.closed, stream.write(b"two"), stream.close(), content("made"))
+    stream = io.FileIO("file")
+    descriptor = stream.fileno()
+    print(stream.__init__("made", "w"), stream.fileno() == descriptor, stream.mode)
+    print(stream.write(b"three"), stream.tell(), stream.seek(0), stream.read())
+    print(stream.__init__("made", "a"), stream.tell(), stream.mode, stream.name)
+    attempt("mode of no type", lambda: stream.__init__("file", 5))
+    print(stream.closed, stream.name)
+    attempt("again missing", lambda: stream.__init__("no/file"))
+    print(stream.closed, stream.mode, stream.name)
+    for arguments in [
+        ("made", "rt"),
+        ("made", "rw"),
+        ("made", ""),
+        ("made", "r++"),
+        ("made\0", "r"),
+        ("made", "r\0"),
+        ("made", "r", False),
+        ("made", "r", True, lambda path, flags: -5),
+        ("made", "r", True, lambda path, flags: "x"),
+        ("made", "r", True, 5),
+        (".",),
+        (-1,),
+        (None,),
+    ]:
+        attempt(f"again {arguments[:3]}", lambda: stream.__init__(*arguments))
+        attempt("  first", lambda: io.FileIO(*arguments))
+        print(stream.closed)
+    stream.__init__("made")
+    print(stream.closed, stream.read(), stream.close())
+    attempt("no setter", lambda: NoName("made"))
+    lower = io.FileIO("file")
+    stream = io.BufferedReader(lower)
+    print(stream.read(1), lower.__init__("made"), stream.read(2), stream.read())
+    stream.close()
+
+    # A stream closes no descriptor that it does not own.
+    descriptor = os.open("file", os.O_RDONLY)
+    stream = io.FileIO(descriptor, "r", False)
+    stream.__init__("made")
+    print(stream.closefd, os.read(descriptor, 2), stream.close(), os.close(descriptor))
+    descriptor = os.open(".", os.O_RDONLY)
+    for maker in [io.FileIO, open]:
+        try:
+            maker(descriptor)
+        except IsADirectoryError as error:
+            print(error.errno, error.filename == descriptor)
+    os.close(descriptor)
+    stream = io.FileIO("file")
+    os.close(stream.fileno())
+    for name in ["read", "tell", "close"]:
+        attempt(f"dead {name}", getattr(stream, name))
+    print(stream.closed)
+
+    # `open` names the file in its errors, and reads its arguments first.
+    failure("missing", lambda: open("missing"))
+    failure("missing bytes", lambda: open(b"missing"))
+    failure("directory", lambda: open("."))
+    failure("exists", lambda: open("made", "x"))
+    failure("file as directory", lambda: open("made/below"))
+    for arguments in [
+        ("made", "rw"),
+        ("made", "b"),
+        ("made", "rr"),
+        ("made", "q"),
+        ("made", "rtb"),
+        ("made", "r\0"),
+        ("made", None),
+        ("made", "r", 0),
+        ("made", "r", 2**40),
+        ("made", "rb", -1, "utf-8"),
+        ("made", "rb", -1, None, "strict"),
+        ("made", "rb", -1, None, None, "\n"),
+        ("made", "rb", -1, 5),
+        ("made", "r", -1, "utf-8", None, "bad"),
+        ("made", "r", -1, "utf-8", None, None, False),
+        ("made\0", "r"),
+        (None, "q"),
+        (-1, "r"),
+        (1.5, "r"),
+    ]:
+        attempt(f"open {arguments}", lambda: open(*arguments))
+    with open("made", "rb", -5) as stream:
+        print(type(stream).__name__)
+    opened = []
+
+    def opener(path, flags):
+        opened.append((path, flags & os.O_CLOEXEC != 0))
+        opened.append(os.open(path, flags))
+        os.set_inheritable(opened[-1], True)
+        return opened[-1]
+
+    with open("made", "rb", opener=opener) as stream:
+        print(opened[0], stream.fileno() == opened[1], os.get_inheritable(opened[1]))
+
+    # Each class judges a position and a size in its own way.
+    POSITIONS = [(-1,), (0, 9), (1, 1), (1, 2), (-5, 1), (-5, 2), (1.5,), (-(2**70),)]
+    for label, make in STREAMS.items():
+        for arguments in POSITIONS + [(2**70,)] * (not label.startswith("Text")):
+            with open("file", "wb") as stream:
+                stream.write(b"ab\ncd\n")
+            stream = make()
+            attempt(f"open {label} seek{arguments}", lambda: stream.seek(*arguments))
+            attempt("  then", stream.tell)
+            stream.close()
+        for arguments in [(), (1,), (9,), (-1,), (1.5,)]:
+            with open("file", "wb") as stream:
+                stream.write(b"ab\ncd\n")
+            stream = make()
+            stream.seek(2)
+            attempt(
+                f"open {label} truncate{arguments}", lambda: stream.truncate(*arguments)
+            )
+            attempt("  then", stream.tell)
+            if hasattr(stream, "getvalue"):
+                print(repr(stream.getvalue()))
+            stream.close()
+            print(content("file"))
+    for descriptor, make in zip(
+        os.pipe() + os.pipe() + os.pipe(),
+        [
+            io.FileIO,
+            lambda end: open(end, "wb"),
+            lambda end: open(end, "rb"),
+            lambda end: open(end, "w", encoding="utf-8"),
+            lambda end: open(end, encoding="utf-8"),
+            lambda end: io.FileIO(end, "a"),
+        ],
+    ):
+        stream = make(descriptor)
+        attempt("pipe seek", lambda: stream.seek(0))
+        stream.close()
+    stream = io.FileIO("made")
+    attempt("write of a reader", lambda: stream.write(b"x"))
+    stream.close()
+    stream = io.FileIO("made", "a")
+    for name, *arguments in [
+        ("read",),
+        ("read", 1),
+        ("readinto", bytearray(1)),
+        ("readall",),
+    ]:
+        attempt(
+            f"{name}{tuple(arguments)} of a writer",
+            lambda: getattr(stream, name)(*arguments),
+        )
+    stream.close()
     os.chdir(home)
+
+
+for stream in [io.BytesIO(b"abc"), io.StringIO("abc")]:
+    attempt("size closes the stream", lambda: stream.truncate(ClosingSize(stream)))
+    print(stream.closed)
+
+
+# The memory streams start again in place.
+memory = io.BytesIO(b"abc")
+print(memory.read(1), memory.__init__(), memory.getvalue(), memory.write(b"xy"))
+print(memory.__init__(b"new"), memory.tell(), memory.getvalue())
+print(memory.__init__(bytearray(b"other")), memory.tell(), memory.getvalue())
+attempt("bytes of no type", lambda: memory.__init__("text"))
+print(memory.getvalue())
+memory.__init__(b"held")
+view = memory.getbuffer()
+attempt("bytes with a view", lambda: memory.__init__(b"z"))
+view.release()
+print(memory.getvalue(), memory.close(), memory.__init__(), memory.closed)
+for value in [bytearray(b"q"), "text", b"open"]:
+    attempt(f"closed bytes {value!r}", lambda: memory.__init__(value))
+print(memory.closed, memory.read())
+memory = NoStart()
+print(memory.write(b"ab"), memory.getvalue())
+memory = io.BytesIO.__new__(io.BytesIO, 1, 2, x=3)
+print(memory.closed, memory.getvalue())
+text = io.StringIO.__new__(io.StringIO, 1, 2, 3, x=4)
+for name, *arguments in [
+    ("read",),
+    ("read", "x"),
+    ("readline",),
+    ("readlines",),
+    ("write", "x"),
+    ("write", 5),
+    ("writelines", ["x"]),
+    ("seek", 0),
+    ("seek", "x"),
+    ("tell",),
+    ("truncate",),
+    ("truncate", 1.5),
+    ("getvalue",),
+    ("readable",),
+    ("writable",),
+    ("seekable",),
+    ("isatty",),
+    ("fileno",),
+    ("detach",),
+    ("flush",),
+    ("__enter__",),
+    ("__iter__",),
+    ("__next__",),
+    ("__exit__", None, None, None),
+    ("close",),
+]:
+    attempt(
+        f"new text {name}{tuple(arguments)}", lambda: getattr(text, name)(*arguments)
+    )
+for name in ["closed", "newlines", "line_buffering", "encoding", "errors"]:
+    attempt(f"new text .{name}", lambda: getattr(text, name))
+print(text.__init__("a\r\nb", None), text.read(), text.newlines)
+attempt("text of no type", lambda: text.__init__(5))
+attempt("text newline", lambda: text.__init__("new", "bad"))
+print(
+    repr(text.getvalue()), text.close(), text.__init__("back"), text.closed, text.read()
+)
 
 
 # The OrderedDict family is static.

@@ -155,6 +155,38 @@ pub(super) fn call(py: &PyToken<'_>, raw: u64, name: crate::NameId, argument: Op
     }
 }
 
+/// `_buffered_raw_seek`: the raw stream moves, and says where it is.
+pub(super) fn raw_seek(
+    py: &PyToken<'_>,
+    raw: u64,
+    offset: i64,
+    whence: libc::c_int,
+) -> Result<i64, u64> {
+    let failed = || MoltObject::none().bits();
+    let offset = owned(py, int_bits_from_i64(py, offset));
+    let name = owned(py, crate::NameId::Seek.owned_bits(py).ok_or_else(failed)?);
+    let method = owned(
+        py,
+        molt_getattr_builtin_attached_body(py, raw, name.bits(), missing_bits(py)),
+    );
+    if exception_pending(py) {
+        return Err(failed());
+    }
+    let whence = MoltObject::from_int(i64::from(whence)).bits();
+    let position = owned(py, unsafe {
+        call_callable2(py, method.bits(), offset.bits(), whence)
+    });
+    if exception_pending(py) {
+        return Err(failed());
+    }
+    let position = off_t(py, position.bits()).ok_or_else(failed)?;
+    if position < 0 {
+        let message = format!("Raw stream returned invalid position {position}");
+        return Err(raise_exception(py, BuiltinExc::OSError, &message));
+    }
+    Ok(position)
+}
+
 pub(super) fn closed(py: &PyToken<'_>, raw: u64) -> Result<bool, u64> {
     if let Some(pointer) = obj_from_bits(raw).as_ptr() {
         unsafe {
