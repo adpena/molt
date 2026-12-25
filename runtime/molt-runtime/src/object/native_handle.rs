@@ -63,9 +63,7 @@ impl sealed::Sealed for molt_runtime_regex::regex::MatchResult {}
 #[cfg(feature = "stdlib_regex")]
 unsafe impl NativeHandleNoMoltEdges for molt_runtime_regex::regex::MatchResult {}
 
-#[cfg(not(target_arch = "wasm32"))]
 impl sealed::Sealed for crate::concurrency::isolates::MoltThreadHandle {}
-#[cfg(not(target_arch = "wasm32"))]
 unsafe impl NativeHandleNoMoltEdges for crate::concurrency::isolates::MoltThreadHandle {}
 
 #[cfg(feature = "stdlib_compression")]

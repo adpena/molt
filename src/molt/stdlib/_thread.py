@@ -325,6 +325,76 @@ def interrupt_main(
 
 
 # ---------------------------------------------------------------------------
+# Joinable threads: the interface that ``threading`` reads
+# ---------------------------------------------------------------------------
+
+if _sys.version_info >= (3, 13):
+    _thread_handle_new = _require_intrinsic("molt_thread_handle_new")
+    _thread_handle_start = _require_intrinsic("molt_thread_handle_start")
+    _thread_handle_set_done = _require_intrinsic("molt_thread_handle_set_done")
+    _thread_is_alive = _require_intrinsic("molt_thread_is_alive")
+    _thread_join = _require_intrinsic("molt_thread_join")
+    _thread_shutdown = _require_intrinsic("molt_thread_shutdown")
+    _thread_main_ident = _require_intrinsic("molt_thread_main_ident")
+
+    class _ThreadHandle:
+        """The identity and the end of one thread, which can start later."""
+
+        __slots__ = ("_handle",)
+
+        def __init__(self, *_args, _new=_thread_handle_new, **_kwargs) -> None:
+            self._handle = _new(None)
+
+        @property
+        def ident(self, _ident=_thread_ident) -> int:
+            return _ident(self._handle)
+
+        def join(self, timeout=None, /, *, _join=_thread_join) -> None:
+            _join(self._handle, timeout)
+
+        def is_done(self, *, _alive=_thread_is_alive) -> bool:
+            return not _alive(self._handle)
+
+        def _set_done(self, *, _set=_thread_handle_set_done) -> None:
+            _set(self._handle)
+
+        def __repr__(self) -> str:
+            return f"<_thread._ThreadHandle object: ident={self.ident}>"
+
+    def start_joinable_thread(
+        function, handle=None, daemon=True, *, _start=_thread_handle_start
+    ) -> _ThreadHandle:
+        """Start a thread that runs *function* and return its handle."""
+        if not callable(function):
+            raise TypeError("thread function must be callable")
+        if handle is None:
+            handle = _ThreadHandle()
+        elif type(handle) is not _ThreadHandle:
+            raise TypeError("'handle' must be a _ThreadHandle")
+        _start(handle._handle, function, bool(daemon))
+        return handle
+
+    def _make_thread_handle(ident, /, *, _new=_thread_handle_new) -> _ThreadHandle:
+        if not isinstance(ident, int):
+            raise TypeError("ident must be an integer")
+        handle = _ThreadHandle()
+        handle._handle = _new(ident)
+        return handle
+
+    def _get_main_thread_ident(*, _ident=_thread_main_ident) -> int:
+        return _ident()
+
+    def _is_main_interpreter() -> bool:
+        return True
+
+    def daemon_threads_allowed() -> bool:
+        return True
+
+    def _shutdown(*, _join_all=_thread_shutdown) -> None:
+        _join_all()
+
+
+# ---------------------------------------------------------------------------
 # Namespace cleanup — remove names that are not part of CPython's _thread API.
 # ---------------------------------------------------------------------------
 for _name in (
@@ -348,6 +418,13 @@ for _name in (
     "_thread_registry_active_count",
     "_thread_stack_size_get",
     "_thread_stack_size_set",
+    "_thread_handle_new",
+    "_thread_handle_start",
+    "_thread_handle_set_done",
+    "_thread_is_alive",
+    "_thread_join",
+    "_thread_shutdown",
+    "_thread_main_ident",
     "_signal_set_interrupt",
 ):
     globals().pop(_name, None)

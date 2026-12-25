@@ -55,7 +55,7 @@ pub(crate) enum ThreadTimeoutPolicy {
     Lock { blocking: bool },
     /// Condition (and pending Future) compare with zero before lock conversion.
     Condition,
-    /// Thread.join clamps negative values with max(timeout, 0), then converts.
+    /// `_ThreadHandle.join`: None and each negative value wait without a limit.
     Join,
 }
 
@@ -107,19 +107,25 @@ pub(crate) fn parse_thread_timeout(
 ) -> Result<Option<std::time::Duration>, u64> {
     let blocking = match policy {
         ThreadTimeoutPolicy::Lock { blocking } => blocking,
-        ThreadTimeoutPolicy::Condition | ThreadTimeoutPolicy::Join => {
+        ThreadTimeoutPolicy::Join => {
+            if obj_from_bits(bits).is_none() {
+                return Ok(None);
+            }
+            let nanos = nanoseconds_from_seconds_object(py, bits, PyTimeRound::Timeout)?;
+            return if nanos < 0 {
+                Ok(None)
+            } else {
+                positive_timeout_duration(py, nanos).map(Some)
+            };
+        }
+        ThreadTimeoutPolicy::Condition => {
             if obj_from_bits(bits).is_none() {
                 return Ok(None);
             }
             let zero = MoltObject::from_int(0).bits();
             // threading.Condition.wait uses timeout <= 0. Negating timeout > 0
             // changes unordered comparisons and dispatches a different rich method.
-            // Thread.join uses max(timeout, 0), which compares the second item first.
-            let compared = match policy {
-                ThreadTimeoutPolicy::Condition => crate::molt_le_attached_body(py, bits, zero),
-                ThreadTimeoutPolicy::Join => crate::molt_gt_attached_body(py, zero, bits),
-                ThreadTimeoutPolicy::Lock { .. } => unreachable!(),
-            };
+            let compared = crate::molt_le_attached_body(py, bits, zero);
             if timeout_comparison_truth(py, compared)? {
                 return Ok(Some(std::time::Duration::ZERO));
             }
