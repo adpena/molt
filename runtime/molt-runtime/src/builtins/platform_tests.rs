@@ -268,33 +268,27 @@ fn clear_extension_metadata_validation_cache() {
 
 #[test]
 fn platform_constant_runtime_state_is_owned_and_clearable() {
-    let _guard = crate::test_support::RuntimeTestTransaction::new();
-    let fixture_execution = crate::concurrency::RuntimeExecutionGuard::enter();
-    let py = fixture_execution.token();
+    crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+        platform_clear_runtime_state(py, runtime_state(py));
 
-    crate::with_gil_entry_nopanic!(_py, {
-        platform_clear_runtime_state(_py, runtime_state(_py));
-    });
+        let os_name_bits = molt_os_name_attached_body(py);
+        let sys_platform_bits = molt_sys_platform_attached_body(py);
+        let errno_constants_bits = molt_errno_constants_attached_body(py);
+        let socket_constants_bits = molt_socket_constants_attached_body(py);
+        assert!(!obj_from_bits(os_name_bits).is_none());
+        assert!(!obj_from_bits(sys_platform_bits).is_none());
+        assert!(!obj_from_bits(errno_constants_bits).is_none());
+        assert!(!obj_from_bits(socket_constants_bits).is_none());
 
-    let os_name_bits = molt_os_name_attached_body(py);
-    let sys_platform_bits = molt_sys_platform_attached_body(py);
-    let errno_constants_bits = molt_errno_constants_attached_body(py);
-    let socket_constants_bits = molt_socket_constants_attached_body(py);
-    assert!(!obj_from_bits(os_name_bits).is_none());
-    assert!(!obj_from_bits(sys_platform_bits).is_none());
-    assert!(!obj_from_bits(errno_constants_bits).is_none());
-    assert!(!obj_from_bits(socket_constants_bits).is_none());
-
-    crate::with_gil_entry_nopanic!(_py, {
-        dec_ref_bits(_py, os_name_bits);
-        dec_ref_bits(_py, sys_platform_bits);
-        dec_ref_bits(_py, errno_constants_bits);
-        dec_ref_bits(_py, socket_constants_bits);
-        let state = runtime_state(_py);
+        dec_ref_bits(py, os_name_bits);
+        dec_ref_bits(py, sys_platform_bits);
+        dec_ref_bits(py, errno_constants_bits);
+        dec_ref_bits(py, socket_constants_bits);
+        let state = runtime_state(py);
         for slot in state.platform.object_slots() {
             assert_ne!(slot.load(Ordering::Acquire), 0);
         }
-        platform_clear_runtime_state(_py, state);
+        platform_clear_runtime_state(py, state);
         for slot in state.platform.object_slots() {
             assert_eq!(slot.load(Ordering::Acquire), 0);
         }
@@ -303,9 +297,7 @@ fn platform_constant_runtime_state_is_owned_and_clearable() {
 
 #[test]
 fn platform_constant_cache_returns_owned_values() {
-    let _guard = crate::test_support::RuntimeTestTransaction::new();
-
-    crate::with_gil_entry_nopanic!(_py, {
+    crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |_py| {
         let state = runtime_state(_py);
         platform_clear_runtime_state(_py, state);
         for make_bits in [
@@ -3656,8 +3648,7 @@ fn spec_transaction_finalizes_original_and_selects_flag_body_and_completion_erro
 
 #[test]
 fn import_lock_reentry_failed_release_and_terminal_custody_share_one_owner() {
-    let _transaction = crate::test_support::RuntimeTestTransaction::new();
-    crate::with_gil_entry_nopanic!(py, {
+    crate::test_support::RuntimeTestTransaction::with_explicit_capabilities("", |py| {
         assert_eq!(
             crate::builtins::platform::molt_imp_lock_held_attached_body(py),
             MoltObject::from_bool(false).bits()

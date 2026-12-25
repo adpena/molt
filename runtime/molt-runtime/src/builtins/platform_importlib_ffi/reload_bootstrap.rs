@@ -141,7 +141,7 @@ pub(crate) fn molt_importlib_bootstrap_payload_attached_body(
     })
 }
 
-fn import_state_retired(py: &PyToken<'_>) -> bool {
+pub(crate) fn import_state_retired(py: &PyToken<'_>) -> bool {
     platform_state(py)
         .import_retired
         .load(std::sync::atomic::Ordering::Acquire)

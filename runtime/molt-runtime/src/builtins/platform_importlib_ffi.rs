@@ -98,6 +98,8 @@ pub use reload_bootstrap::{
 };
 
 pub(super) use find_spec::importlib_find_spec_impl;
+#[cfg(test)]
+pub(crate) use reload_bootstrap::import_state_retired;
 pub(super) use reload_bootstrap::importlib_acquire_import_lock;
 #[cfg(test)]
 pub(super) use reload_bootstrap::importlib_retire_import_state;

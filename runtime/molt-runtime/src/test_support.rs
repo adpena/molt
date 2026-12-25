@@ -885,6 +885,17 @@ impl Drop for RuntimeTestTransaction {
         {
             drop(crate::concurrency::execution::RuntimeExecutionGuard::enter_with_worker_cleanup());
         }
+        // Import retirement is terminal for a runtime, so a test that retires it
+        // owns a whole lifecycle. Every later import in this process would fail.
+        if !std::thread::panicking() {
+            crate::with_gil_entry_nopanic!(py, {
+                assert!(
+                    !crate::builtins::platform::import_state_retired(py),
+                    "this test retired the shared runtime's import state; \
+                     use a runtime lifecycle"
+                );
+            });
+        }
         // A panicking isolate teardown only logs and retains the isolate, so
         // the test that started it would otherwise pass. Checked last, after
         // every restoration, so this failure cannot leak state into later tests.
