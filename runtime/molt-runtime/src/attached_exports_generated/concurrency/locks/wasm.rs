@@ -333,11 +333,24 @@ pub unsafe extern "C" fn molt_local_new(__context: u64) -> u64 {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(export_name = "molt_local_get_dict__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_local_get_dict(__context: u64, handle_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_local_get_dict(
+    __context: u64,
+    handle_bits: u64,
+    create_bits: u64,
+) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_local_get_dict);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_local_get_dict_attached_body(_py, handle_bits) }
+    unsafe { molt_local_get_dict_attached_body(_py, handle_bits, create_bits) }
+}
+#[cfg(target_arch = "wasm32")]
+#[unsafe(export_name = "molt_local_forget_dict__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_local_forget_dict(__context: u64, handle_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_local_forget_dict);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    unsafe { molt_local_forget_dict_attached_body(_py, handle_bits) }
 }
 #[cfg(target_arch = "wasm32")]
 #[unsafe(export_name = "molt_local_drop__molt_context_b975588d9db84349")]

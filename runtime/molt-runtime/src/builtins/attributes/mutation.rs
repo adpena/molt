@@ -1848,6 +1848,145 @@ pub(crate) fn molt_del_attr_name_attached_body(
     })
 }
 
+/// CPython's `_PyObject_GenericSetAttrWithDict` with an explicit dictionary: a
+/// data descriptor of the class comes first, then the dictionary. `Ok(false)`
+/// says that a deletion found nothing.
+fn mutate_attr_with_dict(
+    py: &PyToken<'_>,
+    object: u64,
+    name: u64,
+    dictionary: u64,
+    mutation: DescriptorMutation,
+) -> Result<bool, ()> {
+    unsafe {
+        if let Some(class) = obj_from_bits(type_of_bits(py, object)).as_ptr()
+            && let Some(descriptor) = class_attr_lookup_raw_mro(py, class, name)?
+            && apply_descriptor_mutation(py, descriptor, object, mutation)?
+        {
+            return Ok(true);
+        }
+        let Some(dictionary) = obj_from_bits(dictionary)
+            .as_ptr()
+            .filter(|pointer| object_type_id(*pointer) == TYPE_ID_DICT)
+        else {
+            raise_exception::<u64>(
+                py,
+                BuiltinExc::SystemError,
+                "bad argument to internal function",
+            );
+            return Err(());
+        };
+        match mutation {
+            DescriptorMutation::Set(value) => {
+                dict_set_in_place(py, dictionary, name, value);
+                if exception_pending(py) {
+                    Err(())
+                } else {
+                    Ok(true)
+                }
+            }
+            DescriptorMutation::Delete => dict_del_in_place(py, dictionary, name),
+        }
+    }
+}
+
+/// The type name in an error of `_thread._local`: CPython's static type has its
+/// module in the name, and a subclass has its own name only.
+fn thread_local_label(py: &PyToken<'_>, local: u64, base: u64) -> String {
+    if type_of_bits(py, local) == base {
+        "_thread._local".to_owned()
+    } else {
+        type_name(py, obj_from_bits(local)).into_owned()
+    }
+}
+
+/// The name of an attribute as text, or an error when it is not a string.
+fn thread_local_name(py: &PyToken<'_>, name: u64) -> Result<String, ()> {
+    string_obj_to_owned(obj_from_bits(name)).ok_or_else(|| {
+        raise_attr_name_type_error(py, name);
+    })
+}
+
+pub(crate) fn molt_local_get_attr_attached_body(
+    _py: &crate::PyToken<'_>,
+    local: u64,
+    name: u64,
+    dictionary: u64,
+    base: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let Ok(text) = thread_local_name(py, name) else {
+            return MoltObject::none().bits();
+        };
+        let found = unsafe {
+            crate::builtins::attr::object_attr_lookup_with_dict(py, local, name, dictionary, false)
+        };
+        match found.into_result() {
+            Ok(Some(bits)) => bits,
+            Ok(None) => attr_error_with_obj(py, thread_local_label(py, local, base), &text, local),
+            Err(()) => MoltObject::none().bits(),
+        }
+    })
+}
+
+fn thread_local_mutation(
+    py: &PyToken<'_>,
+    local: u64,
+    name: u64,
+    dictionary: u64,
+    base: u64,
+    mutation: DescriptorMutation,
+) -> u64 {
+    let Ok(text) = thread_local_name(py, name) else {
+        return MoltObject::none().bits();
+    };
+    if text == "__dict__" {
+        let label = thread_local_label(py, local, base);
+        return raise_exception(
+            py,
+            BuiltinExc::AttributeError,
+            &format!("'{label}' object attribute '__dict__' is read-only"),
+        );
+    }
+    if let Ok(false) = mutate_attr_with_dict(py, local, name, dictionary, mutation) {
+        return attr_error_with_obj(py, thread_local_label(py, local, base), &text, local);
+    }
+    MoltObject::none().bits()
+}
+
+pub(crate) fn molt_local_set_attr_attached_body(
+    _py: &crate::PyToken<'_>,
+    local: u64,
+    name: u64,
+    value: u64,
+    dictionary: u64,
+    base: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let mutation = DescriptorMutation::Set(value);
+        thread_local_mutation(py, local, name, dictionary, base, mutation)
+    })
+}
+
+pub(crate) fn molt_local_del_attr_attached_body(
+    _py: &crate::PyToken<'_>,
+    local: u64,
+    name: u64,
+    dictionary: u64,
+    base: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        thread_local_mutation(
+            py,
+            local,
+            name,
+            dictionary,
+            base,
+            DescriptorMutation::Delete,
+        )
+    })
+}
+
 /// Raw C PyObject_GenericSetAttr assignment: descriptor/storage only.
 pub(crate) fn generic_set_attr_name(object: u64, name: u64, value: u64) -> Result<(), ()> {
     crate::with_gil_entry_nopanic!(py, {

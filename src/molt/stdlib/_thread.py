@@ -354,6 +354,89 @@ def _excepthook(
 
 
 # ---------------------------------------------------------------------------
+# Thread-local data
+# ---------------------------------------------------------------------------
+
+_local_new = _require_intrinsic("molt_local_new")
+_local_get_dict = _require_intrinsic("molt_local_get_dict")
+_local_forget_dict = _require_intrinsic("molt_local_forget_dict")
+_local_get_attr = _require_intrinsic("molt_local_get_attr")
+_local_set_attr = _require_intrinsic("molt_local_set_attr")
+_local_del_attr = _require_intrinsic("molt_local_del_attr")
+_local_drop = _require_intrinsic("molt_local_drop")
+
+
+class _LocalData:
+    """The dictionaries of one ``_local`` and the arguments of its ``__init__``."""
+
+    __slots__ = ("handle", "args", "kwargs")
+
+    def __init__(self, args, kwargs, _new=_local_new) -> None:
+        self.handle = _new()
+        self.args = args
+        self.kwargs = kwargs
+
+    def __del__(self, _drop=_local_drop) -> None:
+        _drop(self.handle)
+
+
+def _local_dict(
+    local,
+    _get_field=object.__getattribute__,
+    _get=_local_get_dict,
+    _forget=_local_forget_dict,
+):
+    """The dictionary of this thread. The first use in a thread runs ``__init__``."""
+    data = _get_field(local, "_local__data")
+    found = _get(data.handle, False)
+    if found is None:
+        found = _get(data.handle, True)
+        try:
+            type(local).__init__(local, *data.args, **data.kwargs)
+        except BaseException:
+            _forget(data.handle)
+            raise
+    return found
+
+
+class _local:
+    """Thread-local data"""
+
+    __slots__ = ("_local__data", "__weakref__")
+
+    def __new__(
+        cls,
+        /,
+        *args,
+        _molt_data=_LocalData,
+        _molt_get=_local_get_dict,
+        **kwargs,
+    ):
+        if (args or kwargs) and cls.__init__ is object.__init__:
+            raise TypeError("Initialization arguments are not supported")
+        self = object.__new__(cls)
+        data = _molt_data(args, kwargs)
+        # The call of the class runs ``__init__`` for the thread that makes it.
+        _molt_get(data.handle, True)
+        object.__setattr__(self, "_local__data", data)
+        return self
+
+    def __getattribute__(self, name, /, *, _dict=_local_dict, _get=_local_get_attr):
+        found = _dict(self)
+        if name == "__dict__":
+            return found
+        return _get(self, name, found, _local)
+
+    def __setattr__(
+        self, name, value, /, *, _dict=_local_dict, _set=_local_set_attr
+    ) -> None:
+        _set(self, name, value, _dict(self), _local)
+
+    def __delattr__(self, name, /, *, _dict=_local_dict, _del=_local_del_attr) -> None:
+        _del(self, name, _dict(self), _local)
+
+
+# ---------------------------------------------------------------------------
 # Joinable threads: the interface that ``threading`` reads
 # ---------------------------------------------------------------------------
 
@@ -458,6 +541,15 @@ for _name in (
     "_signal_set_interrupt",
     "_thread_excepthook",
     "_struct_sequence_type",
+    "_local_new",
+    "_local_get_dict",
+    "_local_forget_dict",
+    "_local_get_attr",
+    "_local_set_attr",
+    "_local_del_attr",
+    "_local_drop",
+    "_local_dict",
+    "_LocalData",
 ):
     globals().pop(_name, None)
 

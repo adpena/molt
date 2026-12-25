@@ -1864,9 +1864,13 @@ pub enum RuntimeCallable {
     molt_list_reverse = 0xFFFFFFCCBD6DC9A7,
     molt_list_sort = 0xFFFFFF32E1AF7F55,
     molt_load_intrinsic_runtime = 0xFFFFFFC664191237,
+    molt_local_del_attr = 0xFFFFFFA2540BC5AF,
     molt_local_drop = 0xFFFFFF5934CB1D3B,
+    molt_local_forget_dict = 0xFFFFFF839A446A81,
+    molt_local_get_attr = 0xFFFFFF6ED9CFD01A,
     molt_local_get_dict = 0xFFFFFFD9C95E9D35,
     molt_local_new = 0xFFFFFF9C005A5143,
+    molt_local_set_attr = 0xFFFFFF3676B17710,
     molt_locale_constants = 0xFFFFFF9C35A841B2,
     molt_locale_getdefaultlocale = 0xFFFFFF6160B080B4,
     molt_locale_getencoding = 0xFFFFFFDF805D109A,
@@ -5275,9 +5279,13 @@ const _: () = {
     assert!(RuntimeCallable::molt_list_reverse.key() == runtime_callable_key("molt_list_reverse"));
     assert!(RuntimeCallable::molt_list_sort.key() == runtime_callable_key("molt_list_sort"));
     assert!(RuntimeCallable::molt_load_intrinsic_runtime.key() == runtime_callable_key("molt_load_intrinsic_runtime"));
+    assert!(RuntimeCallable::molt_local_del_attr.key() == runtime_callable_key("molt_local_del_attr"));
     assert!(RuntimeCallable::molt_local_drop.key() == runtime_callable_key("molt_local_drop"));
+    assert!(RuntimeCallable::molt_local_forget_dict.key() == runtime_callable_key("molt_local_forget_dict"));
+    assert!(RuntimeCallable::molt_local_get_attr.key() == runtime_callable_key("molt_local_get_attr"));
     assert!(RuntimeCallable::molt_local_get_dict.key() == runtime_callable_key("molt_local_get_dict"));
     assert!(RuntimeCallable::molt_local_new.key() == runtime_callable_key("molt_local_new"));
+    assert!(RuntimeCallable::molt_local_set_attr.key() == runtime_callable_key("molt_local_set_attr"));
     assert!(RuntimeCallable::molt_locale_constants.key() == runtime_callable_key("molt_locale_constants"));
     assert!(RuntimeCallable::molt_locale_getdefaultlocale.key() == runtime_callable_key("molt_locale_getdefaultlocale"));
     assert!(RuntimeCallable::molt_locale_getencoding.key() == runtime_callable_key("molt_locale_getencoding"));

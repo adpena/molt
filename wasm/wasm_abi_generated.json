@@ -10932,9 +10932,21 @@
       "context": "Attached",
       "physical_symbol": "molt_load_super_method__molt_context_b975588d9db84349"
     },
+    "molt_local_del_attr": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_del_attr__molt_context_b975588d9db84349"
+    },
     "molt_local_drop": {
       "context": "Attached",
       "physical_symbol": "molt_local_drop__molt_context_b975588d9db84349"
+    },
+    "molt_local_forget_dict": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_forget_dict__molt_context_b975588d9db84349"
+    },
+    "molt_local_get_attr": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_get_attr__molt_context_b975588d9db84349"
     },
     "molt_local_get_dict": {
       "context": "Attached",
@@ -10943,6 +10955,10 @@
     "molt_local_new": {
       "context": "Attached",
       "physical_symbol": "molt_local_new__molt_context_b975588d9db84349"
+    },
+    "molt_local_set_attr": {
+      "context": "Attached",
+      "physical_symbol": "molt_local_set_attr__molt_context_b975588d9db84349"
     },
     "molt_locale_constants": {
       "context": "Attached",
@@ -20002,9 +20018,13 @@
     "literal_cell_fill": "molt_literal_cell_fill__molt_context_b975588d9db84349",
     "load_intrinsic_runtime": "molt_load_intrinsic_runtime__molt_context_b975588d9db84349",
     "load_super_method": "molt_load_super_method__molt_context_b975588d9db84349",
+    "local_del_attr": "molt_local_del_attr__molt_context_b975588d9db84349",
     "local_drop": "molt_local_drop__molt_context_b975588d9db84349",
+    "local_forget_dict": "molt_local_forget_dict__molt_context_b975588d9db84349",
+    "local_get_attr": "molt_local_get_attr__molt_context_b975588d9db84349",
     "local_get_dict": "molt_local_get_dict__molt_context_b975588d9db84349",
     "local_new": "molt_local_new__molt_context_b975588d9db84349",
+    "local_set_attr": "molt_local_set_attr__molt_context_b975588d9db84349",
     "locale_constants": "molt_locale_constants__molt_context_b975588d9db84349",
     "locale_getencoding": "molt_locale_getencoding__molt_context_b975588d9db84349",
     "locale_setlocale": "molt_locale_setlocale__molt_context_b975588d9db84349",
@@ -23050,9 +23070,13 @@
     "molt_literal_cell_fill__molt_context_b975588d9db84349": "molt_literal_cell_fill__molt_context_b975588d9db84349",
     "molt_load_intrinsic_runtime__molt_context_b975588d9db84349": "molt_load_intrinsic_runtime__molt_context_b975588d9db84349",
     "molt_load_super_method__molt_context_b975588d9db84349": "molt_load_super_method__molt_context_b975588d9db84349",
+    "molt_local_del_attr__molt_context_b975588d9db84349": "molt_local_del_attr__molt_context_b975588d9db84349",
     "molt_local_drop__molt_context_b975588d9db84349": "molt_local_drop__molt_context_b975588d9db84349",
+    "molt_local_forget_dict__molt_context_b975588d9db84349": "molt_local_forget_dict__molt_context_b975588d9db84349",
+    "molt_local_get_attr__molt_context_b975588d9db84349": "molt_local_get_attr__molt_context_b975588d9db84349",
     "molt_local_get_dict__molt_context_b975588d9db84349": "molt_local_get_dict__molt_context_b975588d9db84349",
     "molt_local_new__molt_context_b975588d9db84349": "molt_local_new__molt_context_b975588d9db84349",
+    "molt_local_set_attr__molt_context_b975588d9db84349": "molt_local_set_attr__molt_context_b975588d9db84349",
     "molt_locale_constants__molt_context_b975588d9db84349": "molt_locale_constants__molt_context_b975588d9db84349",
     "molt_locale_getdefaultlocale__molt_context_b975588d9db84349": "molt_locale_getdefaultlocale__molt_context_b975588d9db84349",
     "molt_locale_getencoding__molt_context_b975588d9db84349": "molt_locale_getencoding__molt_context_b975588d9db84349",

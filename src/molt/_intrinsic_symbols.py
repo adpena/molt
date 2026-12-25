@@ -852,7 +852,11 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_barrier_broken": ("molt_barrier_broken", 1),
     "molt_barrier_drop": ("molt_barrier_drop", 1),
     "molt_local_new": ("molt_local_new", 0),
-    "molt_local_get_dict": ("molt_local_get_dict", 1),
+    "molt_local_get_dict": ("molt_local_get_dict", 2),
+    "molt_local_forget_dict": ("molt_local_forget_dict", 1),
+    "molt_local_get_attr": ("molt_local_get_attr", 4),
+    "molt_local_set_attr": ("molt_local_set_attr", 5),
+    "molt_local_del_attr": ("molt_local_del_attr", 4),
     "molt_local_drop": ("molt_local_drop", 1),
     "molt_queue_new": ("molt_queue_new", 1),
     "molt_queue_lifo_new": ("molt_queue_lifo_new", 1),
@@ -2396,7 +2400,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xc92313cf88109a3d
-INTRINSIC_MANIFEST_FINGERPRINT = 0x79b3babe9538f554
+INTRINSIC_MANIFEST_FINGERPRINT = 0xf6dbbd86e52978e2
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:
