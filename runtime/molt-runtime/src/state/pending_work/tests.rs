@@ -265,7 +265,12 @@ fn allocation_pressure_notifies_the_inline_gate_and_service_collects_it() {
         assert_eq!(state.gc.generation_stats()[0].collections, before + 1);
         assert_eq!(
             word.0.load(Ordering::Relaxed) & PendingWorkKind::GarbageCollection.mask(),
-            0
+            0,
+            "counts {:?}, scheduled {}, stats {:?}, runtime word {}",
+            state.gc.counts(),
+            state.gc.collection_scheduled(),
+            state.gc.generation_stats()[0],
+            std::ptr::eq(word, &*state.pending_work),
         );
         for ptr in roots {
             crate::dec_ref_bits(py, crate::MoltObject::from_ptr(ptr).bits());
