@@ -1616,7 +1616,29 @@ step 3.
 6. **Add reuse to the same solver.** A sealed library layer and a per-program
    delta are the solve with stored layers, not a second mechanism. They follow
    the first judged program. Exercise cold, retained and edited builds,
-   including removal of a provider and replacement at the same path.
+   including removal of a provider and replacement at the same path. A stored
+   fact records every process-state cell it read, an absent `sys.modules`
+   entry included. This extends the initializer rule in
+   `discovery_value_flow.md`, "Reuse stays monotone", to every stored fact:
+   the read below happens in a called function, not in an initializer.
+   Exercise two programs that answer one library read differently:
+   `dataclasses` reads `sys.modules.get('typing')`, so a program that never
+   loads `typing` and one that does must each get the right `ClassVar`
+   answer. The read happens when a class is decorated, not when
+   `dataclasses` is imported: decorate one class before `typing` loads and
+   one after.
+
+   The baseline before the switch, not a removable amount: these are whole
+   phases on the path the switch deletes. Measured on main `1daaabffa3` (2026-12-24, ARM
+   guest under load, dev profile, Cranelift, tools built, run
+   `20261225T010750Z-e4f5f13f`): a tiny program reaches 388 modules and
+   1,133 standard-library units. Cold it takes 123.6 s: discovery 34.3,
+   lowering 10.3, code generation 72.3, link 2.1. Unchanged it takes 51.0 s:
+   discovery 29.5, lowering 9.9, code generation 4.5, link 1.9. After a
+   one-line edit it takes 54.5 s, of which discovery and lowering are 42.
+   In the unchanged and the edit run, code generation reuses 1,133 of 1,133
+   units. In this run discovery and
+   lowering cost almost as much unchanged as cold.
 
 The schema for the crossings that remain until the switch lives in
 `runtime/backend_protocol.toml` (version
