@@ -2,10 +2,15 @@ from __future__ import annotations
 import threading
 import time
 from types import SimpleNamespace
+from typing import IO, TYPE_CHECKING
 
 import pytest
 
 from tools.memory_guard_core import process_custody
+
+if TYPE_CHECKING:
+    import subprocess
+    from collections.abc import Callable, Mapping
 
 # A wait's bound detects a hang; it never asserts speed. Presubmit runs these
 # tests beside builds, where a slow thread or child is not a stuck one. The
@@ -694,7 +699,17 @@ def test_exit_census_failure_is_recorded_and_the_child_is_still_reaped(monkeypat
 _BLOCK_UNTIL_SIGNALLED = "import threading\nthreading.Event().wait()\n"
 
 
-def _reserved_session_leader(code: str, *args: str, exit_census=None, stdout=None):
+def _reserved_session_leader(
+    code: str,
+    *args: str,
+    exit_census: Callable[[], Mapping[int, process_custody.ProcessSample]]
+    | None = None,
+    stdout: IO[bytes] | int | None = None,
+) -> tuple[
+    subprocess.Popen[bytes],
+    process_custody.ChildExecutionClock,
+    process_custody.GuardedChildProcess,
+]:
     """A raw POSIX session leader that its ChildExecutionClock holds unreaped."""
     import subprocess
     import sys
@@ -806,7 +821,7 @@ def test_an_aborted_root_takes_its_group_with_it(census_works: bool) -> None:
     if os.name != "posix":
         pytest.skip("POSIX process-group identity rests on the reap")
 
-    def census():
+    def census() -> Mapping[int, process_custody.ProcessSample]:
         if not census_works:
             raise RuntimeError("process table unavailable")
         return process_custody._process_model.sample_processes()
