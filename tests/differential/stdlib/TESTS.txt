@@ -1544,6 +1544,7 @@ tests/differential/stdlib/math_predicates_basic.py
 tests/differential/stdlib/math_remaining_intrinsics_basic.py
 tests/differential/stdlib/math_trig_hyperbolic_basic.py
 tests/differential/stdlib/math_trunc_frexp.py
+tests/differential/stdlib/module_annotations_spec_dropped_during_read.py
 tests/differential/stdlib/module_metadata_at_first_statement.py
 tests/differential/stdlib/module_metadata_pkg/__init__.py
 tests/differential/stdlib/module_metadata_pkg/fails.py

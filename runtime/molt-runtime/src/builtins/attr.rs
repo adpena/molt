@@ -606,12 +606,16 @@ unsafe fn module_attr_lookup_impl(
                 }
                 match dict_get_in_place(py, dictionary, key)? {
                     None => true,
-                    Some(spec) => !crate::builtins::platform::spec_is_initializing(
-                        py,
-                        spec,
-                        crate::builtins::module_table::ModuleImportPolicy::CImport,
-                    )
-                    .map_err(|_| ())?,
+                    // The flag read can run Python that deletes `__spec__`.
+                    Some(spec) => {
+                        let spec = crate::builtins::exceptions::ExceptionValue::pin(py, spec);
+                        !crate::builtins::platform::spec_is_initializing(
+                            py,
+                            spec.bits(),
+                            crate::builtins::module_table::ModuleImportPolicy::CImport,
+                        )
+                        .map_err(|_| ())?
+                    }
                 }
             };
             let annotate = if pep649_enabled(py) {
