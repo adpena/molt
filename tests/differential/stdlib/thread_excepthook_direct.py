@@ -41,6 +41,36 @@ def report(thread, exc=ValueError("v"), stream=True):
     return text and repr(text.getvalue().replace(str(_thread.get_ident()), "IDENT"))
 
 
+class Stream:
+    """A stream that records its calls and fails at one of them."""
+
+    def __init__(self, fail):
+        self.calls = []
+        self.fail = fail
+
+    def record(self, call):
+        self.calls.append(call)
+        if call == self.fail:
+            raise OSError(call)
+
+    def write(self, text):
+        self.record(text)
+
+    def flush(self):
+        self.record("FLUSH")
+
+
+def failing(fail):
+    kept = sys.stderr
+    stream = sys.stderr = Stream(fail)
+    try:
+        _thread._excepthook(Args((ValueError, ValueError("v"), None, named)))
+    except OSError as error:
+        return error, stream.calls
+    finally:
+        sys.stderr = kept
+
+
 named = Named()
 named.name = "worker"
 print(Args.__module__, Args.__name__, Args.__match_args__, repr(Args.__doc__))
@@ -57,3 +87,6 @@ show("no stream", lambda: report(None, stream=False))
 show("no _stderr", lambda: report(named, stream=False))
 named._stderr = None
 show("_stderr None", lambda: report(named, stream=False))
+for fail in ("Exception in thread ", "worker", ":\n"):
+    show("stream fails", lambda: failing(fail))
+show("flush fails", lambda: failing("FLUSH")[0])

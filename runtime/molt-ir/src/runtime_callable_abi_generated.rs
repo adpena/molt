@@ -10693,6 +10693,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_thread_excepthook",
+        arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_thread_handle_new",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -10728,37 +10733,7 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_thread_native_id",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_thread_registry_active_count",
-        arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_thread_registry_current",
-        arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_thread_registry_forget",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_thread_registry_register",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_thread_registry_set_main",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_thread_registry_snapshot",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -26401,6 +26376,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_thread_drop__molt_context_b975588d9db84349",
         },
+        "molt_thread_excepthook" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_thread_excepthook__molt_context_b975588d9db84349",
+        },
         "molt_thread_handle_new" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_thread_handle_new__molt_context_b975588d9db84349",
@@ -26429,10 +26408,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_thread_main_ident__molt_context_b975588d9db84349",
         },
-        "molt_thread_native_id" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_thread_native_id__molt_context_b975588d9db84349",
-        },
         "molt_thread_poll" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_thread_poll__molt_context_b975588d9db84349",
@@ -26440,26 +26415,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_thread_registry_active_count" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_thread_registry_active_count__molt_context_b975588d9db84349",
-        },
-        "molt_thread_registry_current" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_thread_registry_current__molt_context_b975588d9db84349",
-        },
-        "molt_thread_registry_forget" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_thread_registry_forget__molt_context_b975588d9db84349",
-        },
-        "molt_thread_registry_register" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_thread_registry_register__molt_context_b975588d9db84349",
-        },
-        "molt_thread_registry_set_main" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_thread_registry_set_main__molt_context_b975588d9db84349",
-        },
-        "molt_thread_registry_snapshot" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_thread_registry_snapshot__molt_context_b975588d9db84349",
         },
         "molt_thread_shutdown" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -26496,10 +26451,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_threading_available" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_threading_available__molt_context_b975588d9db84349",
-        },
-        "molt_threading_bootstrap_main" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_threading_bootstrap_main__molt_context_b975588d9db84349",
         },
         "molt_threading_event_is_set" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -26540,14 +26491,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_threading_next_token" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_threading_next_token__molt_context_b975588d9db84349",
-        },
-        "molt_threading_parse_registry_record" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_threading_parse_registry_record__molt_context_b975588d9db84349",
-        },
-        "molt_threading_registry_record_tuple" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_threading_registry_record_tuple__molt_context_b975588d9db84349",
         },
         "molt_time_altzone" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

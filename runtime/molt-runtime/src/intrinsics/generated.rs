@@ -16652,6 +16652,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_drop),
     },
     IntrinsicSpec {
+        name: "molt_thread_excepthook",
+        symbol: "molt_thread_excepthook",
+        arity: 4,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_excepthook),
+    },
+    IntrinsicSpec {
         name: "molt_thread_handle_new",
         symbol: "molt_thread_handle_new",
         arity: 1,
@@ -16708,60 +16716,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_main_ident),
     },
     IntrinsicSpec {
-        name: "molt_thread_native_id",
-        symbol: "molt_thread_native_id",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_native_id),
-    },
-    IntrinsicSpec {
         name: "molt_thread_registry_active_count",
         symbol: "molt_thread_registry_active_count",
         arity: 0,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_registry_active_count),
-    },
-    IntrinsicSpec {
-        name: "molt_thread_registry_current",
-        symbol: "molt_thread_registry_current",
-        arity: 0,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_registry_current),
-    },
-    IntrinsicSpec {
-        name: "molt_thread_registry_forget",
-        symbol: "molt_thread_registry_forget",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_registry_forget),
-    },
-    IntrinsicSpec {
-        name: "molt_thread_registry_register",
-        symbol: "molt_thread_registry_register",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_registry_register),
-    },
-    IntrinsicSpec {
-        name: "molt_thread_registry_set_main",
-        symbol: "molt_thread_registry_set_main",
-        arity: 2,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_registry_set_main),
-    },
-    IntrinsicSpec {
-        name: "molt_thread_registry_snapshot",
-        symbol: "molt_thread_registry_snapshot",
-        arity: 0,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_registry_snapshot),
     },
     IntrinsicSpec {
         name: "molt_thread_shutdown",
@@ -18885,4 +18845,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x83f211de698bb44a;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xa91b8e2878930340;
