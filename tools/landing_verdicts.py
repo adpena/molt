@@ -398,8 +398,9 @@ def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
                 at = found.start() + 2
             count += after_fn and token == leaf
             after_fn = token == "fn"
-    # A comment that never ends after ``fn`` may hide the name.
-    return count + (depth > 0)
+    # A comment that never ends after ``fn`` may hide the name, also beside
+    # one real definition: it counts as two, so no rename reads it as one.
+    return count + 2 * (depth > 0)
 
 
 def _holders(git: Git, base: str, head: str, leaf: str) -> Iterator[str]:
