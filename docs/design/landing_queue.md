@@ -521,8 +521,8 @@ nothing. The row's file holds `fn name` on the base. At the head no Rust file
 in the tree holds `fn name`, in any package, so a test that a `cfg`, a
 feature, a filter or a move kept from running is still a loss. A `renamed to`
 row that keeps the name exempts its own file, which must then hold the name
-exactly once; that file must be in a selected package and the new identity
-must pass. The search is by name, on the safe side: any other function of
+exactly once, written as plain `fn name`; that file must be in a selected
+package and the new identity must pass. The search is by name, on the safe side: any other function of
 the same name in the tree refuses the retirement. It reads `fn`, white space,
 then the name, in `.rs` files. It does not see a test that the lane rewrote
 into a macro call, moved by `include!` into a file of another kind, or

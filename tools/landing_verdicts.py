@@ -373,14 +373,31 @@ def _definitions(git: Git, commit: str, source: str, leaf: str) -> int:
 def _definers(git: Git, commit: str, leaf: str) -> Iterator[str]:
     """Every Rust file in ``commit`` that holds ``fn <leaf>``, in any package."""
     found = git._run(
-        ["grep", "-z", "-l", "-w", "-F", "-e", leaf, commit, "--", "*.rs"],
+        [
+            "grep",
+            "--no-color",
+            "-z",
+            "-l",
+            "-w",
+            "-F",
+            "-e",
+            leaf,
+            commit,
+            "--",
+            "*.rs",
+        ],
         check=False,
     )
     if found.returncode not in (0, 1):
         raise RuntimeError(f"git grep failed in {commit}: {found.stderr.strip()}")
     for entry in found.stdout.split("\0"):
         path = entry.partition(":")[2]
-        if path and _definitions(git, commit, path, leaf):
+        if not path:
+            continue
+        held = git._run(["ls-tree", "-z", "--name-only", commit, "--", path]).stdout
+        if not held:
+            raise RuntimeError(f"git grep named {path!r}, which {commit} does not hold")
+        if _definitions(git, commit, path, leaf):
             yield path
 
 
