@@ -1,3 +1,4 @@
+# MOLT_ENV: MOLT_CAPABILITIES=fs,env,time,random,thread.spawn,thread.shared
 """Purpose: the states of a `_thread` handle that `threading` never reaches (HF-1490).
 
 A handle exists before its thread, takes one thread, refuses a join by its own
