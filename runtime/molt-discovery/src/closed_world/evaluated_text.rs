@@ -25,6 +25,8 @@ use crate::value::{PyInt, Scalar};
 
 /// Expressions and sequence elements that one call may produce, on all paths.
 const MAX_STEPS: usize = 50_000;
+/// The bytes of text that one step pays for.
+const STEP_BYTES: usize = 64;
 const MAX_PATHS: usize = 256;
 const MAX_TEXTS: usize = 8;
 
@@ -51,7 +53,8 @@ impl TextMode {
 pub enum MissCause {
     /// The text depends on a value the build does not know.
     UnknownValue,
-    /// The call produced more than [`MAX_STEPS`] values.
+    /// The call needs more than [`MAX_STEPS`] steps. A value is one step, and
+    /// so are [`STEP_BYTES`] bytes of text.
     Steps,
     /// The body has more than [`MAX_PATHS`] paths.
     Paths,
@@ -73,6 +76,10 @@ pub enum MissCause {
     /// `eval` or `exec` is read as a value: an alias, an argument or an
     /// attribute of `builtins`. The build does not follow the value.
     Indirect,
+    /// The value read here may be the builtin, and nothing proves that it is
+    /// not: a name that the module also binds, an attribute of another owner,
+    /// or the literal name in a call or a subscript.
+    Unproven,
     /// No reached call gives the function its arguments.
     NoCall,
 }
@@ -114,45 +121,7 @@ impl InitialNames {
                 .and_modify(|known| *known = None)
                 .or_insert(identity);
         };
-        let mut pending = vec![Tree::ROOT];
-        while let Some(id) = pending.pop() {
-            match tree.node(id) {
-                Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => bind(name, None),
-                Node::Name { id: name, ctx } if *ctx != crate::tree::Ctx::Load => bind(name, None),
-                Node::Import { names, .. } => {
-                    for &alias in names {
-                        let Node::Alias { name, asname } = tree.node(alias) else {
-                            continue;
-                        };
-                        let whole = asname.is_some() || !name.contains('.');
-                        let identity = whole.then(|| canonical_import_identity(name)).flatten();
-                        bind(tree.import_binding(alias), identity);
-                    }
-                }
-                Node::ImportFrom { names, .. } => {
-                    for &alias in names {
-                        bind(tree.import_binding(alias), None);
-                    }
-                }
-                Node::ExceptHandler { name, .. } => {
-                    if let Some(name) = name {
-                        bind(name, None);
-                    }
-                }
-                Node::Lambda { .. }
-                | Node::GeneratorExp { .. }
-                | Node::ListComp { .. }
-                | Node::SetComp { .. }
-                | Node::DictComp { .. } => continue,
-                _ => {}
-            }
-            if !matches!(
-                tree.node(id),
-                Node::FunctionDef { .. } | Node::ClassDef { .. }
-            ) {
-                pending.extend(tree.children(id));
-            }
-        }
+        scope_bindings(tree, vec![Tree::ROOT], &mut bind);
         for id in tree.walk(Tree::ROOT) {
             if let Node::Global { names } = tree.node(id) {
                 for name in names {
@@ -179,12 +148,98 @@ impl InitialNames {
         text_mode(self.identity(name))
     }
 
+    /// Whether `name` holds the builtin `compile` when the module starts.
+    pub(super) fn is_compile(&self, name: &str) -> bool {
+        self.identity(name) == Some(PythonIdentity::BUILTIN_COMPILE)
+    }
+
     fn identity(&self, name: &str) -> Option<PythonIdentity> {
         match self.names.get(name) {
             Some(identity) => *identity,
             None => builtin_identity(name).map(|(identity, _)| identity),
         }
     }
+}
+
+/// Each name that the scope of `pending` binds, with the module it imports.
+/// A nested function, class or comprehension binds only its own name here.
+fn scope_bindings(
+    tree: &Tree,
+    mut pending: Vec<NodeId>,
+    bind: &mut dyn FnMut(&str, Option<PythonIdentity>),
+) {
+    while let Some(id) = pending.pop() {
+        match tree.node(id) {
+            Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => bind(name, None),
+            Node::Name { id: name, ctx } if *ctx != crate::tree::Ctx::Load => bind(name, None),
+            Node::Import { names, .. } => {
+                for &alias in names {
+                    let Node::Alias { name, asname } = tree.node(alias) else {
+                        continue;
+                    };
+                    let whole = asname.is_some() || !name.contains('.');
+                    let identity = whole.then(|| canonical_import_identity(name)).flatten();
+                    bind(tree.import_binding(alias), identity);
+                }
+            }
+            Node::ImportFrom { names, .. } => {
+                for &alias in names {
+                    bind(tree.import_binding(alias), None);
+                }
+            }
+            Node::ExceptHandler { name, .. } => {
+                if let Some(name) = name {
+                    bind(name, None);
+                }
+            }
+            Node::Lambda { .. }
+            | Node::GeneratorExp { .. }
+            | Node::ListComp { .. }
+            | Node::SetComp { .. }
+            | Node::DictComp { .. } => continue,
+            _ => {}
+        }
+        if !matches!(
+            tree.node(id),
+            Node::FunctionDef { .. } | Node::ClassDef { .. }
+        ) {
+            pending.extend(tree.children(id));
+        }
+    }
+}
+
+/// Whether the read of `name` at `read` is certainly a variable of a function
+/// around it. A default or a decorator belongs to the scope outside.
+pub(super) fn is_function_local(tree: &Tree, read: NodeId, name: &str) -> bool {
+    let mut inner = read;
+    while let Some(scope) = tree.parent(inner) {
+        let (args, body): (NodeId, &[NodeId]) = match tree.node(scope) {
+            Node::FunctionDef { args, body, .. } => (*args, body),
+            Node::Lambda { args, body } => (*args, std::slice::from_ref(body)),
+            _ => {
+                inner = scope;
+                continue;
+            }
+        };
+        if body.contains(&inner) {
+            let mut local = tree
+                .children(args)
+                .into_iter()
+                .any(|id| matches!(tree.node(id), Node::Arg { arg, .. } if &**arg == name));
+            let mut outside = false;
+            scope_bindings(tree, body.to_vec(), &mut |bound, _| local |= bound == name);
+            for id in body.iter().flat_map(|&root| tree.walk(root)) {
+                if let Node::Global { names } | Node::Nonlocal { names } = tree.node(id) {
+                    outside |= names.iter().any(|outer| &**outer == name);
+                }
+            }
+            if local && !outside {
+                return true;
+            }
+        }
+        inner = scope;
+    }
+    false
 }
 
 /// The builtin a call of `eval` or `exec` names, when no binding shadows it.
@@ -371,8 +426,14 @@ impl<'a> Path<'a> {
     /// The elements of a sequence, each paid for. Every loop over the elements
     /// of a value reads them here.
     fn elements(&mut self, results: &mut Results, sequence: ResultId) -> Option<Vec<ResultId>> {
-        let elements = results.known_elements(sequence)?;
-        self.spend(elements.len()).then_some(elements)
+        let length = results.known_length(sequence)?;
+        self.spend(length).then_some(())?;
+        results.known_elements(sequence)
+    }
+
+    /// Pay for `bytes` bytes of text before they are made.
+    fn spend_text(&mut self, bytes: usize) -> bool {
+        self.spend(bytes.div_ceil(STEP_BYTES))
     }
 
     /// The next choice of this path. A new choice opens the other one.
@@ -707,7 +768,11 @@ impl<'a> Path<'a> {
                 let Some(object) = self.object(*owner) else {
                     return;
                 };
-                self.objects[object] = results.with_element(self.objects[object], index, value);
+                let list = self.objects[object];
+                self.objects[object] = match self.elements(results, list) {
+                    Some(_) => results.with_element(list, index, value),
+                    None => results.unknown,
+                };
             }
             Node::Attribute { value: owner, .. } => {
                 if let Some(object) = self.object(*owner) {
@@ -732,10 +797,20 @@ impl<'a> Path<'a> {
         operator: Operator,
         right: ResultId,
     ) -> ResultId {
-        if operator == Operator::Add
-            && let Some(joined) = results.concatenated(left, right)
-        {
-            return joined;
+        if operator == Operator::Add {
+            let texts = results.text_bytes(left).zip(results.text_bytes(right));
+            let lists = results.known_length(left).zip(results.known_length(right));
+            let paid = match (texts, lists) {
+                (Some((left, right)), _) => self.spend_text(left + right),
+                (None, Some((left, right))) => self.spend(left + right),
+                (None, None) => true,
+            };
+            if !paid {
+                return results.unknown;
+            }
+            if let Some(joined) = results.concatenated(left, right) {
+                return joined;
+            }
         }
         results.binary(left, operator, right)
     }
@@ -805,7 +880,14 @@ impl<'a> Path<'a> {
             }
             let owner = self.value(results, *value);
             if let Some(method) = StringMethod::named(attr)
-                && let Some(result) = results.string_method(self.unicode, owner, method, &values)
+                && (method != StringMethod::Join
+                    || values
+                        .first()
+                        .is_some_and(|&parts| self.elements(results, parts).is_some()))
+                && let Some(result) =
+                    results.string_method(self.unicode, owner, method, &values, &mut |bytes| {
+                        self.spend_text(bytes)
+                    })
             {
                 return result;
             }
@@ -872,7 +954,9 @@ impl<'a> Path<'a> {
         use PythonIdentity as Id;
         match (operation, values) {
             (Operation::Intern, [text]) => (results.get(*text).kind == Kind::Str).then_some(*text),
-            (Operation::Native(Id::BUILTIN_STR), [value]) => results.display_string(*value),
+            (Operation::Native(Id::BUILTIN_STR), [value]) => {
+                results.display_string(*value, &mut |bytes| self.spend_text(bytes))
+            }
             (Operation::Native(Id::BUILTIN_LEN), [value]) => {
                 let length = self.elements(results, *value)?.len();
                 Some(results.scalar(integer(length), true))
@@ -1059,7 +1143,8 @@ impl FactLookup for Path<'_> {
                             format_spec: None,
                         } => {
                             let value = self.value(results, *value);
-                            results.formatted(value, *conversion)
+                            results
+                                .formatted(value, *conversion, &mut |bytes| self.spend_text(bytes))
                         }
                         Node::FormattedValue { .. } => None,
                         _ => Some(self.value(results, part)),
@@ -1068,7 +1153,9 @@ impl FactLookup for Path<'_> {
                 let parts: Option<Vec<ResultId>> = parts.into_iter().collect();
                 Some(
                     parts
-                        .and_then(|parts| results.joined_strings(&parts))
+                        .and_then(|parts| {
+                            results.joined_strings(&parts, &mut |bytes| self.spend_text(bytes))
+                        })
                         .unwrap_or(results.unknown),
                 )
             }

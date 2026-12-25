@@ -8,14 +8,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::evaluated_text::{
-    InitialNames, Miss, MissCause, TextArguments, TextMode, evaluated_texts,
+    InitialNames, Miss, MissCause, TextArguments, TextMode, evaluated_texts, is_function_local,
 };
 use super::program::{DemandDiscovery, ModuleId, ProgramSource, SourceIdentity};
 use super::transfer::SourceOrigin;
 use crate::PythonString;
 use crate::catalog_generated::canonical_import_identity;
 use crate::facts::result::Results;
-use crate::tree::{Node, NodeId, SourceKey, Tree};
+use crate::tree::{Constant, Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
 use molt_python_identity::PythonIdentity;
 
@@ -109,13 +109,24 @@ pub(super) fn text_sites(tree: &Tree) -> Vec<TextSite> {
         .collect()
 }
 
-/// Every other read of `eval` or `exec` that the source spells: the name as a
-/// value, an attribute of `builtins`, and an import from it. A name that a
-/// program computes, as in `getattr(builtins, "ex" + "ec")`, is not here.
-fn indirect_reads(tree: &Tree, sites: &[TextSite]) -> Vec<(NodeId, TextMode)> {
+/// Every other place where the source spells `eval` or `exec` and may get the
+/// builtin. Only a variable of a function is certainly another value; what
+/// nothing decides is [`MissCause::Unproven`]. A name that a program computes,
+/// as in `getattr(builtins, "ex" + "ec")`, is not here.
+pub(super) fn indirect_reads(
+    tree: &Tree,
+    sites: &[TextSite],
+) -> Vec<(NodeId, TextMode, MissCause)> {
     let mode = |name: &str| match name {
         "eval" => Some(TextMode::Eval),
         "exec" => Some(TextMode::Exec),
+        _ => None,
+    };
+    let literal = |id: NodeId| match tree.node(id) {
+        Node::Constant {
+            value: Constant::Str(text),
+            ..
+        } => text.as_utf8().and_then(mode),
         _ => None,
     };
     let nodes = tree.walk(Tree::ROOT);
@@ -123,6 +134,7 @@ fn indirect_reads(tree: &Tree, sites: &[TextSite]) -> Vec<(NodeId, TextMode)> {
         Node::Name { id, .. } => mode(id).is_some(),
         Node::Attribute { attr, .. } => mode(attr).is_some(),
         Node::Alias { name, .. } => mode(name).is_some(),
+        Node::Constant { .. } => literal(id).is_some(),
         _ => false,
     });
     if !spelled {
@@ -154,14 +166,39 @@ fn indirect_reads(tree: &Tree, sites: &[TextSite]) -> Vec<(NodeId, TextMode)> {
             Node::Name { id: name, ctx }
                 if *ctx == crate::tree::Ctx::Load && !called.contains(&id) =>
             {
-                reads.extend(names.text_builtin(name).map(|mode| (id, mode)));
-            }
-            Node::Attribute { value, attr, .. } => {
-                if let Node::Name { id: owner, .. } = tree.node(*value)
-                    && builtins.contains(&**owner)
+                if let Some(mode) = mode(name)
+                    && !is_function_local(tree, id, name)
                 {
-                    reads.extend(mode(attr).map(|mode| (id, mode)));
+                    let cause = match names.text_builtin(name) {
+                        Some(_) => MissCause::Indirect,
+                        None => MissCause::Unproven,
+                    };
+                    reads.push((id, mode, cause));
                 }
+            }
+            Node::Attribute { value, attr, ctx } if *ctx == crate::tree::Ctx::Load => {
+                let cause = match tree.node(*value) {
+                    Node::Name { id: owner, .. } if builtins.contains(&**owner) => {
+                        MissCause::Indirect
+                    }
+                    _ => MissCause::Unproven,
+                };
+                reads.extend(mode(attr).map(|mode| (id, mode, cause)));
+            }
+            // The mode of `compile` is a word, not a name.
+            Node::Call { func, args, .. } => {
+                if let Node::Name { id, .. } = tree.node(*func)
+                    && names.is_compile(id)
+                {
+                    continue;
+                }
+                reads.extend(
+                    args.iter()
+                        .filter_map(|&arg| Some((arg, literal(arg)?, MissCause::Unproven))),
+                );
+            }
+            Node::Subscript { slice, .. } => {
+                reads.extend(literal(*slice).map(|mode| (*slice, mode, MissCause::Unproven)));
             }
             Node::ImportFrom { module, names, .. }
                 if module.as_deref().and_then(canonical_import_identity)
@@ -169,7 +206,7 @@ fn indirect_reads(tree: &Tree, sites: &[TextSite]) -> Vec<(NodeId, TextMode)> {
             {
                 for &alias in names {
                     if let Node::Alias { name, .. } = tree.node(alias) {
-                        reads.extend(mode(name).map(|mode| (alias, mode)));
+                        reads.extend(mode(name).map(|mode| (alias, mode, MissCause::Indirect)));
                     }
                 }
             }
@@ -219,9 +256,8 @@ impl ProgramTexts {
                 source,
             } = source(id);
             let tree = source.tree();
-            for (read, mode) in indirect_reads(tree, source.text_sites()) {
+            for (read, mode, cause) in indirect_reads(tree, source.text_sites()) {
                 let span = tree.source_key(read);
-                let cause = MissCause::Indirect;
                 let row = SiteTexts {
                     mode,
                     texts: BTreeSet::new(),

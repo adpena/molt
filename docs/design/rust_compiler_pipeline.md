@@ -3244,7 +3244,7 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
   These calls have a rule, and no other call does: `str`, `len`, `list`, `tuple`, `map` over `str` or `sys.intern`, `sys.intern`, `isinstance`, `type`, `enumerate`, and the string operations above. `reversed`,
   `zip`, `dict`, `set` and `sorted` read their arguments and give *unknown*. "Reads only" is a column of this one table in the evaluator. HF-1445 owns the effects of all natives, and the
   column goes when that table exists. The rules are typed ids. None names a library function.
-- **Limits.** 50,000 values, 256 paths and 8 texts for each call. All paths of a call share the values: each statement, each expression and each element that a construct visits is one. Over a limit the call gives no text, and the build says so. `rename=True` doubts every field: three fields give 8 texts, four
+- **Limits.** 50,000 steps, 256 paths and 8 texts for each call. All paths of a call share the steps: each statement, each expression and each element that a construct visits is one, and so are 64 bytes of a text, paid before the text is made. Over a limit the call gives no text, and the build says so. `rename=True` doubts every field: three fields give 8 texts, four
   give 16 and refuse.
 - **Admission is a fixed analysis.** It runs in discovery. No backend, profile or optimization level changes it.
 
@@ -3301,7 +3301,7 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
 - **A miss has a closed Rust type at each of its three deciders.** `MissCause`: discovery has no text for the call. `TextRefusal`: the compiler has no body for a text. `TextMiss`: the
   running program refuses, and this gives the message of `NotImplementedError`. The three know different facts, so one enum for all would hold cases that its reader can never see. A build miss holds the span of the call.
 - **The site report** has one row for each site in the reached modules: the texts themselves, then each miss with its cause. A site is a call of `eval` or `exec`, or another read of one that the source
-  spells: an alias, an argument, `builtins.exec`, or `from builtins import exec`. A name that a program computes, as in `getattr(builtins, "ex" + "ec")`, is not in the report, and it refuses at run time. The compiler writes the
+  spells: an alias, an argument, `builtins.exec`, or `from builtins import exec`. A place that may give the builtin, and that nothing proves otherwise, has a row with the cause `Unproven`: a name that the module also binds, `exec` read from another owner, and the literal name in a call or a subscript, as in `getattr(builtins, "exec")`. A variable of a function has no row. A name that a program computes, as in `getattr(builtins, "ex" + "ec")`, is not in the report, and it refuses at run time. The compiler writes the
   rows to its log as `MOLT_BACKEND: text ...` when it seals a program. The daemon keeps that log. A compiler that runs without the daemon loses it. The Python driver also puts the rows in
   `closed_world_binding_fallbacks`, only when build diagnostics are on.
 - A text that does not parse gets no body. At run time it is a miss and raises `NotImplementedError`, as the owner ruled. CPython raises `SyntaxError`.

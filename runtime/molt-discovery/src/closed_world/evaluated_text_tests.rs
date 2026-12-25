@@ -3,6 +3,7 @@
 use super::evaluated_text::{
     EvaluatedTexts, InitialNames, MissCause, TextArguments, TextMode, evaluated_texts,
 };
+use super::program_texts::{indirect_reads, text_sites};
 use super::tests::tree_of;
 use crate::facts::result::Results;
 use crate::tree::{Node, NodeId, Tree};
@@ -123,6 +124,8 @@ fn work_over_known_elements_is_bounded() {
         "[list(map(str, s)) for b in s for c in s]",
         "[[list(map(str, s)) for b in s] for c in s]",
         "[[len(list(enumerate(s))) for b in s] for c in s]",
+        // 1,200 texts of 4,000 bytes: few values, many bytes.
+        "[[s.replace('x', 'xxxxxxxxxx') for b in s] for c in 'abc']",
     ] {
         let module = format!("def build(s):\n x = {body}\n eval(s)\n");
         let call = format!("build({:?})", "x".repeat(400));
@@ -166,5 +169,44 @@ fn a_text_that_is_not_known_is_a_miss() {
             [cause],
             "{call}"
         );
+    }
+}
+
+/// Each place that may give the builtin has a row, and a variable of a
+/// function has none. A default is read outside its function.
+#[test]
+fn a_read_that_may_be_the_builtin_has_a_row() {
+    use MissCause::{Indirect, Unproven};
+    let causes = |source: &str| -> Vec<MissCause> {
+        let tree = tree_of(source, 15);
+        indirect_reads(&tree, &text_sites(&tree))
+            .into_iter()
+            .map(|(_, _, cause)| cause)
+            .collect()
+    };
+    for (source, expected) in [
+        (
+            "import builtins\ngetattr(builtins, 'exec')('1')\n",
+            vec![Unproven],
+        ),
+        (
+            "import builtins\nbuiltins.__dict__['exec']('1')\n",
+            vec![Unproven],
+        ),
+        ("exec('1')\nexec = print\n", vec![Unproven]),
+        (
+            "def f():\n global exec\n exec = print\nexec('1')\n",
+            vec![Unproven],
+        ),
+        ("cursor.exec('1')\n", vec![Unproven]),
+        ("def f(exec=exec): exec('1')\n", vec![Indirect]),
+        ("exec = print\ndef f(exec): exec('1')\n", vec![]),
+        (
+            "exec = print\ndef f():\n def g(exec): pass\n exec('1')\n",
+            vec![Unproven],
+        ),
+        ("compile('1', 'f', 'exec')\n", vec![]),
+    ] {
+        assert_eq!(causes(source), expected, "{source}");
     }
 }

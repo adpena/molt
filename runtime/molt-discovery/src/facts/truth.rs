@@ -22,7 +22,7 @@ use super::result::{
 /// Bounds checked before allocation: beyond them a fold forgets the
 /// constant and keeps the exact kind and mandatory evaluation.
 pub(super) const BINARY_FOLD_MAX_SEQUENCE_LENGTH: u64 = 4096;
-const BINARY_FOLD_MAX_INTEGER_BITS: u64 = 4096;
+pub(super) const BINARY_FOLD_MAX_INTEGER_BITS: u64 = 4096;
 
 /// Alternatives and inert facts that name no value symbol.
 pub(super) fn non_symbol_identities() -> IdentityMask {

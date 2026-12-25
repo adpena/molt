@@ -984,7 +984,9 @@ show("computed", lambda: collections.namedtuple("Computed", fields)(1, 2))
 show("subclass", lambda: eval(Text("1 + 1"), {}))
 show("locals", lambda: eval("p", {}, {"p": 1}))
 show("mapping", lambda: eval("1 + 1", Mapping()))
-show("program function", lambda: through("1 + 2"))
+show("program function", lambda: through("1 + 1"))
+show("bytes", lambda: eval(b"1 + 1", {}))
+show("module globals", lambda: eval("1 + 1", globals()))
 collections.len = lambda names: 1
 show("changed", fixed)
 """,
@@ -1000,11 +1002,13 @@ show("changed", fixed)
         "locals": "The call has locals of its own.",
         "mapping": "The globals are not an exact dict.",
         "program function": "The build compiled no such text for the call at line",
+        "bytes": "The source is not an exact str.",
+        "module globals": "The globals belong to a module.",
         "changed": "The build compiled no such text for the call at line",
     }
     answers = dict(line.split(": ", 1) for line in oracle.splitlines())
     lines = [line for line in res.stdout.splitlines() if ": " in line]
-    assert len(lines) == len(answers) == 8, res.stdout
+    assert len(lines) == len(answers) == 10, res.stdout
     for line in lines:
         name, answer = line.split(": ", 1)
         if name in refused:

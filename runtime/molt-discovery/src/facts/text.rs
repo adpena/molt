@@ -3,13 +3,13 @@
 //! The byte kernels are the ones the runtime runs, so a folded text equals the
 //! text the program builds.
 
-use molt_obj_model::byte_replace::replace_bytes;
+use molt_obj_model::byte_replace::{count_replaced, replace_bytes};
 use molt_obj_model::unicode::UnicodeData;
 use ruff_python_ast::ConversionFlag;
 
 use super::builtin_shapes::split_parts;
 use super::result::{Item, Kind, ResultId, Results};
-use super::truth::BINARY_FOLD_MAX_SEQUENCE_LENGTH;
+use super::truth::{BINARY_FOLD_MAX_INTEGER_BITS, BINARY_FOLD_MAX_SEQUENCE_LENGTH};
 use crate::PythonString;
 use crate::value::{PyInt, Scalar};
 
@@ -36,7 +36,28 @@ impl StringMethod {
     }
 }
 
+/// Asks the caller to pay for bytes of text before they are made.
+pub type Pay<'p> = &'p mut dyn FnMut(usize) -> bool;
+
+/// Admit a text of `bytes` bytes: under the limit of a fact, and paid for.
+fn admit(bytes: usize, pay: Pay) -> Option<()> {
+    (bytes as u64 <= BINARY_FOLD_MAX_SEQUENCE_LENGTH && pay(bytes)).then_some(())
+}
+
 impl Results {
+    /// The bytes of an exact `str`.
+    pub fn text_bytes(&self, result: ResultId) -> Option<usize> {
+        Some(self.text(result)?.as_surrogatepass_bytes().len())
+    }
+
+    /// How many elements [`Self::known_elements`] gives, before it makes them.
+    pub fn known_length(&self, sequence: ResultId) -> Option<usize> {
+        match self.get(sequence).items {
+            Some(items) => Some(self.item_list(items).len()),
+            None => Some(self.text(sequence)?.code_points().count()),
+        }
+    }
+
     /// The exact `str` a result is.
     fn text(&self, result: ResultId) -> Option<&PythonString> {
         match &self.get(result).value.as_ref()?.0 {
@@ -60,6 +81,7 @@ impl Results {
         owner: ResultId,
         method: StringMethod,
         arguments: &[ResultId],
+        pay: Pay,
     ) -> Option<ResultId> {
         match (method, arguments) {
             (StringMethod::IsIdentifier, []) => {
@@ -71,7 +93,12 @@ impl Results {
             (StringMethod::Join, [elements]) => {
                 let elements = self.known_elements(*elements)?;
                 let separator = self.text(owner)?.as_surrogatepass_bytes();
-                let mut joined = Vec::new();
+                let mut bytes = separator.len() * elements.len().saturating_sub(1);
+                for element in &elements {
+                    bytes += self.text_bytes(*element)?;
+                }
+                admit(bytes, pay)?;
+                let mut joined = Vec::with_capacity(bytes);
                 for (index, element) in elements.iter().enumerate() {
                     if index > 0 {
                         joined.extend_from_slice(separator);
@@ -86,15 +113,15 @@ impl Results {
                 if old.is_empty() {
                     return None;
                 }
-                let replaced = replace_bytes(
-                    self.text(owner)?.as_surrogatepass_bytes(),
-                    old,
-                    self.text(*new)?.as_surrogatepass_bytes(),
-                );
+                let new = self.text(*new)?.as_surrogatepass_bytes();
+                let text = self.text(owner)?.as_surrogatepass_bytes();
+                let count = count_replaced(text, old);
+                admit(text.len() - count * old.len() + count * new.len(), pay)?;
+                let replaced = replace_bytes(text, old, new);
                 self.text_result(&replaced)
             }
             (StringMethod::Split, [] | [_] | [_, _]) => {
-                self.text(owner)?;
+                admit(self.text_bytes(owner)?, pay)?;
                 let parts = split_parts(
                     self,
                     unicode,
@@ -122,17 +149,33 @@ impl Results {
     }
 
     /// `str(value)` for an exact `str`, `int`, `bool` or `None`.
-    pub fn display_string(&mut self, value: ResultId) -> Option<ResultId> {
-        self.formatted(value, ConversionFlag::Str)
+    pub fn display_string(&mut self, value: ResultId, pay: Pay) -> Option<ResultId> {
+        self.formatted(value, ConversionFlag::Str, pay)
     }
 
     /// A replacement field with no format specification.
-    pub fn formatted(&mut self, value: ResultId, conversion: ConversionFlag) -> Option<ResultId> {
+    pub fn formatted(
+        &mut self,
+        value: ResultId,
+        conversion: ConversionFlag,
+        pay: Pay,
+    ) -> Option<ResultId> {
         let text = match (&self.get(value).value.as_ref()?.0, conversion) {
             (Scalar::Str(_), ConversionFlag::None | ConversionFlag::Str) => return Some(value),
-            (Scalar::Str(text), ConversionFlag::Repr) => text.repr(),
+            // A repr has at most four bytes for each byte of its text.
+            (Scalar::Str(text), ConversionFlag::Repr) => {
+                admit(text.as_surrogatepass_bytes().len(), pay)?;
+                text.repr()
+            }
             (_, ConversionFlag::Ascii) => return None,
-            (Scalar::Int(value), _) => value.to_big().to_string(),
+            (Scalar::Int(value), _) => {
+                let bits = value.bit_length();
+                if bits > BINARY_FOLD_MAX_INTEGER_BITS {
+                    return None;
+                }
+                admit(bits as usize / 3 + 2, pay)?;
+                value.to_big().to_string()
+            }
             (Scalar::Bool(true), _) => "True".into(),
             (Scalar::Bool(false), _) => "False".into(),
             (Scalar::None, _) => "None".into(),
@@ -142,8 +185,13 @@ impl Results {
     }
 
     /// The concatenation of an f-string's formatted parts.
-    pub fn joined_strings(&mut self, parts: &[ResultId]) -> Option<ResultId> {
-        let mut joined = Vec::new();
+    pub fn joined_strings(&mut self, parts: &[ResultId], pay: Pay) -> Option<ResultId> {
+        let mut bytes = 0;
+        for part in parts {
+            bytes += self.text_bytes(*part)?;
+        }
+        admit(bytes, pay)?;
+        let mut joined = Vec::with_capacity(bytes);
         for part in parts {
             joined.extend_from_slice(self.text(*part)?.as_surrogatepass_bytes());
         }

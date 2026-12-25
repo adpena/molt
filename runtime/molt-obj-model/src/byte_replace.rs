@@ -4,6 +4,11 @@
 
 use memchr::{memchr, memmem};
 
+/// How often [`replace_bytes`] replaces a `needle` that is not empty.
+pub fn count_replaced(hay: &[u8], needle: &[u8]) -> usize {
+    memmem::find_iter(hay, needle).count()
+}
+
 /// `hay` with each `needle` replaced, as `bytes.replace` gives it. An empty
 /// needle stands between the bytes; `str` places it between code points itself.
 pub fn replace_bytes(hay: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
