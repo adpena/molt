@@ -1868,7 +1868,12 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         "name": "importlib_import_transaction",
         "boxed_call": True,
         "runtime_name": "molt_importlib_import_transaction",
-        "runtime_roots": ["_warnings", "importlib.machinery", "sys", "zipimport"],
+        "runtime_roots": [
+            "_frozen_importlib_external",
+            "_warnings",
+            "sys",
+            "zipimport",
+        ],
         "callable_arity": 5,
         "callable_dispatch": "trampoline",
     }
@@ -3153,7 +3158,7 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
         "__future__",
         "_intrinsics",
     }
-    assert {"builtins", "sys", "_io", "importlib.machinery"} <= core_modules
+    assert {"builtins", "sys", "_io", "_frozen_importlib_external"} <= core_modules
     assert "copyreg" not in core_modules
     required = set()
     for module in sorted(core_modules):
