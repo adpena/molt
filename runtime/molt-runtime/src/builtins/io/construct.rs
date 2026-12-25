@@ -296,7 +296,7 @@ pub(crate) fn new_stream(py: &PyToken<'_>, class: u64) -> u64 {
     }
     let memory = memory.map_or(0, |memory| MoltObject::from_ptr(memory).bits());
     let state = (memory != 0)
-        .then(|| handle::memory_state(MoltFileBackend::Memory(MoltMemoryBackend { pos: 0 })));
+        .then(|| handle::memory_state(MoltFileBackend::Memory(MoltMemoryBackend::default())));
     let owns = state.is_some();
     let pointer = alloc_file_handle_with_state(
         py,
@@ -382,15 +382,9 @@ fn initialize_bytes(py: &PyToken<'_>, self_bits: u64, initial: u64) -> Result<()
             unsafe { crate::object::buffer_exports::bytearray_require_unexported(py, memory) }
         {
             // Through 3.12 the stream lets its content go before it looks at
-            // the exports. The exported buffer stays with its views.
+            // the exports. The views keep the storage as it is.
             if !crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
-                let empty = alloc_bytearray(py, &[]);
-                if !empty.is_null() {
-                    let empty = MoltObject::from_ptr(empty).bits();
-                    let exported = std::mem::replace(&mut handle().mem_bits, empty);
-                    rewind_memory(handle());
-                    dec_ref_bits(py, exported);
-                }
+                rewind_memory(handle(), true);
             }
             return Err(error);
         }
@@ -405,7 +399,7 @@ fn initialize_bytes(py: &PyToken<'_>, self_bits: u64, initial: u64) -> Result<()
             })
             .ok_or_else(failed)?;
         }
-        rewind_memory(handle());
+        rewind_memory(handle(), false);
         lifecycle::enter(handle(), StreamLifecycle::Open).release(py);
     }
     if content.is_none() && !obj_from_bits(initial).is_none() {
@@ -414,16 +408,18 @@ fn initialize_bytes(py: &PyToken<'_>, self_bits: u64, initial: u64) -> Result<()
         if exception_pending(py) {
             return Err(failed());
         }
-        rewind_memory(handle());
+        rewind_memory(handle(), false);
     }
     Ok(())
 }
 
 /// Put the position of a `BytesIO` at the start, with its storage open.
-fn rewind_memory(handle: &MoltFileHandle) {
+fn rewind_memory(handle: &MoltFileHandle, emptied: bool) {
     if let crate::object::StreamBacking::Owned(state) = &handle.backing {
-        *state.backend.lock().unwrap() =
-            Some(MoltFileBackend::Memory(MoltMemoryBackend { pos: 0 }));
+        *state.backend.lock().unwrap() = Some(MoltFileBackend::Memory(MoltMemoryBackend {
+            pos: 0,
+            emptied,
+        }));
     }
 }
 

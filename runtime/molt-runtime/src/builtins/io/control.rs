@@ -469,7 +469,8 @@ unsafe fn memory_seek(
         let (position, end) = match &*backend {
             MoltFileBackend::Text(text) => (text.pos, text.data.len()),
             MoltFileBackend::Memory(memory) => {
-                let end = unsafe { super::buffer::memory_backend_bytes(py, handle) }?.len();
+                let stored = unsafe { super::buffer::memory_backend_bytes(py, handle) }?;
+                let end = memory.content(stored).len();
                 (memory.pos.saturating_sub(unread_bytes(handle)), end)
             }
             MoltFileBackend::File(_) => unreachable!("a memory stream has no descriptor"),
@@ -1039,6 +1040,9 @@ unsafe fn memory_truncate(
                 let Ok(length) = usize::try_from(size) else {
                     return refuse(size);
                 };
+                if position.emptied {
+                    unsafe { super::buffer::drop_emptied(py, position, memory) }?;
+                }
                 if length < unsafe { super::buffer::memory_backend_bytes(py, handle) }?.len() {
                     unsafe {
                         crate::object::buffer_exports::bytearray_mutate(

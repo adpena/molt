@@ -82,6 +82,7 @@ pub(super) unsafe fn backend_read_bytes(
                 let (data, len) = {
                     let bytes = memory_backend_bytes_from_bits(_py, mem_bits)
                         .map_err(BackendReadError::Pending)?;
+                    let bytes = mem.content(bytes);
                     (bytes.as_ptr(), bytes.len())
                 };
                 if mem.pos >= len {
@@ -127,7 +128,10 @@ pub(super) unsafe fn buffered_read_reserve_hint(
             MoltFileBackend::Memory(mem) => {
                 memory_backend_bytes_from_bits(_py, memory_backend_bits(handle))
                     .ok()
-                    .map(|data| data.len().saturating_sub(mem.pos).saturating_add(unread))
+                    .map(|data| {
+                        let length = mem.content(data).len();
+                        length.saturating_sub(mem.pos).saturating_add(unread)
+                    })
             }
             MoltFileBackend::Text(_) => None,
         }
@@ -161,6 +165,9 @@ pub(super) unsafe fn backend_write_bytes(
             MoltFileBackend::Memory(mem) => (|| -> Result<usize, u64> {
                 let ptr = memory_backend_ptr_from_bits(_py, mem_bits)?;
                 crate::object::buffer_exports::bytearray_require_unexported(_py, ptr)?;
+                if mem.emptied {
+                    drop_emptied(_py, mem, ptr)?;
+                }
                 let end = mem.pos.checked_add(bytes.len()).ok_or_else(|| {
                     raise_exception::<u64>(
                         _py,
@@ -185,6 +192,19 @@ pub(super) unsafe fn backend_write_bytes(
             ))),
         }
     }
+}
+
+/// Empty the storage of a stream that lost its content. No view exports it.
+#[cold]
+pub(super) unsafe fn drop_emptied(
+    py: &PyToken<'_>,
+    memory: &mut MoltMemoryBackend,
+    storage: *mut u8,
+) -> Result<(), u64> {
+    unsafe { crate::object::buffer_exports::bytearray_mutate(py, storage, 0, |data| data.clear()) }
+        .ok_or_else(|| MoltObject::none().bits())?;
+    memory.emptied = false;
+    Ok(())
 }
 
 pub(super) unsafe fn backend_flush(
@@ -306,7 +326,11 @@ pub(super) unsafe fn backend_seek(
             let base = match whence {
                 0 => Some(0),
                 1 => Some(memory.pos),
-                2 => Some(unsafe { memory_backend_bytes(py, handle) }?.len()),
+                2 => Some(
+                    memory
+                        .content(unsafe { memory_backend_bytes(py, handle) }?)
+                        .len(),
+                ),
                 _ => None,
             };
             let position = base
@@ -361,9 +385,12 @@ pub(super) unsafe fn backend_truncate(
                 Ok(()) => Ok(()),
                 Err(error) => Err(PathIoError::from_native(error).raise_errno(_py, None)),
             },
-            MoltFileBackend::Memory(_) => {
+            MoltFileBackend::Memory(memory) => {
                 let ptr = memory_backend_ptr_from_bits(_py, memory_backend_bits(handle))?;
                 crate::object::buffer_exports::bytearray_require_unexported(_py, ptr)?;
+                if memory.emptied {
+                    drop_emptied(_py, memory, ptr)?;
+                }
                 let size_usize = usize::try_from(size).map_err(|_| {
                     raise_exception::<u64>(
                         _py,

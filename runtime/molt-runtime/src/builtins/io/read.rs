@@ -1359,6 +1359,10 @@ pub(crate) fn molt_file_getvalue_attached_body(_py: &crate::PyToken<'_>, handle_
                     Ok(data) => data,
                     Err(bits) => return bits,
                 };
+                let data = match &*backend {
+                    MoltFileBackend::Memory(memory) => memory.content(data),
+                    MoltFileBackend::File(_) | MoltFileBackend::Text(_) => data,
+                };
                 let ptr = alloc_bytes(_py, data);
                 if ptr.is_null() {
                     MoltObject::none().bits()
@@ -1407,7 +1411,27 @@ pub(crate) fn molt_file_getbuffer_attached_body(_py: &crate::PyToken<'_>, handle
                     "memory backend missing",
                 );
             }
-            molt_memoryview_new_attached_body(_py, mem_bits)
+            let emptied = match file_handle_physical_state(_py, handle) {
+                Ok(state) => matches!(
+                    state.backend.lock().unwrap().as_ref(),
+                    Some(MoltFileBackend::Memory(memory)) if memory.emptied
+                ),
+                Err(error) => return error,
+            };
+            let view = molt_memoryview_new_attached_body(_py, mem_bits);
+            if !emptied || obj_from_bits(view).is_none() {
+                return view;
+            }
+            // The stream is empty, and its new view exports the storage too.
+            let view = buffered::owned(_py, view);
+            let none = MoltObject::none().bits();
+            crate::object::memoryview::memoryview_slice(
+                _py,
+                obj_from_bits(view.bits()).as_ptr().expect("a memoryview"),
+                none,
+                MoltObject::from_int(0).bits(),
+                none,
+            )
         }
     })
 }

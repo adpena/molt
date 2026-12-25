@@ -654,7 +654,7 @@ fn open_mounted<'a>(
     }
     let memory = MoltObject::from_ptr(memory).bits();
     Ok(Opened {
-        state: super::handle::memory_state(MoltFileBackend::Memory(MoltMemoryBackend { pos: 0 })),
+        state: super::handle::memory_state(MoltFileBackend::Memory(MoltMemoryBackend::default())),
         memory: Some(unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), memory) }),
         writeback: access.writable.then_some((backend, path)),
         of_caller: false,

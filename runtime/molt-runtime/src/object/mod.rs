@@ -952,8 +952,20 @@ pub(crate) enum MoltFileBackend {
     Text(MoltTextBackend),
 }
 
+#[derive(Default)]
 pub(crate) struct MoltMemoryBackend {
     pub(crate) pos: usize,
+    /// The stream lost its content while a view still exported the storage.
+    /// Only a refused `BytesIO.__init__` through Python 3.12 sets it. The
+    /// first change after the views are gone empties the storage and clears it.
+    pub(crate) emptied: bool,
+}
+
+impl MoltMemoryBackend {
+    /// The content of the stream, of the bytes that its storage holds.
+    pub(crate) fn content<'a>(&self, stored: &'a [u8]) -> &'a [u8] {
+        if self.emptied { &[] } else { stored }
+    }
 }
 
 pub(crate) struct MoltTextBackend {
