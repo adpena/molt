@@ -361,6 +361,34 @@ def _rust_package(git: Git, commit: str, source: str) -> str | None:
     return None
 
 
+def _defines(git: Git, commit: str, source: str, leaf: str) -> bool:
+    """Whether ``source`` in ``commit`` holds ``fn <leaf>``. A Git error raises."""
+    if not git._run(["ls-tree", "--name-only", commit, "--", source]).stdout.strip():
+        return False
+    text = git._run(["show", f"{commit}:{source}"]).stdout
+    return re.search(rf"\bfn\s+{re.escape(leaf)}\b", text) is not None
+
+
+def _definers(git: Git, commit: str, leaf: str) -> list[str]:
+    """Every Rust file in ``commit`` that holds ``fn <leaf>``."""
+    found = git._run(
+        [
+            "grep",
+            "-l",
+            "-E",
+            f"fn[[:space:]]+{leaf}([^A-Za-z0-9_]|$)",
+            commit,
+            "--",
+            "*.rs",
+        ],
+        check=False,
+    )
+    if found.returncode not in (0, 1):
+        raise RuntimeError(f"git grep failed in {commit}: {found.stderr.strip()}")
+    paths = (line.partition(":")[2] for line in found.stdout.splitlines())
+    return [path for path in paths if _defines(git, commit, path, leaf)]
+
+
 def retired_rust_tests(
     git: Git,
     base: str,
@@ -372,12 +400,12 @@ def retired_rust_tests(
     """A proof or a reason for each pass a direct Cargo gate lost.
 
     A libtest identity names no file, so the row does: its node is the source
-    file, then the whole identity. Three facts establish absence, where pytest
-    has collection. The paired run reports the identity under no status. The
-    file held ``fn <leaf>`` on the base and holds none at the head, so a test
-    that a ``cfg`` or a filter merely did not run is still a loss. The file's
-    package is one the gate selects, so the same path in another crate cannot
-    answer. The row and its citing commit then prove the rest, as for pytest.
+    file, then the whole identity. Source and the paired run establish absence,
+    where pytest has collection. The paired run reports the identity under no
+    status. The row's file held ``fn <leaf>`` on the base. At the head no Rust
+    file of a package the gate selects by name holds ``fn <leaf>``, so a test
+    that a ``cfg``, a feature, a filter or a move kept from running is still a
+    loss. The row and its citing commit then prove the rest, as for pytest.
     """
     reported: set[str] = set()
     for unit in paired:
@@ -391,49 +419,61 @@ def retired_rust_tests(
     packages = {
         value for flag, value in zip(flags, flags[1:]) if flag in ("-p", "--package")
     } | {flag.partition("=")[2] for flag in flags if flag.startswith("--package=")}
+
+    def selected(commit: str, source: str) -> bool:
+        return _rust_package(git, commit, source) in packages
+
     rows: dict[str, list[RetiredTest]] = {}
     for _, cases in _owner_rulings(git, base).values():
         for case in cases:
             source, _, identity = case.node.partition("::")
-            if source.endswith(".rs"):
+            if source.endswith(".rs") and selected(base, source):
                 rows.setdefault(identity, []).append(case)
     reasons: dict[str, Retirement | str] = {}
     nodes: dict[str, str] = {}
     for identity in sorted(lost):
+        leaf = identity.rpartition("::")[2]
+        cases = rows.get(identity, ())
         if identity in reported:
             reasons[identity] = "the candidate still reports the test"
-            continue
-        cases = [
-            case
-            for case in rows.get(identity, ())
-            if not packages
-            or _rust_package(git, base, case.node.partition("::")[0]) in packages
-        ]
-        if len(cases) != 1:
+        elif not packages:
+            reasons[identity] = "the gate selects no package by name"
+        elif not re.fullmatch(r"\w+", leaf, re.ASCII):
+            reasons[identity] = "the identity does not end in a function name"
+        elif len(cases) != 1:
             reasons[identity] = (
                 RetirementRefusal.AMBIGUOUS if cases else RetirementRefusal.NO_ROW
             )
-            continue
-        source = cases[0].node.partition("::")[0]
-        defined = re.compile(rf"\bfn\s+{re.escape(identity.rpartition('::')[2])}\b")
-        before = git._run(["show", f"{base}:{source}"], check=False)
-        after = git._run(["show", f"{head}:{source}"], check=False)
-        if before.returncode or not defined.search(before.stdout):
+        elif not _defines(git, base, cases[0].node.partition("::")[0], leaf):
             reasons[identity] = "the row's file did not define the test on the base"
-        elif not after.returncode and defined.search(after.stdout):
-            reasons[identity] = "the row's file still defines the test"
         else:
             nodes[cases[0].node] = identity
     passed = {test for unit in paired for test in unit.passed_tests}
     for node, proof in _row_proofs(git, base, head, frozenset(nodes)).items():
+        identity = nodes[node]
+        leaf = identity.rpartition("::")[2]
         if not isinstance(proof, Retirement):
-            reasons[nodes[node]] = proof
-        elif not (proof.replacement or proof.mechanism):
-            reasons[nodes[node]] = RetirementRefusal.NO_REASON
-        elif proof.replacement and proof.replacement.partition("::")[2] not in passed:
-            reasons[nodes[node]] = RetirementRefusal.REPLACEMENT
-        else:
-            reasons[nodes[node]] = proof
+            reasons[identity] = proof
+            continue
+        if not (proof.replacement or proof.mechanism):
+            reasons[identity] = RetirementRefusal.NO_REASON
+            continue
+        moved, _, successor = (proof.replacement or "").partition("::")
+        if proof.replacement and not (
+            successor in passed
+            and moved.endswith(".rs")
+            and selected(head, moved)
+            and _defines(git, head, moved, successor.rpartition("::")[2])
+        ):
+            reasons[identity] = RetirementRefusal.REPLACEMENT
+            continue
+        kept = [
+            path
+            for path in _definers(git, head, leaf)
+            if selected(head, path)
+            and not (path == moved and successor.rpartition("::")[2] == leaf)
+        ]
+        reasons[identity] = f"{kept[0]} still defines the test" if kept else proof
     return reasons
 
 

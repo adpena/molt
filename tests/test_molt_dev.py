@@ -11139,14 +11139,16 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
     # does. The row names the file; the source and the paired run prove absence.
     _, work = origin_and_clone
     lib, other = "crates/a/src/lib.rs", "crates/b/src/lib.rs"
-    body = (
-        "mod m {\n    #[test]\n    fn stable() {}\n    #[test]\n    fn gone() {}\n}\n"
-    )
+    gone, old = "    #[test]\n    fn gone() {}\n", "    #[test]\n    fn old() {}\n"
+    body = "mod m {\n    #[test]\n    fn stable() {}\n" + gone + old + "}\n"
+    module = "crates/a/src/m.rs"
     files = {
         str(LEDGER_PATH): (
             f"## Open\n\n| HF-1 | feature | retired-test `{lib}::m::gone` "
-            f"deleted with `{lib}`. |\n"
+            f"deleted with `{lib}`; retired-test `{lib}::m::old` renamed to "
+            f"`{other}::m::stable` with the same assertions. |\n"
         ),
+        module: "",
         "crates/a/Cargo.toml": '[package]\nname = "a"\n',
         "crates/b/Cargo.toml": '[package]\nname = "b"\n',
         lib: body,
@@ -11160,21 +11162,26 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
     git = Git(work)
     start = git.head_sha()
 
-    def head(text: str, *later: str) -> str:
+    def head(text: str, *later: str, moved: str = "") -> str:
         _git(work, "checkout", "-q", "--detach", start)
+        (work / module).write_text(moved, encoding="utf-8")
         for content, message in ((text, "delete\n\nRetires: HF-1"), *zip(later, later)):
             (work / lib).write_text(content, encoding="utf-8")
             _git(work, "commit", "-q", "-am", message)
         return git.head_sha()
 
     def retire(
-        commit: str, after: str, crate: str = "a", lost: str = "m::gone"
+        commit: str,
+        after: str,
+        select: tuple[str, ...] = ("-p", "a"),
+        lost: str = "m::gone",
     ) -> admission.Outcome:
-        selected = SelectedGate(("cargo", "test", "-p", crate, "--lib"), ("cargo",))
+        selected = SelectedGate(("cargo", "test", *select, "--lib"), ("cargo",))
+        run = len(list(tmp_path.iterdir()))
         units = []
         for label, stdout in (
-            (f"before-{commit[:8]}-{crate}-{len(after)}", stable + suite(lost, "ok")),
-            (f"after-{commit[:8]}-{crate}-{len(after)}", after),
+            (f"before-{run}", stable + suite(lost, "ok")),
+            (f"after-{run}", after),
         ):
             directory = tmp_path / label
             directory.mkdir()
@@ -11197,7 +11204,7 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
         ).outcome
 
     stable = suite("m::stable", "ok")
-    deleted = head(body.replace("    #[test]\n    fn gone() {}\n", ""))
+    deleted = head(body.replace(gone, "").replace(old, ""))
     assert retire(deleted, stable) is admission.Outcome.LANDED
     # Reported under another status, the test is not absent.
     assert (
@@ -11210,15 +11217,19 @@ def test_cargo_comparison_requires_the_recorded_test_paths(
         is admission.Outcome.REFUSED
     )
     # The same path in another crate is another test.
-    assert retire(deleted, stable, crate="b") is admission.Outcome.REFUSED
+    assert retire(deleted, stable, ("-p", "b")) is admission.Outcome.REFUSED
+    # A gate that names no package cannot bind the row's file to its run.
+    assert retire(deleted, stable, ("--workspace",)) is admission.Outcome.REFUSED
+    # A replacement in a crate the gate does not run answers nothing.
+    assert retire(deleted, stable, lost="m::old") is admission.Outcome.REFUSED
     # A test that a cfg turned off is still in its file.
     gated = head(body.replace("fn gone", "#[cfg(any())]\n    fn gone"))
     assert retire(gated, stable) is admission.Outcome.REFUSED
+    # A module that moved with its test still holds it.
+    away = head("mod m;\n", moved=body.replace("fn gone", "#[cfg(any())]\n    fn gone"))
+    assert retire(away, stable) is admission.Outcome.REFUSED
     # The citing commit must be the only change to the file.
-    again = head(
-        body.replace("    #[test]\n    fn gone() {}\n", ""),
-        body.replace("    #[test]\n    fn gone() {}\n", "    // later\n"),
-    )
+    again = head(body.replace(gone, ""), body.replace(gone, "    // later\n"))
     assert retire(again, stable) is admission.Outcome.REFUSED
 
 

@@ -512,12 +512,20 @@ a self-granted ruling or an uncited deletion leaves the obligation open.
 A Rust test of a direct `cargo test` gate leaves by the same row and the same
 citing commit. A libtest identity names no file, so the row's node is the
 source file, then the whole identity:
-`runtime/x/src/a.rs::a::tests::name`. Three facts establish absence in place
-of collection. The paired candidate run reports the identity under no status;
-an ignored case is reported. The row's file holds `fn name` on the base and
-none at the head, so a test that a `cfg` or a filter did not run is still a
-loss. The file's package is one the gate selects with `-p`, so the same path
-in another crate answers nothing. Inline tests share a file with their code:
+`runtime/x/src/a.rs::a::tests::name`. Source and the paired run establish
+absence in place of collection. The paired candidate run reports the identity
+under no status; an ignored case is reported. The gate selects its packages by
+name with `-p`, and the row's file is in one of them, so the same path in
+another crate answers nothing and a gate that names no package retires
+nothing. The row's file holds `fn name` on the base. At the head no Rust file
+of a selected package holds `fn name`, so a test that a `cfg`, a feature, a
+filter or a move to another file kept from running is still a loss. A
+`renamed to` row exempts only its own file, and that file must be in a
+selected package and hold the new name. The search is by name, on the safe
+side: a second function of the same name in those packages refuses the
+retirement, and a test that a macro writes cannot retire. It does not see a
+test whose source lies outside the selected packages.
+Inline tests share a file with their code:
 the citing commit deletes the code and its tests together, and no other
 commit of the lane changes that file. The count rule below does not apply to
 Rust: its file is the text before the first `::`, which for a libtest
