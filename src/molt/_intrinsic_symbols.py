@@ -806,20 +806,15 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_thread_handle_set_done": ("molt_thread_handle_set_done", 1),
     "molt_thread_shutdown": ("molt_thread_shutdown", 0),
     "molt_thread_main_ident": ("molt_thread_main_ident", 0),
+    "molt_thread_excepthook": ("molt_thread_excepthook", 4),
     "molt_thread_join": ("molt_thread_join", 2),
     "molt_thread_is_alive": ("molt_thread_is_alive", 1),
     "molt_thread_ident": ("molt_thread_ident", 1),
-    "molt_thread_native_id": ("molt_thread_native_id", 1),
     "molt_thread_current_ident": ("molt_thread_current_ident", 0),
     "molt_thread_current_native_id": ("molt_thread_current_native_id", 0),
     "molt_thread_drop": ("molt_thread_drop", 1),
     "molt_thread_stack_size_get": ("molt_thread_stack_size_get", 0),
     "molt_thread_stack_size_set": ("molt_thread_stack_size_set", 1),
-    "molt_thread_registry_set_main": ("molt_thread_registry_set_main", 2),
-    "molt_thread_registry_register": ("molt_thread_registry_register", 3),
-    "molt_thread_registry_forget": ("molt_thread_registry_forget", 1),
-    "molt_thread_registry_snapshot": ("molt_thread_registry_snapshot", 0),
-    "molt_thread_registry_current": ("molt_thread_registry_current", 0),
     "molt_thread_registry_active_count": ("molt_thread_registry_active_count", 0),
     "molt_lock_new": ("molt_lock_new", 0),
     "molt_lock_acquire": ("molt_lock_acquire", 3),
@@ -2402,7 +2397,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xc92313cf88109a3d
-INTRINSIC_MANIFEST_FINGERPRINT = 0x004d0a108f0c2508
+INTRINSIC_MANIFEST_FINGERPRINT = 0x84bdb68c885808db
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

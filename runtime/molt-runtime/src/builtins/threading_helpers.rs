@@ -10,7 +10,7 @@
 use crate::BuiltinExc;
 use crate::builtins::numbers::int_bits_from_i64;
 use crate::builtins::pytime::{PyTimeRound, nanoseconds_from_seconds_object};
-use crate::object::builders::{alloc_string, alloc_tuple};
+use crate::object::builders::alloc_string;
 use crate::{
     MoltObject, PyToken, bits_from_ptr, call_callable3, is_truthy, obj_from_bits, raise_exception,
 };
@@ -188,70 +188,6 @@ pub(crate) unsafe fn molt_threading_invoke_hooks_attached_body(
             MoltObject::none().bits()
         })
     }
-}
-
-/// Parses a thread registry record tuple into a validated tuple.
-/// Returns the record as-is if valid (the Python side extracts fields).
-/// Raises RuntimeError if the record is malformed.
-pub(crate) unsafe fn molt_threading_parse_registry_record_attached_body(
-    _py: &crate::PyToken<'_>,
-    record_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let obj = obj_from_bits(record_bits);
-        if obj.is_none() {
-            return raise_exception::<u64>(
-                _py,
-                BuiltinExc::RuntimeError,
-                "invalid thread registry record",
-            );
-        }
-        // Pass through validated record
-        record_bits
-    })
-}
-
-/// Bootstraps the main thread registry entry.
-/// Delegates to molt_thread_registry_set_main.
-pub(crate) unsafe fn molt_threading_bootstrap_main_attached_body(
-    _py: &crate::PyToken<'_>,
-    name_bits: u64,
-    daemon_bits: u64,
-) -> u64 {
-    unsafe {
-        crate::molt_thread_registry_set_main_attached_body(_py, name_bits, daemon_bits);
-    }
-    MoltObject::none().bits()
-}
-
-/// Constructs a Thread-from-registry-record result tuple.
-/// `name_bits`, `daemon_bits`, `ident_bits`, `native_id_bits`, `alive_bits` -
-/// individual field bits already extracted from the record.
-/// Returns a 5-tuple for the Python side.
-pub(crate) unsafe fn molt_threading_registry_record_tuple_attached_body(
-    _py: &crate::PyToken<'_>,
-    name_bits: u64,
-    daemon_bits: u64,
-    ident_bits: u64,
-    native_id_bits: u64,
-    alive_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let ptr = alloc_tuple(
-            py,
-            &[
-                name_bits,
-                daemon_bits,
-                ident_bits,
-                native_id_bits,
-                alive_bits,
-            ],
-        );
-        if ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        bits_from_ptr(ptr)
-    })
 }
 
 // ── Threading Lock wrappers ──────────────────────────────────────────────

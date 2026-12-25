@@ -2861,6 +2861,7 @@ pub enum RuntimeCallable {
     molt_thread_current_ident = 0xFFFFFFA834A1A447,
     molt_thread_current_native_id = 0xFFFFFFDC5AF310A5,
     molt_thread_drop = 0xFFFFFFB801FE8A54,
+    molt_thread_excepthook = 0xFFFFFF01675773E9,
     molt_thread_handle_new = 0xFFFFFF733E620C9D,
     molt_thread_handle_set_done = 0xFFFFFFE4DB2BB407,
     molt_thread_handle_start = 0xFFFFFF352559D123,
@@ -2868,14 +2869,8 @@ pub enum RuntimeCallable {
     molt_thread_is_alive = 0xFFFFFFD6C102BA56,
     molt_thread_join = 0xFFFFFFF8FE0B0322,
     molt_thread_main_ident = 0xFFFFFFAA1265F608,
-    molt_thread_native_id = 0xFFFFFF3EE491BB83,
     molt_thread_poll = 0xFFFFFF4F41552D3B,
     molt_thread_registry_active_count = 0xFFFFFFA75EFD996D,
-    molt_thread_registry_current = 0xFFFFFFF499BD18C4,
-    molt_thread_registry_forget = 0xFFFFFF0D928A811E,
-    molt_thread_registry_register = 0xFFFFFF70349A8BAA,
-    molt_thread_registry_set_main = 0xFFFFFF9824417A52,
-    molt_thread_registry_snapshot = 0xFFFFFFAAF231F376,
     molt_thread_shutdown = 0xFFFFFFDC6E24FC16,
     molt_thread_spawn = 0xFFFFFF649E1E4C78,
     molt_thread_spawn_shared = 0xFFFFFF88EBC6FF57,
@@ -6278,6 +6273,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_thread_current_ident.key() == runtime_callable_key("molt_thread_current_ident"));
     assert!(RuntimeCallable::molt_thread_current_native_id.key() == runtime_callable_key("molt_thread_current_native_id"));
     assert!(RuntimeCallable::molt_thread_drop.key() == runtime_callable_key("molt_thread_drop"));
+    assert!(RuntimeCallable::molt_thread_excepthook.key() == runtime_callable_key("molt_thread_excepthook"));
     assert!(RuntimeCallable::molt_thread_handle_new.key() == runtime_callable_key("molt_thread_handle_new"));
     assert!(RuntimeCallable::molt_thread_handle_set_done.key() == runtime_callable_key("molt_thread_handle_set_done"));
     assert!(RuntimeCallable::molt_thread_handle_start.key() == runtime_callable_key("molt_thread_handle_start"));
@@ -6285,14 +6281,8 @@ const _: () = {
     assert!(RuntimeCallable::molt_thread_is_alive.key() == runtime_callable_key("molt_thread_is_alive"));
     assert!(RuntimeCallable::molt_thread_join.key() == runtime_callable_key("molt_thread_join"));
     assert!(RuntimeCallable::molt_thread_main_ident.key() == runtime_callable_key("molt_thread_main_ident"));
-    assert!(RuntimeCallable::molt_thread_native_id.key() == runtime_callable_key("molt_thread_native_id"));
     assert!(RuntimeCallable::molt_thread_poll.key() == runtime_callable_key("molt_thread_poll"));
     assert!(RuntimeCallable::molt_thread_registry_active_count.key() == runtime_callable_key("molt_thread_registry_active_count"));
-    assert!(RuntimeCallable::molt_thread_registry_current.key() == runtime_callable_key("molt_thread_registry_current"));
-    assert!(RuntimeCallable::molt_thread_registry_forget.key() == runtime_callable_key("molt_thread_registry_forget"));
-    assert!(RuntimeCallable::molt_thread_registry_register.key() == runtime_callable_key("molt_thread_registry_register"));
-    assert!(RuntimeCallable::molt_thread_registry_set_main.key() == runtime_callable_key("molt_thread_registry_set_main"));
-    assert!(RuntimeCallable::molt_thread_registry_snapshot.key() == runtime_callable_key("molt_thread_registry_snapshot"));
     assert!(RuntimeCallable::molt_thread_shutdown.key() == runtime_callable_key("molt_thread_shutdown"));
     assert!(RuntimeCallable::molt_thread_spawn.key() == runtime_callable_key("molt_thread_spawn"));
     assert!(RuntimeCallable::molt_thread_spawn_shared.key() == runtime_callable_key("molt_thread_spawn_shared"));

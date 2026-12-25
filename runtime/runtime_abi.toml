@@ -7338,12 +7338,6 @@ runtime_name = "molt_thread_join"
 callable_arity = 2
 
 [[import]]
-name = "thread_native_id"
-type = 2
-runtime_name = "molt_thread_native_id"
-callable_arity = 1
-
-[[import]]
 name = "thread_poll"
 type = 2
 runtime_poll = true

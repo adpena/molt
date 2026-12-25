@@ -12,20 +12,15 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_thread_handle_set_done" => Some(crate::molt_thread_handle_set_done as *const ()),
         "molt_thread_shutdown" => Some(crate::molt_thread_shutdown as *const ()),
         "molt_thread_main_ident" => Some(crate::molt_thread_main_ident as *const ()),
+        "molt_thread_excepthook" => Some(crate::molt_thread_excepthook as *const ()),
         "molt_thread_join" => Some(crate::molt_thread_join as *const ()),
         "molt_thread_is_alive" => Some(crate::molt_thread_is_alive as *const ()),
         "molt_thread_ident" => Some(crate::molt_thread_ident as *const ()),
-        "molt_thread_native_id" => Some(crate::molt_thread_native_id as *const ()),
         "molt_thread_current_ident" => Some(crate::molt_thread_current_ident as *const ()),
         "molt_thread_current_native_id" => Some(crate::molt_thread_current_native_id as *const ()),
         "molt_thread_drop" => Some(crate::molt_thread_drop as *const ()),
         "molt_thread_stack_size_get" => Some(crate::molt_thread_stack_size_get as *const ()),
         "molt_thread_stack_size_set" => Some(crate::molt_thread_stack_size_set as *const ()),
-        "molt_thread_registry_set_main" => Some(crate::molt_thread_registry_set_main as *const ()),
-        "molt_thread_registry_register" => Some(crate::molt_thread_registry_register as *const ()),
-        "molt_thread_registry_forget" => Some(crate::molt_thread_registry_forget as *const ()),
-        "molt_thread_registry_snapshot" => Some(crate::molt_thread_registry_snapshot as *const ()),
-        "molt_thread_registry_current" => Some(crate::molt_thread_registry_current as *const ()),
         "molt_thread_registry_active_count" => {
             Some(crate::molt_thread_registry_active_count as *const ())
         }

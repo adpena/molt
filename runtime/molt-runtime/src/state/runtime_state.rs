@@ -1850,8 +1850,20 @@ fn runtime_exit(code_bits: u64) -> u64 {
     let code = u32::try_from(code_bits).map_or(1, |raw| raw as i32);
     if !PROCESS_EXIT_FINALIZED.swap(true, AtomicOrdering::SeqCst) {
         let gil = GilGuard::new();
-        if runtime_ready_ptr().is_some() {
+        if let Some(ptr) = runtime_ready_ptr() {
             crate::concurrency::isolates::shut_down_threading(gil.token());
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // SAFETY: only this function unpublishes Ready for a process
+                // exit, and an embedding shutdown needs the GIL held here.
+                let state = unsafe { &*ptr };
+                if crate::concurrency::isolates::live_thread_count(gil.token()) != 0 {
+                    crate::state::lifecycle::finish_process_with_live_threads(gil.token(), state);
+                    leave_process(code);
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = ptr;
         }
         let lifecycle = runtime_lifecycle();
         let owner = thread::current().id();
@@ -1911,6 +1923,10 @@ fn runtime_exit(code_bits: u64) -> u64 {
         }
         drop(gil);
     }
+    leave_process(code)
+}
+
+fn leave_process(code: i32) -> ! {
     {
         use std::io::Write;
         let _ = std::io::stdout().flush();

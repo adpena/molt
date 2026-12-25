@@ -3388,6 +3388,7 @@ macro_rules! attached_symbol {
     ("molt_thread_current_ident") => { "molt_thread_current_ident__molt_context_b975588d9db84349" };
     ("molt_thread_current_native_id") => { "molt_thread_current_native_id__molt_context_b975588d9db84349" };
     ("molt_thread_drop") => { "molt_thread_drop__molt_context_b975588d9db84349" };
+    ("molt_thread_excepthook") => { "molt_thread_excepthook__molt_context_b975588d9db84349" };
     ("molt_thread_handle_new") => { "molt_thread_handle_new__molt_context_b975588d9db84349" };
     ("molt_thread_handle_set_done") => { "molt_thread_handle_set_done__molt_context_b975588d9db84349" };
     ("molt_thread_handle_start") => { "molt_thread_handle_start__molt_context_b975588d9db84349" };
@@ -3395,14 +3396,8 @@ macro_rules! attached_symbol {
     ("molt_thread_is_alive") => { "molt_thread_is_alive__molt_context_b975588d9db84349" };
     ("molt_thread_join") => { "molt_thread_join__molt_context_b975588d9db84349" };
     ("molt_thread_main_ident") => { "molt_thread_main_ident__molt_context_b975588d9db84349" };
-    ("molt_thread_native_id") => { "molt_thread_native_id__molt_context_b975588d9db84349" };
     ("molt_thread_poll") => { "molt_thread_poll__molt_context_b975588d9db84349" };
     ("molt_thread_registry_active_count") => { "molt_thread_registry_active_count__molt_context_b975588d9db84349" };
-    ("molt_thread_registry_current") => { "molt_thread_registry_current__molt_context_b975588d9db84349" };
-    ("molt_thread_registry_forget") => { "molt_thread_registry_forget__molt_context_b975588d9db84349" };
-    ("molt_thread_registry_register") => { "molt_thread_registry_register__molt_context_b975588d9db84349" };
-    ("molt_thread_registry_set_main") => { "molt_thread_registry_set_main__molt_context_b975588d9db84349" };
-    ("molt_thread_registry_snapshot") => { "molt_thread_registry_snapshot__molt_context_b975588d9db84349" };
     ("molt_thread_shutdown") => { "molt_thread_shutdown__molt_context_b975588d9db84349" };
     ("molt_thread_spawn") => { "molt_thread_spawn__molt_context_b975588d9db84349" };
     ("molt_thread_spawn_shared") => { "molt_thread_spawn_shared__molt_context_b975588d9db84349" };
@@ -3412,7 +3407,6 @@ macro_rules! attached_symbol {
     ("molt_thread_submit") => { "molt_thread_submit__molt_context_b975588d9db84349" };
     ("molt_thread_timeout_max") => { "molt_thread_timeout_max__molt_context_b975588d9db84349" };
     ("molt_threading_available") => { "molt_threading_available__molt_context_b975588d9db84349" };
-    ("molt_threading_bootstrap_main") => { "molt_threading_bootstrap_main__molt_context_b975588d9db84349" };
     ("molt_threading_event_is_set") => { "molt_threading_event_is_set__molt_context_b975588d9db84349" };
     ("molt_threading_event_new") => { "molt_threading_event_new__molt_context_b975588d9db84349" };
     ("molt_threading_event_set") => { "molt_threading_event_set__molt_context_b975588d9db84349" };
@@ -3423,8 +3417,6 @@ macro_rules! attached_symbol {
     ("molt_threading_lock_release") => { "molt_threading_lock_release__molt_context_b975588d9db84349" };
     ("molt_threading_next_name") => { "molt_threading_next_name__molt_context_b975588d9db84349" };
     ("molt_threading_next_token") => { "molt_threading_next_token__molt_context_b975588d9db84349" };
-    ("molt_threading_parse_registry_record") => { "molt_threading_parse_registry_record__molt_context_b975588d9db84349" };
-    ("molt_threading_registry_record_tuple") => { "molt_threading_registry_record_tuple__molt_context_b975588d9db84349" };
     ("molt_time_altzone") => { "molt_time_altzone__molt_context_b975588d9db84349" };
     ("molt_time_asctime") => { "molt_time_asctime__molt_context_b975588d9db84349" };
     ("molt_time_daylight") => { "molt_time_daylight__molt_context_b975588d9db84349" };

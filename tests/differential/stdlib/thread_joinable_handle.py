@@ -5,7 +5,7 @@ A handle exists before its thread, takes one thread, refuses a join by its own
 thread, and counts as ended after `_set_done`. An exception that leaves the
 thread function goes to `sys.unraisablehook`, and SystemExit ends the thread.
 """
-# MOLT_META: min_py=3.13
+# MOLT_META: backends=llvm,native min_py=3.13
 
 import _thread
 import sys
@@ -25,13 +25,24 @@ show("done new", handle._set_done)
 show("bad function", lambda: _thread.start_joinable_thread(3))
 show("bad handle", lambda: _thread.start_joinable_thread(print, 3))
 
+
+class NoTruth:
+    def __bool__(self):
+        raise KeyError("daemon")
+
+
+show("bad daemon", lambda: _thread.start_joinable_thread(3, daemon=NoTruth()))
+for ident in (0, True, 2**64 - 1, -1, 2**70):
+    show("ident", lambda: _thread._make_thread_handle(ident).ident)
+print("count", _thread._count())
+
 gate = _thread.allocate_lock()
 gate.acquire()
 print(_thread.start_joinable_thread(gate.acquire, handle=handle) is handle)
 print(handle.ident > 0, handle.is_done())
 show("restart", lambda: _thread.start_joinable_thread(print, handle))
 show("timeout", lambda: handle.join(0.01))
-print(handle.is_done())
+print(handle.is_done(), _thread._count())
 gate.release()
 show("join", lambda: handle.join(-1))
 show("join again", handle.join)

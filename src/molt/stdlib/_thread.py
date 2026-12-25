@@ -290,8 +290,8 @@ def get_native_id(_thread_current_native_id_intrinsic=_thread_current_native_id)
 def _count(
     _thread_registry_active_count_intrinsic=_thread_registry_active_count,
 ) -> int:
-    """Return the number of currently active threads (including the main thread)."""
-    return int(_thread_registry_active_count_intrinsic())
+    """Return the number of live threads that Python started, without the main one."""
+    return _thread_registry_active_count_intrinsic()
 
 
 def stack_size(
@@ -329,7 +329,7 @@ def interrupt_main(
 # The report of an exception that leaves ``threading.Thread.run``
 # ---------------------------------------------------------------------------
 
-_exception_display = _require_intrinsic("molt_exception_display")
+_thread_excepthook = _require_intrinsic("molt_thread_excepthook")
 
 _ExceptHookArgs = _struct_sequence_type(
     "_ExceptHookArgs",
@@ -345,36 +345,12 @@ _ExceptHookArgs = _struct_sequence_type(
 
 
 def _excepthook(
-    args,
-    /,
-    *,
-    _sys=_sys,
-    _args_type=_ExceptHookArgs,
-    _ident=get_ident,
-    _display=_exception_display,
+    args, /, *, _args_type=_ExceptHookArgs, _report=_thread_excepthook
 ) -> None:
     """Handle uncaught Thread.run() exception."""
     if type(args) is not _args_type:
         raise TypeError("_thread.excepthook argument type must be ExceptHookArgs")
-    exc_type, exc_value, exc_traceback, thread = args
-    if exc_type is SystemExit:
-        return
-    stream = getattr(_sys, "stderr", None)
-    if stream is None:
-        if thread is None:
-            return
-        stream = thread._stderr
-        if stream is None:
-            return
-    try:
-        name = _ident() if thread is None else thread.name
-    except AttributeError:
-        name = _ident()
-    stream.write("Exception in thread ")
-    stream.write(str(name))
-    stream.write(":\n")
-    # As in CPython 3.13 and later, the traceback goes to `sys.stderr`.
-    _display(exc_type, exc_value, exc_traceback)
+    _report(*args)
 
 
 # ---------------------------------------------------------------------------
@@ -418,13 +394,14 @@ if _sys.version_info >= (3, 13):
         function, handle=None, daemon=True, *, _start=_thread_handle_start
     ) -> _ThreadHandle:
         """Start a thread that runs *function* and return its handle."""
+        daemon = bool(daemon)
         if not callable(function):
             raise TypeError("thread function must be callable")
         if handle is None:
             handle = _ThreadHandle()
         elif type(handle) is not _ThreadHandle:
             raise TypeError("'handle' must be a _ThreadHandle")
-        _start(handle._handle, function, bool(daemon))
+        _start(handle._handle, function, daemon)
         return handle
 
     def _make_thread_handle(ident, /, *, _new=_thread_handle_new) -> _ThreadHandle:
@@ -479,7 +456,7 @@ for _name in (
     "_thread_shutdown",
     "_thread_main_ident",
     "_signal_set_interrupt",
-    "_exception_display",
+    "_thread_excepthook",
     "_struct_sequence_type",
 ):
     globals().pop(_name, None)
