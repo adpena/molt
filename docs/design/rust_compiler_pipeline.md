@@ -3202,7 +3202,7 @@ the program refuses. It cannot run a wrong body.
 | Page | What it got wrong |
 | --- | --- |
 | v1 to v3: record library imports with CPython | The texts of a user's call are not in the record |
-| `61249714a1`: a compiled child runs the library | It accepts a text on one call path only. The owner's rule is by site. It needs a build and a link for each text |
+| A compiled child runs the library (an earlier form, not landed) | It accepts a text on one call path only. The owner's rule is by site. It needs a build and a link for each text |
 | The prebuilt WASM evaluator | It needs a WASM engine in a native build. Its traps are a list of imports |
 | v4: an observed text at its site | No traps, no limits, no user calls |
 | v5: v4 with traps and a target child | A Linux host cannot run a Darwin child. The first child needs the text that it must produce. No system mechanism traps the clock |
@@ -3253,8 +3253,8 @@ So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if disco
 ### The census
 
 CPython 3.15.2, macOS arm64, `-I -S -B`: 702 library modules, top level and inside packages, each imported in a process of its own. 687 import. 313 evaluate a
-text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules and `61249714a1` states
-337 on Linux for 704. I cannot repeat the first, because its module list was not kept.
+text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules. I cannot
+repeat that count, because its module list was not kept. The same census on Linux gave 337 texts for 704 modules.
 
 | Site | Texts | Constant arguments | Class facts, not covered | Refused | Mapping |
 | --- | ---: | ---: | ---: | ---: | --- |
