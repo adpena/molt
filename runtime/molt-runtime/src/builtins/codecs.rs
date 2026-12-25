@@ -103,13 +103,11 @@ fn with_text_or_buffer<T>(
     object: u64,
     read: impl FnOnce(&[u8]) -> Result<T, Pending>,
 ) -> Result<T, Pending> {
-    let mut read = Some(read);
     let text = unsafe {
         crate::object::ops_format::with_string_bytes(obj_from_bits(object), |text| {
             encode_text_kind(text, EncodingKind::Utf8, None)
         })
     };
-    let read = read.take().expect("the reader runs once");
     match text {
         Some(Ok(text)) => read(&text),
         Some(Err(error)) => {
