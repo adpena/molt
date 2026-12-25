@@ -2,7 +2,7 @@
 
 use super::{
     BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, Operand, SourceOp,
+    ModuleInitializerInput, Operand, SourceOp, location_marker,
 };
 use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
@@ -585,11 +585,6 @@ pub(super) fn publish_locations<T>(
     mut regions: Vec<ClassRegion>,
     publish: impl FnOnce(&mut [SourceOp], &FrameLocations) -> T,
 ) -> (Vec<OpIR>, T) {
-    if regions.is_empty() {
-        let mut locations = FrameLocations::from_body(&rows);
-        let line_table = publish(&mut rows, &locations);
-        return (super::located_operations(rows, &mut locations), line_table);
-    }
     regions.sort_unstable_by_key(|class| (class.body.start, std::cmp::Reverse(class.body.end)));
     let spans = frame_spans(&regions, rows.len());
     let mut frame_rows = vec![Vec::new(); regions.len() + 1];
@@ -604,13 +599,27 @@ pub(super) fn publish_locations<T>(
     for (class, table) in regions.iter().zip(&locations[1..]) {
         rows[class.table_op].op.bytes = Some(table.code_table(class.first_line));
     }
-    let mut rows = rows.into_iter().enumerate();
-    let mut ops = Vec::with_capacity(rows.len());
-    for (owner, span) in spans {
-        let table = &mut locations[owner];
+    // Find the markers first: the body then owns exactly the operations it
+    // publishes. A class frame needs two operations for each location.
+    let mut due = Vec::new();
+    let mut inserted = 0;
+    for (owner, span) in &spans {
+        let table = &mut locations[*owner];
         table.reset();
+        for index in span.clone() {
+            if let Some(location) = table.locate(&rows[index]) {
+                due.push((index, location));
+                inserted += if *owner == 0 { 1 } else { 2 };
+            }
+        }
+    }
+    let mut due = due.into_iter().peekable();
+    let mut ops = Vec::with_capacity(rows.len() + inserted);
+    let mut rows = rows.into_iter().enumerate();
+    for (owner, span) in spans {
         for (index, row) in rows.by_ref().take(span.len()) {
-            if let Some(marker) = table.marker(&row) {
+            if let Some((_, location)) = due.next_if(|(at, _)| *at == index) {
+                let marker = location_marker(&row, location);
                 if owner == 0 {
                     ops.push(marker);
                 } else {
@@ -628,6 +637,7 @@ pub(super) fn publish_locations<T>(
             ops.push(row.op);
         }
     }
+    debug_assert!(due.next().is_none());
     (ops, line_table)
 }
 

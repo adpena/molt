@@ -40,12 +40,14 @@ pub(crate) use function_abi::explicit_bound_method_new;
 pub(crate) mod native_callable;
 mod opcode_payload;
 mod runtime_callables_generated;
+mod text_calls;
 mod tokenize;
 
 pub use compile_codeop::*;
 pub use function_abi::*;
 pub use native_callable::molt_native_callable_reduce;
 pub use opcode_payload::*;
+pub use text_calls::*;
 pub use tokenize::*;
 
 pub(crate) use runtime_callables_generated::{

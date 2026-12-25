@@ -2,12 +2,13 @@
 //! namespace publication. Program-level registry bindings are resolved later.
 
 use super::code_symbols::CodeSite;
-use super::publication::FrameLocations;
+use super::publication::{FrameLocations, location_marker};
 use super::{
     BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
     StatementExit,
 };
 use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::closed_world::scope::CodeNameLayout;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
 use molt_ir::call_binding::{KeywordNames, PythonSignature};
@@ -32,8 +33,10 @@ mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
 mod task;
+mod text;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
+pub use text::{TextBody, TextInput, TextRow, emit_text_table, lower_text};
 
 #[derive(Clone, Copy)]
 pub enum ModuleInvocation<'a> {
@@ -44,6 +47,8 @@ pub enum ModuleInvocation<'a> {
         package_directory: Option<&'a str>,
         entry: NamedEntry,
     },
+    /// `eval` or `exec` runs the source over globals that the caller passes.
+    Text,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,6 +154,18 @@ pub struct ModuleInitializerInput<'a> {
     /// Module-scope statements of the own-namespace effect table the program
     /// proves (`molt_discovery::namespace_summary::own_namespace_delete`).
     pub own_namespace_deletes: &'a [SourceKey],
+}
+
+impl<'a> ModuleInitializerInput<'a> {
+    /// The module that owns the globals of this source.
+    pub(super) fn owner(&self) -> Option<&'a str> {
+        match self.invocation {
+            ModuleInvocation::Text => None,
+            ModuleInvocation::Script
+            | ModuleInvocation::ScriptUnlessSpawning
+            | ModuleInvocation::Named { .. } => Some(self.module),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -420,6 +437,12 @@ pub fn lower_module_initializer(
         ModuleInvocation::Script => NamedEntry::Main,
         ModuleInvocation::ScriptUnlessSpawning => NamedEntry::MainUnlessSpawning,
         ModuleInvocation::Named { entry, .. } => entry,
+        ModuleInvocation::Text => {
+            return Err(ModuleInitializerRefusal::unopened(
+                source,
+                BodyRefusal::ModuleIdentity,
+            ));
+        }
     };
     let is_main = entry != NamedEntry::Imported;
     let frame_locals_writer =
@@ -427,7 +450,7 @@ pub fn lower_module_initializer(
 
     let mut emit = Emitter::new(
         source,
-        input.module,
+        input.owner(),
         input.global_layout,
         Default::default(),
         input.imports,
@@ -513,29 +536,7 @@ pub fn lower_module_initializer(
         declarations: &mut declarations,
     });
     emit.module_code = Some(&layout);
-    if !layout.deferred_annotations.is_empty() {
-        match emit.namespace_annotation_function(Tree::ROOT, None, &layout) {
-            Ok(evaluator) => emit.store_module_attribute(
-                &module,
-                molt_codegen_abi::NameId::DunderAnnotate.as_str(),
-                evaluator,
-                None,
-            ),
-            Err(cause) => emit.record_failure(Tree::ROOT, cause),
-        }
-    }
-    if layout.shared_annotation_state {
-        let state = emit.emit_value(OpKind::SetNew, [], None);
-        emit.store_module_attribute(
-            &module,
-            molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
-            state,
-            None,
-        );
-    }
-    if layout.setup_annotations {
-        emit.setup_annotation_mapping(globals, None);
-    }
+    emit.open_annotations(&module, globals, &layout);
     let (doc, statements) = body
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
@@ -640,18 +641,34 @@ fn global_slot_index(layout: &[String], name: &str) -> Option<u32> {
         .and_then(|index| u32::try_from(index).ok())
 }
 
-fn located_operations(source: Vec<SourceOp>, locations: &mut FrameLocations) -> Vec<OpIR> {
-    let mut ops = Vec::with_capacity(source.len());
-    for row in source {
-        if let Some(marker) = locations.marker(&row) {
-            ops.push(marker);
-        }
-        ops.push(row.op);
-    }
-    ops
-}
-
 impl<'t> Emitter<'t> {
+    /// Publish what the annotations of a module body need before it runs.
+    fn open_annotations(&mut self, module: &str, globals: String, layout: &CodeNameLayout<'_>) {
+        if !layout.deferred_annotations.is_empty() {
+            match self.namespace_annotation_function(Tree::ROOT, None, layout) {
+                Ok(evaluator) => self.store_module_attribute(
+                    module,
+                    molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+                    evaluator,
+                    None,
+                ),
+                Err(cause) => self.record_failure(Tree::ROOT, cause),
+            }
+        }
+        if layout.shared_annotation_state {
+            let state = self.emit_value(OpKind::SetNew, [], None);
+            self.store_module_attribute(
+                module,
+                molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
+                state,
+                None,
+            );
+        }
+        if layout.setup_annotations {
+            self.setup_annotation_mapping(globals, None);
+        }
+    }
+
     pub(super) fn emit_declaration(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let context = self
             .namespace
@@ -697,6 +714,9 @@ impl<'t> Emitter<'t> {
         value: String,
         pos: Option<Position>,
     ) {
+        if self.module_name.is_none() {
+            return self.store_global(name, value, pos);
+        }
         let key = self.string(name);
         let mut op = OpIR::new(OpKind::ModuleSetAttr);
         op.args = Some(vec![module.to_owned(), key, value]);
@@ -746,7 +766,7 @@ impl<'t> Emitter<'t> {
         };
         let index = index?;
         Some(GlobalSlotRef {
-            module: self.module_name.to_owned(),
+            module: self.module_name?.to_owned(),
             index,
             cell: false,
             init_once: false,
@@ -824,6 +844,7 @@ impl<'t> Emitter<'t> {
                     None,
                 );
             }
+            ModuleInvocation::Text => unreachable!("a text initializes no module"),
             ModuleInvocation::Named {
                 spec_name,
                 package_directory,

@@ -2527,7 +2527,7 @@ unsafe fn reversed_target_next(
                 if idx == 0 {
                     return Ok(None);
                 }
-                let (next_idx, code) = super::ops_string::wtf8_step(bytes, idx, true)
+                let (next_idx, code) = molt_obj_model::text_storage::step(bytes, idx, true)
                     .expect("nonempty Python string prefix");
                 let out_ptr = super::builders::alloc_character(py, code);
                 if out_ptr.is_null() {
@@ -2682,7 +2682,7 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                 if idx >= bytes.len() {
                     return sequence_iterator_finish(py, ptr);
                 }
-                let (next_idx, code) = super::ops_string::wtf8_step(bytes, idx, false)
+                let (next_idx, code) = molt_obj_model::text_storage::step(bytes, idx, false)
                     .expect("nonempty Python string suffix");
                 // CPython unicodeiter_next consumes the code point before
                 // allocating its one-character result, even on failure.

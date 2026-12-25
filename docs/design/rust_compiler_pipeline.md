@@ -1080,9 +1080,8 @@ not a replay of inlining or a record of all module transformations.
 (Apache-2.0) and [incremental computation with names](https://arxiv.org/abs/1503.07792)
 motivate one stream with stable work identities. Sampling alone cannot
 count exact duplicate solves. The translation validator now shares the
-pass reader. Existing `profile_hotspots` measures guard telemetry,
-`profile_source_extension_set` measures extension production and
-`profile_typing_lazy_once` measures lazy values. Python binding flow,
+pass reader. Existing `profile_hotspots` measures guard telemetry and
+`profile_source_extension_set` measures extension production. Python binding flow,
 source closure and frontend hot-pass scripts still measure live Python
 producers. Retire each with its producer. None read this Rust stream.
 
@@ -3210,6 +3209,211 @@ in both, so the two interleave.
   different op.
 - A verifier rule that rejects two releases of one root. It polices the
   defect after the fact; the type prevents it.
+
+## Text that a call evaluates (HF-1408, slice 1 built)
+
+Owner: w6. A fresh critic read this section on 2026-12-24: sound with ten named edits. They are in the text below.
+
+**Answer.** The build computes the text with a small pure evaluator in Rust, compiles it, and lists it at its call site. At run time the
+site compares the whole text. A hit runs the compiled body. A miss raises `NotImplementedError`. The evaluator is not trusted: if it is wrong,
+the program refuses. It cannot run a wrong body.
+
+**Why not the earlier shape.** Five pages kept the run-time compare, and the critics accepted it. They refused the producer each time.
+
+| Page | What it got wrong |
+| --- | --- |
+| v1 to v3: record library imports with CPython | The texts of a user's call are not in the record |
+| A compiled child runs the library (an earlier form, not landed) | It accepts a text on one call path only. The owner's rule is by site. It needs a build and a link for each text |
+| The prebuilt WASM evaluator | It needs a WASM engine in a native build. Its traps are a list of imports |
+| v4: an observed text at its site | No traps, no limits, no user calls |
+| v5: v4 with traps and a target child | A Linux host cannot run a Darwin child. The first child needs the text that it must produce. No system mechanism traps the clock |
+
+The common fault is an executor. An executor has a host, effects and a target. This page has none.
+
+### The object
+
+A text has two sources, and `s` is the call of `eval` or `exec`.
+
+1. **A literal at `s`.** `exec("def f(): ...", ns)` holds its text. The build compiles it and evaluates nothing. `s` can be in any module, also a user's.
+2. **A computed text.** `s` is in the pinned library.
+
+For the second, let `f` be the function that holds it. The text at `s` is `T(a, m)`: `a` is the
+arguments of `f`, and `m` is the state of the modules. `T` is a constant of the program at one call of `f` if each path that reaches `s` builds it from
+constant arguments and the literals of `f`. The build holds a finite set `E(s)` of texts.
+
+- **Safety holds for every `E(s)`.** A text in `E(s)` runs its own body. Any other text raises. So `E(s)` needs no proof, only its bodies do.
+- **Coverage depends on `E(s)`.** A missing text is a refusal that the build can name.
+
+So a *possible* callee is enough. `f = namedtuple; f("P", "x y")` works if discovery lists `namedtuple` as one callee among several.
+
+### The evaluator
+
+- **Input.** One function body from the pinned library capture, and arguments that are constants or displays of constants (`"x y"`, `["x", "y"]`, `("x",)`).
+  A body from a user module or a package is never input. A user module gives literals only. The capture decides this, not a name: a source has the origin `PinnedLibrary`
+  when its root is the pinned library, whose files are admitted by digest (`SourceOrigin` on `UnitEntry`). Every other source has the origin `Program`.
+- **One algebra.** `Results::expression` (`molt-discovery/src/facts/truth.rs`) already folds expressions over this tree, and `value.rs` owns the scalars. The new part is a
+  walker over statements that answers its `FactLookup` for names and calls. There is no second fold.
+- **One owner of string operations.** The kernels of `replace`, whitespace `split` and `isidentifier` are pure functions in `molt-obj-model`, beside the Unicode tables of the target. Both the
+  evaluator and the runtime call them, so build and run cannot disagree. This crate survives the switch. `join` and `startswith` are plain byte copies and compares. `%` is not moved
+  yet: the runtime's formatter works on objects. Until then a text made with `%` is unknown.
+- **Assumption.** An import alias and a builtin hold their initial value: `_sys.intern` is `sys.intern`, and `len` is `len`. A module can break this. Then the text differs, and the site refuses.
+- **Effects.** None can be written. A read of a mutable global, a class, a file, the clock, the environment, an address or the order of a set is *unknown*. So
+  no trap is needed, and the answer is the same on each host.
+- **An unknown test** follows both arms. An arm that always raises is dropped, because no text comes after it. This answers `_iskeyword(name)`, whose value
+  belongs to the initializer of `keyword`. A `try` follows its body and each handler.
+- **A call it does not know** gives *unknown* and empties each list or dict that it receives. A native whose effect row says "reads only" does not empty them.
+  These calls have a rule, and no other call does: `str`, `len`, `list`, `tuple`, `map` over `str` or `sys.intern`, `sys.intern`, `isinstance`, `type`, `enumerate`, and the string operations above. `reversed`,
+  `zip`, `dict`, `set` and `sorted` read their arguments and give *unknown*. "Reads only" is a column of this one table in the evaluator. HF-1445 owns the effects of all natives, and the
+  column goes when that table exists. The rules are typed ids. None names a library function.
+- **Limits.** 50,000 steps, 256 paths and 8 texts for each call. All paths of a call share the steps: each statement, each expression and each element that a construct visits is one, and so are 64 bytes of a text, paid before the text is made. Over a limit the call gives no text, and the build says so. `rename=True` doubts every field: three fields give 8 texts, four
+  give 16 and refuse.
+- **Admission is a fixed analysis.** It runs in discovery. No backend, profile or optimization level changes it.
+
+**Measured.** I wrote this evaluator as a scratch program and compared it with the texts that CPython 3.15.2 evaluated. That is the census below.
+
+### The census
+
+CPython 3.15.2, macOS arm64, `-I -S -B`: 702 library modules, top level and inside packages, each imported in a process of its own. 687 import. 313 evaluate a
+text: 3,189 calls, **336 texts**, six sites. `antigravity`, `this`, `idlelib`, `turtledemo`, tests and `__main__` files are left out. HF-1408 states 329 texts for 296 modules. I cannot
+repeat that count, because its module list was not kept. The same census on Linux gave 337 texts for 704 modules.
+
+| Site | Texts | Constant arguments | Class facts, not covered | Refused | Mapping |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `collections/__init__.py:447` | 40 | **35** | 5 | 0 | fresh |
+| `multiprocessing/managers.py:978` | 70 | **70** | 0 | 0 | fresh |
+| `multiprocessing/sharedctypes.py:158` | 2 | **2** | 0 | 0 | fresh |
+| `dataclasses.py:499` | 50 | 0 | 50 | 0 | a module's globals, own locals |
+| `turtle.py:268` | 60 | 0 | 0 | 60 | fresh |
+| `turtle.py:4080` | 114 | 0 | 0 | 114 | a module's globals |
+| **Sum** | **336** | **107** | **55** | **174** | |
+
+- **Constant arguments: the evaluator gave all 107, and each equals CPython's.** It gave one more, from a call that does not run at import.
+- They complete 188 of the 313 modules, and 74 of the 88 at the top level. `functools` (1 text), `typing` (1), `pickle` (1) and `traceback` (3) are complete.
+- **Class facts** are the field names of a class body: `NamedTuple` (4), `inspect.py:1649` (1) and dataclasses (50). **This design does not cover them.** Dataclasses have their own row (HF-1479) and get
+  their own design. The walker does not grow objects or methods for them.
+- **`turtle`:** `:268` reads the signatures of live methods. `:4080` stores into its module. One rule refuses the second: the mapping is a module's namespace.
+- `eval` inside a function that no constant call reaches (`inspect.py:2204`, `annotationlib.py:222`) has an empty `E(s)`. It refuses.
+
+### Identity
+
+- **Exactly that text:** the object's type is `str`, not a subclass, and its code points are equal in order and number. Surrogates count. No normalisation, no line-end change,
+  no strip. A digest may choose a candidate and never decides.
+- **The site:** the owning module's source digest, the code object that holds the call, and the start and end of the call. The runtime takes both from the caller's frame. A copy of
+  the call for `finally`, or in a spliced body, has the same position and reads the same table. A frame without a position has no site and refuses, and so does a call from native code, such as `map(eval, xs)`. The first
+  code step proves the position on each backend.
+- **The table.** One dict for each interpreter. The key is the caller's `co_filename`, the four numbers of the call's position, `eval` or `exec`, and the text. The dict compares the whole text.
+  The value is a code object, not a function, so each run makes a function over the globals of its call. The bootstrap installs the table before the application runs. A program with no text has no table.
+- **The body:** site, `eval` or `exec`, inherited `__future__` flags, optimization, Python release, target and text. It names no program, so `"x y"` compiles once and programs share it.
+  The table from a site to its texts belongs to the program.
+
+### The body and the mapping
+
+The compiled body is open. It assumes nothing about the mapping, and it takes the mapping as a parameter.
+
+- A global is read by name from the live mapping, then from the builtins that the function captured when it was made. No static cell, no slot, no bound builtin. The runtime
+  has this read: `molt_module_get_global` uses the globals of the active frame.
+- So `ns = {"len": lambda x: 7}; exec("def f(): return len(())", ns); ns["f"]()` gives 7. With an empty `__builtins__`, `len` raises `NameError`. A later `ns["t"] = g` is seen.
+- `eval` parses an expression after leading blanks. `exec` parses a suite. `co_filename` is `<string>`, the first line is 1, the name is `<lambda>`, and `__module__` is the
+  mapping's `__name__`, or `None` without one. A missing `__builtins__` is inserted. Each run makes new functions.
+- **Slice 1 admits** explicit globals in an exact dict, no locals and no closure. The dict must not be a module's namespace. The runtime marks these when it makes them
+  (`alloc_namespace_dict`), so the test is one load. A subclass of `dict` refuses, because its own methods can answer a read. HF-1296 is an open edge: a loader can run a module on a dict without the mark.
+- **The body owns no source constant.** A tuple of constants in a text is built at each use. CPython builds it once, so the identity of such a tuple differs. It is an open difference.
+- **Three things in a text are still a miss:** a `__future__` flag that the calling module gives, an `eval` or `exec` inside the text, and `from m import *`.
+- **A miss has a closed Rust type at each of its three deciders.** `MissCause`: discovery has no text for the call. `TextRefusal`: the compiler has no body for a text. `TextMiss`: the
+  running program refuses, and this gives the message of `NotImplementedError`. The three know different facts, so one enum for all would hold cases that its reader can never see. A build miss holds the span of the call.
+- **The site report** has one row for each site in the reached modules: the texts themselves, then each miss with its cause. A site is a call of `eval` or `exec`, or another read of one that the source
+  spells: an alias, an argument, `builtins.exec`, or `from builtins import exec`. A place that may give the builtin, and that nothing proves otherwise, has a row with the cause `Unproven`: a name that the module also binds, `exec` read from another owner, and the literal name in a call or a subscript, as in `getattr(builtins, "exec")`. A variable of a function has no row. A name that a program computes, as in `getattr(builtins, "ex" + "ec")`, is not in the report, and it refuses at run time. The same is true of three spellings: the literal kept in a variable, a loop or a container (`n = "exec"; getattr(builtins, n)`), the literal as a keyword argument, and `from other import exec` inside a function. The compiler writes the
+  rows to its log as `MOLT_BACKEND: text ...` when it seals a program. The daemon keeps that log. A compiler that runs without the daemon loses it. The Python driver also puts the rows in
+  `closed_world_binding_fallbacks`, only when build diagnostics are on.
+- **Open gap (HF-1408 item 5):** a text that is not valid Python must raise `SyntaxError`, as in CPython. Today it gets no body, so it is a miss and raises `NotImplementedError`. The fix waits for the target's own parser (HF-1416).
+
+### What the solver must know
+
+- **A source kind:** `Source = Module(ModuleId) | Text(TextId)`. A text has no module name, no module slot, no import entry and no initializer row. An invented name cannot be written.
+- **Reach:** the call of `f` with constant arguments adds texts to `E(s)`. If the body of `f` is live, so is each text in `E(s)`. The solve only adds. A text can import, call or
+  evaluate, so the loop runs until nothing is new.
+- **Entry state:** every global and every builtin of a text is unknown. Unwritten does not mean absent. This is the wrong answer that the third critic found.
+- **Result:** unknown, as today. The functions that the text makes are held from the start.
+- **Writes:** a text gives the same write rows as a module source. A store to its own globals reaches no module. The solver never learns a fact from the evaluator.
+- **Premises.** `_tuple_new(_cls, (x, y))` calls an unknown value. The result of `eval` is unknown today too, so I expect no new loss. This is not proved, and it is the number below.
+
+### Options
+
+| | A. Run the library: record, child, WASM | **B. Pure evaluator in discovery** | C. Build-time image heap |
+| --- | --- | --- | --- |
+| User `namedtuple("P", "x y")` | A child for each build | Yes | Runs user code |
+| Traps, target, host | Open in each page | None needed | Eight open conditions |
+| Texts of 336 | 336 recorded, with no user call | 107 | Not known |
+| A producer fault gives | A refusal | A refusal | A wrong program |
+| Kept after the switch | No | Yes | Yes |
+
+**I choose B.** C can later give the evaluator module state. The critic named three more. The judge over TIR before bind is one semantics and the possible successor; today it refuses an unknown, has no
+mutable list and runs after the seal. Constant propagation in the solver needs list state and must not depend on work order. Texts stored by argument miss user calls. A fourth option, one text with holes for the names, is outside the owner's limits.
+
+### First slice
+
+The code object that holds the site is a fact of the capture, so slice 1 has no name of a function in it. `namedtuple` is its acceptance. `managers` and `sharedctypes` make their texts with `%` and follow when that kernel is shared.
+
+| Step | Stage of [the switch](#the-switch-adopted-2026-12-23) | After the switch |
+| --- | --- | --- |
+| 1. The evaluator over the canonical tree. **Built** (`closed_world/evaluated_text.rs`, `facts/text.rs`), without `%` | 1, bodies | Stays |
+| 2. The open body and the two parse modes. **Built** (`source_bodies/module_initializer/text.rs`) | 1, bodies | Stays |
+| 3. `eval`, `exec`, the table and the typed refusal in the runtime. **Built: the refusal** (`builtins/functions/text_calls.rs`). **Built: the table** | Runtime | Stays |
+| 4a. `Source`, its identity, its reach and its entry state, defined once as the solver's input type. **Built** (`SourceIdentity`, `UnitEntry::PassedGlobals`) | 3, bind | Stays |
+| 4b. A thin adapter from that type to today's discovery and its wire row. **Built** (`closed_world/program_texts.rs`, `admit_texts` in `owner_scans/program/filesystem.rs`) | 3, bind | **Deleted at the switch** |
+
+**Must run,** native and WASM, equal to CPython 3.15.2: `namedtuple("P", "x y")` inside a function, with `["x", "y"]`, with one field, with none; an `lru_cache` program that prints `cache_info()`;
+`import traceback`; the `len` program, whose text is a literal at the call.
+**Must refuse:** `namedtuple("P", input())`; a compiled text at another site; a `str` subclass; a module's `globals()`.
+
+**One predicted number: 0** modules lose a namespace premise in `import functools` against the same build with the site refused. The run also states how many premises the refused build holds, because
+0 of 0 proves nothing. A control text, `__import__("sys").modules["math"].__dict__.update(pwn=1)`, must take the premise of `math`. One other lost premise refutes step 4, and I stop. The number of text
+bodies comes from Molt's own module set, which is larger than CPython's: I count it in the refused build first and predict it before the run.
+
+**Measured, 2026-12-24,** native ARM, release guest build, 3.15.2, this lane at `c1eac914df` (run `eaa11744`) against the base `8b1025f910` (run `90a3e100`). One digest covers the premise rows of all modules.
+
+| Program | Modules | Closed, base | Closed, lane | Digest |
+| --- | ---: | ---: | ---: | --- |
+| hello | 5 | 5 | 5 | equal |
+| `math` | 7 | 7 | 7 | equal |
+| `math` and `exec("x = 1", {})` | 7 | 7 | 7 | equal |
+| `math` and the control text | 7, then 388 | 7 | **0** | differs, as it must |
+| `functools` | 388 | 0 | 0 | equal |
+
+- The prediction holds: 0 lost. But `functools` holds 0 closed modules in the base too (first writer `_py_warnings:433`), so for `functools` it is 0 of 0. The third row is the proof: a text costs no premise.
+- The control text calls `__import__`, which no text knows. So it also reaches each module that the program could import: 7 modules become 388.
+- **Text count:** the 388 modules hold 32 texts for `collections:447`. 34 other sites have none. Each says why in the report.
+- **Size:** hello is 11,950,272 bytes, and 11,952,832 in the base. One literal text adds 5,888 bytes to the `math` program.
+- **Speed** (run `779e9f8d`, best of nine loops, two processes each):
+
+| One iteration | Molt | CPython 3.15.2 |
+| --- | ---: | ---: |
+| `eval` of a literal text, a hit | 1,449 and 1,451 ns | 4,423 and 4,495 ns |
+| `P(1, 2)`, `P` from `namedtuple` | 692 and 658 ns | 75 and 74 ns |
+| `H(1, 2)`, the same `__new__` written by hand | 673 and 675 ns | 74 and 76 ns |
+
+- **One kill line is crossed:** `P(1, 2)` is about 9 times slower than CPython. The text is not the cause, because `H` holds no text and costs the same. The cost belongs to
+  each call of a tuple subclass (HF-1489), and stays open.
+- **A hit still allocates** a string for the mode, a tuple of seven for the key, and a function. The target is one hash and one compare, with no allocation before the body runs. HF-1408 holds this.
+- **Build time of a `functools` program: not decided.** The `module_graph` phase, which holds the solve, took 15.2 to 26.8 s in the lane (two runs) and 17.8 to 28.8 s in main
+  `9ab9947d76` (four runs), five warm builds in each run. The lane shows no loss, but the shared guest moves more than the limit of 5 %. A count of solver work must decide it, not a clock.
+
+**Kill lines:** more than 0 bytes in hello, 1 s of cold build or 5 % of solve time for `functools`, 5 µs for a hit in release, or `P(1, 2)` slower than CPython 3.15.2.
+
+### Open
+
+1. **Decided by the integrator, 2026-12-24:** step 4b may touch today's discovery, and only 4b. HF-1408 stays open after slice 1 until the owner decides otherwise.
+2. **For the owner:** the words of contract 0216, section 4, and the pages that state the old rule. The answers of 2026-12-23 give the rule, and not the text.
+3. **For the owner:** a literal that a program passes to its own function, as in `def run(source): exec(source, {})`. The build would have to evaluate the program's function. Today the site refuses, and the report says `ProgramFunction`.
+4. **Still refused after slice 1:** fields that a program computes, `rename=True` with more than three fields, `NamedTuple` classes, and dataclasses of the library (HF-1479).
+5. **Not checked:** LLVM, the JIT, x86, the census on Linux and WASM, and a real application. `typing` and `traceback` have
+   other stops (`_typing`, `_sre`, HF-1350) that this page does not remove.
+
+**End state, after the compare.** A call whose text arguments are build-time constants is specialized at build. The program then builds no text at run time, and the code that
+builds the text is shaken out. The compare stays as the fallback for every other call. Slice 1 has no code for this.
+
+**A text that is not valid Python.** It raises `NotImplementedError` today, where CPython raises `SyntaxError`. The runtime's parser cannot decide this: its grammar is older than the
+targets, so it also rejects valid text (HF-1416). When that parser is the target's own, a miss is parsed after the compare, and an invalid text raises `SyntaxError`.
 
 ## Porting method
 

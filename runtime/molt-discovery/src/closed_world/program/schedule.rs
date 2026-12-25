@@ -11,8 +11,9 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graphmap::DiGraphMap;
 
 use super::{
-    CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramLeafKind, ProgramModule,
-    ProgramScanCache, SourceAdmission, SourceObservation, import_ancestors,
+    CatalogReads, ModuleId, OwnedSourceIdentity, ProgramCatalog, ProgramInputError,
+    ProgramLeafKind, ProgramModule, ProgramScanCache, SourceAdmission, SourceObservation,
+    import_ancestors,
 };
 use crate::closed_world::premise::PolicyReadLog;
 use crate::closed_world::scan::{LoweringImportInventory, LoweringImportObligation};
@@ -188,7 +189,7 @@ struct CachedInventory {
 }
 
 struct PlannedModule {
-    name: Box<str>,
+    identity: OwnedSourceIdentity,
     inventory: Arc<LoweringImportInventory>,
     discovered: BTreeSet<ModuleId>,
 }
@@ -270,7 +271,7 @@ impl ProgramScanCache {
                         && catalog
                             .modules
                             .get(id)
-                            .is_some_and(|module| planned.name.as_ref() == module.name)
+                            .is_some_and(|module| planned.identity.borrowed() == module.identity)
                 })
                 && prior.plan.catalog_reads_hold(catalog)
                 && prior.modules.iter().all(|(&id, planned)| {
@@ -292,7 +293,7 @@ impl ProgramScanCache {
                     .ok_or(ProgramInputError::InvalidModuleSlot(id))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        ordered.sort_unstable_by_key(|(_, module)| module.name);
+        ordered.sort_unstable_by_key(|(_, module)| module.identity);
 
         let mut dependencies = BTreeMap::new();
         let mut open_imports = BTreeMap::new();
@@ -313,7 +314,12 @@ impl ProgramScanCache {
             let mut unresolved = BTreeSet::new();
             for candidate in &inventory.providers {
                 for name in import_ancestors(candidate).chain(std::iter::once(candidate.as_str())) {
-                    if name == "molt" && module.name.starts_with("molt.") {
+                    if name == "molt"
+                        && module
+                            .identity
+                            .module()
+                            .is_some_and(|module| module.starts_with("molt."))
+                    {
                         continue;
                     }
                     let direct = lookup.resolve(id, name);
@@ -370,7 +376,7 @@ impl ProgramScanCache {
                 (
                     id,
                     PlannedModule {
-                        name: catalog.modules[&id].name.into(),
+                        identity: catalog.modules[&id].identity.to_owned(),
                         inventory: Arc::clone(&self.lowering.answers[&id].answer),
                         discovered: discovered.clone(),
                     },

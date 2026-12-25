@@ -66,8 +66,7 @@ pub fn first_refusal(
     let mut checks = Checks {
         target,
         source,
-        unicode: UnicodeData::for_version((3, i64::from(target.minor())))
-            .expect("every supported target minor has an admitted Unicode database"),
+        unicode: target.unicode(),
         refusal: None,
     };
     for stmt in &module.body {

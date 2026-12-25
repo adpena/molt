@@ -259,7 +259,7 @@ impl<'t> Emitter<'t> {
             });
         let body = FunctionIR {
             name: contract.symbol.clone(),
-            module: Some(context.module.to_owned()),
+            module: context.module.map(str::to_owned),
             source_file: Some(filename.to_owned()),
             return_abi: FunctionReturnAbi::Value,
             execution_context: ExecutionContextPolicy::Local,

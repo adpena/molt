@@ -717,10 +717,7 @@ fn bytes_replace_protocol(
     let old = arguments[0].as_ref().unwrap().as_slice();
     let new = arguments[1].as_ref().unwrap().as_slice();
     let output = if count < 0 {
-        match replace_bytes_impl(hay, old, new) {
-            Some(bytes) => bytes,
-            None => return MoltObject::none().bits(),
-        }
+        molt_obj_model::byte_replace::replace_bytes(hay, old, new)
     } else {
         replace_bytes_impl_limit(hay, old, new, count as usize)
     };

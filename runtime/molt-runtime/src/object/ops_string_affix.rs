@@ -48,7 +48,9 @@ fn string_strip_impl(
         let mut start = 0;
         let mut end = hay_bytes.len();
         if left {
-            while let Some((next, code)) = wtf8_step(hay_bytes, start, false) {
+            while let Some((next, code)) =
+                molt_obj_model::text_storage::step(hay_bytes, start, false)
+            {
                 if !contains(code) {
                     break;
                 }
@@ -57,7 +59,8 @@ fn string_strip_impl(
         }
         if right {
             while end > start {
-                let (next, code) = wtf8_step(hay_bytes, end, true).unwrap();
+                let (next, code) =
+                    molt_obj_model::text_storage::step(hay_bytes, end, true).unwrap();
                 if !contains(code) {
                     break;
                 }

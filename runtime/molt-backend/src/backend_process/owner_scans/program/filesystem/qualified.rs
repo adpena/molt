@@ -90,13 +90,13 @@ fn exports(input: &Input) -> Result<BTreeMap<&str, Option<PythonIdentity>>, Refu
                 module: Some(module),
                 ..
             } => {
-                return Err(Refusal::Dependency(&input.name, module));
+                return Err(Refusal::Dependency(input.name(), module));
             }
             Node::Import { names, .. } if !names.is_empty() => {
                 let Node::Alias { name, .. } = tree.node(names[0]) else {
                     return Err(Refusal::Initializer);
                 };
-                return Err(Refusal::Dependency(&input.name, name));
+                return Err(Refusal::Dependency(input.name(), name));
             }
             Node::Assign { targets, value, .. } => {
                 let entry = match tree.node(*value) {
@@ -258,8 +258,8 @@ pub(super) fn import_window(
         || !provider.analysis.canonical_imports
         || stage.loader_name(reader).is_none()
         || stage.loader_name(provider).is_none()
-        || !matches!(stage.providers.get(&reader.id)?.get(provider.name.as_str())?, SourceAdmission::Admitted(id) if *id == provider.id)
-        || !matches!(stage.providers.get(&provider.id)?.get(reader.name.as_str())?, SourceAdmission::Admitted(id) if *id == reader.id)
+        || !matches!(stage.providers.get(&reader.id)?.get(provider.name())?, SourceAdmission::Admitted(id) if *id == provider.id)
+        || !matches!(stage.providers.get(&provider.id)?.get(reader.name())?, SourceAdmission::Admitted(id) if *id == reader.id)
     {
         return None;
     }
@@ -322,7 +322,7 @@ pub(super) fn import_window(
                 level: 0,
                 is_lazy: false,
                 names: aliases,
-            } if module.as_ref() == reader.name && !module.contains('.') => {
+            } if module.as_ref() == reader.name() && !module.contains('.') => {
                 for &id in aliases {
                     let Node::Alias { name, .. } = tree.node(id) else {
                         return None;

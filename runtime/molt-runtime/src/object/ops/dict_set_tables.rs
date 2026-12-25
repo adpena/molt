@@ -829,12 +829,7 @@ fn split_word_bounds(
     let Some(sep) = sep else {
         // `limit` splits leave the rest of the line as one more part.
         let maxsplit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let parts = crate::builtins::strings::string_whitespace_parts(
-            super::unicode_data_for_bytes(py, line),
-            line,
-            maxsplit,
-            false,
-        );
+        let parts = super::unicode_data_for_bytes(py, line).whitespace_parts(line, maxsplit, false);
         return (parts.len() <= limit).then_some(parts);
     };
     let separators: Box<dyn Iterator<Item = usize> + '_> = if sep.len() == 1 {

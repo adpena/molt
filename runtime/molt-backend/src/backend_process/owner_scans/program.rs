@@ -1,7 +1,9 @@
 //! One admitted source revision and its held program for all requested outputs.
 use super::*;
 use crate::backend_process::syntax_facts::source_key;
-use molt_discovery::closed_world::program::{DemandOwner, ModuleId, ProgramModule};
+use molt_discovery::closed_world::program::{
+    DemandOwner, ModuleId, OwnedSourceIdentity, ProgramModule,
+};
 use molt_discovery::namespace_graph::NamespacePremise;
 use std::sync::Arc;
 
@@ -17,7 +19,7 @@ struct Input {
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     products: Arc<SourceProducts>,
     id: ModuleId,
-    name: String,
+    identity: OwnedSourceIdentity,
     key: String,
     source: Arc<ProgramSource>,
     resolver_context: Option<String>,
@@ -34,9 +36,15 @@ mod filesystem;
 pub(in crate::backend_process) use filesystem::FilesystemState;
 
 impl Input {
+    /// The module name. A text has the file name CPython gives it, which is
+    /// no module name.
+    fn name(&self) -> &str {
+        self.identity.borrowed().module().unwrap_or("<string>")
+    }
+
     fn builtin_inputs(&self) -> builtin_bindings::ModuleInputs<'_> {
         builtin_bindings::ModuleInputs {
-            name: &self.name,
+            name: self.name(),
             table: self.source.table(),
             own_writes: self.namespace.own_writes.as_deref(),
             foreign_writes: self.premise.foreign_writes.as_deref(),
@@ -49,7 +57,7 @@ impl Input {
 
     fn module<'a>(&'a self, policy: &'a UnitPolicy<'a>) -> ProgramModule<'a, 'a> {
         ProgramModule {
-            name: &self.name,
+            identity: self.identity.borrowed(),
             source: &self.source,
             context: ModuleContext {
                 module_name: self.analysis.context.as_deref(),
@@ -64,7 +72,7 @@ impl Input {
         &'a self,
         target: TargetMinor,
         platform: Option<&'a str>,
-        imported_as: Option<&'a str>,
+        entry: UnitEntry<'a>,
     ) -> UnitPolicy<'a> {
         UnitPolicy {
             callback: &self.callback,
@@ -80,7 +88,7 @@ impl Input {
             }),
             target_minor: target.minor(),
             target_sys_platform: platform,
-            imported_as,
+            entry,
             native_class_preparation: self.analysis.native_class_preparation,
             activation_arguments: &[],
             code_rebinding: if self.premise.code_rebinding {
@@ -137,6 +145,8 @@ pub(super) struct ProgramState {
     pub(super) work: DiscoveryWork,
     revision: Option<u64>,
     target: Option<(TargetMinor, Option<String>)>,
+    /// The file name of each module's code, from the requests that lower it.
+    code_files: BTreeMap<String, String>,
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     staged_filesystem: Option<filesystem::StagedFilesystemRevision>,
 }
@@ -147,7 +157,7 @@ enum SourceInputError {
 }
 
 struct ProgramBinding<'a> {
-    name: &'a str,
+    identity: SourceIdentity<&'a str>,
     resolver_context: Option<&'a str>,
     package: Option<&'a str>,
     is_package: bool,
@@ -170,12 +180,22 @@ impl SourceInputError {
 }
 
 impl OwnerSession {
-    pub(super) fn source_constants(&self) -> Vec<molt_ir::OpIR> {
+    /// The operations that build the program's constant objects and its
+    /// texts, and the bodies of the texts.
+    pub(super) fn source_constants(
+        &self,
+    ) -> (Vec<molt_ir::OpIR>, application_entries::CompiledTexts) {
         #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
         if let Some(graph) = &self.program.staged_filesystem {
-            return graph.sources.source_constants();
+            let mut next = 10;
+            let mut ops = graph.sources.source_constants(&mut next);
+            let mut texts = graph
+                .sources
+                .compile_texts(&self.program.code_files, &mut next);
+            ops.append(&mut texts.table);
+            return (ops, texts);
         }
-        Vec::new()
+        Default::default()
     }
 
     /// The output writer calls this to write a program's output. For a held
@@ -224,12 +244,15 @@ impl OwnerSession {
         let namespace = revision.namespace(binding.package, target);
         // Settlement only adds writers and opaque activations. Starting
         // with an unknown set would permanently expose every definition.
+        // The caller of a text owns its globals, so any code may write them
+        // and call what the text defines.
+        let owned = binding.identity.module().map(|_| Vec::new());
         let premise = NamespacePremise {
-            foreign_writes: Some(Vec::new()),
+            foreign_writes: owned.clone(),
             foreign_writer: None,
             noncanonical_imports: Vec::new(),
             code_rebinding: false,
-            opaque_activation_sources: Some(Vec::new()),
+            opaque_activation_sources: owned.map(|_| Vec::new()),
             entry_member_writes: Bits::EMPTY,
             member_writes: Bits::EMPTY,
             namespace_reflected: false,
@@ -254,7 +277,7 @@ impl OwnerSession {
             #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
             products: Arc::clone(&revision.products),
             id,
-            name: binding.name.to_owned(),
+            identity: binding.identity.to_owned(),
             key: revision.digest.clone(),
             source: Arc::clone(&revision.source),
             resolver_context: binding.resolver_context.map(str::to_owned),
@@ -325,13 +348,23 @@ impl OwnerSession {
                 "application entries require the completed source initializer request".into(),
             );
         }
+        let initializers = request.initializers.iter().flat_map(|rows| &rows.modules);
+        let callables = request.callables.iter().flat_map(|rows| &rows.modules);
+        for context in initializers
+            .map(|row| &row.context)
+            .chain(callables.map(|row| &row.context))
+        {
+            self.program
+                .code_files
+                .insert(context.module.clone(), context.filename.clone());
+        }
         let callables = self.publish_callables(target, request.callables.as_ref())?;
         let initializers = self.publish_initializers(
             target,
             request.target_sys_platform.as_deref(),
             request.initializers.as_ref(),
         )?;
-        let application_entries =
+        let (application_entries, texts) =
             self.publish_application_entries(request.application_entries.as_ref(), target)?;
         self.program.target = Some(policy);
         self.program.revision = Some(request.revision);
@@ -340,6 +373,7 @@ impl OwnerSession {
             initializers,
             callables,
             application_entries,
+            texts,
             lowering: None,
             filesystem: None,
         })

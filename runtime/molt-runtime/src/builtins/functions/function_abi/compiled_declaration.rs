@@ -52,9 +52,6 @@ impl Names<'_> {
 
 impl Declaration<'_> {
     fn parameter_layout(&self) -> Option<(usize, usize)> {
-        if self.module_scope {
-            return None;
-        }
         let positional = self.positional as usize;
         let keyword_only = self.keyword_only as usize;
         let extent = positional
@@ -197,7 +194,12 @@ impl Declaration<'_> {
             name.bits(),
             varnames.bits(),
             locations,
-            CodeScopeKind::Function,
+            // The body of a text is a function that runs module code.
+            if self.module_scope {
+                CodeScopeKind::Module
+            } else {
+                CodeScopeKind::Function
+            },
         )?;
         initialize_function_metadata(
             py,

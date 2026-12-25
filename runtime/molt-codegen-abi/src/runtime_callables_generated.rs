@@ -1190,6 +1190,7 @@ pub enum RuntimeCallable {
     molt_env_putenv = 0xFFFFFF2192DF3FCE,
     molt_env_unsetenv = 0xFFFFFF0A364C4A24,
     molt_errno_constants = 0xFFFFFF6B09710318,
+    molt_eval_builtin = 0xFFFFFF5FE50AB426,
     molt_event_clear = 0xFFFFFF74620EC24B,
     molt_event_drop = 0xFFFFFFB26E285BC7,
     molt_event_is_set = 0xFFFFFFDA1D4D2973,
@@ -1254,6 +1255,7 @@ pub enum RuntimeCallable {
     molt_exceptiongroup_match = 0xFFFFFF10569CF38B,
     molt_exceptiongroup_split = 0xFFFFFFB60645EA76,
     molt_exceptiongroup_subgroup = 0xFFFFFF19DBC210DD,
+    molt_exec_builtin = 0xFFFFFF6958D808FC,
     molt_fcntl = 0xFFFFFF1787D43837,
     molt_fcntl_f_getfd = 0xFFFFFFF436F6E5DA,
     molt_fcntl_f_getfl = 0xFFFFFF35D5729347,
@@ -4591,6 +4593,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_env_putenv.key() == runtime_callable_key("molt_env_putenv"));
     assert!(RuntimeCallable::molt_env_unsetenv.key() == runtime_callable_key("molt_env_unsetenv"));
     assert!(RuntimeCallable::molt_errno_constants.key() == runtime_callable_key("molt_errno_constants"));
+    assert!(RuntimeCallable::molt_eval_builtin.key() == runtime_callable_key("molt_eval_builtin"));
     assert!(RuntimeCallable::molt_event_clear.key() == runtime_callable_key("molt_event_clear"));
     assert!(RuntimeCallable::molt_event_drop.key() == runtime_callable_key("molt_event_drop"));
     assert!(RuntimeCallable::molt_event_is_set.key() == runtime_callable_key("molt_event_is_set"));
@@ -4655,6 +4658,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_exceptiongroup_match.key() == runtime_callable_key("molt_exceptiongroup_match"));
     assert!(RuntimeCallable::molt_exceptiongroup_split.key() == runtime_callable_key("molt_exceptiongroup_split"));
     assert!(RuntimeCallable::molt_exceptiongroup_subgroup.key() == runtime_callable_key("molt_exceptiongroup_subgroup"));
+    assert!(RuntimeCallable::molt_exec_builtin.key() == runtime_callable_key("molt_exec_builtin"));
     assert!(RuntimeCallable::molt_fcntl.key() == runtime_callable_key("molt_fcntl"));
     assert!(RuntimeCallable::molt_fcntl_f_getfd.key() == runtime_callable_key("molt_fcntl_f_getfd"));
     assert!(RuntimeCallable::molt_fcntl_f_getfl.key() == runtime_callable_key("molt_fcntl_f_getfl"));
