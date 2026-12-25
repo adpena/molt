@@ -27,7 +27,6 @@ from pathlib import Path
 from types import ModuleType
 
 from molt import process_guard
-from molt.process_environment import ProcessEnvironment
 from molt.process_spawn import ExecStateHandoff
 from molt.file_locks import _FileLockHandle
 from tools import controller_source
@@ -265,22 +264,6 @@ def run_controller(
     return result
 
 
-def _controller_environment(repo: Path) -> ProcessEnvironment:
-    """The caller's environment with the artifact root of ``repo`` in it.
-
-    The controller's source is an archive, so it finds no binding record of its
-    own. Without this value each guarded command chose a root again, from the
-    environment's list, and one on a volume that does not answer cost 31 s.
-    """
-    from molt.dx import ARTIFACT_ROOT_ENV, artifact_root, prefers_external_artifacts
-
-    env = ProcessEnvironment(os.environ)
-    root = artifact_root(
-        repo, env, prefer_external=prefers_external_artifacts(repo, env)
-    )
-    return env.updated({ARTIFACT_ROOT_ENV: str(root)})
-
-
 def _run_controller(
     controller: controller_source.Controller,
     argv: Sequence[str],
@@ -301,7 +284,6 @@ def _run_controller(
         "--pinned-controller",
         controller.key,
     ]
-    environment = _controller_environment(repo)
     _say(f"==> pinned controller {controller.key} ({controller.root})")
     for stream in (sys.stdout, sys.stderr):
         stream.flush()
@@ -311,7 +293,7 @@ def _run_controller(
 
         return forward_command(
             command,
-            env=environment,
+            env=os.environ,
             retained_shared_handles=(source_handle,),
             handoff_argument="--controller-state-handoff",
         )
@@ -336,7 +318,7 @@ def _run_controller(
         prefix=_COMMANDS.prefix,
         cwd=controller.root,
         logical_cwd=original,
-        env=environment,
+        env=os.environ,
         limits=limits,
         capture_output=False,
         text=False,

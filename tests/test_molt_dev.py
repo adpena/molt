@@ -8118,8 +8118,6 @@ def test_controller_exec_retains_source_without_an_extra_process(tmp_path):
         "    except BlockingIOError: pass\n"
         "    else: raise AssertionError('controller source lease lost across exec')\n"
         "assert os.getpid() == int(os.environ['EXPECTED_CONTROLLER_PID'])\n"
-        # The controller's archive has no binding record; its caller's has.
-        "assert os.environ['MOLT_EXT_ROOT'] == os.environ['EXPECTED_ROOT']\n"
         "raise SystemExit(7)\n",
         encoding="utf-8",
     )
@@ -8128,9 +8126,6 @@ def test_controller_exec_retains_source_without_an_extra_process(tmp_path):
         "from tools import controller_source, molt_dev_controller as controller\n"
         "controller.venv_python = lambda _: Path(sys.executable)\n"
         "os.environ['EXPECTED_CONTROLLER_PID'] = str(os.getpid())\n"
-        "from molt.dx import artifact_root\n"
-        "os.environ.pop('MOLT_EXT_ROOT', None)\n"
-        "os.environ['EXPECTED_ROOT'] = str(artifact_root(Path.cwd()))\n"
         f"controller.run_controller(controller_source.Controller({selected.key!r}, Path({str(selected.root)!r})), [], repo=Path.cwd())\n"
     )
     result = run_custody_subject_process(
@@ -18683,8 +18678,8 @@ class TestStorageAuthority:
         self,
         tmp_path,
     ):
-        from molt.dx import set_artifact_root_binding
-        from tools.controller_source import controllers_root
+        from molt.dx import artifact_root, set_artifact_root_binding
+        from tools.controller_source import RECORD_NAME, controllers_root
 
         repo, common, artifact = (
             tmp_path / "source",
@@ -18696,7 +18691,17 @@ class TestStorageAuthority:
         artifact.mkdir()
         _storage_git(repo, "init", "-q", "--separate-git-dir", str(common))
         set_artifact_root_binding(repo, artifact, {})
-        assert controllers_root(common).is_relative_to(artifact)
+        root = controllers_root(common)
+        assert root.is_relative_to(artifact)
+        # Every launch of the archive reads its repository's binding, before
+        # the environment's list (2026-12-25: 31 s for each guarded command).
+        controller = root / ("a" * 32)
+        controller.mkdir(parents=True)
+        (controller / RECORD_NAME).write_text(json.dumps({"common_dir": str(common)}))
+        listed = tmp_path / "listed"
+        listed.mkdir()
+        env = {"MOLT_EXTERNAL_ARTIFACT_ROOTS": str(listed)}
+        assert artifact_root(controller, env, prefer_external=True) == artifact
 
     def test_isolated_linked_coordination_locks_stay_inside_common_git(self, tmp_path):
         from molt.checkout_state import checkout_state_lock_paths
