@@ -744,13 +744,18 @@ def _land_fast(args: argparse.Namespace, progress: _Progress, subject: str) -> i
             mode = PrecheckMode.REPAIR
         else:
             mode = PrecheckMode.LAND
+        if receipt is not None and receipt["deferred"]:
+            # Its silent host may answer now. A gate that then fails must not
+            # leave an admission that a push by hand still finds.
+            landing_receipt.receipt_path(common_dir, tree=tree, base=base).unlink(
+                missing_ok=True
+            )
+            receipt = None
         if (
             receipt is not None
             and receipt["status"] == landing_receipt.ReceiptStatus.PASSED
             and head in receipt["commits"]
             and mode is PrecheckMode.LAND
-            # Its silent host may answer now.
-            and not receipt["deferred"]
             and all(
                 gate.get("backend_profile") != LandingBackendCargoProfile.RELEASE
                 for gate in receipt["gates"]

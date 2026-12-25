@@ -14520,6 +14520,8 @@ profile = "portability"
     assert silent(x86, gate=(gone, down)) == ("gate",)
     for alive in (
         "ssh: connect to host h port 22: Connection refused\r\n",
+        "ssh: connect to host h port 22: Connection reset by peer\r\n",
+        "ssh: connect to host h port 22: Can't assign requested address\r\n",
         "u@h: Permission denied (publickey).\r\n",
         "Host key verification failed.\r\n",
         "Connection timed out during banner exchange\r\n",

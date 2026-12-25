@@ -824,6 +824,65 @@ def test_a_replay_that_carries_a_settled_list_still_refuses_a_lost_pass(
     assert asked[-1] == {b}
 
 
+def test_a_file_of_an_unanswered_gate_must_keep_its_tests(
+    pushed: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No host runs the file, and no later run compares a lost pass. A case
+    deleted while the x86_64 host is off would leave main unseen."""
+    from tools import landing_verdicts as verdicts
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import SelectedGate
+
+    repo, _, _ = pushed
+    git = Git(repo)
+    path = "tests/test_x86.py"
+    file = repo / path
+    file.parent.mkdir(exist_ok=True)
+
+    def commit(source: str) -> str:
+        file.write_text(source, encoding="utf-8")
+        _git(repo, "add", path)
+        _git(repo, "commit", "-q", "-m", "tests")
+        return git.head_sha()
+
+    both = "def test_a(): pass\nclass TestB:\n    def test_b(self): pass\n"
+    base = commit(both)
+    replayed: list[str] = []
+    monkeypatch.setattr(
+        verdicts,
+        "uncovered_red_failures",
+        lambda failures, _gates: replayed.extend(f.name for f in failures) or [],
+    )
+
+    def replays(source: str) -> bool:
+        replayed.clear()
+        head = commit(source)
+        verdicts.compare_selection(
+            git,
+            base=base,
+            head=head,
+            programs=verdicts.DifferentialChanges.between(git, base, head),
+            session_id="unanswered",
+            toolchain_root=tmp_path,
+            gates=(),
+            failed=(),
+            outputs=(),
+            incomplete=False,
+            advanced=lambda: False,
+            remaining_seconds=60,
+            unanswered=(
+                SelectedGate(
+                    ("python", "-m", "pytest", path), ("python",), precheck=True
+                ),
+            ),
+        )
+        return path in replayed
+
+    assert not replays(both + "def test_c(): pass\n")
+    assert replays("def test_a(): pass\nclass TestB:\n    pass\n")
+    assert replays("def test_a(:\n")
+
+
 def test_a_compiler_change_lands_only_with_an_admitting_review(
     pushed: tuple[Path, Path, str],
 ) -> None:

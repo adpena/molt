@@ -882,13 +882,16 @@ class HostUnreachable(RuntimeError):
 
 
 class HostSilent(HostUnreachable):
-    """No machine answered at the host's address. A refused connection or key,
-    a slow handshake and a lost connection each come from a live machine."""
+    """No machine answered at the host's address. A refused or reset
+    connection, a refused key, a slow handshake and a lost connection each
+    come from a live machine."""
 
 
-# ssh(1) prints one of these lines itself, before any byte from the host.
+# ssh(1) prints one of these lines itself, before any byte from the host. Any
+# other reason, including a local fault, is not silence.
 _SSH_NO_ANSWER = re.compile(
-    r"^ssh: (?:Could not resolve hostname |connect to host .*: (?!Connection refused))",
+    r"^ssh: (?:Could not resolve hostname |connect to host .*: (?:Operation timed out"
+    r"|Connection timed out|No route to host|Host is down|Network is unreachable))",
     re.MULTILINE,
 )
 

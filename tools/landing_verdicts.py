@@ -7,6 +7,7 @@ set relation before publication.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import platform
@@ -279,6 +280,37 @@ def absent_tests(
     }
     outcomes.update(_row_proofs(git, base, head, absent))
     return outcomes
+
+
+def _keeps_tests(git: Git, base: str, head: str, path: str) -> bool:
+    """Whether ``head`` still defines each test that ``path`` defines at ``base``.
+
+    It reads definitions, so it does not see a dropped parameter case."""
+
+    def defined(commit: str) -> set[str] | None:
+        source = git._run(["show", f"{commit}:{path}"], check=False)
+        if source.returncode:
+            return None
+        try:
+            tree = ast.parse(source.stdout)
+        except (SyntaxError, ValueError):
+            return None
+        names: set[str] = set()
+        scopes: list[tuple[str, ast.AST]] = [("", tree)]
+        while scopes:
+            prefix, scope = scopes.pop()
+            for node in ast.iter_child_nodes(scope):
+                if isinstance(node, ast.ClassDef):
+                    scopes.append((f"{prefix}{node.name}::", node))
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if node.name.startswith("test"):
+                        names.add(prefix + node.name)
+                else:
+                    scopes.append((prefix, node))
+        return names
+
+    before, after = defined(base), defined(head)
+    return before is not None and after is not None and before <= after
 
 
 def _row_proofs(
@@ -831,7 +863,8 @@ def compare_selection(
     """Measure the same affected work on the pinned parent, never on a moving ref.
 
     ``unanswered`` gates have no observation: no host of their cell answers.
-    The base cannot run them either, so they enter no comparison."""
+    The base cannot run them either, so they enter no comparison. A file that
+    only they run must keep each of its tests: no later run compares a loss."""
     from tools.molt_dev_policy import (
         changed_test_files,
         landing_gate_config,
@@ -934,18 +967,27 @@ def compare_selection(
             parent, git.repo, cases, grant=grant, settled=settled, known=known
         ):
             _pair_replay(paired_gates, part, gate)
+
     # A deleted file cannot occur in the candidate's collection. Run its real
     # parent tests too. A modified file replays through the candidate's own
     # command, which the selection sized: `select_landing_gates` gives every
     # modified test file a command, so any node of a file here means the
     # selection sized that file. One that no candidate command names runs
     # whole here.
-    named = {
-        argument.partition("::")[0]
-        for gate in (*trials, *unanswered)
-        if gate.precheck
-        for argument in gate.argv
-        if argument.startswith("tests/")
+    def files(selected: Iterable[SelectedGate]) -> set[str]:
+        return {
+            argument.partition("::")[0]
+            for gate in selected
+            if gate.precheck
+            for argument in gate.argv
+            if argument.startswith("tests/")
+        }
+
+    named = files(trials)
+    named |= {
+        path
+        for path in (changed("M") & files(unanswered)) - named
+        if _keeps_tests(git, base, head, path)
     }
     old = (
         []
