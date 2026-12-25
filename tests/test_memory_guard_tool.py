@@ -11588,41 +11588,6 @@ def test_deadline_holds_while_the_guard_thread_is_blocked_sampling() -> None:
 @pytest.mark.skipif(
     os.name != "posix", reason="the POSIX enforcer signals the child's own group"
 )
-def test_a_dumped_root_takes_its_group_with_it(tmp_path: Path) -> None:
-    # The abort ends the root alone, and its reap frees the group's name. A
-    # 19 GiB compiler outlived its dumped client this way for 43 s until the
-    # outer guard stopped the whole gate (2026-12-24). Observation is blocked
-    # here, so only the reaper can end the survivor.
-    ready = tmp_path / "survivor"
-    parent = (
-        "import os, pathlib\n"
-        "survivor = os.fork()\n"
-        "if survivor:\n"
-        f"    pathlib.Path({str(ready)!r}).write_text(str(survivor))\n"
-        + _ENFORCED_CHILD
-    )
-    guard = _GuardThread(
-        [sys.executable, "-c", parent],
-        max_rss_kb=4_000_000,
-        poll_interval=0.02,
-        timeout=5,
-        stall_samples=True,
-    )
-    try:
-        pid = guard.start()
-        bound = 5 + memory_guard.ENFORCEMENT_SLACK_SEC + 120
-        assert _wait_until(_root_signalled(pid), bound)
-        survivor = int(ready.read_text())
-        assert _wait_until(_root_signalled(survivor), 10)
-        assert not guard.release.is_set()
-    finally:
-        result = guard.finish()
-    assert result.timed_out and result.descendants_closed
-
-
-@pytest.mark.skipif(
-    os.name != "posix", reason="the POSIX enforcer signals the child's own group"
-)
 def test_a_root_that_outlives_the_dump_wait_is_closed_after_sigkill() -> None:
     # HF-743: a root still alive after the dump wait and SIGTERM grace is
     # killed. Its sent abort had no terminal action on that branch, so the

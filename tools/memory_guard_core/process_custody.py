@@ -901,12 +901,24 @@ class ChildExecutionClock:
         if self.exit_census is None:
             return
         pgid = self.proc.pid
+
+        def kill_group() -> None:
+            with self.reap_signal_lock:
+                # "missing" or "refused" (XNU EPERM: every member is exiting)
+                # leaves nothing to kill; the next census observes that.
+                action = _send_process_group_signal_action(pgid, fallback_kill_signal())
+            if action.result == "sent":
+                self.reserved_group_kills += 1
+
         for round_ in range(_RESERVED_GROUP_KILL_ROUNDS + 1):
             try:
                 census = self.exit_census()
             except (KeyboardInterrupt, Exception) as exc:
-                # The census is evidence, never a precondition: the reap goes on.
+                # The census is evidence, never a precondition: the reap goes
+                # on, and so does the kill. No later signal can name the group.
                 self.exit_census_error = f"{type(exc).__name__}: {exc}"
+                if self.group_killed:
+                    kill_group()
                 return
             self.exit_census_samples = census
             if (
@@ -918,12 +930,7 @@ class ChildExecutionClock:
                 )
             ):
                 return
-            with self.reap_signal_lock:
-                # "missing" or "refused" (XNU EPERM: every member is exiting)
-                # leaves nothing to kill; the next census observes that.
-                action = _send_process_group_signal_action(pgid, fallback_kill_signal())
-            if action.result == "sent":
-                self.reserved_group_kills += 1
+            kill_group()
             time.sleep(_EXIT_PROBE_INTERVAL_S)
 
     def _internal_poll(self, *_args, **_kwargs):

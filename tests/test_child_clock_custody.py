@@ -2,12 +2,10 @@ from __future__ import annotations
 import threading
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+
+import pytest
 
 from tools.memory_guard_core import process_custody
-
-if TYPE_CHECKING:
-    import pytest
 
 # A wait's bound detects a hang; it never asserts speed. Presubmit runs these
 # tests beside builds, where a slow thread or child is not a stuck one. The
@@ -223,7 +221,6 @@ def test_kqueue_unknown_registration_failure_disables_signaling(monkeypatch):
     )
     clock = process_custody.ChildExecutionClock(proc, time.perf_counter())
     assert clock.done.wait(timeout=_HANG_BOUND_S)
-    import pytest
 
     with pytest.raises(PermissionError):
         proc.wait(timeout=_HANG_BOUND_S)
@@ -339,8 +336,6 @@ def test_kqueue_exit_notification_before_zombie_waits_for_reapable_child(
 def test_kqueue_error_event_is_registration_evidence_not_exit(monkeypatch):
     import errno
 
-    import pytest
-
     for code in (errno.ESRCH, errno.EPERM):
         waits = []
 
@@ -391,8 +386,6 @@ def test_reaper_failure_never_raises_from_popen_lifecycle(monkeypatch):
     import errno
     import sys
 
-    import pytest
-
     class Queue:
         def control(self, *args):
             return [_exit_event(123)]
@@ -430,7 +423,6 @@ def test_actual_posix_owned_signal_keeps_child_reserved_until_reap():
     import os
     import sys
     import subprocess
-    import pytest
 
     if os.name != "posix":
         pytest.skip("Native POSIX exit/signal coordinate; Windows mocks are not credit")
@@ -455,8 +447,6 @@ def test_actual_posix_owned_signal_keeps_child_reserved_until_reap():
 
 
 def test_locked_reap_failure_published_before_unwind_sender(monkeypatch):
-    import pytest
-
     for path in ("waitid", "commit"):
         released = threading.Event()
         continue_unwind = threading.Event()
@@ -704,13 +694,17 @@ def test_exit_census_failure_is_recorded_and_the_child_is_still_reaped(monkeypat
 _BLOCK_UNTIL_SIGNALLED = "import threading\nthreading.Event().wait()\n"
 
 
-def _reserved_session_leader(code: str, *args: str):
+def _reserved_session_leader(code: str, *args: str, exit_census=None, stdout=None):
     """A raw POSIX session leader that its ChildExecutionClock holds unreaped."""
     import subprocess
     import sys
 
-    proc = subprocess.Popen([sys.executable, "-c", code, *args], start_new_session=True)
-    clock = process_custody.ChildExecutionClock(proc, time.perf_counter())
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code, *args], start_new_session=True, stdout=stdout
+    )
+    clock = process_custody.ChildExecutionClock(
+        proc, time.perf_counter(), exit_census=exit_census
+    )
     child = process_custody.GuardedChildProcess(
         pid=proc.pid,
         pgid=proc.pid,
@@ -731,8 +725,6 @@ def test_root_group_signal_ends_with_the_childs_pid_reservation(monkeypatch):
     import dataclasses
     import os
     import signal
-
-    import pytest
 
     from tests.process_guard_common import install_module_view
 
@@ -772,8 +764,6 @@ def test_root_group_signal_kills_a_root_that_outlives_its_grace(tmp_path):
     import os
     import signal
 
-    import pytest
-
     if os.name != "posix":
         pytest.skip("POSIX process-group identity rests on the reap")
     ready = tmp_path / "ready"
@@ -801,3 +791,52 @@ def test_root_group_signal_kills_a_root_that_outlives_its_grace(tmp_path):
         assert proc.returncode == -signal.SIGKILL
     finally:
         _end_reserved_child(proc, clock)
+
+
+@pytest.mark.parametrize("census_works", [True, False])
+def test_an_aborted_root_takes_its_group_with_it(census_works: bool) -> None:
+    # The abort ends the root alone, and the reap frees the group's name. A
+    # compiler of 19 GiB outlived its aborted client this way until the outer
+    # guard stopped the whole gate (land140, 2026-12-24).
+    import os
+    import select
+    import signal
+    import subprocess
+
+    if os.name != "posix":
+        pytest.skip("POSIX process-group identity rests on the reap")
+
+    def census():
+        if not census_works:
+            raise RuntimeError("process table unavailable")
+        return process_custody._process_model.sample_processes()
+
+    # The alarm ends a survivor that a defective guard leaves behind.
+    code = (
+        "import os, signal\n"
+        "survivor = os.fork()\n"
+        f"signal.alarm({2 * int(_HANG_BOUND_S)})\n"
+        "if survivor:\n"
+        "    os.write(1, b'1')\n" + _BLOCK_UNTIL_SIGNALLED
+    )
+    proc, clock, child = _reserved_session_leader(
+        code, exit_census=census, stdout=subprocess.PIPE
+    )
+    assert proc.stdout is not None
+    group = proc.stdout.fileno()
+    try:
+        # Both members hold the pipe, so its end proves that both are gone.
+        assert os.read(group, 1) == b"1"
+        signal_root = process_custody.owned_root_group_signal(
+            proc, clock, child, python_timeout_dump_wait_s=_HANG_BOUND_S
+        )
+        assert signal_root is not None
+        signalled, report = signal_root("timeout", 0.0)
+        assert signalled and report is not None
+        assert [action.signal_name for action in report.actions] == ["SIGABRT"]
+        assert proc.returncode == -signal.SIGABRT
+        assert select.select([group], [], [], _HANG_BOUND_S)[0]
+        assert os.read(group, 1) == b""
+    finally:
+        _end_reserved_child(proc, clock)
+        proc.stdout.close()
