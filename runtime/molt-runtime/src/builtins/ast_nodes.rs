@@ -424,8 +424,8 @@ pub(crate) fn molt_ast_node_types_attached_body(py: &PyToken<'_>) -> u64 {
     })
 }
 
-pub(crate) fn molt_ast_is_abstract_attached_body(py: &PyToken<'_>, cls: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(py, py, { MoltObject::from_bool(is_abstract(cls)).bits() })
+pub(crate) fn molt_ast_is_abstract_attached_body(_py: &PyToken<'_>, cls: u64) -> u64 {
+    MoltObject::from_bool(is_abstract(cls)).bits()
 }
 
 // `PyType_GenericNew`: `__init__` reads the arguments.
