@@ -1004,6 +1004,7 @@ pub enum RuntimeFn {
     ExceptionClear,
     ExceptionContextSet,
     ExceptionCurrent,
+    ExceptionDisplay,
     ExceptionEnterHandler,
     ExceptionFieldGet,
     ExceptionFrameOrigin,
@@ -1011,7 +1012,6 @@ pub enum RuntimeFn {
     ExceptionKind,
     ExceptionLast,
     ExceptionLastPending,
-    ExceptionLostStderr,
     ExceptionMatchBuiltin,
     ExceptionMatchHandler,
     ExceptionMessage,
@@ -3860,6 +3860,7 @@ impl RuntimeFn {
         Self::ExceptionClear,
         Self::ExceptionContextSet,
         Self::ExceptionCurrent,
+        Self::ExceptionDisplay,
         Self::ExceptionEnterHandler,
         Self::ExceptionFieldGet,
         Self::ExceptionFrameOrigin,
@@ -3867,7 +3868,6 @@ impl RuntimeFn {
         Self::ExceptionKind,
         Self::ExceptionLast,
         Self::ExceptionLastPending,
-        Self::ExceptionLostStderr,
         Self::ExceptionMatchBuiltin,
         Self::ExceptionMatchHandler,
         Self::ExceptionMessage,
@@ -20455,6 +20455,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_exception_display",
+        linker_symbol: "molt_exception_display__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 3,
+        param_types: PARAMS_WWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFFCF16168C7,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_exception_enter_handler",
         linker_symbol: "molt_exception_enter_handler__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -20559,23 +20576,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF3442584E1A,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_exception_lost_stderr",
-        linker_symbol: "molt_exception_lost_stderr__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFB930EC5C3F,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53431,7 +53431,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "0854cf1ec8f259a6cf459e318e77710a3429db63eeec5695cc8a62ed59fe46f8";
+    "35866350eee9435ff4c42a7ca91cbbce10f7fba66df783ab8a0b116c67304e30";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
