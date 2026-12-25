@@ -1833,6 +1833,9 @@ mod bootstrap_failure_tests {
                 ));
             }
             assert_eq!(PRIMARY_GC_PHASES.load(AtomicOrdering::Relaxed), 2);
+            let callbacks = primary.gc.callbacks_bits(py);
+            crate::molt_list_clear_attached_body(py, callbacks);
+            dec_ref_bits(py, callbacks);
             drop(native);
             assert!(!gc::native_gc_is_enrolled(native_address));
         });

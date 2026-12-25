@@ -855,20 +855,18 @@ impl Drop for RuntimeTestTransaction {
                 snapshot.restore(py);
             });
         }
+        let mut gc_callback_left = false;
         if let Some(snapshot) = self.gc.take() {
             crate::with_gil_entry_nopanic!(_py, {
-                // A callback of this test must not run in a later collection:
-                // the test that leaves one fails here, by its own name.
+                // A callback of this test must not run in a later collection.
                 let callbacks = crate::runtime_state(_py)
                     .gc
                     .existing_api_root_bits(_py, true);
-                let left = callbacks != 0 && crate::is_truthy(_py, crate::obj_from_bits(callbacks));
+                gc_callback_left =
+                    callbacks != 0 && crate::is_truthy(_py, crate::obj_from_bits(callbacks));
                 if callbacks != 0 {
                     crate::molt_list_clear_attached_body(_py, callbacks);
                     crate::dec_ref_bits(_py, callbacks);
-                }
-                if !std::thread::panicking() {
-                    assert!(!left, "the test left an entry in gc.callbacks");
                 }
                 let outcome = unsafe { crate::object::gc::collect_cycles(_py) };
                 if !std::thread::panicking() {
@@ -917,6 +915,7 @@ impl Drop for RuntimeTestTransaction {
                 !import_retired,
                 "this test retired the shared runtime's import state; use a runtime lifecycle"
             );
+            assert!(!gc_callback_left, "this test left an entry in gc.callbacks");
         }
         // A panicking isolate teardown only logs and retains the isolate, so
         // the test that started it would otherwise pass. Checked last, after
