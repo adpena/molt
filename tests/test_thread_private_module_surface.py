@@ -129,6 +129,13 @@ install_registry({{
     "molt_thread_stack_size_get": lambda: _State.stack_size,
     "molt_thread_stack_size_set": _thread_stack_size_set,
     "molt_signal_set_interrupt": lambda signum: None,
+    "molt_local_new": lambda: {{}},
+    "molt_local_get_dict": lambda handle, create: handle,
+    "molt_local_forget_dict": lambda handle: None,
+    "molt_local_get_attr": lambda local, name, found, base: found[name],
+    "molt_local_set_attr": lambda local, name, value, found, base: None,
+    "molt_local_del_attr": lambda local, name, found, base: None,
+    "molt_local_drop": lambda handle: None,
 }})
 
 

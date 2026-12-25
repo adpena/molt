@@ -1958,6 +1958,7 @@ tests/differential/stdlib/thread_exit_non_daemon.py
 tests/differential/stdlib/thread_interrupt_inline_poll.py
 tests/differential/stdlib/thread_joinable_handle.py
 tests/differential/stdlib/thread_lock_basic.py
+tests/differential/stdlib/thread_local_data.py
 tests/differential/stdlib/thread_start_in_exit_callback.py
 tests/differential/stdlib/threading_active_count_intrinsic.py
 tests/differential/stdlib/threading_barrier_basic.py

@@ -2217,9 +2217,13 @@ macro_rules! attached_symbol {
     ("molt_literal_cell_fill") => { "molt_literal_cell_fill__molt_context_b975588d9db84349" };
     ("molt_load_intrinsic_runtime") => { "molt_load_intrinsic_runtime__molt_context_b975588d9db84349" };
     ("molt_load_super_method") => { "molt_load_super_method__molt_context_b975588d9db84349" };
+    ("molt_local_del_attr") => { "molt_local_del_attr__molt_context_b975588d9db84349" };
     ("molt_local_drop") => { "molt_local_drop__molt_context_b975588d9db84349" };
+    ("molt_local_forget_dict") => { "molt_local_forget_dict__molt_context_b975588d9db84349" };
+    ("molt_local_get_attr") => { "molt_local_get_attr__molt_context_b975588d9db84349" };
     ("molt_local_get_dict") => { "molt_local_get_dict__molt_context_b975588d9db84349" };
     ("molt_local_new") => { "molt_local_new__molt_context_b975588d9db84349" };
+    ("molt_local_set_attr") => { "molt_local_set_attr__molt_context_b975588d9db84349" };
     ("molt_locale_constants") => { "molt_locale_constants__molt_context_b975588d9db84349" };
     ("molt_locale_getdefaultlocale") => { "molt_locale_getdefaultlocale__molt_context_b975588d9db84349" };
     ("molt_locale_getencoding") => { "molt_locale_getencoding__molt_context_b975588d9db84349" };

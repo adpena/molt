@@ -9676,6 +9676,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_load_intrinsic_runtime),
     },
     IntrinsicSpec {
+        name: "molt_local_del_attr",
+        symbol: "molt_local_del_attr",
+        arity: 4,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_local_del_attr),
+    },
+    IntrinsicSpec {
         name: "molt_local_drop",
         symbol: "molt_local_drop",
         arity: 1,
@@ -9684,9 +9692,25 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_local_drop),
     },
     IntrinsicSpec {
+        name: "molt_local_forget_dict",
+        symbol: "molt_local_forget_dict",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_local_forget_dict),
+    },
+    IntrinsicSpec {
+        name: "molt_local_get_attr",
+        symbol: "molt_local_get_attr",
+        arity: 4,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_local_get_attr),
+    },
+    IntrinsicSpec {
         name: "molt_local_get_dict",
         symbol: "molt_local_get_dict",
-        arity: 1,
+        arity: 2,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_local_get_dict),
@@ -9698,6 +9722,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_local_new),
+    },
+    IntrinsicSpec {
+        name: "molt_local_set_attr",
+        symbol: "molt_local_set_attr",
+        arity: 5,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_local_set_attr),
     },
     IntrinsicSpec {
         name: "molt_locale_constants",
@@ -18837,4 +18869,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x72f9c20b7a3235b0;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xaddfafa211d92a51;

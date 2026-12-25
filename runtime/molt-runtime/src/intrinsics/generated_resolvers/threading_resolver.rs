@@ -52,6 +52,10 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_barrier_drop" => Some(crate::molt_barrier_drop as *const ()),
         "molt_local_new" => Some(crate::molt_local_new as *const ()),
         "molt_local_get_dict" => Some(crate::molt_local_get_dict as *const ()),
+        "molt_local_forget_dict" => Some(crate::molt_local_forget_dict as *const ()),
+        "molt_local_get_attr" => Some(crate::molt_local_get_attr as *const ()),
+        "molt_local_set_attr" => Some(crate::molt_local_set_attr as *const ()),
+        "molt_local_del_attr" => Some(crate::molt_local_del_attr as *const ()),
         "molt_local_drop" => Some(crate::molt_local_drop as *const ()),
         _ => None,
     }
