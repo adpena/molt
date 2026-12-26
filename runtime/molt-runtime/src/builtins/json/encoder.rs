@@ -13,9 +13,8 @@ use crate::object::ops_sys::runtime_target_minor;
 use crate::object::seq_access::{pin_item, with_immutable_tuple_slice};
 use molt_obj_model::text_storage;
 use molt_runtime_core::OwnedRuntimeValue as Owned;
-
-/// The depth that the scanner accepts too.
-const MAX_DEPTH: usize = 50_000;
+use molt_runtime_core::float_repr::write_float;
+use std::io::Write as _;
 
 /// An exception is pending.
 struct Raised;
@@ -29,6 +28,14 @@ enum Kind {
     Replaced,
 }
 
+/// The part of an open value that the encoder writes now. A failure there gets
+/// a note; a failure of a separator, a name or an indent has no part.
+enum Part<'a> {
+    Index(usize),
+    Name(Owned<'a>),
+    Answer,
+}
+
 /// A value whose text is not complete.
 struct Open<'a> {
     kind: Kind,
@@ -37,8 +44,7 @@ struct Open<'a> {
     /// without one reads the rows of its dict.
     items: Option<Owned<'a>>,
     at: usize,
-    /// The name whose value is open.
-    name: Option<Owned<'a>>,
+    part: Option<Part<'a>>,
     empty: bool,
 }
 
@@ -50,7 +56,8 @@ struct Encoder<'a, 'py> {
     encoder: u64,
     /// Escape past ASCII, when `encoder` is one of the two functions of `_json`.
     ascii: Option<bool>,
-    indent: Option<u64>,
+    /// The text of the indent, or the object that is no `str`.
+    indent: Option<Result<&'a [u8], u64>>,
     key_separator: &'a [u8],
     item_separator: &'a [u8],
     sort_keys: bool,
@@ -84,6 +91,11 @@ impl<'a> Encoder<'a, '_> {
         type_name(self.py, obj_from_bits(bits))
     }
 
+    fn is(&self, class: u64, base: u64) -> bool {
+        class == base
+            || unsafe { crate::object::class_layout::is_real_subtype(self.py, class, base) }
+    }
+
     fn full_name(&self, bits: u64) -> Vec<u8> {
         class_fully_qualified_name(self.py, type_of_bits(self.py, bits))
     }
@@ -110,15 +122,17 @@ impl<'a> Encoder<'a, '_> {
         if self.quote(bits)? {
             return Ok(());
         }
-        if let Some(text) = self.scalar(bits)? {
-            self.out.extend_from_slice(&text);
+        let mut out = std::mem::take(&mut self.out);
+        let written = self.scalar(bits, &mut out);
+        self.out = out;
+        if written? {
             return Ok(());
         }
         let (class, builtin) = (type_of_bits(self.py, bits), builtin_classes(self.py));
-        let is = |base| unsafe {
-            class == base || crate::object::class_layout::is_real_subtype(self.py, class, base)
-        };
-        let (kind, items) = if is(builtin.list) || is(builtin.tuple) {
+        let (kind, items) = if [builtin.list, builtin.tuple]
+            .iter()
+            .any(|&base| self.is(class, base))
+        {
             self.enter()?;
             let name =
                 ["_iterencode_list", "encoder_listencode_list"][usize::from(self.minor > 14)];
@@ -128,7 +142,7 @@ impl<'a> Encoder<'a, '_> {
                 self.out.extend_from_slice(b"[]");
                 return Ok(());
             }
-            self.mark(bits)?;
+            self.enter_container(bits, b'[')?;
             (Kind::Array, Some(items))
         } else if let Some(table) = self.table(bits)? {
             self.enter()?;
@@ -136,7 +150,7 @@ impl<'a> Encoder<'a, '_> {
                 self.out.extend_from_slice(b"{}");
                 return Ok(());
             }
-            self.mark(bits)?;
+            self.enter_container(bits, b'{')?;
             let exact = class == builtin.dict || class == builtin.frozendict;
             let listed = self.sort_keys || !exact;
             (Kind::Object, listed.then(|| self.items(bits)).transpose()?)
@@ -146,18 +160,26 @@ impl<'a> Encoder<'a, '_> {
             self.enter()?;
             (Kind::Replaced, Some(answer))
         };
-        if kind != Kind::Replaced {
-            self.out.push(if kind == Kind::Array { b'[' } else { b'{' });
-            self.level += 1;
-        }
         self.open.push(Open {
             kind,
             value,
             items,
             at: 0,
-            name: None,
+            part: (kind == Kind::Replaced).then_some(Part::Answer),
             empty: true,
         });
+        Ok(())
+    }
+
+    fn enter_container(&mut self, bits: u64, bracket: u8) -> Encode<()> {
+        self.mark(bits)?;
+        if let Some(Err(indent)) = self.indent {
+            let given = self.given(indent);
+            let message = format!("can only concatenate str (not \"{given}\") to str");
+            return self.raise(BuiltinExc::TypeError, message);
+        }
+        self.out.push(bracket);
+        self.level += 1;
         Ok(())
     }
 
@@ -218,36 +240,41 @@ impl<'a> Encoder<'a, '_> {
         let open = &mut self.open[top];
         let index = open.at;
         open.at += 1;
+        open.part = None;
         let items = self.open[top].items.as_ref();
         let item = items.and_then(|items| self.item(items, index));
         if item.is_some() {
             self.separate(top)?;
+            self.open[top].part = Some(Part::Index(index));
         }
         Ok(item)
     }
 
     /// Write the next name that the encoder accepts, and give its value.
     fn next_member(&mut self, top: usize) -> Encode<Option<Owned<'a>>> {
-        self.open[top].name = None;
+        self.open[top].part = None;
         while let Some((name, value)) = self.member(top)? {
             let is_text = unsafe { with_string_bytes(obj_from_bits(name.bits()), |_| ()) };
             let text = match is_text {
                 Some(()) => self.retain(name.bits()),
-                None => match self.scalar(name.bits())? {
-                    Some(text) => self.adopt(new_string(self.py, &text))?,
-                    None if self.skipkeys => continue,
-                    None => {
+                None => {
+                    let mut text = Vec::new();
+                    if self.scalar(name.bits(), &mut text)? {
+                        self.adopt(new_string(self.py, &text))?
+                    } else if self.skipkeys {
+                        continue;
+                    } else {
                         let given = self.given(name.bits());
                         let expected = "keys must be str, int, float, bool or None";
                         let message = format!("{expected}, not {given}");
                         return self.raise(BuiltinExc::TypeError, message);
                     }
-                },
+                }
             };
             self.separate(top)?;
             self.quote(text.bits())?;
             self.out.extend_from_slice(self.key_separator);
-            self.open[top].name = Some(name);
+            self.open[top].part = Some(Part::Name(name));
             return Ok(Some(value));
         }
         Ok(None)
@@ -300,21 +327,15 @@ impl<'a> Encoder<'a, '_> {
     }
 
     fn new_line(&mut self) -> Encode<()> {
-        // The C encoder of 3.12 takes an indent and never writes it.
-        let Some(indent) = self.indent.filter(|_| self.minor >= 13) else {
+        let Some(Ok(text)) = self.indent else {
             return Ok(());
-        };
-        let Some(text) = string_obj_bytes(obj_from_bits(indent)) else {
-            let given = self.given(indent);
-            let message = format!("can only concatenate str (not \"{given}\") to str");
-            return self.raise(BuiltinExc::TypeError, message);
         };
         let size = text.len().checked_mul(self.level);
         if !size.is_some_and(|size| self.out.try_reserve(size).is_ok()) {
             return self.raise(BuiltinExc::MemoryError, "");
         }
         self.out.push(b'\n');
-        (0..self.level).for_each(|_| self.out.extend_from_slice(&text));
+        (0..self.level).for_each(|_| self.out.extend_from_slice(text));
         Ok(())
     }
 
@@ -336,37 +357,42 @@ impl<'a> Encoder<'a, '_> {
         Ok(true)
     }
 
-    /// The text of None, a bool, an int or a float. A subclass has no say.
-    fn scalar(&self, bits: u64) -> Encode<Option<Vec<u8>>> {
+    /// Write None, a bool, an int or a float. False: the value is none of them.
+    /// A subclass has no say in its text.
+    fn scalar(&self, bits: u64, out: &mut Vec<u8>) -> Encode<bool> {
         let value = obj_from_bits(bits);
-        if value.is_none() {
-            return Ok(Some(b"null".to_vec()));
-        }
-        if let Some(value) = value.as_bool() {
-            return Ok(Some(value.to_string().into_bytes()));
-        }
         let shown = |bits| -> Encode<Vec<u8>> {
             let text = self.adopt(molt_repr_from_obj_attached_body(self.py, bits))?;
             Ok(string_obj_bytes(obj_from_bits(text.bits())).unwrap_or_default())
         };
-        if let Some(number) = as_float_extended(value) {
-            let text = match number {
-                f64::INFINITY => "Infinity".into(),
-                f64::NEG_INFINITY => "-Infinity".into(),
-                _ if number.is_nan() => "NaN".into(),
-                _ => molt_runtime_core::float_repr::repr_float(number),
-            };
-            if self.allow_nan || number.is_finite() {
-                return Ok(Some(text.into_bytes()));
+        if value.is_none() {
+            out.extend(b"null");
+        } else if let Some(value) = value.as_bool() {
+            out.extend(if value { &b"true"[..] } else { b"false" });
+        } else if let Some(number) = as_float_extended(value) {
+            if number.is_finite() {
+                write_float(number, |part| out.extend(part.bytes()));
+            } else if !self.allow_nan {
+                let message = &b"Out of range float values are not JSON compliant: "[..];
+                return self.raise(BuiltinExc::ValueError, [message, &shown(bits)?].concat());
+            } else {
+                out.extend(match number {
+                    f64::INFINITY => &b"Infinity"[..],
+                    f64::NEG_INFINITY => b"-Infinity",
+                    _ => b"NaN",
+                });
             }
-            let message = &b"Out of range float values are not JSON compliant: "[..];
-            return self.raise(BuiltinExc::ValueError, [message, &shown(bits)?].concat());
+        } else {
+            let bits = int_subclass_value_bits_raw(bits).unwrap_or(bits);
+            if let Some(value) = obj_from_bits(bits).as_int() {
+                write!(out, "{value}").expect("a write to a Vec cannot fail");
+            } else if bigint_ptr_from_bits(bits).is_some() {
+                out.extend(shown(bits)?);
+            } else {
+                return Ok(false);
+            }
         }
-        let bits = int_subclass_value_bits_raw(bits).unwrap_or(bits);
-        if let Some(value) = obj_from_bits(bits).as_int() {
-            return Ok(Some(value.to_string().into_bytes()));
-        }
-        bigint_ptr_from_bits(bits).map(|_| shown(bits)).transpose()
+        Ok(true)
     }
 
     /// Record an open value in the markers. An error leaves the record there.
@@ -397,22 +423,17 @@ impl<'a> Encoder<'a, '_> {
 
     /// Name an open value on the way to the failure, as `_PyErr_FormatNote`
     /// does: an exception from the note keeps the first one as its context.
-    fn note(&self, open: &Open<'a>) {
+    fn note(&self, value: u64, part: &Part<'a>) {
         let py = self.py;
         let Some(raised) = exception_last_bits_noinc(py).map(|bits| self.retain(bits)) else {
             return;
         };
         let note = || -> Encode<()> {
-            let mut text = [
-                &b"when serializing "[..],
-                &self.full_name(open.value.bits()),
-            ]
-            .concat();
-            match (open.kind, &open.name) {
-                (Kind::Array, _) => text.extend(format!(" item {}", open.at - 1).bytes()),
-                (Kind::Replaced, _) => text.extend(b" object"),
-                (Kind::Object, None) => return Ok(()),
-                (Kind::Object, Some(name)) => {
+            let mut text = [&b"when serializing "[..], &self.full_name(value)].concat();
+            match part {
+                Part::Index(index) => text.extend(format!(" item {index}").bytes()),
+                Part::Answer => text.extend(b" object"),
+                Part::Name(name) => {
                     let name = molt_repr_from_obj_attached_body(py, name.bits());
                     let name = self.adopt(name)?;
                     text.extend(b" item ");
@@ -564,15 +585,15 @@ pub(crate) fn molt_json_iterencode_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let none = MoltObject::none().bits();
-        let separators = [key_separator_bits, item_separator_bits]
+        let texts = [key_separator_bits, item_separator_bits, indent_bits]
             .map(|bits| Owned::retain(_py.core_token(), bits));
-        let texts = separators
+        let [key_separator, item_separator, indent] = texts
             .each_ref()
             .map(|text| text.string_bytes(_py.core_token()));
         let markers = crate::object::ops::dict_backing_bits(_py, markers_bits);
-        let wrong = match (texts, markers) {
-            ([None, _], _) => Some((5, "str", argument(_py, key_separator_bits))),
-            ([_, None], _) => Some((6, "str", argument(_py, item_separator_bits))),
+        let wrong = match ((key_separator, item_separator), markers) {
+            ((None, _), _) => Some((5, "str", argument(_py, key_separator_bits))),
+            ((_, None), _) => Some((6, "str", argument(_py, item_separator_bits))),
             (_, Ok(None)) if markers_bits != none => {
                 Some((1, "dict or None", argument(_py, markers_bits)))
             }
@@ -589,9 +610,11 @@ pub(crate) fn molt_json_iterencode_attached_body(
             .map(|ptr| unsafe { function_fn_ptr(ptr) });
         let [sort_keys, skipkeys, allow_nan] = [sort_keys_bits, skipkeys_bits, allow_nan_bits]
             .map(|bits| is_truthy(_py, obj_from_bits(bits)));
+        let minor = runtime_target_minor(_py);
+        let level = index_ssize_from_obj(_py, level_bits);
         let mut encoder = Encoder {
             py: _py,
-            minor: runtime_target_minor(_py),
+            minor,
             markers: markers
                 .ok()
                 .flatten()
@@ -604,24 +627,45 @@ pub(crate) fn molt_json_iterencode_attached_body(
             ]
             .iter()
             .find_map(|&(key, ascii)| (function == Some(key)).then_some(ascii)),
-            indent: (indent_bits != none).then_some(indent_bits),
-            key_separator: texts[0].unwrap_or_default(),
-            item_separator: texts[1].unwrap_or_default(),
+            // The C encoder of 3.12 takes an indent and never writes it.
+            indent: (indent_bits != none && minor >= 13).then(|| indent.ok_or(indent_bits)),
+            key_separator: key_separator.unwrap_or_default(),
+            item_separator: item_separator.unwrap_or_default(),
             sort_keys,
             skipkeys,
             allow_nan,
-            level: usize::try_from(index_ssize_from_obj(_py, level_bits)).unwrap_or(0),
+            level: usize::try_from(level).unwrap_or(0),
             out: Vec::new(),
             open: Vec::new(),
         };
         if exception_pending(_py) {
             return none;
         }
+        if let Some(Err(indent)) = encoder.indent
+            && level != 0
+        {
+            // CPython repeats the indent first, and then reads it as a `str`.
+            let (class, builtin) = (type_of_bits(_py, indent), builtin_classes(_py));
+            let repeats = [
+                builtin.list,
+                builtin.tuple,
+                builtin.bytes,
+                builtin.bytearray,
+            ];
+            if repeats.iter().any(|&base| encoder.is(class, base)) {
+                let message = "bad argument to internal function";
+                return raise_exception(_py, BuiltinExc::SystemError, message);
+            }
+            let message = format!("'{}' object can't be repeated", encoder.given(indent));
+            return raise_exception(_py, BuiltinExc::TypeError, &message);
+        }
         let value = encoder.retain(obj_bits);
         if encoder.encode(value).is_err() {
             while let Some(open) = encoder.open.pop() {
-                if encoder.minor >= 14 {
-                    encoder.note(&open);
+                if encoder.minor >= 14
+                    && let Some(part) = &open.part
+                {
+                    encoder.note(open.value.bits(), part);
                 }
             }
             return none;

@@ -9,9 +9,10 @@ use molt_obj_model::text_storage;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-/// CPython bounds the depth by its C stack, so its bound differs by build:
+/// The bound of the scanner and the encoder. CPython bounds the depth by its C
+/// stack, so its bound differs by build:
 /// 3.12 refuses 10,000 arrays and 3.15 accepts 60,000 on 8 MB.
-const MAX_DEPTH: usize = 50_000;
+pub(super) const MAX_DEPTH: usize = 50_000;
 
 enum Fault {
     /// An exception is pending.

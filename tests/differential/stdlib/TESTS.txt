@@ -1470,6 +1470,7 @@ tests/differential/stdlib/json_bytes_bom_roundtrip.py
 tests/differential/stdlib/json_cls_kwargs_forwarding.py
 tests/differential/stdlib/json_coverage.py
 tests/differential/stdlib/json_decode_error_details.py
+tests/differential/stdlib/json_encoder_contract.py
 tests/differential/stdlib/json_encoder_hooks.py
 tests/differential/stdlib/json_error_positions.py
 tests/differential/stdlib/json_errors_edge_cases.py

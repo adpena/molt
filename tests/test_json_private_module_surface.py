@@ -16,18 +16,7 @@ import sys
 from tests.stdlib_intrinsic_registry import install_registry
 
 install_registry({{
-    "molt_json_dumps_ex": lambda obj, skipkeys, ensure_ascii, check_circular, allow_nan, sort_keys, indent, item_sep, key_sep, default: _host_json.dumps(
-        obj,
-        skipkeys=skipkeys,
-        ensure_ascii=ensure_ascii,
-        check_circular=check_circular,
-        allow_nan=allow_nan,
-        sort_keys=sort_keys,
-        indent=indent,
-        separators=(item_sep, key_sep),
-        default=default,
-    ),
-    "molt_json_default_separators": lambda indent: (",", ": ") if indent is not None else (", ", ": "),
+    "molt_json_iterencode": lambda obj, level, *settings: _host_json.encoder.c_make_encoder(*settings)(obj, level),
     "molt_json_parse_scalar_obj": lambda data: _host_json.loads(data),
     "molt_json_encode_basestring_obj": _host_json.encoder.encode_basestring,
     "molt_json_encode_basestring_ascii_obj": _host_json.encoder.encode_basestring_ascii,
@@ -62,11 +51,9 @@ checks = {{
     "encoder": type(enc).__name__ == _host_json.encoder.c_make_encoder.__name__ and enc({{"a": 1}}, 0) == ('{{"a":1}}',),
     "scanner": type(sc).__name__ == _host_json.scanner.c_make_scanner.__name__ and sc('{{"a":1}}', 0) == ({{"a": 1}}, 7),
     "private_handles_hidden": (
-        "molt_json_dumps_ex" not in _private.__dict__
-        and "molt_json_default_separators" not in _private.__dict__
+        "molt_json_iterencode" not in _private.__dict__
         and "molt_json_parse_scalar_obj" not in _private.__dict__
-        and "_MOLT_JSON_DUMPS_EX" not in _private.__dict__
-        and "_MOLT_JSON_DEFAULT_SEPARATORS" not in _private.__dict__
+        and "_MOLT_JSON_ITERENCODE" not in _private.__dict__
         and "_MOLT_JSON_PARSE_SCALAR" not in _private.__dict__
     ),
 }}
