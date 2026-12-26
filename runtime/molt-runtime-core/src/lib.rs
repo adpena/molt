@@ -972,7 +972,8 @@ impl<'py, P: RuntimeValueRelease> RuntimeValueOwner<'py, P> {
     }
 
     /// Borrow immutable string storage while both this owner and GIL custody live.
-    /// No additional reference or allocation is created.
+    /// No additional reference or allocation is created. `None` comes with a
+    /// pending exception, as from [`rt_string_as_bytes`].
     ///
     /// ```compile_fail
     /// use molt_runtime_core::{OwnedRuntimeValue, PyToken};
@@ -1324,7 +1325,8 @@ pub fn rt_repr(py: &PyToken, bits: u64) -> u64 {
 /// lifetime. The caller must hold execution/GIL custody throughout every use,
 /// without suspension, shutdown or transfer to another thread. The token alone
 /// does not own this value; its frame, argument or other real owner must remain
-/// live. Returns `None` if the value is not a string or the provider fails.
+/// live. Returns `None` with a pending exception if the value is not a string
+/// or the provider fails, so this is no test of a value's type.
 ///
 /// ```compile_fail
 /// fn unowned(bits: u64) -> Option<&'static [u8]> {

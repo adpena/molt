@@ -14,6 +14,12 @@ crate::builtins::methods::native_method_table!(type_method_bits, publish_type_me
             fn_ref!(molt_type_dir_method),
             1,
         )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(type_repr_slot),
+            1,
+        )),
         crate::NameId::DunderSetattr => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderSetattr).with_text_signature("($self, name, value, /)"),
@@ -219,12 +225,9 @@ crate::builtins::methods::native_method_table!(memoryview_method_bits, publish_m
         )),
         crate::NameId::PrivateFromFlags => Some(builtin_func_bits(
             _py,
-            NativeCallableSpec {
-                self_bits: Some(builtin_classes(_py).memoryview),
-                ..NativeCallableSpec::declared(NativeCallableKind::Function, builtin_classes(_py).memoryview, crate::NameId::PrivateFromFlags)
-            }.with_text_signature("($type, /, object, flags)"),
+            NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).memoryview, crate::NameId::PrivateFromFlags).with_text_signature("($type, /, object, flags)"),
             fn_ref!(molt_memoryview_from_flags),
-            2,
+            3,
         )),
         crate::NameId::Count [if runtime_python_at_least(_py, 3, 14)  ] => Some(builtin_func_bits(
             _py,

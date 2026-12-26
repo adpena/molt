@@ -805,6 +805,7 @@
       "_PyLong_UnsignedLong_Converter": "molt_cpython_abi_link_import",
       "_PyLong_UnsignedShort_Converter": "molt_cpython_abi_link_import",
       "_PyMethodWrapper_Type": "molt_cpython_abi_link_import",
+      "_PyModule_GetState": "molt_cpython_abi_link_import",
       "_PyNumber_Index": "molt_cpython_abi_link_import",
       "_PyObject_CallFunction_SizeT": "molt_cpython_abi_link_import",
       "_PyObject_CallMethod_SizeT": "molt_cpython_abi_link_import",
@@ -822,6 +823,7 @@
       "_PyThreadState_UncheckedGet": "molt_cpython_abi_link_import",
       "_PyTuple_FromPairSteal": "molt_cpython_abi_link_import",
       "_PyTuple_Resize": "molt_cpython_abi_link_import",
+      "_PyType_GetModuleState": "molt_cpython_abi_link_import",
       "_PyType_Lookup": "molt_cpython_abi_link_import",
       "_PyType_Name": "molt_cpython_abi_link_import",
       "_PyUnicode_Copy": "molt_cpython_abi_link_import",
@@ -1723,6 +1725,7 @@
       "_PyLong_UnsignedLong_Converter": "function",
       "_PyLong_UnsignedShort_Converter": "function",
       "_PyMethodWrapper_Type": "data",
+      "_PyModule_GetState": "function",
       "_PyNumber_Index": "function",
       "_PyObject_CallFunction_SizeT": "function",
       "_PyObject_CallMethod_SizeT": "function",
@@ -1740,6 +1743,7 @@
       "_PyThreadState_UncheckedGet": "function",
       "_PyTuple_FromPairSteal": "function",
       "_PyTuple_Resize": "function",
+      "_PyType_GetModuleState": "function",
       "_PyType_Lookup": "function",
       "_PyType_Name": "function",
       "_PyUnicode_Copy": "function",
@@ -4552,6 +4556,10 @@
       "context": "Attached",
       "physical_symbol": "molt_bytearray_swapcase__molt_context_b975588d9db84349"
     },
+    "molt_bytearray_take_bytes": {
+      "context": "Attached",
+      "physical_symbol": "molt_bytearray_take_bytes__molt_context_b975588d9db84349"
+    },
     "molt_bytearray_title": {
       "context": "Attached",
       "physical_symbol": "molt_bytearray_title__molt_context_b975588d9db84349"
@@ -5416,25 +5424,17 @@
       "context": "Attached",
       "physical_symbol": "molt_code_slots_init__molt_context_b975588d9db84349"
     },
-    "molt_codecs_bom_utf16_be": {
+    "molt_codecs_ascii_decode": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_ascii_decode__molt_context_b975588d9db84349"
     },
-    "molt_codecs_bom_utf16_le": {
+    "molt_codecs_ascii_encode": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_ascii_encode__molt_context_b975588d9db84349"
     },
-    "molt_codecs_bom_utf32_be": {
+    "molt_codecs_backslashreplace_errors": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349"
-    },
-    "molt_codecs_bom_utf32_le": {
-      "context": "Attached",
-      "physical_symbol": "molt_codecs_bom_utf32_le__molt_context_b975588d9db84349"
-    },
-    "molt_codecs_bom_utf8": {
-      "context": "Attached",
-      "physical_symbol": "molt_codecs_bom_utf8__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349"
     },
     "molt_codecs_charmap_build": {
       "context": "Attached",
@@ -5456,105 +5456,173 @@
       "context": "Attached",
       "physical_symbol": "molt_codecs_encode__molt_context_b975588d9db84349"
     },
-    "molt_codecs_incremental_decoder_decode": {
+    "molt_codecs_escape_decode": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_escape_decode__molt_context_b975588d9db84349"
     },
-    "molt_codecs_incremental_decoder_drop": {
+    "molt_codecs_escape_encode": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_escape_encode__molt_context_b975588d9db84349"
     },
-    "molt_codecs_incremental_decoder_new": {
+    "molt_codecs_ignore_errors": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_ignore_errors__molt_context_b975588d9db84349"
     },
-    "molt_codecs_incremental_decoder_reset": {
+    "molt_codecs_latin_1_decode": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_decoder_reset__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_latin_1_decode__molt_context_b975588d9db84349"
     },
-    "molt_codecs_incremental_encoder_drop": {
+    "molt_codecs_latin_1_encode": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_encoder_drop__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_latin_1_encode__molt_context_b975588d9db84349"
     },
-    "molt_codecs_incremental_encoder_encode": {
+    "molt_codecs_lookup": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_encoder_encode__molt_context_b975588d9db84349"
-    },
-    "molt_codecs_incremental_encoder_new": {
-      "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_encoder_new__molt_context_b975588d9db84349"
-    },
-    "molt_codecs_incremental_encoder_reset": {
-      "context": "Attached",
-      "physical_symbol": "molt_codecs_incremental_encoder_reset__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_lookup__molt_context_b975588d9db84349"
     },
     "molt_codecs_lookup_error": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_lookup_error__molt_context_b975588d9db84349"
     },
-    "molt_codecs_lookup_name": {
-      "context": "Attached",
-      "physical_symbol": "molt_codecs_lookup_name__molt_context_b975588d9db84349"
-    },
     "molt_codecs_make_identity_dict": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_make_identity_dict__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_namereplace_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_namereplace_errors__molt_context_b975588d9db84349"
     },
     "molt_codecs_normalize_encoding": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_normalize_encoding__molt_context_b975588d9db84349"
     },
+    "molt_codecs_raw_unicode_escape_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_raw_unicode_escape_decode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_raw_unicode_escape_encode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_raw_unicode_escape_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_readbuffer_encode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_readbuffer_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_register": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_register__molt_context_b975588d9db84349"
+    },
     "molt_codecs_register_error": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_register_error__molt_context_b975588d9db84349"
     },
-    "molt_codecs_stream_reader_drop": {
+    "molt_codecs_replace_errors": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_replace_errors__molt_context_b975588d9db84349"
     },
-    "molt_codecs_stream_reader_new": {
+    "molt_codecs_strict_errors": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_stream_reader_new__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_strict_errors__molt_context_b975588d9db84349"
     },
-    "molt_codecs_stream_reader_read": {
+    "molt_codecs_surrogateescape_errors": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_stream_reader_read__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349"
     },
-    "molt_codecs_stream_reader_readline": {
+    "molt_codecs_surrogatepass_errors": {
       "context": "Attached",
-      "physical_symbol": "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_unicode_escape_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_unicode_escape_decode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_unicode_escape_encode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_unicode_escape_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_unregister": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_unregister__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_unregister_error": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_unregister_error__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_utf_16_be_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_16_be_decode__molt_context_b975588d9db84349"
     },
     "molt_codecs_utf_16_be_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349"
     },
+    "molt_codecs_utf_16_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_16_decode__molt_context_b975588d9db84349"
+    },
     "molt_codecs_utf_16_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_16_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_utf_16_ex_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_16_ex_decode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_utf_16_le_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_16_le_decode__molt_context_b975588d9db84349"
     },
     "molt_codecs_utf_16_le_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349"
     },
+    "molt_codecs_utf_32_be_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_32_be_decode__molt_context_b975588d9db84349"
+    },
     "molt_codecs_utf_32_be_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_32_be_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_utf_32_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_32_decode__molt_context_b975588d9db84349"
     },
     "molt_codecs_utf_32_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_32_encode__molt_context_b975588d9db84349"
     },
+    "molt_codecs_utf_32_ex_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_32_ex_decode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_utf_32_le_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_32_le_decode__molt_context_b975588d9db84349"
+    },
     "molt_codecs_utf_32_le_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_utf_7_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_7_decode__molt_context_b975588d9db84349"
     },
     "molt_codecs_utf_7_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_7_encode__molt_context_b975588d9db84349"
     },
+    "molt_codecs_utf_8_decode": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_utf_8_decode__molt_context_b975588d9db84349"
+    },
     "molt_codecs_utf_8_encode": {
       "context": "Attached",
       "physical_symbol": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349"
+    },
+    "molt_codecs_xmlcharrefreplace_errors": {
+      "context": "Attached",
+      "physical_symbol": "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349"
     },
     "molt_codeop_compile": {
       "context": "Attached",
@@ -10680,26 +10748,6 @@
       "context": "Attached",
       "physical_symbol": "molt_itertools_zip_longest_type__molt_context_b975588d9db84349"
     },
-    "molt_json_calc_lineno_col": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_calc_lineno_col__molt_context_b975588d9db84349"
-    },
-    "molt_json_coerce_text": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_coerce_text__molt_context_b975588d9db84349"
-    },
-    "molt_json_default_separators": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_default_separators__molt_context_b975588d9db84349"
-    },
-    "molt_json_dumps": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_dumps__molt_context_b975588d9db84349"
-    },
-    "molt_json_dumps_ex": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_dumps_ex__molt_context_b975588d9db84349"
-    },
     "molt_json_encode_basestring_ascii_obj": {
       "context": "Attached",
       "physical_symbol": "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349"
@@ -10708,17 +10756,9 @@
       "context": "Attached",
       "physical_symbol": "molt_json_encode_basestring_obj__molt_context_b975588d9db84349"
     },
-    "molt_json_format_decode_error": {
+    "molt_json_iterencode": {
       "context": "Attached",
-      "physical_symbol": "molt_json_format_decode_error__molt_context_b975588d9db84349"
-    },
-    "molt_json_loads_ex": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_loads_ex__molt_context_b975588d9db84349"
-    },
-    "molt_json_parse_error_msg": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_parse_error_msg__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_json_iterencode__molt_context_b975588d9db84349"
     },
     "molt_json_parse_int": {
       "context": "Attached",
@@ -10732,9 +10772,9 @@
       "context": "Attached",
       "physical_symbol": "molt_json_parse_scalar_obj__molt_context_b975588d9db84349"
     },
-    "molt_json_raw_decode_ex": {
+    "molt_json_scan_once": {
       "context": "Attached",
-      "physical_symbol": "molt_json_raw_decode_ex__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_json_scan_once__molt_context_b975588d9db84349"
     },
     "molt_json_scanstring_obj": {
       "context": "Attached",
@@ -18178,6 +18218,7 @@
     "_PyLong_UnsignedLong_Converter": "molt__PyLong_UnsignedLong_Converter",
     "_PyLong_UnsignedShort_Converter": "molt__PyLong_UnsignedShort_Converter",
     "_PyMethodWrapper_Type": "molt__PyMethodWrapper_Type",
+    "_PyModule_GetState": "molt__PyModule_GetState",
     "_PyNumber_Index": "molt__PyNumber_Index",
     "_PyObject_CallFunction_SizeT": "molt__PyObject_CallFunction_SizeT",
     "_PyObject_CallMethod_SizeT": "molt__PyObject_CallMethod_SizeT",
@@ -18195,6 +18236,7 @@
     "_PyThreadState_UncheckedGet": "molt__PyThreadState_UncheckedGet",
     "_PyTuple_FromPairSteal": "molt__PyTuple_FromPairSteal",
     "_PyTuple_Resize": "molt__PyTuple_Resize",
+    "_PyType_GetModuleState": "molt__PyType_GetModuleState",
     "_PyType_Lookup": "molt__PyType_Lookup",
     "_PyType_Name": "molt__PyType_Name",
     "_PyUnicode_Copy": "molt__PyUnicode_Copy",
@@ -18958,41 +19000,56 @@
     "code_new": "molt_code_new__molt_context_b975588d9db84349",
     "code_slot_set": "molt_code_slot_set__molt_context_b975588d9db84349",
     "code_slots_init": "molt_code_slots_init__molt_context_b975588d9db84349",
-    "codecs_bom_utf16_be": "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349",
-    "codecs_bom_utf16_le": "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349",
-    "codecs_bom_utf32_be": "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349",
-    "codecs_bom_utf32_le": "molt_codecs_bom_utf32_le__molt_context_b975588d9db84349",
-    "codecs_bom_utf8": "molt_codecs_bom_utf8__molt_context_b975588d9db84349",
+    "codecs_ascii_decode": "molt_codecs_ascii_decode__molt_context_b975588d9db84349",
+    "codecs_ascii_encode": "molt_codecs_ascii_encode__molt_context_b975588d9db84349",
+    "codecs_backslashreplace_errors": "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349",
     "codecs_charmap_build": "molt_codecs_charmap_build__molt_context_b975588d9db84349",
     "codecs_charmap_decode": "molt_codecs_charmap_decode__molt_context_b975588d9db84349",
     "codecs_charmap_encode": "molt_codecs_charmap_encode__molt_context_b975588d9db84349",
     "codecs_decode": "molt_codecs_decode__molt_context_b975588d9db84349",
     "codecs_encode": "molt_codecs_encode__molt_context_b975588d9db84349",
-    "codecs_incremental_decoder_decode": "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349",
-    "codecs_incremental_decoder_drop": "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349",
-    "codecs_incremental_decoder_new": "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349",
-    "codecs_incremental_decoder_reset": "molt_codecs_incremental_decoder_reset__molt_context_b975588d9db84349",
-    "codecs_incremental_encoder_drop": "molt_codecs_incremental_encoder_drop__molt_context_b975588d9db84349",
-    "codecs_incremental_encoder_encode": "molt_codecs_incremental_encoder_encode__molt_context_b975588d9db84349",
-    "codecs_incremental_encoder_new": "molt_codecs_incremental_encoder_new__molt_context_b975588d9db84349",
-    "codecs_incremental_encoder_reset": "molt_codecs_incremental_encoder_reset__molt_context_b975588d9db84349",
+    "codecs_escape_decode": "molt_codecs_escape_decode__molt_context_b975588d9db84349",
+    "codecs_escape_encode": "molt_codecs_escape_encode__molt_context_b975588d9db84349",
+    "codecs_ignore_errors": "molt_codecs_ignore_errors__molt_context_b975588d9db84349",
+    "codecs_latin_1_decode": "molt_codecs_latin_1_decode__molt_context_b975588d9db84349",
+    "codecs_latin_1_encode": "molt_codecs_latin_1_encode__molt_context_b975588d9db84349",
+    "codecs_lookup": "molt_codecs_lookup__molt_context_b975588d9db84349",
     "codecs_lookup_error": "molt_codecs_lookup_error__molt_context_b975588d9db84349",
-    "codecs_lookup_name": "molt_codecs_lookup_name__molt_context_b975588d9db84349",
     "codecs_make_identity_dict": "molt_codecs_make_identity_dict__molt_context_b975588d9db84349",
+    "codecs_namereplace_errors": "molt_codecs_namereplace_errors__molt_context_b975588d9db84349",
     "codecs_normalize_encoding": "molt_codecs_normalize_encoding__molt_context_b975588d9db84349",
+    "codecs_raw_unicode_escape_decode": "molt_codecs_raw_unicode_escape_decode__molt_context_b975588d9db84349",
+    "codecs_raw_unicode_escape_encode": "molt_codecs_raw_unicode_escape_encode__molt_context_b975588d9db84349",
+    "codecs_readbuffer_encode": "molt_codecs_readbuffer_encode__molt_context_b975588d9db84349",
+    "codecs_register": "molt_codecs_register__molt_context_b975588d9db84349",
     "codecs_register_error": "molt_codecs_register_error__molt_context_b975588d9db84349",
-    "codecs_stream_reader_drop": "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349",
-    "codecs_stream_reader_new": "molt_codecs_stream_reader_new__molt_context_b975588d9db84349",
-    "codecs_stream_reader_read": "molt_codecs_stream_reader_read__molt_context_b975588d9db84349",
-    "codecs_stream_reader_readline": "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349",
+    "codecs_replace_errors": "molt_codecs_replace_errors__molt_context_b975588d9db84349",
+    "codecs_strict_errors": "molt_codecs_strict_errors__molt_context_b975588d9db84349",
+    "codecs_surrogateescape_errors": "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349",
+    "codecs_surrogatepass_errors": "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349",
+    "codecs_unicode_escape_decode": "molt_codecs_unicode_escape_decode__molt_context_b975588d9db84349",
+    "codecs_unicode_escape_encode": "molt_codecs_unicode_escape_encode__molt_context_b975588d9db84349",
+    "codecs_unregister": "molt_codecs_unregister__molt_context_b975588d9db84349",
+    "codecs_unregister_error": "molt_codecs_unregister_error__molt_context_b975588d9db84349",
+    "codecs_utf_16_be_decode": "molt_codecs_utf_16_be_decode__molt_context_b975588d9db84349",
     "codecs_utf_16_be_encode": "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349",
+    "codecs_utf_16_decode": "molt_codecs_utf_16_decode__molt_context_b975588d9db84349",
     "codecs_utf_16_encode": "molt_codecs_utf_16_encode__molt_context_b975588d9db84349",
+    "codecs_utf_16_ex_decode": "molt_codecs_utf_16_ex_decode__molt_context_b975588d9db84349",
+    "codecs_utf_16_le_decode": "molt_codecs_utf_16_le_decode__molt_context_b975588d9db84349",
     "codecs_utf_16_le_encode": "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349",
+    "codecs_utf_32_be_decode": "molt_codecs_utf_32_be_decode__molt_context_b975588d9db84349",
     "codecs_utf_32_be_encode": "molt_codecs_utf_32_be_encode__molt_context_b975588d9db84349",
+    "codecs_utf_32_decode": "molt_codecs_utf_32_decode__molt_context_b975588d9db84349",
     "codecs_utf_32_encode": "molt_codecs_utf_32_encode__molt_context_b975588d9db84349",
+    "codecs_utf_32_ex_decode": "molt_codecs_utf_32_ex_decode__molt_context_b975588d9db84349",
+    "codecs_utf_32_le_decode": "molt_codecs_utf_32_le_decode__molt_context_b975588d9db84349",
     "codecs_utf_32_le_encode": "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
+    "codecs_utf_7_decode": "molt_codecs_utf_7_decode__molt_context_b975588d9db84349",
     "codecs_utf_7_encode": "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
+    "codecs_utf_8_decode": "molt_codecs_utf_8_decode__molt_context_b975588d9db84349",
     "codecs_utf_8_encode": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
+    "codecs_xmlcharrefreplace_errors": "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349",
     "codeop_compile": "molt_codeop_compile__molt_context_b975588d9db84349",
     "codeop_compile_command": "molt_codeop_compile_command__molt_context_b975588d9db84349",
     "collections_abc_runtime_types": "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",
@@ -20008,19 +20065,12 @@
     "itertools_tee": "molt_itertools_tee__molt_context_b975588d9db84349",
     "itertools_zip_longest_new": "molt_itertools_zip_longest_new__molt_context_b975588d9db84349",
     "itertools_zip_longest_type": "molt_itertools_zip_longest_type__molt_context_b975588d9db84349",
-    "json_calc_lineno_col": "molt_json_calc_lineno_col__molt_context_b975588d9db84349",
-    "json_coerce_text": "molt_json_coerce_text__molt_context_b975588d9db84349",
-    "json_default_separators": "molt_json_default_separators__molt_context_b975588d9db84349",
-    "json_dumps": "molt_json_dumps__molt_context_b975588d9db84349",
-    "json_dumps_ex": "molt_json_dumps_ex__molt_context_b975588d9db84349",
     "json_encode_basestring_ascii_obj": "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349",
     "json_encode_basestring_obj": "molt_json_encode_basestring_obj__molt_context_b975588d9db84349",
-    "json_format_decode_error": "molt_json_format_decode_error__molt_context_b975588d9db84349",
-    "json_loads_ex": "molt_json_loads_ex__molt_context_b975588d9db84349",
-    "json_parse_error_msg": "molt_json_parse_error_msg__molt_context_b975588d9db84349",
+    "json_iterencode": "molt_json_iterencode__molt_context_b975588d9db84349",
     "json_parse_scalar": "molt_json_parse_scalar__molt_context_b975588d9db84349",
     "json_parse_scalar_obj": "molt_json_parse_scalar_obj__molt_context_b975588d9db84349",
-    "json_raw_decode_ex": "molt_json_raw_decode_ex__molt_context_b975588d9db84349",
+    "json_scan_once": "molt_json_scan_once__molt_context_b975588d9db84349",
     "json_scanstring_obj": "molt_json_scanstring_obj__molt_context_b975588d9db84349",
     "keyword_iskeyword": "molt_keyword_iskeyword__molt_context_b975588d9db84349",
     "keyword_issoftkeyword": "molt_keyword_issoftkeyword__molt_context_b975588d9db84349",
@@ -21021,6 +21071,7 @@
     "molt__PyLong_UnsignedLong_Converter": "molt__PyLong_UnsignedLong_Converter",
     "molt__PyLong_UnsignedShort_Converter": "molt__PyLong_UnsignedShort_Converter",
     "molt__PyMethodWrapper_Type": "molt__PyMethodWrapper_Type",
+    "molt__PyModule_GetState": "molt__PyModule_GetState",
     "molt__PyNumber_Index": "molt__PyNumber_Index",
     "molt__PyObject_CallFunction_SizeT": "molt__PyObject_CallFunction_SizeT",
     "molt__PyObject_CallMethod_SizeT": "molt__PyObject_CallMethod_SizeT",
@@ -21038,6 +21089,7 @@
     "molt__PyThreadState_UncheckedGet": "molt__PyThreadState_UncheckedGet",
     "molt__PyTuple_FromPairSteal": "molt__PyTuple_FromPairSteal",
     "molt__PyTuple_Resize": "molt__PyTuple_Resize",
+    "molt__PyType_GetModuleState": "molt__PyType_GetModuleState",
     "molt__PyType_Lookup": "molt__PyType_Lookup",
     "molt__PyType_Name": "molt__PyType_Name",
     "molt__PyUnicode_Copy": "molt__PyUnicode_Copy",
@@ -21449,6 +21501,7 @@
     "molt_bytearray_startswith_slice__molt_context_b975588d9db84349": "molt_bytearray_startswith_slice__molt_context_b975588d9db84349",
     "molt_bytearray_strip__molt_context_b975588d9db84349": "molt_bytearray_strip__molt_context_b975588d9db84349",
     "molt_bytearray_swapcase__molt_context_b975588d9db84349": "molt_bytearray_swapcase__molt_context_b975588d9db84349",
+    "molt_bytearray_take_bytes__molt_context_b975588d9db84349": "molt_bytearray_take_bytes__molt_context_b975588d9db84349",
     "molt_bytearray_title__molt_context_b975588d9db84349": "molt_bytearray_title__molt_context_b975588d9db84349",
     "molt_bytearray_translate__molt_context_b975588d9db84349": "molt_bytearray_translate__molt_context_b975588d9db84349",
     "molt_bytearray_upper__molt_context_b975588d9db84349": "molt_bytearray_upper__molt_context_b975588d9db84349",
@@ -21684,41 +21737,56 @@
     "molt_code_replace__molt_context_b975588d9db84349": "molt_code_replace__molt_context_b975588d9db84349",
     "molt_code_slot_set__molt_context_b975588d9db84349": "molt_code_slot_set__molt_context_b975588d9db84349",
     "molt_code_slots_init__molt_context_b975588d9db84349": "molt_code_slots_init__molt_context_b975588d9db84349",
-    "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349": "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349",
-    "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349": "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349",
-    "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349": "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349",
-    "molt_codecs_bom_utf32_le__molt_context_b975588d9db84349": "molt_codecs_bom_utf32_le__molt_context_b975588d9db84349",
-    "molt_codecs_bom_utf8__molt_context_b975588d9db84349": "molt_codecs_bom_utf8__molt_context_b975588d9db84349",
+    "molt_codecs_ascii_decode__molt_context_b975588d9db84349": "molt_codecs_ascii_decode__molt_context_b975588d9db84349",
+    "molt_codecs_ascii_encode__molt_context_b975588d9db84349": "molt_codecs_ascii_encode__molt_context_b975588d9db84349",
+    "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349": "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349",
     "molt_codecs_charmap_build__molt_context_b975588d9db84349": "molt_codecs_charmap_build__molt_context_b975588d9db84349",
     "molt_codecs_charmap_decode__molt_context_b975588d9db84349": "molt_codecs_charmap_decode__molt_context_b975588d9db84349",
     "molt_codecs_charmap_encode__molt_context_b975588d9db84349": "molt_codecs_charmap_encode__molt_context_b975588d9db84349",
     "molt_codecs_decode__molt_context_b975588d9db84349": "molt_codecs_decode__molt_context_b975588d9db84349",
     "molt_codecs_encode__molt_context_b975588d9db84349": "molt_codecs_encode__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349": "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349": "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349": "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_decoder_reset__molt_context_b975588d9db84349": "molt_codecs_incremental_decoder_reset__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_encoder_drop__molt_context_b975588d9db84349": "molt_codecs_incremental_encoder_drop__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_encoder_encode__molt_context_b975588d9db84349": "molt_codecs_incremental_encoder_encode__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_encoder_new__molt_context_b975588d9db84349": "molt_codecs_incremental_encoder_new__molt_context_b975588d9db84349",
-    "molt_codecs_incremental_encoder_reset__molt_context_b975588d9db84349": "molt_codecs_incremental_encoder_reset__molt_context_b975588d9db84349",
+    "molt_codecs_escape_decode__molt_context_b975588d9db84349": "molt_codecs_escape_decode__molt_context_b975588d9db84349",
+    "molt_codecs_escape_encode__molt_context_b975588d9db84349": "molt_codecs_escape_encode__molt_context_b975588d9db84349",
+    "molt_codecs_ignore_errors__molt_context_b975588d9db84349": "molt_codecs_ignore_errors__molt_context_b975588d9db84349",
+    "molt_codecs_latin_1_decode__molt_context_b975588d9db84349": "molt_codecs_latin_1_decode__molt_context_b975588d9db84349",
+    "molt_codecs_latin_1_encode__molt_context_b975588d9db84349": "molt_codecs_latin_1_encode__molt_context_b975588d9db84349",
+    "molt_codecs_lookup__molt_context_b975588d9db84349": "molt_codecs_lookup__molt_context_b975588d9db84349",
     "molt_codecs_lookup_error__molt_context_b975588d9db84349": "molt_codecs_lookup_error__molt_context_b975588d9db84349",
-    "molt_codecs_lookup_name__molt_context_b975588d9db84349": "molt_codecs_lookup_name__molt_context_b975588d9db84349",
     "molt_codecs_make_identity_dict__molt_context_b975588d9db84349": "molt_codecs_make_identity_dict__molt_context_b975588d9db84349",
+    "molt_codecs_namereplace_errors__molt_context_b975588d9db84349": "molt_codecs_namereplace_errors__molt_context_b975588d9db84349",
     "molt_codecs_normalize_encoding__molt_context_b975588d9db84349": "molt_codecs_normalize_encoding__molt_context_b975588d9db84349",
+    "molt_codecs_raw_unicode_escape_decode__molt_context_b975588d9db84349": "molt_codecs_raw_unicode_escape_decode__molt_context_b975588d9db84349",
+    "molt_codecs_raw_unicode_escape_encode__molt_context_b975588d9db84349": "molt_codecs_raw_unicode_escape_encode__molt_context_b975588d9db84349",
+    "molt_codecs_readbuffer_encode__molt_context_b975588d9db84349": "molt_codecs_readbuffer_encode__molt_context_b975588d9db84349",
+    "molt_codecs_register__molt_context_b975588d9db84349": "molt_codecs_register__molt_context_b975588d9db84349",
     "molt_codecs_register_error__molt_context_b975588d9db84349": "molt_codecs_register_error__molt_context_b975588d9db84349",
-    "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349": "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349",
-    "molt_codecs_stream_reader_new__molt_context_b975588d9db84349": "molt_codecs_stream_reader_new__molt_context_b975588d9db84349",
-    "molt_codecs_stream_reader_read__molt_context_b975588d9db84349": "molt_codecs_stream_reader_read__molt_context_b975588d9db84349",
-    "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349": "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349",
+    "molt_codecs_replace_errors__molt_context_b975588d9db84349": "molt_codecs_replace_errors__molt_context_b975588d9db84349",
+    "molt_codecs_strict_errors__molt_context_b975588d9db84349": "molt_codecs_strict_errors__molt_context_b975588d9db84349",
+    "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349": "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349",
+    "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349": "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349",
+    "molt_codecs_unicode_escape_decode__molt_context_b975588d9db84349": "molt_codecs_unicode_escape_decode__molt_context_b975588d9db84349",
+    "molt_codecs_unicode_escape_encode__molt_context_b975588d9db84349": "molt_codecs_unicode_escape_encode__molt_context_b975588d9db84349",
+    "molt_codecs_unregister__molt_context_b975588d9db84349": "molt_codecs_unregister__molt_context_b975588d9db84349",
+    "molt_codecs_unregister_error__molt_context_b975588d9db84349": "molt_codecs_unregister_error__molt_context_b975588d9db84349",
+    "molt_codecs_utf_16_be_decode__molt_context_b975588d9db84349": "molt_codecs_utf_16_be_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349": "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_16_decode__molt_context_b975588d9db84349": "molt_codecs_utf_16_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_16_encode__molt_context_b975588d9db84349": "molt_codecs_utf_16_encode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_16_ex_decode__molt_context_b975588d9db84349": "molt_codecs_utf_16_ex_decode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_16_le_decode__molt_context_b975588d9db84349": "molt_codecs_utf_16_le_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349": "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_32_be_decode__molt_context_b975588d9db84349": "molt_codecs_utf_32_be_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_32_be_encode__molt_context_b975588d9db84349": "molt_codecs_utf_32_be_encode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_32_decode__molt_context_b975588d9db84349": "molt_codecs_utf_32_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_32_encode__molt_context_b975588d9db84349": "molt_codecs_utf_32_encode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_32_ex_decode__molt_context_b975588d9db84349": "molt_codecs_utf_32_ex_decode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_32_le_decode__molt_context_b975588d9db84349": "molt_codecs_utf_32_le_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349": "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_7_decode__molt_context_b975588d9db84349": "molt_codecs_utf_7_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_7_encode__molt_context_b975588d9db84349": "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
+    "molt_codecs_utf_8_decode__molt_context_b975588d9db84349": "molt_codecs_utf_8_decode__molt_context_b975588d9db84349",
     "molt_codecs_utf_8_encode__molt_context_b975588d9db84349": "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
+    "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349": "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349",
     "molt_codeop_compile__molt_context_b975588d9db84349": "molt_codeop_compile__molt_context_b975588d9db84349",
     "molt_codeop_compile_command__molt_context_b975588d9db84349": "molt_codeop_compile_command__molt_context_b975588d9db84349",
     "molt_collections_abc_runtime_types__molt_context_b975588d9db84349": "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",
@@ -23048,20 +23116,13 @@
     "molt_itertools_zip_longest_new__molt_context_b975588d9db84349": "molt_itertools_zip_longest_new__molt_context_b975588d9db84349",
     "molt_itertools_zip_longest_next__molt_context_b975588d9db84349": "molt_itertools_zip_longest_next__molt_context_b975588d9db84349",
     "molt_itertools_zip_longest_type__molt_context_b975588d9db84349": "molt_itertools_zip_longest_type__molt_context_b975588d9db84349",
-    "molt_json_calc_lineno_col__molt_context_b975588d9db84349": "molt_json_calc_lineno_col__molt_context_b975588d9db84349",
-    "molt_json_coerce_text__molt_context_b975588d9db84349": "molt_json_coerce_text__molt_context_b975588d9db84349",
-    "molt_json_default_separators__molt_context_b975588d9db84349": "molt_json_default_separators__molt_context_b975588d9db84349",
-    "molt_json_dumps__molt_context_b975588d9db84349": "molt_json_dumps__molt_context_b975588d9db84349",
-    "molt_json_dumps_ex__molt_context_b975588d9db84349": "molt_json_dumps_ex__molt_context_b975588d9db84349",
     "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349": "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349",
     "molt_json_encode_basestring_obj__molt_context_b975588d9db84349": "molt_json_encode_basestring_obj__molt_context_b975588d9db84349",
-    "molt_json_format_decode_error__molt_context_b975588d9db84349": "molt_json_format_decode_error__molt_context_b975588d9db84349",
-    "molt_json_loads_ex__molt_context_b975588d9db84349": "molt_json_loads_ex__molt_context_b975588d9db84349",
-    "molt_json_parse_error_msg__molt_context_b975588d9db84349": "molt_json_parse_error_msg__molt_context_b975588d9db84349",
+    "molt_json_iterencode__molt_context_b975588d9db84349": "molt_json_iterencode__molt_context_b975588d9db84349",
     "molt_json_parse_int__molt_context_b975588d9db84349": "molt_json_parse_int__molt_context_b975588d9db84349",
     "molt_json_parse_scalar__molt_context_b975588d9db84349": "molt_json_parse_scalar__molt_context_b975588d9db84349",
     "molt_json_parse_scalar_obj__molt_context_b975588d9db84349": "molt_json_parse_scalar_obj__molt_context_b975588d9db84349",
-    "molt_json_raw_decode_ex__molt_context_b975588d9db84349": "molt_json_raw_decode_ex__molt_context_b975588d9db84349",
+    "molt_json_scan_once__molt_context_b975588d9db84349": "molt_json_scan_once__molt_context_b975588d9db84349",
     "molt_json_scanstring_obj__molt_context_b975588d9db84349": "molt_json_scanstring_obj__molt_context_b975588d9db84349",
     "molt_keyword_iskeyword__molt_context_b975588d9db84349": "molt_keyword_iskeyword__molt_context_b975588d9db84349",
     "molt_keyword_issoftkeyword__molt_context_b975588d9db84349": "molt_keyword_issoftkeyword__molt_context_b975588d9db84349",

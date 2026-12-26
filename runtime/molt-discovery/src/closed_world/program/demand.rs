@@ -2654,6 +2654,10 @@ impl SourceDemands {
                             Use::Forward(target),
                         );
                     }
+                    for &entry in &binding.entries {
+                        self.flow
+                            .register(Value::Source(module, entry), Use::Forward(target));
+                    }
                 }
                 if binding.is_none_or(|binding| binding.may_be_absent) {
                     // A star import may bind it; PEP 562 `__getattr__` may

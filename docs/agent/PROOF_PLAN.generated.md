@@ -404,7 +404,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `build-early-cutoff` | 17 | 0 |
 | `runtime-wasm-signatures` | 12 | 2 |
 | `wasm-split-runtime-bootstrap` | 3 | 1 |
-| `runtime-cargo-input-custody` | 60 | 0 |
+| `runtime-cargo-input-custody` | 63 | 0 |
 | `structural-ratchet-changed` | 6 | 1 |
 | `structural-baseline-validation` | 5 | 1 |
 | `rust-closed-domains` | 3 | 1 |

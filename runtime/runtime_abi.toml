@@ -1251,7 +1251,10 @@ PyType_Spec = [
 slot_ids = [
   ["CREATE", "Py_mod_create", 1, 84], ["EXEC", "Py_mod_exec", 2, 85],
   ["MULTIPLE_INTERPRETERS", "Py_mod_multiple_interpreters", 3, 86], ["GIL", "Py_mod_gil", 4, 87],
+  # New in 3.15, so it has one number.
+  ["ABI", "Py_mod_abi", 109, 109],
 ]
+abi_info_flags = [["STABLE", 1], ["GIL", 2], ["FREETHREADED", 4], ["INTERNAL", 8]]
 slot_values = [
   ["MULTIPLE_INTERPRETERS_NOT_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED", 0],
   ["MULTIPLE_INTERPRETERS_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED", 1],
@@ -1261,6 +1264,10 @@ slot_values = [
 
 [cpython_module.records]
 PyModuleDef_Slot = [["slot", "slot_code"], ["value", "slot_value"]]
+PyABIInfo = [
+  ["abiinfo_major_version", "u8"], ["abiinfo_minor_version", "u8"], ["flags", "u16"],
+  ["build_version", "u32"], ["abi_version", "u32"],
+]
 PyModuleDef_Base = [
   ["ob_base", "head"], ["m_init", "init"], ["m_index", "ssize"], ["m_copy", "object"],
 ]
@@ -5391,15 +5398,15 @@ callable_arity = 1
 
 [[import]]
 name = "codecs_decode"
-type = 6
+type = 4
 runtime_name = "molt_codecs_decode"
-callable_arity = 4
+callable_arity = 3
 
 [[import]]
 name = "codecs_encode"
-type = 6
+type = 4
 runtime_name = "molt_codecs_encode"
-callable_arity = 4
+callable_arity = 3
 
 [[import]]
 name = "msgpack_parse_scalar"
@@ -11242,6 +11249,51 @@ path = "crate::builtins::collections::tuplegetter::tuplegetter_repr"
 name = "tuplegetter_set"
 path = "crate::builtins::collections::tuplegetter::tuplegetter_set"
 
+# The registry imports the package and the codec modules that `_codecs`
+# implements. Any other codec module is an import that the program names.
+[[runtime_callable]]
+name = "molt_codecs_lookup"
+runtime_roots = [
+    "encodings",
+    "encodings.ascii",
+    "encodings.latin_1",
+    "encodings.raw_unicode_escape",
+    "encodings.unicode_escape",
+    "encodings.utf_16",
+    "encodings.utf_16_be",
+    "encodings.utf_16_le",
+    "encodings.utf_32",
+    "encodings.utf_32_be",
+    "encodings.utf_32_le",
+    "encodings.utf_7",
+    "encodings.utf_8",
+    "encodings.utf_8_sig",
+]
+
+[[runtime_callable]]
+name = "molt_codecs_backslashreplace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_ignore_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_namereplace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_replace_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_strict_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_surrogateescape_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_surrogatepass_errors"
+
+[[runtime_callable]]
+name = "molt_codecs_xmlcharrefreplace_errors"
+
 [[runtime_callable]]
 name = "molt_copyreg_reduce_ex"
 runtime_roots = ["copyreg"]
@@ -11605,6 +11657,14 @@ path = "crate::builtins::types::native_constructors::function_new"
 [[runtime_callable]]
 name = "generic_alias_instancecheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_instancecheck"
+
+[[runtime_callable]]
+name = "molt_json_scan_once"
+runtime_roots = ["json.decoder"]
+
+[[runtime_callable]]
+name = "molt_json_scanstring_obj"
+runtime_roots = ["json.decoder"]
 
 [[runtime_callable]]
 name = "molt_lazy_import_resolve"
@@ -12113,6 +12173,9 @@ name = "molt_bytearray_strip"
 
 [[runtime_callable]]
 name = "molt_bytearray_swapcase"
+
+[[runtime_callable]]
+name = "molt_bytearray_take_bytes"
 
 [[runtime_callable]]
 name = "molt_bytearray_title"
@@ -13432,6 +13495,10 @@ path = "crate::builtins::types::native_constructors::tuple_new"
 [[runtime_callable]]
 name = "type_delattr"
 path = "crate::builtins::methods::type_delattr"
+
+[[runtime_callable]]
+name = "type_repr_slot"
+path = "crate::object::ops_format::type_repr_slot"
 
 [[runtime_callable]]
 name = "type_setattr"

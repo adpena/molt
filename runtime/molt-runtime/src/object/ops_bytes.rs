@@ -39,7 +39,8 @@ pub use {
     ops_bytes_ascii::molt_bytes_upper, ops_bytes_ascii::molt_bytes_zfill,
 };
 
-use super::ops::parse_codec_arg;
+use super::buffer_exports::ScopedBuffer;
+use super::ops::codec_arguments;
 
 /// Both byte-storage families use the same index-or-simple-buffer protocol.
 /// Coercion and exporter callbacks finish before observing the haystack address.
@@ -615,6 +616,68 @@ pub(crate) fn molt_bytearray_resize_attached_body(
     })
 }
 
+pub(crate) fn molt_bytearray_take_bytes_attached_body(
+    _py: &crate::PyToken<'_>,
+    bytearray_bits: u64,
+    count_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let none = MoltObject::none().bits();
+        let bytearray_ptr = match obj_from_bits(bytearray_bits).as_ptr() {
+            Some(ptr) if unsafe { object_type_id(ptr) } == TYPE_ID_BYTEARRAY => ptr,
+            _ => {
+                return raise_exception::<_>(
+                    _py,
+                    BuiltinExc::TypeError,
+                    "bytearray.take_bytes expects bytearray",
+                );
+            }
+        };
+        let requested = if obj_from_bits(count_bits).is_none() {
+            None
+        } else {
+            let error = "n must be an integer or None";
+            match crate::builtins::numbers::index_i64_with_overflow(_py, count_bits, error, None) {
+                Some(count) => Some(count),
+                None => return none,
+            }
+        };
+        // `__index__` can resize the bytearray, so its length is read after it.
+        let size = unsafe { bytearray_len(bytearray_ptr) };
+        let count = match requested {
+            None => size as i64,
+            Some(count) if count < 0 => count + size as i64,
+            Some(count) => count,
+        };
+        if count < 0 || count > size as i64 {
+            let msg = format!("can't take {count} bytes outside size {size}");
+            return raise_exception::<_>(_py, BuiltinExc::IndexError, &msg);
+        }
+        let count = count as usize;
+        unsafe {
+            if let Err(error) =
+                crate::object::buffer_exports::bytearray_require_unexported(_py, bytearray_ptr)
+            {
+                return error;
+            }
+            let taken = alloc_bytes(_py, &bytearray_bytes(bytearray_ptr)[..count]);
+            if taken.is_null() {
+                return none;
+            }
+            let taken = MoltObject::from_ptr(taken).bits();
+            if bytearray_mutate(_py, bytearray_ptr, size - count, |elems| {
+                elems.replace_range(0..count, &[]);
+            })
+            .is_none()
+            {
+                dec_ref_bits(_py, taken);
+                return none;
+            }
+            taken
+        }
+    })
+}
+
 fn bytes_decode_impl(
     _py: &PyToken<'_>,
     hay_bits: u64,
@@ -630,27 +693,47 @@ fn bytes_decode_impl(
         if object_type_id(hay_ptr) != type_id {
             return MoltObject::none().bits();
         }
-        let encoding = match parse_codec_arg(_py, encoding_bits, "decode", "encoding", "utf-8") {
-            Some(val) => val,
-            None => return MoltObject::none().bits(),
-        };
-        let errors = match parse_codec_arg(_py, errors_bits, "decode", "errors", "strict") {
-            Some(val) => val,
-            None => return MoltObject::none().bits(),
-        };
-        let bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-
-        match decode_bytes_text(&encoding, &errors, bytes) {
-            Ok((text_bytes, _label)) => {
-                let ptr = alloc_string(_py, &text_bytes);
-                if ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                MoltObject::from_ptr(ptr).bits()
-            }
-            Err(error) => error.raise(_py, bytes),
+        // The method reads the object's own storage, whatever a subclass exports.
+        match ScopedBuffer::physical_byte_storage(_py, hay_ptr) {
+            Ok(input) => decode_held(_py, hay_bits, &input, encoding_bits, errors_bits),
+            Err(_) => MoltObject::none().bits(),
         }
     }
+}
+
+/// `PyUnicode_FromEncodedObject` for the buffer `input` of `object`. The caller
+/// holds its export, error handlers included.
+pub(crate) fn decode_held(
+    py: &PyToken<'_>,
+    object: u64,
+    input: &ScopedBuffer<'_, '_>,
+    encoding_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    use crate::builtins::codec_registry::{self, Direction};
+    let none = MoltObject::none().bits();
+    let Some((encoding, errors)) = codec_arguments(py, NameId::Decode, encoding_bits, errors_bits)
+    else {
+        return none;
+    };
+    let text = if input.as_slice().is_empty() {
+        // CPython returns before it looks for the codec.
+        Ok(std::borrow::Cow::Borrowed(&[] as &[u8]))
+    } else if let Some(kind) = crate::object::ops_encoding::normalize_encoding(&encoding) {
+        crate::builtins::codecs::decode_bytes(py, kind, &errors, input)
+            .inspect_err(|_| codec_registry::note_native_failure(py, Direction::Decode, &encoding))
+    } else {
+        let given = (errors_bits != missing_bits(py)).then_some(errors_bits);
+        return codec_registry::decode_text(py, object, &encoding, given).unwrap_or(none);
+    };
+    let Ok(text) = text else {
+        return none;
+    };
+    let ptr = alloc_string(py, &text);
+    if ptr.is_null() {
+        return none;
+    }
+    MoltObject::from_ptr(ptr).bits()
 }
 
 pub(crate) fn molt_bytes_decode_attached_body(
@@ -1437,13 +1520,8 @@ impl BytesCtorKind {
         format!("cannot convert '{}' object to {}", type_name, self.name())
     }
 
-    fn arg_type_message(self, arg: &str, type_name: &str) -> String {
-        format!(
-            "{} argument '{}' must be str, not {}",
-            self.ctor_label(),
-            arg,
-            type_name
-        )
+    fn argument_label(self, argument: &str) -> String {
+        format!("{} argument '{argument}'", self.ctor_label())
     }
 }
 
@@ -2049,13 +2127,10 @@ fn bytes_from_str_impl(
         if bits == missing {
             return Ok(None);
         }
-        let obj = obj_from_bits(bits);
-        if let Some(text) = string_obj_to_owned(obj) {
-            return Ok(Some(text));
-        }
-        let type_name = crate::object::ops::argument_type_name(_py, bits);
-        let msg = kind.arg_type_message(arg, &type_name);
-        Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg))
+        let label = kind.argument_label(arg);
+        crate::object::ops_string::utf8_argument(_py, bits, &label, "str")
+            .map(Some)
+            .ok_or(MoltObject::none().bits())
     };
     let encoding = match codec_arg(encoding_bits, "encoding") {
         Ok(encoding) => encoding,
@@ -2110,9 +2185,29 @@ fn bytes_from_str_impl(
         );
     };
     let bytes = unsafe { std::slice::from_raw_parts(string_bytes(src_ptr), string_len(src_ptr)) };
-    let out = match encode_string_with_errors(bytes, &encoding, errors.as_deref()) {
-        Ok(bytes) => bytes,
-        Err(error) => return error.raise(_py, src_bits),
+    use crate::builtins::codec_registry::{self, Direction};
+    let encoded;
+    let out = match crate::object::ops_encoding::normalize_encoding(&encoding) {
+        Some(codec) => {
+            let errors = errors.as_deref().unwrap_or("strict");
+            match crate::builtins::codecs::encode_text(_py, src_bits, codec, errors, bytes) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    error.raise::<()>(_py, src_bits);
+                    codec_registry::note_native_failure(_py, Direction::Encode, &encoding);
+                    return MoltObject::none().bits();
+                }
+            }
+        }
+        None => {
+            let given = errors.is_some().then_some(errors_bits);
+            match codec_registry::encode_text(_py, src_bits, &encoding, given) {
+                Ok(bits) => encoded = crate::builtins::exceptions::ExceptionValue::adopt(_py, bits),
+                Err(_) => return MoltObject::none().bits(),
+            }
+            let bytes = unsafe { bytes_like_slice(crate::ptr_from_bits(encoded.bits())) };
+            std::borrow::Cow::Borrowed(bytes.unwrap_or_default())
+        }
     };
     let out_ptr = match kind {
         BytesCtorKind::Bytes => alloc_bytes(_py, &out),

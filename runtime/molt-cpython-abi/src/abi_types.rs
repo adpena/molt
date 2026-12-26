@@ -1385,6 +1385,8 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         // numpy's `_DTypeMeta` (tp_base = &PyType_Type) inherits this via
         // PyType_Ready slot inheritance.
         PyType_Type.tp_hash = Some(crate::api::typeobj::molt_type_identity_hash);
+        // Without this slot a C class shows the text of `object.__repr__`.
+        PyType_Type.tp_repr = Some(crate::api::typeobj::type_repr);
         // CPython `type.tp_is_gc = type_is_gc`: only heap type objects are GC
         // candidates, even though the static `type` object itself carries
         // HAVE_GC. numpy's `dtypemeta_is_gc` calls this slot directly through

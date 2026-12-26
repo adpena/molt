@@ -5579,6 +5579,46 @@ _REGISTRY_JSON = r"""{
     {
       "audience": "internal",
       "default": "",
+      "kind": "path",
+      "name": "MOLT_STDLIB_C_HEADERS",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "Directory of the generated private-name headers, one subdirectory for each pinned C module. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_STDLIB_C_MODULES",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "One line for each pinned C module that the archive holds: its name, an equals sign and its C source below MOLT_STDLIB_C_SOURCES. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "string",
+      "name": "MOLT_STDLIB_C_PYTHON",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "Python minor version whose SDK headers the pinned C modules read. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_STDLIB_C_SOURCES",
+      "output_neutral": false,
+      "owner": "runtime/molt-stdlib-c/build.rs",
+      "summary": "Verified copy of the pinned CPython C sources; without it the build script makes no archive. src/molt/cli/stdlib_c_archive.py sets it for the build of molt-stdlib-c; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
       "kind": "string",
       "name": "MOLT_STDLIB_MODULES",
       "output_neutral": false,

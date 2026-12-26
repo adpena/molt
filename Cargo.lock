@@ -3331,6 +3331,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "molt-stdlib-c"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "molt-stdlib-graphlib"
 version = "0.1.0"
 dependencies = [

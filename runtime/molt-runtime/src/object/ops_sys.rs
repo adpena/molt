@@ -3009,24 +3009,28 @@ pub(crate) fn molt_raise_recursion_error_attached_body(_py: &crate::PyToken<'_>)
     })
 }
 
-#[unsafe(no_mangle)]
-pub(crate) fn parse_codec_arg(
-    _py: &PyToken<'_>,
-    bits: u64,
-    func_name: &str,
-    arg_name: &str,
-    default: &str,
-) -> Option<String> {
-    if bits == missing_bits(_py) {
-        return Some(default.to_string());
-    }
-    let obj = obj_from_bits(bits);
-    let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = crate::object::ops::argument_type_name(_py, bits);
-        let msg = format!("{func_name}() argument '{arg_name}' must be str, not {type_name}");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+/// The `encoding` and `errors` arguments of an `encode` or a `decode`.
+pub(crate) fn codec_arguments(
+    py: &PyToken<'_>,
+    function: NameId,
+    encoding: u64,
+    errors: u64,
+) -> Option<(
+    std::borrow::Cow<'static, str>,
+    std::borrow::Cow<'static, str>,
+)> {
+    use std::borrow::Cow;
+    let read = |bits: u64, name: &str, default: &'static str| {
+        if bits == missing_bits(py) {
+            return Some(Cow::Borrowed(default));
+        }
+        let label = format!("{}() argument '{name}'", function.as_str());
+        crate::object::ops_string::utf8_argument(py, bits, &label, "str").map(Cow::Owned)
     };
-    Some(text)
+    Some((
+        read(encoding, "encoding", "utf-8")?,
+        read(errors, "errors", "strict")?,
+    ))
 }
 
 /// Clinic admits the Unicode object before signed truth; the native body then
@@ -3044,12 +3048,9 @@ fn int_bytes_byteorder(py: &PyToken<'_>, bits: u64, label: &str) -> Option<Optio
         })
     };
     order.or_else(|| {
-        let type_name = crate::object::ops::argument_type_name(py, bits);
-        raise_exception(
-            py,
-            BuiltinExc::TypeError,
-            &format!("{label}() argument 'byteorder' must be str, not {type_name}"),
-        )
+        let label = format!("{label}() argument 'byteorder'");
+        crate::object::ops_string::bad_argument(py, &label, "str", bits);
+        None
     })
 }
 

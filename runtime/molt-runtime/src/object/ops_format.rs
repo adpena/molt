@@ -651,6 +651,18 @@ fn format_union_type(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     }
 }
 
+/// The storage of a `str`, or None for any other object.
+///
+/// # Safety
+/// The caller holds a reference to the object as long as it reads the storage.
+pub(crate) unsafe fn string_storage<'a>(bits: u64) -> Option<&'a [u8]> {
+    let ptr = obj_from_bits(bits).as_ptr()?;
+    unsafe {
+        (object_type_id(ptr) == TYPE_ID_STRING)
+            .then(|| std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)))
+    }
+}
+
 /// Read Python string storage without allocating or imposing Rust's Unicode
 /// scalar restriction. The borrowed bytes cannot escape the reader.
 ///
@@ -661,15 +673,7 @@ pub(crate) unsafe fn with_string_bytes<R>(
     obj: MoltObject,
     read: impl for<'bytes> FnOnce(&'bytes [u8]) -> R,
 ) -> Option<R> {
-    let ptr = obj.as_ptr()?;
-    unsafe {
-        if object_type_id(ptr) != TYPE_ID_STRING {
-            return None;
-        }
-        let len = string_len(ptr);
-        let bytes = std::slice::from_raw_parts(string_bytes(ptr), len);
-        Some(read(bytes))
-    }
+    unsafe { string_storage(obj.bits()) }.map(read)
 }
 
 /// Whether `obj` is a string whose storage is exactly `expected`. Compares in
@@ -1204,6 +1208,55 @@ unsafe fn dict_repr_contents(
     }
 }
 
+fn type_repr_contents(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
+    let Some(name) = format_qualified_type_name(py, ptr) else {
+        return "<type>".into();
+    };
+    let mut out = FormatBuffer::from("<class '");
+    out.push_bytes(&name);
+    out.push_str("'>");
+    out.into()
+}
+
+/// The slot that `type` declares. A metaclass reaches it through `super()`,
+/// and a C type through the special lookup of its metatype.
+pub(crate) extern "C" fn type_repr_slot(__context: u64, bits: u64) -> u64 {
+    use molt_cpython_abi::{api::typeobj, bridge, hooks::DecodedHandleResult};
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        if let Some(ptr) = obj_from_bits(bits).as_ptr() {
+            let kind = unsafe { object_type_id(ptr) };
+            if kind == TYPE_ID_TYPE {
+                return type_repr_contents(py, ptr).into_bits(py);
+            }
+            if kind == TYPE_ID_FOREIGN {
+                let native = std::ptr::with_exposed_provenance_mut(unsafe {
+                    crate::object::foreign::foreign_ptr_from_obj(ptr)
+                });
+                if unsafe { typeobj::PyType_Check(native) } != 0 {
+                    let text = unsafe {
+                        bridge::owned_native_result_to_runtime(typeobj::type_repr(native))
+                    };
+                    let DecodedHandleResult::Ok(text) = text.decode() else {
+                        crate::cpython_abi_hooks::propagate_native_failure(py, "type repr");
+                        return MoltObject::none().bits();
+                    };
+                    return text;
+                }
+            }
+        }
+        raise_exception::<u64>(
+            py,
+            BuiltinExc::TypeError,
+            &format!(
+                "descriptor '__repr__' requires a 'type' object but received a '{}'",
+                type_name(py, obj_from_bits(bits)),
+            ),
+        )
+    })
+}
+
 pub(crate) extern "C" fn dict_repr_slot(__context: u64, bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
@@ -1494,7 +1547,8 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             if type_id == TYPE_ID_BYTEARRAY {
                 let len = bytes_len(ptr);
                 let bytes = std::slice::from_raw_parts(bytes_data(ptr), len);
-                return format!("bytearray({})", format_bytes(bytes)).into();
+                let name = class_name_for_error(type_of_bits(_py, obj.bits()));
+                return format!("{name}({})", format_bytes(bytes)).into();
             }
             if type_id == TYPE_ID_RANGE {
                 if let Some((start, stop, step)) = range_components_bigint(ptr) {
@@ -1592,13 +1646,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 return format_module_default(_py, ptr);
             }
             if type_id == TYPE_ID_TYPE {
-                let Some(name) = format_qualified_type_name(_py, ptr) else {
-                    return "<type>".into();
-                };
-                let mut out = FormatBuffer::from("<class '");
-                out.push_bytes(&name);
-                out.push_str("'>");
-                return out.into();
+                return type_repr_contents(_py, ptr);
             }
             if type_id == crate::TYPE_ID_NATIVE_DESCRIPTOR {
                 let result = crate::builtins::types::native_descriptor_repr(

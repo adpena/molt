@@ -112,6 +112,20 @@ pub unsafe extern "C" fn molt_bytearray_resize(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_bytearray_resize_attached_body(_py, bytearray_bits, size_bits)
 }
+#[unsafe(export_name = "molt_bytearray_take_bytes__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_bytearray_take_bytes(
+    __context: u64,
+    bytearray_bits: u64,
+    count_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_bytearray_take_bytes,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_bytearray_take_bytes_attached_body(_py, bytearray_bits, count_bits)
+}
 #[unsafe(export_name = "molt_bytes_decode__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_bytes_decode(

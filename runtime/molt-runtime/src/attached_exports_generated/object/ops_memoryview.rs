@@ -18,6 +18,7 @@ pub unsafe extern "C" fn molt_memoryview_new_public_c_entry(bits: u64) -> u64 {
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_memoryview_from_flags(
     __context: u64,
+    _class_bits: u64,
     obj_bits: u64,
     flags_bits: u64,
 ) -> u64 {
@@ -26,7 +27,7 @@ pub unsafe extern "C" fn molt_memoryview_from_flags(
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_memoryview_from_flags_attached_body(_py, obj_bits, flags_bits)
+    molt_memoryview_from_flags_attached_body(_py, _class_bits, obj_bits, flags_bits)
 }
 #[unsafe(export_name = "molt_memoryview_cast__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]

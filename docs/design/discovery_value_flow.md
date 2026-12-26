@@ -135,7 +135,7 @@ pending test; identity; tag and box; frame access.
 | `op_kinds.toml` | `purity` | Keeps "two reads give the same value". No effect says that: `SplicedFrameSlot` cannot throw or call and is still impure |
 | `op_kinds.toml` | `operand_ownership`, `container_absorb` | `StoreIndex` already says "stores operand 2". Derived from `store` and `retain` |
 | `runtime_abi.toml` | `effects`, 8 rows, read by `call_runtime_facts` and the LLVM declarations | Derived when the entry has a body. A claim until then |
-| `runtime_abi.toml` | `runtime_roots`, 15 rows, 11 modules | Stays. It is an import edge of the entry, in every run |
+| `runtime_abi.toml` | `runtime_roots`, 23 rows, 26 modules | Stays. It is an import edge of the entry, in every run |
 | `manifest.pyi` | `release-observer` | Derived from `release` when the entry has a body |
 
 22 opcodes have a TIR body today. 21 of them have fast arms and a last arm that calls the runtime. That

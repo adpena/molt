@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::BuiltinExc;
-use crate::builtins::exceptions::ExceptionValue;
+use crate::builtins::exceptions::{ExceptionValue, take_pending_kind};
 
 fn none_bits() -> u64 {
     MoltObject::none().bits()
@@ -77,17 +77,6 @@ fn is_str_instance(py: &PyToken<'_>, bits: u64) -> Result<bool, u64> {
     Ok(obj_from_bits(result).as_bool().unwrap_or(false))
 }
 
-/// Clear a pending exception of `kind` (or a subclass); leave any other one.
-fn take_pending(py: &PyToken<'_>, kind: BuiltinExc) -> bool {
-    let exception = crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
-    let matched = crate::builtins::exceptions::exception_matches_kind(py, exception, kind);
-    dec_ref_bits(py, exception);
-    if matched {
-        clear_exception(py);
-    }
-    matched
-}
-
 /// The answer to a question that an import asks the file system. An `unreadable`
 /// error is no answer, so the search goes on to its next place, as it does at
 /// the `except` clause of the pinned `_bootstrap_external`. A capability denial
@@ -99,7 +88,7 @@ fn import_probe<T>(
 ) -> Result<Option<T>, u64> {
     match answer {
         Ok(value) => Ok(Some(value)),
-        Err(_) if unreadable.iter().any(|&kind| take_pending(py, kind)) => Ok(None),
+        Err(_) if unreadable.iter().any(|&kind| take_pending_kind(py, kind)) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -165,7 +154,7 @@ fn path_entry_finder<'a, 'py>(
         let hook = ExceptionValue::adopt(py, hook);
         let result = ExceptionValue::adopt(py, unsafe { call_callable1(py, hook.bits(), entry) });
         if exception_pending(py) {
-            if take_pending(py, BuiltinExc::ImportError) {
+            if take_pending_kind(py, BuiltinExc::ImportError) {
                 continue;
             }
             return Err(none_bits());

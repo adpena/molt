@@ -2875,6 +2875,13 @@ pub unsafe extern "C" fn PyType_GetModuleState(ty: *mut PyTypeObject) -> *mut c_
     unsafe { crate::api::modules::PyModule_GetState(m) }
 }
 
+/// The entry for the pinned C modules: see `_PyModule_GetState`. Their types
+/// always have a module, so the refusal above cannot occur.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _PyType_GetModuleState(ty: *mut PyTypeObject) -> *mut c_void {
+    unsafe { PyType_GetModuleState(ty) }
+}
+
 /// CPython `PyType_GetModuleByDef` (Objects/typeobject.c): walk `type`'s MRO and
 /// return the first heap type's defining module whose exact definition is `def`.
 /// This is a borrowed reference. Multi-phase modules are not members of the
@@ -4606,6 +4613,52 @@ pub fn native_name_bytes_with_precision(bytes: &[u8], precision: usize) -> Strin
         }
     }
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// CPython `type_repr` (Objects/typeobject.c). Unlike `%T`, it shows the module
+/// `__main__`. A static type, or one of `builtins`, shows its `tp_name`.
+///
+/// # Safety
+/// `op` must be a live type object.
+pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
+    use crate::api::{errors, mapping, refcount::OwnedPyObject, strings};
+    let tp = op.cast::<PyTypeObject>();
+    unsafe {
+        if (*tp).tp_name.is_null() {
+            return errors::PyUnicode_FromFormat(c"<class at %p>".as_ptr(), tp);
+        }
+        if (*tp).tp_flags & Py_TPFLAGS_HEAPTYPE != 0 {
+            let name = OwnedPyObject::from_owned(PyType_GetQualName(tp));
+            if name.as_ptr().is_null() {
+                return ptr::null_mut();
+            }
+            let dictionary = OwnedPyObject::from_owned(PyType_GetDict(tp));
+            let module = if dictionary.as_ptr().is_null() {
+                ptr::null_mut()
+            } else {
+                mapping::_PyDict_GetItemStringWithError(
+                    dictionary.as_ptr(),
+                    NameId::DunderModule.as_c_str().as_ptr(),
+                )
+            };
+            if module.is_null() {
+                errors::PyErr_Clear();
+            }
+            let module = OwnedPyObject::from_borrowed(module);
+            if !module.as_ptr().is_null()
+                && strings::PyUnicode_Check(module.as_ptr()) != 0
+                && strings::unicode_bytes(module.as_ptr())
+                    != Some(NameId::Builtins.as_c_str().to_bytes())
+            {
+                return errors::PyUnicode_FromFormat(
+                    c"<class '%U.%U'>".as_ptr(),
+                    module.as_ptr(),
+                    name.as_ptr(),
+                );
+            }
+        }
+        errors::PyUnicode_FromFormat(c"<class '%s'>".as_ptr(), (*tp).tp_name)
+    }
 }
 
 /// Validate that `op`'s native `tp_str`/`tp_repr` slot returned an actual

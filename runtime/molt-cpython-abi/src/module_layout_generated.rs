@@ -11,6 +11,7 @@ impl ModuleSlotCode {
     pub const EXEC: Self = Self(85);
     pub const MULTIPLE_INTERPRETERS: Self = Self(86);
     pub const GIL: Self = Self(87);
+    pub const ABI: Self = Self(109);
     pub const fn from_abi(number: c_int) -> Self {
         Self(number)
     }
@@ -40,11 +41,24 @@ pub const MODULE_MULTIPLE_INTERPRETERS_SUPPORTED: *mut c_void = std::ptr::withou
 pub const MODULE_PER_INTERPRETER_GIL_SUPPORTED: *mut c_void = std::ptr::without_provenance_mut(2);
 pub const MODULE_GIL_USED: *mut c_void = std::ptr::without_provenance_mut(0);
 pub const MODULE_GIL_NOT_USED: *mut c_void = std::ptr::without_provenance_mut(1);
+pub const ABI_INFO_STABLE: u16 = 1;
+pub const ABI_INFO_GIL: u16 = 2;
+pub const ABI_INFO_FREETHREADED: u16 = 4;
+pub const ABI_INFO_INTERNAL: u16 = 8;
 
 #[repr(C)]
 pub struct PyModuleDef_Slot {
     pub slot: ModuleSlotCode,
     pub value: ModuleSlotValue,
+}
+
+#[repr(C)]
+pub struct PyABIInfo {
+    pub abiinfo_major_version: u8,
+    pub abiinfo_minor_version: u8,
+    pub flags: u16,
+    pub build_version: u32,
+    pub abi_version: u32,
 }
 
 #[repr(C)]
@@ -72,6 +86,12 @@ const _: () = {
     assert!(std::mem::size_of::<PyModuleDef_Slot>() == 8);
     assert!(std::mem::offset_of!(PyModuleDef_Slot, slot) == 0);
     assert!(std::mem::offset_of!(PyModuleDef_Slot, value) == 4);
+    assert!(std::mem::size_of::<PyABIInfo>() == 12);
+    assert!(std::mem::offset_of!(PyABIInfo, abiinfo_major_version) == 0);
+    assert!(std::mem::offset_of!(PyABIInfo, abiinfo_minor_version) == 1);
+    assert!(std::mem::offset_of!(PyABIInfo, flags) == 2);
+    assert!(std::mem::offset_of!(PyABIInfo, build_version) == 4);
+    assert!(std::mem::offset_of!(PyABIInfo, abi_version) == 8);
     assert!(std::mem::size_of::<PyModuleDef_Base>() == 20);
     assert!(std::mem::offset_of!(PyModuleDef_Base, ob_base) == 0);
     assert!(std::mem::offset_of!(PyModuleDef_Base, m_init) == 8);
@@ -93,6 +113,12 @@ const _: () = {
     assert!(std::mem::size_of::<PyModuleDef_Slot>() == 16);
     assert!(std::mem::offset_of!(PyModuleDef_Slot, slot) == 0);
     assert!(std::mem::offset_of!(PyModuleDef_Slot, value) == 8);
+    assert!(std::mem::size_of::<PyABIInfo>() == 12);
+    assert!(std::mem::offset_of!(PyABIInfo, abiinfo_major_version) == 0);
+    assert!(std::mem::offset_of!(PyABIInfo, abiinfo_minor_version) == 1);
+    assert!(std::mem::offset_of!(PyABIInfo, flags) == 2);
+    assert!(std::mem::offset_of!(PyABIInfo, build_version) == 4);
+    assert!(std::mem::offset_of!(PyABIInfo, abi_version) == 8);
     assert!(std::mem::size_of::<PyModuleDef_Base>() == 40);
     assert!(std::mem::offset_of!(PyModuleDef_Base, ob_base) == 0);
     assert!(std::mem::offset_of!(PyModuleDef_Base, m_init) == 16);

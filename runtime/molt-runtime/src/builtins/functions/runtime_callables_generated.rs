@@ -719,6 +719,7 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_bytearray_startswith_method;
     pub(crate) use crate::molt_bytearray_strip;
     pub(crate) use crate::molt_bytearray_swapcase;
+    pub(crate) use crate::molt_bytearray_take_bytes;
     pub(crate) use crate::molt_bytearray_title;
     pub(crate) use crate::molt_bytearray_translate;
     pub(crate) use crate::molt_bytearray_upper;
@@ -770,6 +771,14 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_classmethod_get;
     pub(crate) use crate::molt_classmethod_init;
     pub(crate) use crate::molt_classmethod_type_new;
+    pub(crate) use crate::molt_codecs_backslashreplace_errors;
+    pub(crate) use crate::molt_codecs_ignore_errors;
+    pub(crate) use crate::molt_codecs_namereplace_errors;
+    pub(crate) use crate::molt_codecs_replace_errors;
+    pub(crate) use crate::molt_codecs_strict_errors;
+    pub(crate) use crate::molt_codecs_surrogateescape_errors;
+    pub(crate) use crate::molt_codecs_surrogatepass_errors;
+    pub(crate) use crate::molt_codecs_xmlcharrefreplace_errors;
     pub(crate) use crate::molt_complex_conjugate;
     pub(crate) use crate::molt_complex_from_number;
     pub(crate) use crate::molt_complex_getnewargs;
@@ -1188,6 +1197,7 @@ pub(crate) mod targets {
     pub(crate) use crate::object::ops_format::object_repr_slot;
     pub(crate) use crate::object::ops_format::object_str_slot;
     pub(crate) use crate::object::ops_format::string_str_slot;
+    pub(crate) use crate::object::ops_format::type_repr_slot;
     pub(crate) use crate::object::ops_hash::molt_float_hash_method;
     pub(crate) use crate::object::ops_hash::molt_int_hash_method;
     pub(crate) use crate::object::ops_hash::molt_method_hash;
@@ -1696,41 +1706,56 @@ macro_rules! attached_word_targets {
         CodeNew(a0, a1, a2, a3, a4, a5, a6, a7, a8) -> u64 = "molt_code_new__molt_context_b975588d9db84349",
         CodeSlotSet(a0, a1, a2) -> u64 = "molt_code_slot_set__molt_context_b975588d9db84349",
         CodeSlotsInit(a0) -> u64 = "molt_code_slots_init__molt_context_b975588d9db84349",
-        CodecsBomUtf16Be() -> u64 = "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349",
-        CodecsBomUtf16Le() -> u64 = "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349",
-        CodecsBomUtf32Be() -> u64 = "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349",
-        CodecsBomUtf32Le() -> u64 = "molt_codecs_bom_utf32_le__molt_context_b975588d9db84349",
-        CodecsBomUtf8() -> u64 = "molt_codecs_bom_utf8__molt_context_b975588d9db84349",
+        CodecsAsciiDecode(a0, a1) -> u64 = "molt_codecs_ascii_decode__molt_context_b975588d9db84349",
+        CodecsAsciiEncode(a0, a1) -> u64 = "molt_codecs_ascii_encode__molt_context_b975588d9db84349",
+        CodecsBackslashreplaceErrors(a0) -> u64 = "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349",
         CodecsCharmapBuild(a0) -> u64 = "molt_codecs_charmap_build__molt_context_b975588d9db84349",
         CodecsCharmapDecode(a0, a1, a2) -> u64 = "molt_codecs_charmap_decode__molt_context_b975588d9db84349",
         CodecsCharmapEncode(a0, a1, a2) -> u64 = "molt_codecs_charmap_encode__molt_context_b975588d9db84349",
-        CodecsDecode(a0, a1, a2, a3) -> u64 = "molt_codecs_decode__molt_context_b975588d9db84349",
-        CodecsEncode(a0, a1, a2, a3) -> u64 = "molt_codecs_encode__molt_context_b975588d9db84349",
-        CodecsIncrementalDecoderDecode(a0, a1, a2) -> u64 = "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349",
-        CodecsIncrementalDecoderDrop(a0) -> u64 = "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349",
-        CodecsIncrementalDecoderNew(a0, a1) -> u64 = "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349",
-        CodecsIncrementalDecoderReset(a0) -> u64 = "molt_codecs_incremental_decoder_reset__molt_context_b975588d9db84349",
-        CodecsIncrementalEncoderDrop(a0) -> u64 = "molt_codecs_incremental_encoder_drop__molt_context_b975588d9db84349",
-        CodecsIncrementalEncoderEncode(a0, a1, a2) -> u64 = "molt_codecs_incremental_encoder_encode__molt_context_b975588d9db84349",
-        CodecsIncrementalEncoderNew(a0, a1) -> u64 = "molt_codecs_incremental_encoder_new__molt_context_b975588d9db84349",
-        CodecsIncrementalEncoderReset(a0) -> u64 = "molt_codecs_incremental_encoder_reset__molt_context_b975588d9db84349",
+        CodecsDecode(a0, a1, a2) -> u64 = "molt_codecs_decode__molt_context_b975588d9db84349",
+        CodecsEncode(a0, a1, a2) -> u64 = "molt_codecs_encode__molt_context_b975588d9db84349",
+        CodecsEscapeDecode(a0, a1) -> u64 = "molt_codecs_escape_decode__molt_context_b975588d9db84349",
+        CodecsEscapeEncode(a0, a1) -> u64 = "molt_codecs_escape_encode__molt_context_b975588d9db84349",
+        CodecsIgnoreErrors(a0) -> u64 = "molt_codecs_ignore_errors__molt_context_b975588d9db84349",
+        CodecsLatin1Decode(a0, a1) -> u64 = "molt_codecs_latin_1_decode__molt_context_b975588d9db84349",
+        CodecsLatin1Encode(a0, a1) -> u64 = "molt_codecs_latin_1_encode__molt_context_b975588d9db84349",
+        CodecsLookup(a0) -> u64 = "molt_codecs_lookup__molt_context_b975588d9db84349",
         CodecsLookupError(a0) -> u64 = "molt_codecs_lookup_error__molt_context_b975588d9db84349",
-        CodecsLookupName(a0) -> u64 = "molt_codecs_lookup_name__molt_context_b975588d9db84349",
         CodecsMakeIdentityDict(a0) -> u64 = "molt_codecs_make_identity_dict__molt_context_b975588d9db84349",
+        CodecsNamereplaceErrors(a0) -> u64 = "molt_codecs_namereplace_errors__molt_context_b975588d9db84349",
         CodecsNormalizeEncoding(a0) -> u64 = "molt_codecs_normalize_encoding__molt_context_b975588d9db84349",
+        CodecsRawUnicodeEscapeDecode(a0, a1, a2) -> u64 = "molt_codecs_raw_unicode_escape_decode__molt_context_b975588d9db84349",
+        CodecsRawUnicodeEscapeEncode(a0, a1) -> u64 = "molt_codecs_raw_unicode_escape_encode__molt_context_b975588d9db84349",
+        CodecsReadbufferEncode(a0, a1) -> u64 = "molt_codecs_readbuffer_encode__molt_context_b975588d9db84349",
+        CodecsRegister(a0) -> u64 = "molt_codecs_register__molt_context_b975588d9db84349",
         CodecsRegisterError(a0, a1) -> u64 = "molt_codecs_register_error__molt_context_b975588d9db84349",
-        CodecsStreamReaderDrop(a0) -> u64 = "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349",
-        CodecsStreamReaderNew(a0, a1, a2) -> u64 = "molt_codecs_stream_reader_new__molt_context_b975588d9db84349",
-        CodecsStreamReaderRead(a0, a1) -> u64 = "molt_codecs_stream_reader_read__molt_context_b975588d9db84349",
-        CodecsStreamReaderReadline(a0) -> u64 = "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349",
+        CodecsReplaceErrors(a0) -> u64 = "molt_codecs_replace_errors__molt_context_b975588d9db84349",
+        CodecsStrictErrors(a0) -> u64 = "molt_codecs_strict_errors__molt_context_b975588d9db84349",
+        CodecsSurrogateescapeErrors(a0) -> u64 = "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349",
+        CodecsSurrogatepassErrors(a0) -> u64 = "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349",
+        CodecsUnicodeEscapeDecode(a0, a1, a2) -> u64 = "molt_codecs_unicode_escape_decode__molt_context_b975588d9db84349",
+        CodecsUnicodeEscapeEncode(a0, a1) -> u64 = "molt_codecs_unicode_escape_encode__molt_context_b975588d9db84349",
+        CodecsUnregister(a0) -> u64 = "molt_codecs_unregister__molt_context_b975588d9db84349",
+        CodecsUnregisterError(a0) -> u64 = "molt_codecs_unregister_error__molt_context_b975588d9db84349",
+        CodecsUtf16BeDecode(a0, a1, a2) -> u64 = "molt_codecs_utf_16_be_decode__molt_context_b975588d9db84349",
         CodecsUtf16BeEncode(a0, a1) -> u64 = "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349",
+        CodecsUtf16Decode(a0, a1, a2) -> u64 = "molt_codecs_utf_16_decode__molt_context_b975588d9db84349",
         CodecsUtf16Encode(a0, a1, a2) -> u64 = "molt_codecs_utf_16_encode__molt_context_b975588d9db84349",
+        CodecsUtf16ExDecode(a0, a1, a2, a3) -> u64 = "molt_codecs_utf_16_ex_decode__molt_context_b975588d9db84349",
+        CodecsUtf16LeDecode(a0, a1, a2) -> u64 = "molt_codecs_utf_16_le_decode__molt_context_b975588d9db84349",
         CodecsUtf16LeEncode(a0, a1) -> u64 = "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349",
+        CodecsUtf32BeDecode(a0, a1, a2) -> u64 = "molt_codecs_utf_32_be_decode__molt_context_b975588d9db84349",
         CodecsUtf32BeEncode(a0, a1) -> u64 = "molt_codecs_utf_32_be_encode__molt_context_b975588d9db84349",
+        CodecsUtf32Decode(a0, a1, a2) -> u64 = "molt_codecs_utf_32_decode__molt_context_b975588d9db84349",
         CodecsUtf32Encode(a0, a1, a2) -> u64 = "molt_codecs_utf_32_encode__molt_context_b975588d9db84349",
+        CodecsUtf32ExDecode(a0, a1, a2, a3) -> u64 = "molt_codecs_utf_32_ex_decode__molt_context_b975588d9db84349",
+        CodecsUtf32LeDecode(a0, a1, a2) -> u64 = "molt_codecs_utf_32_le_decode__molt_context_b975588d9db84349",
         CodecsUtf32LeEncode(a0, a1) -> u64 = "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
+        CodecsUtf7Decode(a0, a1, a2) -> u64 = "molt_codecs_utf_7_decode__molt_context_b975588d9db84349",
         CodecsUtf7Encode(a0, a1) -> u64 = "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
+        CodecsUtf8Decode(a0, a1, a2) -> u64 = "molt_codecs_utf_8_decode__molt_context_b975588d9db84349",
         CodecsUtf8Encode(a0, a1) -> u64 = "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
+        CodecsXmlcharrefreplaceErrors(a0) -> u64 = "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349",
         CodeopCompile(a0, a1, a2, a3, a4) -> u64 = "molt_codeop_compile__molt_context_b975588d9db84349",
         CodeopCompileCommand(a0, a1, a2, a3) -> u64 = "molt_codeop_compile_command__molt_context_b975588d9db84349",
         CollectionsAbcRuntimeTypes() -> u64 = "molt_collections_abc_runtime_types__molt_context_b975588d9db84349",
@@ -3033,18 +3058,11 @@ macro_rules! attached_word_targets {
         ItertoolsTee(a0, a1) -> u64 = "molt_itertools_tee__molt_context_b975588d9db84349",
         ItertoolsZipLongestNew(a0, a1, a2) -> u64 = "molt_itertools_zip_longest_new__molt_context_b975588d9db84349",
         ItertoolsZipLongestType() -> u64 = "molt_itertools_zip_longest_type__molt_context_b975588d9db84349",
-        JsonCalcLinenoCol(a0, a1) -> u64 = "molt_json_calc_lineno_col__molt_context_b975588d9db84349",
-        JsonCoerceText(a0) -> u64 = "molt_json_coerce_text__molt_context_b975588d9db84349",
-        JsonDefaultSeparators(a0) -> u64 = "molt_json_default_separators__molt_context_b975588d9db84349",
-        JsonDumps(a0, a1, a2, a3) -> u64 = "molt_json_dumps__molt_context_b975588d9db84349",
-        JsonDumpsEx(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) -> u64 = "molt_json_dumps_ex__molt_context_b975588d9db84349",
         JsonEncodeBasestringAsciiObj(a0) -> u64 = "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349",
         JsonEncodeBasestringObj(a0) -> u64 = "molt_json_encode_basestring_obj__molt_context_b975588d9db84349",
-        JsonFormatDecodeError(a0, a1, a2) -> u64 = "molt_json_format_decode_error__molt_context_b975588d9db84349",
-        JsonLoadsEx(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_json_loads_ex__molt_context_b975588d9db84349",
-        JsonParseErrorMsg(a0) -> u64 = "molt_json_parse_error_msg__molt_context_b975588d9db84349",
+        JsonIterencode(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) -> u64 = "molt_json_iterencode__molt_context_b975588d9db84349",
         JsonParseScalarObj(a0) -> u64 = "molt_json_parse_scalar_obj__molt_context_b975588d9db84349",
-        JsonRawDecodeEx(a0, a1, a2, a3, a4, a5, a6, a7) -> u64 = "molt_json_raw_decode_ex__molt_context_b975588d9db84349",
+        JsonScanOnce(a0, a1, a2, a3, a4, a5, a6, a7, a8) -> u64 = "molt_json_scan_once__molt_context_b975588d9db84349",
         JsonScanstringObj(a0, a1, a2) -> u64 = "molt_json_scanstring_obj__molt_context_b975588d9db84349",
         KeywordIskeyword(a0) -> u64 = "molt_keyword_iskeyword__molt_context_b975588d9db84349",
         KeywordIssoftkeyword(a0) -> u64 = "molt_keyword_issoftkeyword__molt_context_b975588d9db84349",
@@ -3302,7 +3320,7 @@ macro_rules! attached_word_targets {
         MaxBuiltin(a0, a1, a2) -> u64 = "molt_max_builtin__molt_context_b975588d9db84349",
         MemoryviewCast(a0, a1, a2, a3) -> u64 = "molt_memoryview_cast__molt_context_b975588d9db84349",
         MemoryviewCount(a0, a1) -> u64 = "molt_memoryview_count__molt_context_b975588d9db84349",
-        MemoryviewFromFlags(a0, a1) -> u64 = "molt_memoryview_from_flags__molt_context_b975588d9db84349",
+        MemoryviewFromFlags(a0, a1, a2) -> u64 = "molt_memoryview_from_flags__molt_context_b975588d9db84349",
         MemoryviewHex(a0, a1, a2) -> u64 = "molt_memoryview_hex__molt_context_b975588d9db84349",
         MemoryviewIndex(a0, a1) -> u64 = "molt_memoryview_index__molt_context_b975588d9db84349",
         MemoryviewNew(a0) -> u64 = "molt_memoryview_new__molt_context_b975588d9db84349",

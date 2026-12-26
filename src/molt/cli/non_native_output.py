@@ -1027,7 +1027,11 @@ def _prepare_non_native_build_result_in_generation(
                     json_output,
                     command="build",
                 )
-            if native_artifact_plan is not None and native_artifact_plan.artifacts:
+            if (
+                native_artifact_plan is not None
+                and native_artifact_plan.links_native_code
+            ):
+                pinned_c = native_artifact_plan.pinned_c_archive
                 try:
                     staged_external_native_artifacts = (
                         _stage_external_package_native_artifacts_for_build(
@@ -1045,11 +1049,15 @@ def _prepare_non_native_build_result_in_generation(
                             staged_external_native_artifacts
                         )
                     )
-                    needs_wasm_libc_link = _staged_artifacts_need_wasm_libc_link(
-                        staged_external_native_artifacts
+                    needs_wasm_libc_link = (
+                        pinned_c is not None
+                        or _staged_artifacts_need_wasm_libc_link(
+                            staged_external_native_artifacts
+                        )
                     )
                     needs_wasm_compiler_rt_link = (
-                        _staged_artifacts_need_wasm_compiler_rt_link(
+                        pinned_c is not None
+                        or _staged_artifacts_need_wasm_compiler_rt_link(
                             staged_external_native_artifacts
                         )
                     )
@@ -1092,9 +1100,15 @@ def _prepare_non_native_build_result_in_generation(
                             *external_native_fingerprint_inputs,
                             *resolved_cxx_runtime_providers,
                         )
+                    if pinned_c is not None:
+                        external_native_fingerprint_inputs = (
+                            *external_native_fingerprint_inputs,
+                            *(Path(item.path) for item in pinned_c.requirements.inputs),
+                        )
                     wasm_link_requirements = merge_source_extension_link_requirements(
                         (
                             wasm_link_requirements,
+                            *(() if pinned_c is None else (pinned_c.requirements,)),
                             SourceExtensionLinkRequirements(
                                 wasm_link_target,
                                 tuple(

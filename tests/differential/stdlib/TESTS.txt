@@ -199,6 +199,8 @@ tests/differential/stdlib/cmath_basic.py
 tests/differential/stdlib/cmd_basic.py
 tests/differential/stdlib/code_basic.py
 tests/differential/stdlib/code_replace_execution_policy.py
+tests/differential/stdlib/codec_call_protocol.py
+tests/differential/stdlib/codec_callback_registry.py
 tests/differential/stdlib/codec_registered_encode_callback.py
 tests/differential/stdlib/codecs_basic.py
 tests/differential/stdlib/codecs_charmap_generic.py
@@ -1470,6 +1472,7 @@ tests/differential/stdlib/json_bytes_bom_roundtrip.py
 tests/differential/stdlib/json_cls_kwargs_forwarding.py
 tests/differential/stdlib/json_coverage.py
 tests/differential/stdlib/json_decode_error_details.py
+tests/differential/stdlib/json_encoder_contract.py
 tests/differential/stdlib/json_encoder_hooks.py
 tests/differential/stdlib/json_error_positions.py
 tests/differential/stdlib/json_errors_edge_cases.py
@@ -1483,6 +1486,7 @@ tests/differential/stdlib/json_object_pairs_hook.py
 tests/differential/stdlib/json_parse_hooks.py
 tests/differential/stdlib/json_raw_decode_idx_semantics.py
 tests/differential/stdlib/json_raw_decode_out_of_range_linecol.py
+tests/differential/stdlib/json_scanner_contract.py
 tests/differential/stdlib/json_strict_kwarg_and_bom.py
 tests/differential/stdlib/json_trailing_comma_diagnostics.py
 tests/differential/stdlib/linecache_basic.py
@@ -1837,6 +1841,7 @@ tests/differential/stdlib/socket_websocket_handshake_basic.py
 tests/differential/stdlib/socket_websocket_handshake_headers.py
 tests/differential/stdlib/socket_zero_length_io.py
 tests/differential/stdlib/sre_internal_basic.py
+tests/differential/stdlib/sre_pinned_c_module.py
 tests/differential/stdlib/ssl_alpn_selection_basic.py
 tests/differential/stdlib/ssl_context_basic.py
 tests/differential/stdlib/ssl_context_check_hostname_verify.py

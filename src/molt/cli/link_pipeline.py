@@ -288,6 +288,11 @@ def _prepare_native_link(
                     staged_external_native_artifacts,
                     target_triple=target.triple,
                 ),
+                *(
+                    ()
+                    if native_artifact_plan.pinned_c_archive is None
+                    else (native_artifact_plan.pinned_c_archive.requirements,)
+                ),
             ),
             bolt_requested=bolt_requested,
             runtime_image=runtime_image,
