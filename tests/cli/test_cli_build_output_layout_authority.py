@@ -108,8 +108,12 @@ def test_build_scope_owns_cached_managed_target_and_control(tmp_path, monkeypatc
     ids=["gate", "test-session", "cache-in-run", "unrelated-root"],
 )
 def test_a_run_never_leaves_a_private_archive_in_a_cache_that_outlives_it(
-    tmp_path, monkeypatch, artifact_root, cache, private
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_root: str,
+    cache: str,
+    private: str | None,
+) -> None:
     monkeypatch.setenv("MOLT_RUN_WORKSPACE", str(tmp_path / "host/run"))
     monkeypatch.setenv("MOLT_EXT_ROOT", str(tmp_path / artifact_root))
     monkeypatch.setenv("MOLT_CACHE", str(tmp_path / cache))
