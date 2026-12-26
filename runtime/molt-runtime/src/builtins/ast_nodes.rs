@@ -680,7 +680,12 @@ fn complete(
     let builtins = builtin_classes(py);
     let expr_context = node_type(py, schema::EXPR_CONTEXT)?;
     let soon = b" This will become an error in Python 3.15.";
-    let missing = NameSet::new(py, None)?;
+    // From 3.15 the absent names go into one error. Older versions warn for each.
+    let missing = if minor >= 15 {
+        Some(NameSet::new(py, None)?)
+    } else {
+        None
+    };
     for &name in remaining.names()?.iter() {
         let Some(kind) = entry(py, types.bits(), name)? else {
             let absent = b" is missing from ";
@@ -705,7 +710,7 @@ fn complete(
             set_attribute(py, node, name, empty.bits())?;
         } else if kind == expr_context {
             set_attribute(py, node, name, load(py)?)?;
-        } else if minor >= 15 {
+        } else if let Some(missing) = &missing {
             missing.add(name)?;
         } else {
             warn(
@@ -720,10 +725,10 @@ fn complete(
             )?;
         }
     }
-    let count = missing.len();
-    if count == 0 {
+    let Some(missing) = missing.filter(|missing| missing.len() > 0) else {
         return Some(());
-    }
+    };
+    let count = missing.len();
     // The count is of the set, and the list is of `_fields`. A repeated name
     // gets the text that CPython gives it.
     let mut list = Vec::new();
