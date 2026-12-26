@@ -1479,8 +1479,8 @@ class ProgramLoweringModule(
     builtins: tuple[int, ...]
     # The builtin names this module reads that a writer reaches, each with its writer.
     builtin_refusals: tuple[ProgramBuiltinRefusal, ...]
-    # Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
-    own_names: tuple[str, ...] | None
+    # Sorted globals writable by deferred code or through the initializer's own mapping. Absent for an unbounded writer.
+    binding_writers: tuple[str, ...] | None
     # The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
     own_namespace_line: int
     # The module-scope `globals().pop(k, d)` statements the program proves reach no mapping (HF-1189): the initializer lowers each to a delete of `k` if bound.

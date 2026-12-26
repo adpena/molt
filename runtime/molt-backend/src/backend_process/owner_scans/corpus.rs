@@ -680,7 +680,7 @@ fn context(
         .declarations
         .initializer_bindings
         .iter()
-        .chain(row.own_names.iter().flatten())
+        .chain(row.binding_writers.iter().flatten())
         .filter(|name| !(name.len() > 4 && name.starts_with("__") && name.ends_with("__")))
         .cloned()
         .collect();
@@ -1152,8 +1152,10 @@ mod tests {
                 "def closed(x): return x\ndef closed[T](x): return T\n",
                 "def final[T](x): return T\ndef final(x): return x\n",
                 "def annotation[T](x: T) -> T: return x\n",
+                "def mapped(): return 1\nglobals()['mapped'] = 7\n",
             ),
             "def f(): return 1\nglobals()['f'] = 7\n",
+            "def f(): return 1\nglobals()[key] = 7\n",
             "def f(): return 1\ndef change(): globals()['f'] = 7\nchange()\n",
             "def f(): return 1\ndef change():\n    global f\n    f = 7\n",
             "while True:\n    def f(): return 1\n    if f(): break\n",
@@ -1201,6 +1203,7 @@ mod tests {
                         ("gone", DeletedBinding),
                         ("task", StatefulCallableRequiresModuleDispatch),
                         ("closed", ClosureCallableRequiresModuleDispatch),
+                        ("mapped", DynamicModuleBindingRequiresModuleDispatch),
                     ] {
                         assert_eq!(entries[name].decision, expected, "{name}");
                     }

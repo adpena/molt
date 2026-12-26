@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 60
+version = 61
 
 [[enum]]
 name = "OpenNamespaceWrite"
@@ -1263,7 +1263,7 @@ fields = [
   { name = "provider_queries", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
   { name = "builtins", type = "[u64]", doc = "IdentityMask words: the builtins this module reads that no writer reaches." },
   { name = "builtin_refusals", type = "[ProgramBuiltinRefusal]", doc = "The builtin names this module reads that a writer reaches, each with its writer." },
-  { name = "own_names", type = "[str]?", doc = "Globals the module's own deferred code may rebind; absent when it reflects its own namespace." },
+  { name = "binding_writers", type = "[str]?", doc = "Sorted globals writable by deferred code or through the initializer's own mapping. Absent for an unbounded writer." },
   { name = "own_namespace_line", type = "u32", doc = "The first line whose code reaches the module's own namespace mapping by identity; 0 for none." },
   { name = "own_namespace_deletes", type = "[SourceKey]", doc = "The module-scope `globals().pop(k, d)` statements the program proves reach no mapping (HF-1189): the initializer lowers each to a delete of `k` if bound." },
   { name = "demanded_callables", type = "[SourceKey]", doc = "The module's callables whose values reached code reads or whose bodies it demands." },
