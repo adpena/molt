@@ -8,11 +8,11 @@ use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
 };
-use crate::object::StreamLifecycle;
 use crate::object::layout::{
     native_descriptor_getter_bits, native_descriptor_name_bits, native_descriptor_operation,
     native_descriptor_owner_bits,
 };
+use crate::object::{StreamBacking, StreamLifecycle};
 use molt_codegen_abi::IoOperation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -352,7 +352,7 @@ pub(super) unsafe fn io_member_value(
             let underlying = {
                 let handle = &*handle_ptr;
                 let value = handle.buffer_bits;
-                if !(operation == IoOperation::Mode && handle.text)
+                if !(operation == IoOperation::Mode && handle.layer.is_some())
                     && value != 0
                     && !obj_from_bits(value).is_none()
                 {
@@ -373,6 +373,8 @@ pub(super) unsafe fn io_member_value(
                     IoOperation::Closed => crate::NameId::Closed,
                     _ => unreachable!(),
                 };
+                // Two text streams can stand above each other.
+                let _depth = crate::state::recursion::RecursionGuard::enter(py)?;
                 let name = name.owned_bits(py)?;
                 let _name =
                     molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), name);
@@ -400,14 +402,14 @@ pub(super) unsafe fn io_member_value(
                 (!value.is_null()).then(|| MoltObject::from_ptr(value).bits())
             }
             IoOperation::Encoding | IoOperation::Errors => {
-                if !handle.text {
-                    return None;
-                }
-                let value = if operation == IoOperation::Encoding {
-                    &handle.encoding_original
-                } else {
-                    &handle.errors
-                };
+                // `StringIO` inherits both from `_TextIOBase`, which has none.
+                let value = handle.layer.as_ref().and_then(|layer| {
+                    if operation == IoOperation::Encoding {
+                        layer.encoding()
+                    } else {
+                        layer.errors()
+                    }
+                });
                 let Some(value) = value else {
                     return Some(MoltObject::none().bits());
                 };
@@ -415,19 +417,31 @@ pub(super) unsafe fn io_member_value(
                 (!value.is_null()).then(|| MoltObject::from_ptr(value).bits())
             }
             IoOperation::Newlines => {
-                if !handle.text {
-                    return None;
-                }
-                newlines_value(py, handle.newlines)
+                let seen = match (&handle.layer, &handle.backing) {
+                    (Some(layer), _) => layer.newlines(),
+                    (None, StreamBacking::Owned(state)) => {
+                        match state.backend.lock().unwrap().as_ref()? {
+                            MoltFileBackend::Text(text) => text.newlines,
+                            MoltFileBackend::File(_) | MoltFileBackend::Memory(_) => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                newlines_value(py, seen)
             }
-            IoOperation::LineBuffering => Some(MoltObject::from_bool(handle.line_buffering).bits()),
+            IoOperation::LineBuffering => {
+                let answer = handle
+                    .layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.line_buffering());
+                Some(MoltObject::from_bool(answer).bits())
+            }
             IoOperation::WriteThrough => handle
-                .text
-                .then(|| MoltObject::from_bool(handle.write_through).bits()),
+                .layer
+                .as_ref()
+                .map(|layer| MoltObject::from_bool(layer.write_through()).bits()),
             IoOperation::Buffer => {
-                if !handle.text {
-                    return None;
-                }
+                handle.layer.as_ref()?;
                 let value = handle.buffer_bits;
                 if value == 0 {
                     return Some(MoltObject::none().bits());

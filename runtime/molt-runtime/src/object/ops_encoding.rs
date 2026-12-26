@@ -55,7 +55,7 @@ impl EncodeError {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Endian {
     Little,
     Big,

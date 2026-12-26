@@ -41,9 +41,9 @@ fn discard_pending(handle: &mut MoltFileHandle) {
     handle.read_pos = 0;
     handle.write_buf = Vec::new();
     handle.write_start = 0;
-    handle.pending_byte = None;
-    handle.text_pending_bytes = Vec::new();
-    handle.text_pending_text = Vec::new();
+    if let Some(layer) = &mut handle.layer {
+        layer.discard();
+    }
 }
 
 /// Move a stream to another state. A stream that leaves `Open` keeps no data
@@ -195,7 +195,9 @@ pub(super) fn physical_state<'a>(
 /// CPython's error for a stream that is not open for use.
 pub(super) fn raise_not_open(py: &PyToken<'_>, handle: &MoltFileHandle) -> u64 {
     let message = match handle.lifecycle {
-        StreamLifecycle::Detached if handle.text => "underlying buffer has been detached",
+        StreamLifecycle::Detached if handle.layer.is_some() => {
+            "underlying buffer has been detached"
+        }
         StreamLifecycle::Detached => "raw stream has been detached",
         _ => "I/O operation on uninitialized object",
     };
@@ -275,30 +277,20 @@ pub(super) unsafe fn open_source(
         let object = obj_from_bits(source).as_ptr().expect("a native stream");
         return Err(unsafe { closed::refuse(py, object, crate::NameId::Seekable) });
     }
-    if stream.text {
-        return Err(raise_exception(
-            py,
-            BuiltinExc::ValueError,
-            "buffer must be binary",
-        ));
-    }
     physical_state(py, stream)?;
     Ok(handle)
 }
 
 /// The buffer answers `fileno`, `isatty` and the three capability queries of a
 /// `TextIOWrapper`. Through 3.13 the text stream must be initialized; from 3.14
-/// it needs only a buffer. `None` is a binary stream, or a text stream that has
-/// its own storage.
+/// it needs only a buffer. `None` is another stream.
 pub(super) fn text_delegate(
     py: &PyToken<'_>,
     pointer: *mut u8,
     name: crate::NameId,
 ) -> Option<u64> {
     let handle = unsafe { &*file_handle_ptr(pointer) };
-    if !handle.text || matches!(handle.backing, StreamBacking::Owned(_)) {
-        return None;
-    }
+    handle.layer.as_ref()?;
     let held = handle.buffer_bits != 0 && !obj_from_bits(handle.buffer_bits).is_none();
     let ready = held
         && (handle.lifecycle != StreamLifecycle::Uninitialized

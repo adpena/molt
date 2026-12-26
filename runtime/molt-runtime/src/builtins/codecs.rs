@@ -147,7 +147,7 @@ fn or_none(result: Result<u64, Pending>) -> u64 {
 
 /// Run one stateful decoder. Without `last`, its incomplete tail stays with
 /// the caller.
-pub(super) fn decode_with<D: Decoder>(
+pub(crate) fn decode_with<D: Decoder>(
     py: &PyToken<'_>,
     decoder: &mut D,
     errors: &str,
@@ -261,7 +261,7 @@ fn warn_invalid_escape(py: &PyToken<'_>, invalid: Option<u32>, bytes: bool) -> R
     }
 }
 
-fn decode_unicode_escape(
+pub(crate) fn decode_unicode_escape(
     py: &PyToken<'_>,
     errors: &str,
     input: &impl Held,

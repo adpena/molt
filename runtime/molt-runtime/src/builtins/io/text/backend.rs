@@ -31,7 +31,6 @@ pub(in crate::builtins::io) unsafe fn text_backend_read(
 
 pub(in crate::builtins::io) unsafe fn text_backend_readline(
     _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
     limit: Option<usize>,
 ) -> Result<String, u64> {
@@ -42,7 +41,7 @@ pub(in crate::builtins::io) unsafe fn text_backend_readline(
             "text backend missing",
         ));
     };
-    let newline = handle.newline.as_deref();
+    let newline = text_backend.newline.as_deref();
     let max_len = limit.unwrap_or(usize::MAX);
     let mut out = String::new();
     let mut count = 0usize;
@@ -151,7 +150,6 @@ pub(in crate::builtins::io) fn stored_text<'a>(
 
 pub(in crate::builtins::io) unsafe fn text_backend_write(
     _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
     text: &str,
 ) -> Result<usize, u64> {
@@ -162,8 +160,8 @@ pub(in crate::builtins::io) unsafe fn text_backend_write(
             "text backend missing",
         ));
     };
-    let (stored, kinds) = stored_text(text, handle.newline.as_deref());
-    handle.newlines |= kinds;
+    let (stored, kinds) = stored_text(text, text_backend.newline.as_deref());
+    text_backend.newlines |= kinds;
     let chars: Vec<char> = stored.chars().collect();
     let pos = text_backend.pos;
     if pos > text_backend.data.len() {

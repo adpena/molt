@@ -1,7 +1,6 @@
 use super::*;
 use crate::object::native_instance::{self, NativePayload};
 use crate::object::{StreamBacking, StreamLifecycle};
-use molt_stdlib_text::codec_registry::{EncodingKind, normalize_encoding};
 
 pub(super) type VfsWritebackEntry = (Arc<dyn crate::vfs::VfsBackend>, String);
 
@@ -32,41 +31,6 @@ pub(super) fn vfs_writeback_take(
         .remove(&key)
 }
 
-pub(super) fn initial_text_bom_written(
-    state: &MoltFileState,
-    buffer_bits: u64,
-    writable: bool,
-    encoding: Option<&str>,
-) -> bool {
-    // CPython initializes a seekable text encoder at the buffer's logical
-    // position; nonseekable streams retain the initial encoder state. Only
-    // BOM-bearing writable text needs this observation.
-    if writable
-        && matches!(
-            encoding.and_then(normalize_encoding),
-            Some(EncodingKind::Utf8Sig | EncodingKind::Utf16 | EncodingKind::Utf32)
-        )
-    {
-        super::buffer::first_position(state).is_some_and(|position| {
-            let mut logical = i128::from(position);
-            if let Some(buffer) = obj_from_bits(buffer_bits).as_ptr() {
-                unsafe {
-                    if object_type_id(buffer) == TYPE_ID_FILE_HANDLE {
-                        let buffer = file_handle_ptr(buffer);
-                        if !buffer.is_null() {
-                            logical +=
-                                (*buffer).write_buf.len() as i128 - unread_bytes(&*buffer) as i128;
-                        }
-                    }
-                }
-            }
-            logical != 0
-        })
-    } else {
-        false
-    }
-}
-
 /// The storage of a stream that has no descriptor.
 pub(super) fn memory_state(backend: MoltFileBackend) -> Arc<MoltFileState> {
     Arc::new(MoltFileState {
@@ -85,25 +49,14 @@ pub(super) fn file_handle(
     state: Option<Arc<MoltFileState>>,
     readable: bool,
     writable: bool,
-    text: bool,
     closefd: bool,
     owns_fd: bool,
-    line_buffering: bool,
-    write_through: bool,
     buffer_size: i64,
     name_bits: u64,
     mode: String,
-    encoding: Option<String>,
-    encoding_original: Option<String>,
-    errors: Option<String>,
-    newline: Option<String>,
     buffer_bits: u64,
     mem_bits: u64,
 ) -> MoltFileHandle {
-    let text_bom_written = text
-        && state.as_ref().is_some_and(|state| {
-            initial_text_bom_written(state, buffer_bits, writable, encoding.as_deref())
-        });
     let opened = state.is_some();
     // A stream above a native one has no second owner of the resource.
     let above_native = obj_from_bits(buffer_bits)
@@ -122,31 +75,19 @@ pub(super) fn file_handle(
         backing,
         readable,
         writable,
-        text,
         closefd,
         owns_fd,
         lifecycle: StreamLifecycle::Uninitialized,
-        line_buffering,
-        write_through,
         buffer_size,
         name_bits,
         mode,
-        encoding,
-        encoding_original,
-        text_bom_seen: false,
-        text_bom_written,
-        errors,
-        newline,
         buffer_bits,
-        pending_byte: None,
-        text_pending_bytes: Vec::new(),
-        text_pending_text: Vec::new(),
+        layer: None,
         mem_bits,
         read_buf: Vec::new(),
         read_pos: 0,
         write_buf: Vec::new(),
         write_start: 0,
-        newlines: 0,
     };
     if name_bits != 0 {
         inc_ref_bits(_py, name_bits);
@@ -163,27 +104,41 @@ pub(super) fn file_handle(
     handle
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn alloc_file_handle_with_state(
-    _py: &PyToken<'_>,
-    state: Option<Arc<MoltFileState>>,
-    readable: bool,
-    writable: bool,
-    text: bool,
-    closefd: bool,
-    owns_fd: bool,
-    line_buffering: bool,
-    write_through: bool,
-    buffer_size: i64,
-    class_bits: u64,
-    name_bits: u64,
+/// The state of a `TextIOWrapper` above `buffer_bits`. It has no storage. Its
+/// initializer has run when the layer has its settings.
+pub(super) fn text_handle(
+    py: &PyToken<'_>,
+    layer: TextLayer,
     mode: String,
-    encoding: Option<String>,
-    encoding_original: Option<String>,
-    errors: Option<String>,
-    newline: Option<String>,
     buffer_bits: u64,
-    mem_bits: u64,
+) -> MoltFileHandle {
+    let ready = layer.is_ready();
+    let none = MoltObject::none().bits();
+    let mut handle = file_handle(
+        py,
+        None,
+        false,
+        false,
+        false,
+        false,
+        0,
+        none,
+        mode,
+        buffer_bits,
+        0,
+    );
+    handle.layer = Some(Box::new(layer));
+    if ready {
+        super::lifecycle::enter(&mut handle, StreamLifecycle::Open).release(py);
+    }
+    handle
+}
+
+/// A new stream object of `class_bits` with the state that `make` gives.
+pub(super) fn alloc_stream(
+    _py: &PyToken<'_>,
+    class_bits: u64,
+    make: impl FnOnce() -> MoltFileHandle,
 ) -> *mut u8 {
     let ptr = unsafe {
         native_instance::alloc_unpublished(_py, class_bits, NativePayload::FileHandle, 0)
@@ -191,27 +146,9 @@ pub(super) fn alloc_file_handle_with_state(
     if ptr.is_null() {
         return ptr;
     }
-    let initialized = state.is_some();
-    let handle = Box::new(file_handle(
-        _py,
-        state,
-        readable,
-        writable,
-        text,
-        closefd,
-        owns_fd,
-        line_buffering,
-        write_through,
-        buffer_size,
-        name_bits,
-        mode,
-        encoding,
-        encoding_original,
-        errors,
-        newline,
-        buffer_bits,
-        mem_bits,
-    ));
+    let handle = Box::new(make());
+    // An initializer has yet to run on a stream with no state.
+    let initialized = handle.lifecycle == StreamLifecycle::Open;
     let handle_ptr = Box::into_raw(handle);
     unsafe {
         *(ptr as *mut *mut MoltFileHandle) = handle_ptr;
@@ -219,7 +156,6 @@ pub(super) fn alloc_file_handle_with_state(
         if ptr.is_null() {
             return ptr;
         }
-        // An initializer has yet to run on a stream with no state.
         if initialized && !super::attributes::io_initialize_dictionary_members(_py, ptr) {
             dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
             return std::ptr::null_mut();
@@ -227,18 +163,6 @@ pub(super) fn alloc_file_handle_with_state(
         crate::object::gc::gc_publish_initialized(_py, ptr);
     }
     ptr
-}
-
-/// The text layer of a `TextIOWrapper`. Its buffer states what it can do.
-pub(super) struct TextLayer {
-    pub(super) readable: bool,
-    pub(super) writable: bool,
-    pub(super) encoding: Option<String>,
-    pub(super) encoding_original: Option<String>,
-    pub(super) errors: Option<String>,
-    pub(super) newline: Option<String>,
-    pub(super) line_buffering: bool,
-    pub(super) write_through: bool,
 }
 
 /// Give the stream at `pointer` a new state. The instance dictionary and the
@@ -274,39 +198,20 @@ pub(super) unsafe fn bind_physical_stream(
     source: *mut MoltFileHandle,
     source_bits: u64,
     buffer_size: i64,
-    text: Option<TextLayer>,
 ) -> Result<(), u64> {
     let fresh = {
         let source = unsafe { &*source };
         let state = Arc::clone(file_handle_physical_state(py, source)?);
-        let is_text = text.is_some();
-        let text = text.unwrap_or(TextLayer {
-            readable: source.readable,
-            writable: source.writable,
-            encoding: None,
-            encoding_original: None,
-            errors: None,
-            newline: None,
-            line_buffering: false,
-            write_through: false,
-        });
         file_handle(
             py,
             Some(state),
-            text.readable,
-            text.writable,
-            is_text,
+            source.readable,
+            source.writable,
             source.closefd,
             source.owns_fd,
-            text.line_buffering,
-            text.write_through,
             buffer_size,
             source.name_bits,
             source.mode.clone(),
-            text.encoding,
-            text.encoding_original,
-            text.errors,
-            text.newline,
             source_bits,
             0,
         )
@@ -316,7 +221,7 @@ pub(super) unsafe fn bind_physical_stream(
 }
 
 pub(super) fn file_handle_mode<'a>(py: &PyToken<'_>, handle: &'a MoltFileHandle) -> &'a str {
-    if handle.text {
+    if handle.layer.is_some() {
         return &handle.mode;
     }
     if handle.mode.contains('x') {
@@ -371,27 +276,21 @@ pub(super) unsafe fn file_handle_raw_bits(py: &PyToken<'_>, object: *mut u8) -> 
                 handle.mem_bits,
             )
         };
-        let raw = alloc_file_handle_with_state(
-            py,
-            Some(state),
-            readable,
-            writable,
-            false,
-            closefd,
-            false,
-            false,
-            false,
-            0,
-            builtin_classes(py).file_io,
-            name,
-            mode,
-            None,
-            None,
-            None,
-            None,
-            0,
-            memory,
-        );
+        let raw = alloc_stream(py, builtin_classes(py).file_io, || {
+            file_handle(
+                py,
+                Some(state),
+                readable,
+                writable,
+                closefd,
+                false,
+                0,
+                name,
+                mode,
+                0,
+                memory,
+            )
+        });
         if raw.is_null() {
             return None;
         }

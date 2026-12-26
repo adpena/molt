@@ -5,7 +5,7 @@
 //! Pinned CPython Modules/_io/bufferedio.c and textio.c own the call and error
 //! order.
 use super::buffered::{call, owned};
-use super::text::{newline_kinds, newlines_value, translate_universal_newlines};
+use super::text::newlines_value;
 use super::*;
 use crate::BuiltinExc;
 use crate::NameId;
@@ -34,9 +34,7 @@ struct RwPair {
 struct NewlineDecoder {
     decoder: u64,
     errors: u64,
-    seen: u8,
-    pending_cr: bool,
-    translate: bool,
+    newlines: NewlineState,
 }
 
 fn none() -> u64 {
@@ -543,9 +541,7 @@ pub(crate) extern "C" fn newline_decoder_init(context: u64, args: u64, kwargs: u
                 NewlineDecoder {
                     decoder: inner,
                     errors,
-                    seen: 0,
-                    pending_cr: false,
-                    translate,
+                    newlines: NewlineState::new(translate),
                 },
             )
         };
@@ -601,25 +597,7 @@ pub(crate) extern "C" fn newline_decoder_decode(context: u64, args: u64, kwargs:
             );
         };
         let state = unsafe { &mut *decoder };
-        let mut changed = false;
-        if state.pending_cr && (last || !text.is_empty()) {
-            text.insert(0, b'\r');
-            state.pending_cr = false;
-            changed = true;
-        }
-        // Hold back a final \r even without translation: a \r\n pair then
-        // always leaves in one piece.
-        if !last && text.last() == Some(&b'\r') {
-            text.pop();
-            state.pending_cr = true;
-            changed = true;
-        }
-        let kinds = newline_kinds(&text);
-        state.seen |= kinds;
-        if state.translate && kinds & (NEWLINE_KIND_CR | NEWLINE_KIND_CRLF) != 0 {
-            text = translate_universal_newlines(&text);
-            changed = true;
-        }
+        let changed = state.newlines.decode(&mut text, last);
         if !changed {
             return output.into_bits();
         }
@@ -724,7 +702,7 @@ pub(crate) extern "C" fn newline_decoder_getstate(context: u64, bits: u64) -> u6
             }
             (owned(py, MoltObject::from_ptr(empty).bits()), 0)
         };
-        let pending = unsafe { (*decoder).pending_cr };
+        let pending = unsafe { (*decoder).newlines.pending_cr };
         alloc_state(py, buffer.bits(), flag << 1 | u64::from(pending))
     })
 }
@@ -742,7 +720,7 @@ pub(crate) extern "C" fn newline_decoder_setstate(context: u64, bits: u64, state
         else {
             return none();
         };
-        unsafe { (*decoder).pending_cr = flag & 1 != 0 };
+        unsafe { (*decoder).newlines.pending_cr = flag & 1 != 0 };
         match unsafe { inner(py, decoder) } {
             Some(inner) => {
                 let state = owned(py, alloc_state(py, buffer.bits(), flag >> 1));
@@ -763,8 +741,8 @@ pub(crate) extern "C" fn newline_decoder_reset(context: u64, bits: u64) -> u64 {
             return none();
         };
         unsafe {
-            (*decoder).seen = 0;
-            (*decoder).pending_cr = false;
+            let newlines = &mut (*decoder).newlines;
+            *newlines = NewlineState::new(newlines.translate);
         }
         match unsafe { inner(py, decoder) } {
             Some(inner) => call(py, inner.bits(), NameId::Reset, None),
@@ -781,7 +759,7 @@ pub(crate) extern "C" fn newline_decoder_newlines(
     let py = unsafe { PyToken::from_attached_context(context) };
     crate::with_attached_entry_nopanic!(py, py, {
         decoder_payload(py, bits)
-            .and_then(|decoder| newlines_value(py, unsafe { (*decoder).seen }))
+            .and_then(|decoder| newlines_value(py, unsafe { (*decoder).newlines.seen }))
             .unwrap_or_else(none)
     })
 }

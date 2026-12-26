@@ -66,43 +66,14 @@ impl BackendReadError {
     }
 }
 
-/// The stream that owns the raw stream which `handle` uses. The text stream of
-/// `open` reads and writes the file in the place of its buffer.
-fn buffered_layer(handle: &mut MoltFileHandle) -> &mut MoltFileHandle {
-    if handle.text
-        && let Some(buffer) = obj_from_bits(handle.buffer_bits).as_ptr()
-        && unsafe { object_type_id(buffer) } == TYPE_ID_FILE_HANDLE
-        && let Some(buffer) = unsafe { file_handle_ptr(buffer).as_mut() }
-    {
-        return buffer;
-    }
-    handle
-}
-
-/// The buffer below a text stream, while it holds bytes that nobody took. The
-/// text stream takes these before it reads the file, as CPython's one does with
-/// `buffer.read1()`. A move of the file drops them.
-fn unread_below(handle: &mut MoltFileHandle) -> Option<&mut MoltFileHandle> {
-    if !handle.text {
-        return None;
-    }
-    let layer = buffered_layer(handle);
-    (!layer.text && unread_bytes(layer) != 0).then_some(layer)
-}
-
-fn count_below(handle: &mut MoltFileHandle) -> usize {
-    unread_below(handle).map_or(0, |layer| unread_bytes(layer))
-}
-
 /// The raw stream now stands at `position`.
 pub(super) fn raw_stands_at(handle: &mut MoltFileHandle, position: i64) {
-    buffered_layer(handle).buffered_raw_position = position;
+    handle.buffered_raw_position = position;
 }
 
 /// The raw stream read or wrote `count` bytes.
 pub(super) fn raw_moved(handle: &mut MoltFileHandle, count: usize) {
-    let position = &mut buffered_layer(handle).buffered_raw_position;
-    *position = position.saturating_add(count as i64);
+    handle.buffered_raw_position = handle.buffered_raw_position.saturating_add(count as i64);
 }
 
 /// One read of the raw stream.
@@ -113,13 +84,6 @@ unsafe fn raw_read_bytes(
     destination: *mut u8,
     capacity: usize,
 ) -> Result<usize, u64> {
-    if let Some(layer) = unread_below(handle) {
-        let count = unread_bytes(layer).min(capacity);
-        let source = unsafe { layer.read_buf.as_ptr().add(layer.read_pos) };
-        unsafe { std::ptr::copy_nonoverlapping(source, destination, count) };
-        layer.read_pos += count;
-        return Ok(count);
-    }
     let memory = unsafe { memory_backend_bits(handle) };
     let count = unsafe { backend_read_bytes(py, memory, backend, destination, capacity) }
         .map_err(|error| error.raise(py))?;
@@ -439,12 +403,6 @@ pub(super) unsafe fn backend_seek(
     offset: i64,
     whence: libc::c_int,
 ) -> Result<u64, u64> {
-    let below = count_below(handle);
-    let offset = if whence == 1 {
-        offset.saturating_sub(below as i64)
-    } else {
-        offset
-    };
     let position = match backend {
         MoltFileBackend::File(file) => {
             let state = file_handle_physical_state(py, handle)?;
@@ -482,9 +440,6 @@ pub(super) unsafe fn backend_seek(
             ));
         }
     };
-    if let Some(layer) = unread_below(handle) {
-        clear_read_buffer(layer);
-    }
     raw_stands_at(handle, position as i64);
     Ok(position)
 }
@@ -513,7 +468,7 @@ pub(super) unsafe fn backend_tell(
         }
     };
     raw_stands_at(handle, position as i64);
-    Ok(position.saturating_sub(count_below(handle) as u64))
+    Ok(position)
 }
 
 pub(super) unsafe fn backend_truncate(
@@ -561,22 +516,6 @@ pub(super) fn clear_read_buffer(handle: &mut MoltFileHandle) {
     handle.read_pos = 0;
 }
 
-pub(super) fn prepend_read_buffer(handle: &mut MoltFileHandle, prefix: &[u8]) {
-    if prefix.is_empty() {
-        return;
-    }
-    let unread = if handle.read_pos < handle.read_buf.len() {
-        handle.read_buf[handle.read_pos..].to_vec()
-    } else {
-        Vec::new()
-    };
-    let mut buf = Vec::with_capacity(prefix.len() + unread.len());
-    buf.extend_from_slice(prefix);
-    buf.extend_from_slice(&unread);
-    handle.read_buf = buf;
-    handle.read_pos = 0;
-}
-
 pub(super) fn clear_write_buffer(handle: &mut MoltFileHandle) {
     handle.write_buf.clear();
     handle.write_start = 0;
@@ -596,34 +535,16 @@ pub(super) unsafe fn rewind_read_buffer(
     backend: &mut MoltFileBackend,
 ) -> Result<(), u64> {
     let unread = unread_bytes(handle);
-    let below = count_below(handle);
     clear_read_buffer(handle);
-    let layer = buffered_layer(handle);
-    if unread + below == 0 && !(layer.readable && layer.writable && layer.buffer_size > 0) {
+    if unread == 0 && !(handle.readable && handle.writable && handle.buffer_size > 0) {
         return Ok(());
     }
     if let MoltFileBackend::Memory(memory) = backend {
-        memory.pos = memory.pos.saturating_sub(unread + below);
-        if let Some(layer) = unread_below(handle) {
-            clear_read_buffer(layer);
-        }
+        memory.pos = memory.pos.saturating_sub(unread);
         raw_stands_at(handle, memory.pos as i64);
         return Ok(());
     }
     unsafe { backend_seek(py, handle, backend, -(unread as i64), 1) }.map(|_| ())
-}
-
-/// What a stream does before a read of its raw stream. Bytes that the buffer
-/// below a text stream holds come first, and need no position.
-unsafe fn before_raw_read(
-    py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
-    backend: &mut MoltFileBackend,
-) -> Result<(), u64> {
-    if count_below(handle) != 0 {
-        return Ok(());
-    }
-    unsafe { rewind_read_buffer(py, handle, backend) }
 }
 
 pub(super) unsafe fn flush_write_buffer(
@@ -635,9 +556,6 @@ pub(super) unsafe fn flush_write_buffer(
         if handle.write_start == handle.write_buf.len() {
             clear_write_buffer(handle);
             return Ok(());
-        }
-        if count_below(handle) != 0 {
-            rewind_read_buffer(_py, handle, backend)?;
         }
         // Move the existing allocation, never clone pending bytes. Failed
         // partial writes preserve an offset instead of shifting on each retry.
@@ -698,11 +616,7 @@ pub(super) unsafe fn buffered_read_bytes(
                     out.extend_from_slice(&handle.read_buf[start..]);
                     clear_read_buffer(handle);
                 }
-                if let Some(layer) = unread_below(handle) {
-                    out.extend_from_slice(&layer.read_buf[layer.read_pos..]);
-                    clear_read_buffer(layer);
-                }
-                before_raw_read(_py, handle, backend)?;
+                rewind_read_buffer(_py, handle, backend)?;
                 let MoltFileBackend::File(file) = backend else {
                     unreachable!("the storage of an open stream does not change");
                 };
@@ -778,7 +692,7 @@ pub(super) unsafe fn buffered_read_bytes(
                 continue;
             }
             if !rewound {
-                before_raw_read(_py, handle, backend)?;
+                rewind_read_buffer(_py, handle, backend)?;
                 rewound = true;
             }
             if fill_read_buffer(_py, handle, backend)? == 0 {
@@ -814,7 +728,7 @@ pub(super) unsafe fn buffered_read_into(
         if written == target.len() {
             return Ok(written);
         }
-        before_raw_read(py, handle, backend)?;
+        rewind_read_buffer(py, handle, backend)?;
         let size = handle.buffer_size.max(0) as usize;
         while written < target.len() {
             let remaining = target.len() - written;
@@ -871,45 +785,10 @@ pub(super) unsafe fn file_read1_bytes(
         if read_size == 0 {
             return Ok((Vec::new(), false));
         }
-        before_raw_read(_py, handle, backend)?;
+        rewind_read_buffer(_py, handle, backend)?;
         let mut buf = vec![0u8; read_size];
         let n = raw_read_bytes(_py, handle, backend, buf.as_mut_ptr(), buf.len())?;
         buf.truncate(n);
         Ok((buf, n == 0))
-    }
-}
-
-pub(super) unsafe fn handle_read_byte(
-    _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
-    backend: &mut MoltFileBackend,
-) -> Result<Option<u8>, u64> {
-    unsafe {
-        if let Some(pending) = handle.pending_byte.take() {
-            return Ok(Some(pending));
-        }
-        if !handle.text_pending_bytes.is_empty() {
-            let byte = handle.text_pending_bytes.remove(0);
-            return Ok(Some(byte));
-        }
-        if handle.buffer_size > 0 {
-            if unread_bytes(handle) == 0 {
-                before_raw_read(_py, handle, backend)?;
-                fill_read_buffer(_py, handle, backend)?;
-            }
-            if unread_bytes(handle) == 0 {
-                return Ok(None);
-            }
-            let byte = handle.read_buf[handle.read_pos];
-            handle.read_pos += 1;
-            if handle.read_pos >= handle.read_buf.len() {
-                clear_read_buffer(handle);
-            }
-            Ok(Some(byte))
-        } else {
-            let mut buf = [0u8; 1];
-            let n = raw_read_bytes(_py, handle, backend, buf.as_mut_ptr(), buf.len())?;
-            if n == 0 { Ok(None) } else { Ok(Some(buf[0])) }
-        }
     }
 }

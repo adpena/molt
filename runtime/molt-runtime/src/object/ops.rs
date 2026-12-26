@@ -36,8 +36,7 @@ pub(crate) use crate::object::ops_hash::{
 
 // Re-export encoding functions for backward compatibility with crate::object::ops::* paths
 pub(crate) use crate::object::ops_encoding::{
-    DecodeTextError, EncodeError, decode_bytes_text, encode_string_with_errors, is_surrogate,
-    unicode_escape,
+    DecodeTextError, decode_bytes_text, encode_string_with_errors, is_surrogate, unicode_escape,
 };
 
 mod ascii_bytes;

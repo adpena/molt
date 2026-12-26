@@ -848,7 +848,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                 return Ok(None);
             }
             let handle = &*handle_ptr;
-            if !handle.text && name == crate::NameId::Reconfigure {
+            if handle.layer.is_none() && name == crate::NameId::Reconfigure {
                 return Ok(None);
             }
             if let Some(func_bits) = file_method_bits(_py, type_of_bits(_py, obj_bits), name)? {

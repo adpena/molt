@@ -127,7 +127,7 @@ fn text(py: &PyToken<'_>, stream: *mut u8, out: &mut Vec<u8>) -> Result<(), Rais
     if let Some(mode) = attribute(py, bits, NameId::Mode)? {
         append(py, out, "mode", mode.bits())?;
     }
-    let encoding = match &handle().encoding_original {
+    let encoding = match handle().layer.as_ref().and_then(|layer| layer.encoding()) {
         Some(encoding) => {
             let pointer = alloc_string(py, encoding.as_bytes());
             if pointer.is_null() {

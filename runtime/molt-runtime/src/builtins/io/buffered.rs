@@ -299,20 +299,8 @@ pub(super) unsafe fn raw_seek(
 }
 
 pub(super) fn closed(py: &PyToken<'_>, raw: u64) -> Result<bool, u64> {
-    if let Some(pointer) = obj_from_bits(raw).as_ptr() {
-        unsafe {
-            if object_type_id(pointer) == TYPE_ID_FILE_HANDLE {
-                let class = object_class_bits(pointer);
-                let classes = builtin_classes(py);
-                let handle = &*file_handle_ptr(pointer);
-                if matches!(handle.backing, StreamBacking::Owned(_))
-                    && [classes.file_io, classes.bytes_io].contains(&class)
-                    && crate::object::class_is_immutable(py, obj_from_bits(class).as_ptr().unwrap())
-                {
-                    return Ok(file_handle_is_closed(handle));
-                }
-            }
-        }
+    if let Some(answer) = closed::native(py, raw) {
+        return Ok(answer);
     }
     let Some(key) = crate::NameId::Closed.owned_bits(py) else {
         return Err(MoltObject::none().bits());
@@ -724,7 +712,7 @@ pub(super) unsafe fn initialize_random(
     }
     unsafe {
         let source = open_source(py, pointer, raw)?;
-        super::handle::bind_physical_stream(py, pointer, source, raw, size, None)?;
+        super::handle::bind_physical_stream(py, pointer, source, raw, size)?;
         let handle = &mut *file_handle_ptr(pointer);
         handle.buffered_starts += 1;
         guard(handle);

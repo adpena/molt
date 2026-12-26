@@ -62,7 +62,7 @@ impl Held for Host<'_> {
 }
 
 /// Held input without its byte order mark.
-struct Unmarked<'b, H>(&'b H, usize);
+pub(crate) struct Unmarked<'b, H>(pub(crate) &'b H, pub(crate) usize);
 
 impl<H: Held> Held for Unmarked<'_, H> {
     fn held(&self) -> &[u8] {

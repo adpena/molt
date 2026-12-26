@@ -6,6 +6,7 @@
 //! A buffered stream forwards some queries, and the text of those belongs to
 //! its raw stream. So [`refuse`] calls the raw stream instead of naming a text.
 use super::*;
+use crate::object::StreamLifecycle;
 use crate::{BuiltinExc, NameId};
 
 /// The text of the class whose method refuses; `None` for the class is
@@ -44,21 +45,38 @@ pub(super) fn refuse_base(py: &PyToken<'_>) -> u64 {
     )
 }
 
-/// `CHECK_ATTACHED` and `CHECK_CLOSED` of Modules/_io/textio.c. An exact text
-/// stream asks its buffer; a subclass answers with its own `closed` attribute.
-/// That runs Python, so the caller holds no borrow of the stream.
-pub(super) unsafe fn check_text(py: &PyToken<'_>, stream: *mut u8) -> Result<(), u64> {
-    let class = unsafe { crate::object_class_bits(stream) };
-    if StreamClass::exact(py, class).is_some()
-        || StreamClass::of(py, class) != Some(StreamClass::TextIOWrapper)
-    {
-        return Ok(());
+/// The stream object of `bits`, when no program can have replaced a member of
+/// its class: the class is one of the native ones, and nothing changes it.
+pub(super) fn native_stream(py: &PyToken<'_>, bits: u64) -> Option<*mut u8> {
+    let pointer = obj_from_bits(bits).as_ptr()?;
+    unsafe {
+        if object_type_id(pointer) != TYPE_ID_FILE_HANDLE {
+            return None;
+        }
+        let class = object_class_bits(pointer);
+        StreamClass::exact(py, class)?;
+        crate::object::class_is_immutable(py, obj_from_bits(class).as_ptr()?).then_some(pointer)
     }
-    super::file_handle_require_attached(py, unsafe { &*super::file_handle_ptr(stream) })?;
-    if buffered::closed(py, MoltObject::from_ptr(stream).bits())? {
-        return Err(refuse_base(py));
+}
+
+/// The `closed` attribute of a chain of [`native_stream`]s: that of the stream
+/// at its end. `None` leaves the answer to the attribute itself. That is also
+/// the answer for a chain that does not end soon.
+pub(super) fn native(py: &PyToken<'_>, mut bits: u64) -> Option<bool> {
+    for _ in 0..8 {
+        let handle = unsafe { &*file_handle_ptr(native_stream(py, bits)?) };
+        if matches!(
+            handle.lifecycle,
+            StreamLifecycle::Uninitialized | StreamLifecycle::Detached
+        ) {
+            return None;
+        }
+        if handle.buffer_bits == 0 {
+            return Some(file_handle_is_closed(handle));
+        }
+        bits = handle.buffer_bits;
     }
-    Ok(())
+    None
 }
 
 /// The answer of a closed stream to one of its own methods. The caller holds no

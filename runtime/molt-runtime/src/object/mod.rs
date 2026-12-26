@@ -969,9 +969,13 @@ impl MoltMemoryBackend {
     }
 }
 
+/// The text of a `StringIO`.
 pub(crate) struct MoltTextBackend {
     pub(crate) data: Vec<char>,
     pub(crate) pos: usize,
+    pub(crate) newline: Option<String>,
+    /// The `NEWLINE_KIND_*` bits written so far.
+    pub(crate) newlines: u8,
 }
 
 pub(crate) struct MoltFileState {
@@ -1076,32 +1080,20 @@ pub(crate) struct MoltFileHandle {
     pub(crate) backing: StreamBacking,
     pub(crate) readable: bool,
     pub(crate) writable: bool,
-    pub(crate) text: bool,
     pub(crate) closefd: bool,
     pub(crate) owns_fd: bool,
     pub(crate) lifecycle: StreamLifecycle,
-    pub(crate) line_buffering: bool,
-    pub(crate) write_through: bool,
     pub(crate) buffer_size: i64,
     pub(crate) name_bits: u64,
     pub(crate) mode: String,
-    pub(crate) encoding: Option<String>,
-    pub(crate) encoding_original: Option<String>,
-    pub(crate) text_bom_seen: bool,
-    pub(crate) text_bom_written: bool,
-    pub(crate) errors: Option<String>,
-    pub(crate) newline: Option<String>,
     pub(crate) buffer_bits: u64,
-    pub(crate) pending_byte: Option<u8>,
-    pub(crate) text_pending_bytes: Vec<u8>,
-    pub(crate) text_pending_text: Vec<u8>,
+    /// The state of a `TextIOWrapper`. No other stream has one.
+    pub(crate) layer: Option<Box<crate::builtins::io::TextLayer>>,
     pub(crate) mem_bits: u64,
     pub(crate) read_buf: Vec<u8>,
     pub(crate) read_pos: usize,
     pub(crate) write_buf: Vec<u8>,
     pub(crate) write_start: usize,
-    /// The `NEWLINE_KIND_*` bits read so far.
-    pub(crate) newlines: u8,
 }
 
 pub(crate) const NEWLINE_KIND_LF: u8 = 1;

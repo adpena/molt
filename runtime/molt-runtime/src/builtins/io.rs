@@ -66,13 +66,13 @@ use buffer::file_remaining_bytes_hint;
 use buffer::{
     backend_flush, backend_seek, backend_tell, backend_truncate, backend_write_bytes,
     buffered_read_bytes, buffered_read_into, clear_read_buffer, clear_write_buffer,
-    file_read1_bytes, flush_write_buffer, handle_read_byte, host_file_seek, memory_backend_bits,
-    memory_backend_bytes, prepend_read_buffer, rewind_read_buffer, unread_bytes,
+    file_read1_bytes, flush_write_buffer, host_file_seek, memory_backend_bits,
+    memory_backend_bytes, rewind_read_buffer, unread_bytes,
 };
 #[path = "io/handle.rs"]
 mod handle;
 use handle::{
-    VfsWritebackEntry, alloc_file_handle_with_state, file_handle_mode, file_handle_raw_bits,
+    VfsWritebackEntry, alloc_stream, file_handle_mode, file_handle_raw_bits,
     vfs_writeback_register, vfs_writeback_take,
 };
 #[path = "io/closed.rs"]
@@ -85,6 +85,8 @@ pub(crate) use lifecycle::{
 };
 #[path = "io/text.rs"]
 mod text;
+pub(crate) use text::layer::TextLayer;
+use text::layer::{self, BufferFacts, TextSettings};
 use text::*;
 #[path = "io/open.rs"]
 mod open;

@@ -217,65 +217,21 @@ fn initialize_text(
     if !warn_default_text_encoding(py, encoding.as_deref()) {
         return Err(failed());
     }
-    let errors = text(errors, "errors")?.unwrap_or_else(|| "strict".to_owned());
+    let errors = text(errors, "errors")?;
     if !validate_newline(py, newline.as_deref()) {
         return Err(failed());
     }
-    unsafe {
-        lifecycle::replace_underlying(py, pointer, 0);
-        let handle = &mut *file_handle_ptr(pointer);
-        handle.encoding = None;
-        handle.encoding_original = None;
-        handle.errors = None;
-    }
-    let (label, display) = selected_text_encoding(py, encoding.as_deref())
-        .map_err(|message| raise_exception::<u64>(py, BuiltinExc::LookupError, &message))?;
-    unsafe {
-        let handle = &mut *file_handle_ptr(pointer);
-        handle.encoding = Some(label.clone());
-        handle.encoding_original = Some(display.clone());
-        handle.errors = Some(errors.clone());
-        handle.line_buffering = line_buffering;
-        handle.write_through = write_through;
-        lifecycle::replace_underlying(py, pointer, buffer);
-    }
-    // The buffer states what the decoder, the encoder and `seek` can use.
-    let mut capabilities = [false; 3];
-    for (slot, name) in capabilities.iter_mut().zip([
-        crate::NameId::Readable,
-        crate::NameId::Writable,
-        crate::NameId::Seekable,
-    ]) {
-        let value = buffered::owned(py, buffered::call(py, buffer, name, None));
-        if exception_pending(py) {
-            return Err(failed());
+    let settings = selected_text_encoding(py, encoding.as_deref()).map(|(kind, encoding)| {
+        layer::TextSettings {
+            kind,
+            encoding,
+            errors: errors.map_or_else(|| Arc::from("strict"), Arc::from),
+            newline: Newline::admitted(newline.as_deref()),
+            line_buffering,
+            write_through,
         }
-        *slot = is_truthy(py, obj_from_bits(value.bits()));
-        if exception_pending(py) {
-            return Err(failed());
-        }
-    }
-    let [readable, writable, _] = capabilities;
-    unsafe {
-        let source = lifecycle::open_source(py, pointer, buffer)?;
-        handle::bind_physical_stream(
-            py,
-            pointer,
-            source,
-            buffer,
-            (*source).buffer_size,
-            Some(handle::TextLayer {
-                readable,
-                writable,
-                encoding: Some(label),
-                encoding_original: Some(display),
-                errors: Some(errors),
-                newline,
-                line_buffering,
-                write_through,
-            }),
-        )
-    }
+    });
+    unsafe { layer::initialize(py, pointer, buffer, settings) }
 }
 
 /// `__new__` of a class of this family: the state before the first `__init__`.
@@ -286,10 +242,10 @@ pub(crate) fn new_stream(py: &PyToken<'_>, class: u64) -> u64 {
     let kind = StreamClass::of(py, class).expect("the caller admits a stream class");
     let (readable, writable, mode) = match kind {
         StreamClass::FileIO => (false, false, ""),
-        StreamClass::BufferedReader | StreamClass::TextIOWrapper => (true, false, "rb"),
+        StreamClass::BufferedReader => (true, false, "rb"),
         StreamClass::BufferedWriter => (false, true, "wb"),
         StreamClass::BufferedRandom | StreamClass::BytesIO => (true, true, "rb+"),
-        StreamClass::StringIO => (true, true, "r+"),
+        StreamClass::StringIO | StreamClass::TextIOWrapper => (true, true, "r+"),
     };
     let wraps = kind.wraps_stream();
     let memory = (kind == StreamClass::BytesIO).then(|| alloc_bytearray(py, &[]));
@@ -300,27 +256,16 @@ pub(crate) fn new_stream(py: &PyToken<'_>, class: u64) -> u64 {
     let state = (memory != 0)
         .then(|| handle::memory_state(MoltFileBackend::Memory(MoltMemoryBackend::default())));
     let owns = state.is_some();
-    let pointer = alloc_file_handle_with_state(
-        py,
-        state,
-        readable,
-        writable,
-        matches!(kind, StreamClass::TextIOWrapper | StreamClass::StringIO),
-        !wraps,
-        owns,
-        false,
-        false,
-        0,
-        class,
-        if wraps { failed() } else { 0 },
-        mode.to_owned(),
-        None,
-        None,
-        None,
-        None,
-        0,
-        memory,
-    );
+    let pointer = alloc_stream(py, class, || {
+        if kind == StreamClass::TextIOWrapper {
+            return handle::text_handle(py, TextLayer::unready(), String::new(), 0);
+        }
+        let name = if wraps { failed() } else { 0 };
+        let mode = mode.to_owned();
+        handle::file_handle(
+            py, state, readable, writable, !wraps, owns, 0, name, mode, 0, memory,
+        )
+    });
     if memory != 0 {
         dec_ref_bits(py, memory);
     }
@@ -464,28 +409,11 @@ fn initialize_string(
     let state = handle::memory_state(MoltFileBackend::Text(MoltTextBackend {
         data: stored.chars().collect(),
         pos: 0,
-    }));
-    let mut fresh = handle::file_handle(
-        py,
-        Some(state),
-        true,
-        true,
-        true,
-        true,
-        true,
-        false,
-        false,
-        0,
-        0,
-        "r+".to_owned(),
-        None,
-        None,
-        None,
+        newlines,
         newline,
-        0,
-        0,
-    );
-    fresh.newlines = newlines;
+    }));
+    let mode = "r+".to_owned();
+    let fresh = handle::file_handle(py, Some(state), true, true, true, true, 0, 0, mode, 0, 0);
     unsafe { handle::replace(py, pointer, fresh) };
     Ok(())
 }

@@ -400,18 +400,10 @@ entry!(io_base_readlines, py, (stream, hint), {
     let Some(hint) = optional_index_ssize_from_obj(py, hint, -1) else {
         return none;
     };
-    if is_text(stream) && unchanged(py, stream, &[NameId::Readline, NameId::DunderNext]) {
-        // This default stops after `hint`; `BytesIO.readlines` stops at it.
-        let hint = if hint <= 0 {
-            hint
-        } else {
-            hint.saturating_add(1)
-        };
-        return super::read::molt_file_readlines_attached_body(
-            py,
-            stream,
-            int_bits_from_i64(py, hint),
-        );
+    if let Some(pointer) = text_stream(stream)
+        && unchanged(py, stream, &[NameId::Readline, NameId::DunderNext])
+    {
+        return unsafe { layer::read_lines(py, pointer, hint) }.unwrap_or_else(|error| error);
     }
     if hint <= 0 {
         return unsafe { crate::object::ops::list_from_iter_bits(py, stream) }.unwrap_or(none);
@@ -445,12 +437,12 @@ entry!(io_base_readlines, py, (stream, hint), {
     }
 });
 
-fn is_text(stream: u64) -> bool {
-    obj_from_bits(stream)
-        .as_ptr()
-        .is_some_and(|pointer| unsafe {
-            object_type_id(pointer) == TYPE_ID_FILE_HANDLE && (*file_handle_ptr(pointer)).text
-        })
+/// The object of a `TextIOWrapper`.
+fn text_stream(stream: u64) -> Option<*mut u8> {
+    obj_from_bits(stream).as_ptr().filter(|&pointer| unsafe {
+        object_type_id(pointer) == TYPE_ID_FILE_HANDLE
+            && (*file_handle_ptr(pointer)).layer.is_some()
+    })
 }
 
 entry!(io_base_writelines, py, (stream, lines), {
