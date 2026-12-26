@@ -7449,7 +7449,7 @@ def test_integrate_nothing_to_do_is_green(drv, origin_and_clone):
         "primary with spaces",
         pytest.param(
             "primary\rwith control character",
-            marks=pytest.mark.skipif(os.name == "nt", reason="invalid Windows path"),
+            marks=pytest.mark.host("non_windows", "invalid Windows path"),
         ),
     ],
 )
@@ -8101,9 +8101,7 @@ def test_pinned_controller_tree_imports_the_landing_receipt_closure(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="POSIX controller uses process-preserving exec"
-)
+@pytest.mark.host("posix", "POSIX controller uses process-preserving exec")
 def test_controller_exec_retains_source_without_an_extra_process(tmp_path):
     from tools import controller_source
     from tests.process_guard_common import run_custody_subject_process
@@ -8382,11 +8380,11 @@ def test_queue_sandbox_excludes_dirty_primary_cargo_configuration(
         "primary Ω with spaces",
         pytest.param(
             "primary Ω\nwith newline ",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename newline"),
+            marks=pytest.mark.host("non_windows", "POSIX filename newline"),
         ),
         pytest.param(
             "primary\rwith\r\ncarriage return ",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename CR"),
+            marks=pytest.mark.host("non_windows", "POSIX filename CR"),
         ),
         pytest.param(
             os.fsdecode(b"primary-\xff"),
@@ -8536,7 +8534,7 @@ def test_queue_lands_ready_lanes_in_one_batch_with_one_gate_run(
     assert queue.pending(paths) == [] and not paths.plan.exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX Git hook")
+@pytest.mark.host("non_windows", "POSIX Git hook")
 def test_queue_reuses_exact_batch_after_publication_is_rejected(
     drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
 ) -> None:
@@ -11538,7 +11536,7 @@ def test_land_fast_retests_when_main_moves_before_publication(
     assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for the gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for the gate")
 def test_land_fast_stops_its_gates_when_main_moves_and_tests_the_new_merge(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -12337,9 +12335,7 @@ def test_orphan_sleeper_exits_when_started_after_reparenting(tmp_path, adoptive_
     )
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="an unreaped child (a zombie) is a POSIX state"
-)
+@pytest.mark.host("posix", "an unreaped child (a zombie) is a POSIX state")
 def test_land_wait_counts_every_runner_that_may_still_land(tmp_path):
     """An older runner waiting for the lock may land the request after the
     newest runner exits; a pid that another process now holds does not count.
@@ -12392,9 +12388,7 @@ def test_land_wait_counts_every_runner_that_may_still_land(tmp_path):
         _release_orphan_sleeper(runner, supervisor)
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="an unreaped child (a zombie) is a POSIX state"
-)
+@pytest.mark.host("posix", "an unreaped child (a zombie) is a POSIX state")
 @pytest.mark.parametrize("failure_stage", [None, "before-kill", "after-kill"])
 def test_land_wait_fails_when_its_runner_supervisor_dies_without_rc(
     tmp_path, monkeypatch, failure_stage
@@ -14002,7 +13996,7 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records(
 
 @pytest.mark.parametrize("keep_going", [False, True])
 @pytest.mark.parametrize("exitcode", [0, 7])
-@pytest.mark.skipif(os.name != "posix", reason="farm capture uses POSIX pipes")
+@pytest.mark.host("posix", "farm capture uses POSIX pipes")
 def test_remote_landing_executes_selected_gates_without_publishing(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -15248,7 +15242,7 @@ def test_integration_source_observation_is_fresh_and_uses_one_status(
         "# branch.head phantom",
         pytest.param(
             "line\nbreak\tname",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename controls"),
+            marks=pytest.mark.host("non_windows", "POSIX filename controls"),
         ),
     ],
 )
@@ -15365,7 +15359,7 @@ def test_integrate_refuses_dirty_selected_source(drv, origin_and_clone, kind):
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for adversarial gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for adversarial gate")
 @pytest.mark.parametrize("mutation", ["source", "head", "policy"])
 def test_integrate_refuses_gate_source_or_head_drift(
     drv, origin_and_clone, mutation, borrowed_gate_python
@@ -15388,7 +15382,7 @@ def test_integrate_refuses_gate_source_or_head_drift(
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for adversarial gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for adversarial gate")
 def test_integrate_block_refuses_a_gate_that_dirties_the_source(
     drv, origin_and_clone, monkeypatch, borrowed_gate_python
 ):
@@ -15421,7 +15415,7 @@ def test_integrate_uses_original_policy_despite_replace_ref(drv, origin_and_clon
     assert _git(work, "replace", "-l").stdout.strip() == failing
 
 
-@pytest.mark.skipif(os.name == "nt", reason="executable POSIX Git hook")
+@pytest.mark.host("non_windows", "executable POSIX Git hook")
 def test_integrate_preserves_foreign_hook_and_both_rejection_streams(
     drv, origin_and_clone, capsys
 ):
@@ -15472,7 +15466,7 @@ def test_integrate_has_no_gate_bypass_cli(drv):
         assert exc.value.code == 2
 
 
-@pytest.mark.skipif(os.name == "nt", reason="executable POSIX Git hook")
+@pytest.mark.host("non_windows", "executable POSIX Git hook")
 def test_integrate_pushes_captured_commit_when_foreign_hook_moves_head(
     drv, origin_and_clone
 ):
@@ -15492,7 +15486,7 @@ def test_integrate_pushes_captured_commit_when_foreign_hook_moves_head(
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for adversarial gate")
+@pytest.mark.host("non_windows", "POSIX shell quoting for adversarial gate")
 def test_integrate_remote_race_after_gates_is_not_rebased_or_force_pushed(
     drv, origin_and_clone
 ):
@@ -16350,7 +16344,7 @@ def test_integrate_capacity_observer_failure_preserves_gate_result(
     assert "independent observer failure" in output.out + output.err
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX executable fixture")
+@pytest.mark.host("non_windows", "POSIX executable fixture")
 def test_integrate_admission_projects_the_selected_checkout_into_real_gate(
     drv, origin_and_clone, tmp_path, monkeypatch
 ):
@@ -17416,7 +17410,7 @@ print("lazy-temporary-state")
     assert completed.stdout.strip() == "lazy-temporary-state"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="direct POSIX interpreter startup")
+@pytest.mark.host("posix", "direct POSIX interpreter startup")
 def test_detached_observed_pre_ack_death_publishes_failure_before_replacement(
     tmp_path, monkeypatch
 ):
@@ -18009,7 +18003,7 @@ def test_runtime_only_gate_demand_keeps_target_failure_without_source_image(
 
 
 @pytest.mark.slow  # 91 s on an 18-core host (2026-11-13)
-@pytest.mark.skipif(os.name != "posix", reason="same-PID exec source and image custody")
+@pytest.mark.host("posix", "same-PID exec source and image custody")
 def test_controller_repins_release_previous_sources(tmp_path: Path) -> None:
     from molt.checkout_state import record_checkout_owner
     from molt.dx import cargo_target_dir_for_artifact_root
@@ -18778,7 +18772,7 @@ class TestStorageAuthority:
                 [source], kind="lane-evidence", now=time.time(), apply=True
             )
 
-    @pytest.mark.skipif(os.name != "posix", reason="POSIX directory seals")
+    @pytest.mark.host("posix", "POSIX directory seals")
     def test_archival_unseals_only_owned_directories_and_keeps_recovery_indices(
         self, tmp_path
     ):

@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -464,15 +465,15 @@ def test_registered_worktree_discovery_is_filesystem_only_and_scope_bounded(
         "metadata-α-é",
         pytest.param(
             " metadata ",
-            marks=pytest.mark.skipif(os.name == "nt", reason="Win32 trims path spaces"),
+            marks=pytest.mark.host("non_windows", "Win32 trims path spaces"),
         ),
         pytest.param(
             "metadata\r\nline",
-            marks=pytest.mark.skipif(os.name == "nt", reason="Win32 forbids CR/LF"),
+            marks=pytest.mark.host("non_windows", "Win32 forbids CR/LF"),
         ),
         pytest.param(
             b"metadata-\xff",
-            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filesystem bytes"),
+            marks=pytest.mark.host("non_windows", "POSIX filesystem bytes"),
         ),
     ],
 )
@@ -2879,7 +2880,7 @@ def test_the_daily_collection_also_relieves_disk_pressure(tmp_path, monkeypatch)
     assert all(path.is_dir() for path in fresh_roots.values())
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX flock")
+@pytest.mark.host("non_windows", "POSIX flock")
 @pytest.mark.parametrize(
     "kind,lock",
     [
@@ -3193,7 +3194,7 @@ def test_pressure_evicts_session_targets_by_last_use_outside_the_window(
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX flock")
+@pytest.mark.host("non_windows", "POSIX flock")
 @pytest.mark.parametrize(
     "where,lock",
     [
@@ -3527,9 +3528,7 @@ def test_retirement_finishes_before_later_user_recreates_root(tmp_path):
     assert (child / "new.bin").read_bytes() == b"new user"
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="actual Windows missing-component case aliases"
-)
+@pytest.mark.host("windows", "actual Windows missing-component case aliases")
 def test_managed_case_alias_use_contends_before_root_materialization(tmp_path):
     from molt.checkout_state import (
         CheckoutOwner,
@@ -3922,7 +3921,7 @@ def test_incremental_deletion_error_retains_payload_and_success_receipt(
     assert (cache.parent / "deps/keep.rlib").exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="independent POSIX flock holder")
+@pytest.mark.host("non_windows", "independent POSIX flock holder")
 @pytest.mark.parametrize("name", [".cargo-lock", ".cargo-build-lock"])
 def test_incremental_retirement_observes_native_cargo_locks(
     completed_incremental, name
@@ -3959,7 +3958,7 @@ def test_incremental_retirement_refuses_missing_admission_inputs(
     ).read_bytes() == b"retain product and evidence"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="independent POSIX flock oracle")
+@pytest.mark.host("non_windows", "independent POSIX flock oracle")
 def test_incremental_retirement_holds_both_split_locks_through_deletion(
     completed_incremental, monkeypatch
 ):

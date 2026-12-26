@@ -456,12 +456,26 @@ is undecided. Over 491 gates of 2026-12-23 the rule closes 17 % of
 test time: its source is a `skip` mark set at collection by a
 deterministic authority (the slow policy, the flaky policy and the
 property suite's compile policy). With every `skipif` skip
-also closed the share is 64 %. Those conditions name the platform and the
-Python version. They close when a declared cell requirement, resolved
-once by the plugin into a `skip` mark, replaces the condition. The closed
-replay is one case of a wider rule that is not built (HF-1442): the base
-runs only the nodes its collection leaves open and reports the rest as not
-run.
+also closed the share is 64 %. That is an upper bound. Only a fixed
+requirement of a proof cell can replace a platform condition.
+
+Use `@pytest.mark.host(name, reason)` or the same mark on a parameter.
+The [collection plugin](../../src/molt/pytest_capacity_plugin.py) resolves the
+fixed host facts once. A match adds no restriction. A mismatch adds an
+unconditional skip with the original reason. The literal pytest mark
+also keeps isolated edits selectable by the test graph. Non-Windows and POSIX are separate requirements. Retain
+`skipif` for host probes, compound conditions and any stack where changing
+the order of evaluation could change an error or reason. A skip on one
+cell discharges no obligation on another.
+
+The Linux ARM64 comparison for `d4d8bc0788` spent 78.86 of 124.4 base gate
+seconds rerunning all 722 cases of `test_molt_dev.py`. The only open case
+had both a POSIX condition and the fast plan's slow exclusion. Replaying
+the same settled IDs through collection on macOS left zero open instead
+of one, with identical node IDs. This is a decision check. The saving
+requires the base to contain the declarations. HF-1442 remains open for
+running only the unresolved cases of a partial replay, with custody of
+every result and the whole collection.
 
 ARM replay 72e6b0f5 used roughly 17 minutes per build and reached only the
 fifth build before the shared deadline. Base pytest cohorts with at least
