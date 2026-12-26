@@ -214,6 +214,9 @@ pub(crate) fn molt_file_write_attached_body(
                 Ok(operation) => operation,
                 Err(error) => return error,
             };
+            if let Err(error) = closed::check_text(_py, ptr) {
+                return error;
+            }
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
@@ -483,6 +486,9 @@ pub(super) fn file_flush(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
         }
         if StreamClass::of_stream(_py, ptr).is_some_and(StreamClass::is_buffered) {
             return buffered_writer::flush(_py, handle_bits, ptr);
+        }
+        if let Err(error) = closed::check_text(_py, ptr) {
+            return error;
         }
         let handle = &mut *handle_ptr;
         if let Err(bits) = file_handle_require_attached(_py, handle) {

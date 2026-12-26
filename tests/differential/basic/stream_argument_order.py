@@ -113,3 +113,112 @@ print(attempt(lambda: io.StringIO().write(LONG)))
 print(attempt(lambda: wrapper().write(LONG)))
 print(attempt(lambda: io.TextIOWrapper(io.BytesIO(), encoding=LONG)))
 print(attempt(lambda: "a".center(9, LONG)))
+
+
+class Text(io.TextIOWrapper):
+    before = None
+
+    def flush(self):
+        log.append("flush")
+        if Text.before:
+            Text.before(self)
+        return super().flush()
+
+
+def reopened(stream):
+    Text.before = None
+    stream.reconfigure(encoding="latin-1", errors="ignore", newline="", write_through=True)
+
+
+def failing(stream):
+    raise KeyError("flush")
+
+
+def closing(stream):
+    Text.before = None
+    stream.close()
+
+
+def detaching(stream):
+    Text.before = None
+    stream.detach()
+
+
+def writing(stream):
+    Text.before = None
+    stream.write("x")
+
+
+for before in (None, reopened, failing, closing, detaching, writing):
+    for change in ({}, {"line_buffering": True}, {"encoding": "ascii"}, {"errors": "replace"}, {"newline": "\n"}):
+        Text.before = None
+        below = io.BytesIO()
+        stream = Text(below, encoding="utf-8")
+        stream.write("\u00e9")
+        Text.before = before
+        log.clear()
+        label = f"flush {before and before.__name__} {change}"
+        print(label, attempt(lambda: stream.reconfigure(**change)))
+        Text.before = None
+        print("  now", stream.encoding, stream.errors, stream.line_buffering, stream.write_through)
+        if before is not failing and not below.closed:
+            print("  below", below.getvalue())
+        log.clear()
+
+for change in ({"newline": "x"}, {"encoding": "no-such"}):
+    below = io.BytesIO()
+    stream = Text(below, encoding="utf-8")
+    stream.write("a")
+    log.clear()
+    print("order", change, attempt(lambda: stream.reconfigure(**change)))
+
+below = io.BytesIO()
+stream = Text(below, encoding="utf-8")
+stream.write("a")
+log.clear()
+print("detach", attempt(lambda: stream.detach() is below), below.getvalue())
+below = io.BytesIO()
+stream = Text(below, encoding="utf-8")
+Text.before = failing
+print("detach failing", attempt(stream.detach))
+Text.before = None
+print("  still attached", stream.buffer is below)
+
+
+class Silent(io.TextIOWrapper):
+    def flush(self):
+        log.append("own")
+
+
+below = io.BytesIO()
+stream = Silent(below, encoding="utf-8")
+stream.write("\u00e9")
+stream.reconfigure(encoding="latin-1")
+stream.write("\u00e9")
+io.TextIOWrapper.flush(stream)
+print("own flush", below.getvalue())
+
+# `__next__` of a subclass reads its line from the method `readline`.
+SOURCES = {
+    io.TextIOWrapper: lambda cls: cls(io.BytesIO(b"a\nb"), encoding="utf-8"),
+    io.StringIO: lambda cls: cls("a\nb"),
+    io.BytesIO: lambda cls: cls(b"a\nb"),
+    io.BufferedReader: lambda cls: cls(io.BytesIO(b"a\nb")),
+    io.BufferedRandom: lambda cls: cls(io.BytesIO(b"a\nb")),
+}
+for base, make in SOURCES.items():
+    for answer in ("up", "", b"", b"x", 3, None):
+        lines = type("Lines", (base,), {"readline": lambda self, *size: answer})
+        print(base.__name__, "next", repr(answer), attempt(lambda: next(make(lines))))
+    own = type("Own", (base,), {})
+    print(base.__name__, "own", list(make(own)), list(make(base)))
+
+    # Only a text stream asks its own attribute whether it is closed.
+    shut = type("Shut", (base,), {"closed": property(lambda self: log.append("closed") or True)})
+    for name in ("read", "readline", "tell", "flush", "__next__", "__enter__", "detach"):
+        stream = make(shut)
+        print(base.__name__, "closed", name, attempt(lambda: type(getattr(stream, name)()).__name__))
+    stream = make(shut)
+    print(base.__name__, "closed seek", attempt(lambda: stream.seek(0)))
+    print(base.__name__, "closed write", attempt(lambda: stream.write("x" if base in (io.TextIOWrapper, io.StringIO) else b"x")))
+    print(base.__name__, "closed write type", attempt(lambda: stream.write(3)))

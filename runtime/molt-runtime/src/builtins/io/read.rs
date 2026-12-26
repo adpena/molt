@@ -53,6 +53,9 @@ pub(crate) fn molt_file_read_attached_body(
             let Some(size) = size_argument(_py, ptr, crate::NameId::Read, size_bits) else {
                 return MoltObject::none().bits();
             };
+            if let Err(error) = closed::check_text(_py, ptr) {
+                return error;
+            }
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
@@ -688,6 +691,9 @@ pub(crate) fn molt_file_readline_attached_body(
             let Some(size) = size_argument(_py, ptr, crate::NameId::Readline, size_bits) else {
                 return MoltObject::none().bits();
             };
+            if let Err(error) = closed::check_text(_py, ptr) {
+                return error;
+            }
             let handle = &mut *handle_ptr;
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;

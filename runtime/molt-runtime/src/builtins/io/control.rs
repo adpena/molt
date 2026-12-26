@@ -144,25 +144,17 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
             if StreamClass::of_stream(_py, ptr).is_some_and(StreamClass::is_buffered) {
                 return buffered::detach(_py, handle_bits, ptr);
             }
-            let handle = &mut *handle_ptr;
-            if let Err(bits) = file_handle_require_attached(_py, handle) {
+            if let Err(bits) = file_handle_require_attached(_py, &*handle_ptr) {
                 return bits;
             }
-            if file_handle_is_closed(handle) {
-                return closed::refuse(_py, ptr, crate::NameId::Flush);
+            // The method of the object, which can be a program's own.
+            let flushed = io_call_noargs(_py, handle_bits, crate::NameId::Flush);
+            dec_ref_bits(_py, flushed);
+            if exception_pending(_py) {
+                return MoltObject::none().bits();
             }
-            let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
-                Ok(state) => state,
-                Err(error) => return error,
-            });
-            let mut guard = backend_state.backend.lock().unwrap();
-            let Some(backend) = guard.as_mut() else {
-                drop(guard);
-                return closed::refuse(_py, ptr, crate::NameId::Flush);
-            };
-            if !handle.write_buf.is_empty()
-                && let Err(bits) = flush_write_buffer(_py, handle, backend)
-            {
+            let handle = &mut *handle_ptr;
+            if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
             }
             let buffer_bits = handle.buffer_bits;
@@ -196,7 +188,6 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
                     prepend_read_buffer(buffer_handle, &prefix);
                 }
             }
-            drop(guard);
             lifecycle::enter(handle, StreamLifecycle::Detached).into_stream(_py)
         }
     })
@@ -285,38 +276,28 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                 return MoltObject::none().bits();
             };
             // The conversions can run Python, so the stream is read after them.
-            let handle = &mut *file_handle_ptr(ptr);
-            if let Err(bits) = file_handle_require_attached(_py, handle) {
-                return bits;
-            }
-            if file_handle_is_closed(handle) {
-                return closed::refuse(_py, ptr, crate::NameId::Reconfigure);
-            }
-            if !handle.text {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::UnsupportedOperation,
-                    "not a text file",
-                );
-            }
-            let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
-                Ok(state) => state,
-                Err(error) => return error,
-            });
-            let mut guard = backend_state.backend.lock().unwrap();
-            let Some(backend) = guard.as_mut() else {
-                drop(guard);
-                return closed::refuse(_py, ptr, crate::NameId::Reconfigure);
+            let (line_buffering, write_through) = {
+                let handle = &*file_handle_ptr(ptr);
+                if !handle.text {
+                    return raise_exception::<_>(
+                        _py,
+                        BuiltinExc::UnsupportedOperation,
+                        "not a text file",
+                    );
+                }
+                (
+                    changes.line_buffering.unwrap_or(handle.line_buffering),
+                    changes.write_through.unwrap_or(handle.write_through),
+                )
             };
-            if !handle.write_buf.is_empty()
-                && let Err(bits) = flush_write_buffer(_py, handle, backend)
-            {
-                return bits;
+            // The method of the object decides about a closed or detached
+            // stream. It can be a program's own, so no borrow or lock spans it.
+            let flushed = io_call_noargs(_py, handle_bits, crate::NameId::Flush);
+            dec_ref_bits(_py, flushed);
+            if exception_pending(_py) {
+                return MoltObject::none().bits();
             }
-            if let Err(bits) = backend_flush(_py, backend) {
-                return bits;
-            }
-            drop(guard);
+            let handle = &mut *file_handle_ptr(ptr);
 
             let missing = missing_bits(_py);
             let mut new_encoding = handle.encoding.clone();
@@ -364,12 +345,8 @@ pub(crate) fn molt_file_reconfigure_attached_body(
             if let Some(newline) = changes.newline {
                 handle.newline = newline;
             }
-            if let Some(line_buffering) = changes.line_buffering {
-                handle.line_buffering = line_buffering;
-            }
-            if let Some(write_through) = changes.write_through {
-                handle.write_through = write_through;
-            }
+            handle.line_buffering = line_buffering;
+            handle.write_through = write_through;
             MoltObject::none().bits()
         }
     })
@@ -784,7 +761,8 @@ fn file_seek(_py: &PyToken<'_>, handle_bits: u64, offset_bits: u64, whence_bits:
             return MoltObject::none().bits();
         };
         if class == Some(StreamClass::TextIOWrapper) {
-            text_seek(_py, handle_bits, ptr, offset_bits, whence)
+            closed::check_text(_py, ptr)
+                .and_then(|()| text_seek(_py, handle_bits, ptr, offset_bits, whence))
         } else {
             let buffered = class.is_some_and(StreamClass::is_buffered);
             binary_seek(_py, ptr, buffered, offset_bits, whence)
@@ -818,6 +796,9 @@ fn file_tell(_py: &PyToken<'_>, handle_bits: u64) -> u64 {
         }
         if buffered::applies(ptr) {
             return buffered_writer::tell(_py, handle_bits, ptr);
+        }
+        if let Err(error) = closed::check_text(_py, ptr) {
+            return error;
         }
         let flush_text = {
             let handle = &mut *handle_ptr;
@@ -1430,17 +1411,26 @@ pub(crate) fn molt_file_iter_attached_body(_py: &crate::PyToken<'_>, handle_bits
 
 pub(crate) fn molt_file_next_attached_body(_py: &crate::PyToken<'_>, handle_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let reader = obj_from_bits(handle_bits)
+        // `textiowrapper_iternext`, `stringio_iternext` and `buffered_iternext`
+        // read a line of an exact stream themselves. A subclass answers with
+        // its method, and that answer has one type.
+        let subclass = obj_from_bits(handle_bits)
             .as_ptr()
-            .is_some_and(|pointer| unsafe {
-                object_type_id(pointer) == TYPE_ID_FILE_HANDLE && buffered::is_reader(_py, pointer)
-            });
-        let virtual_reader = reader
-            && unsafe {
-                object_class_bits(obj_from_bits(handle_bits).as_ptr().unwrap())
-                    != builtin_classes(_py).buffered_reader
-            };
-        let line_bits = if virtual_reader {
+            .filter(|&pointer| unsafe { object_type_id(pointer) } == TYPE_ID_FILE_HANDLE)
+            .filter(|&pointer| {
+                StreamClass::exact(_py, unsafe { object_class_bits(pointer) }).is_none()
+            })
+            .and_then(|pointer| unsafe { StreamClass::of_stream(_py, pointer) });
+        let line_type = match subclass {
+            Some(StreamClass::TextIOWrapper | StreamClass::StringIO) => {
+                Some((TYPE_ID_STRING, "str"))
+            }
+            Some(StreamClass::BufferedReader | StreamClass::BufferedRandom) => {
+                Some((TYPE_ID_BYTES, "bytes"))
+            }
+            _ => None,
+        };
+        let line_bits = if line_type.is_some() {
             io_call_noargs(_py, handle_bits, crate::NameId::Readline)
         } else {
             molt_file_readline_attached_body(_py, handle_bits, MoltObject::from_int(-1).bits())
@@ -1449,13 +1439,13 @@ pub(crate) fn molt_file_next_attached_body(_py: &crate::PyToken<'_>, handle_bits
             return MoltObject::none().bits();
         }
         let line_obj = obj_from_bits(line_bits);
-        if reader
+        if let Some((type_id, expected)) = line_type
             && !line_obj
                 .as_ptr()
-                .is_some_and(|pointer| unsafe { object_type_id(pointer) == TYPE_ID_BYTES })
+                .is_some_and(|pointer| unsafe { object_type_id(pointer) == type_id })
         {
             let message = format!(
-                "readline() should have returned a bytes object, not '{}'",
+                "readline() should have returned a {expected} object, not '{}'",
                 object_type_name(_py, TypeNameForm::TpName200, line_bits)
             );
             dec_ref_bits(_py, line_bits);

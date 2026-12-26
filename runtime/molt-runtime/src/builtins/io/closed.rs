@@ -44,6 +44,23 @@ pub(super) fn refuse_base(py: &PyToken<'_>) -> u64 {
     )
 }
 
+/// `CHECK_ATTACHED` and `CHECK_CLOSED` of Modules/_io/textio.c. An exact text
+/// stream asks its buffer; a subclass answers with its own `closed` attribute.
+/// That runs Python, so the caller holds no borrow of the stream.
+pub(super) unsafe fn check_text(py: &PyToken<'_>, stream: *mut u8) -> Result<(), u64> {
+    let class = unsafe { crate::object_class_bits(stream) };
+    if StreamClass::exact(py, class).is_some()
+        || StreamClass::of(py, class) != Some(StreamClass::TextIOWrapper)
+    {
+        return Ok(());
+    }
+    super::file_handle_require_attached(py, unsafe { &*super::file_handle_ptr(stream) })?;
+    if buffered::closed(py, MoltObject::from_ptr(stream).bits())? {
+        return Err(refuse_base(py));
+    }
+    Ok(())
+}
+
 /// The answer of a closed stream to one of its own methods. The caller holds no
 /// borrow of the stream and no backend lock: a forwarded query runs Python.
 #[cold]
