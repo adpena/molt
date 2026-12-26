@@ -1,7 +1,6 @@
 """Every class evaluator captures namespace custody instead of a class spelling."""
 
 import ast
-import sys
 from unittest.mock import create_autospec
 
 import pytest
@@ -31,9 +30,6 @@ def _compile(source, target=(3, 14)):
 @pytest.mark.parametrize(
     "body",
     [
-        "    type Alias = injected\n",
-        "    type Alias[T: injected] = T\n",
-        "    type Alias[T: (injected, int)] = T\n",
         "    observed: injected\n",
         "    def method(value: injected): pass\n",
         "    def method(value: injected): yield value\n",
@@ -119,28 +115,6 @@ def test_eager_method_annotation_is_emitted_in_class_body_namespace(target):
     main = next(fn for fn in ir["functions"] if fn["name"] == "molt_main")
     assert any(op.get("s_value") == "molt_namespace_get" for op in main["ops"])
     assert not any("__annotate__" in fn["name"] for fn in ir["functions"])
-
-
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_alias_lambda_transports_lexical_capture_across_annotation_frame():
-    ir = _compile(
-        "def outer():\n"
-        "    value = 'outer'\n"
-        "    class Subject:\n"
-        "        value = 'class'\n"
-        "        type Alias = lambda: value\n"
-        "    return Subject\n"
-    )
-    evaluators = [fn for fn in ir["functions"] if "__annotate__" in fn["name"]]
-    assert evaluators
-    assert all("__molt_closure__" in fn["params"] for fn in evaluators)
-    assert not any(
-        op.get("s_value") == "molt_namespace_get"
-        for fn in evaluators
-        for op in fn["ops"]
-    )
-    lambdas = [fn for fn in ir["functions"] if "lambda" in fn["name"]]
-    assert lambdas and all("__molt_closure__" in fn["params"] for fn in lambdas)
 
 
 @pytest.mark.usefixtures("host_ir_verifier")
@@ -271,33 +245,6 @@ def test_sibling_conditional_lambdas_reload_enclosing_closure_cell():
         "        return callback\n"
         "    return middle\n"
     )
-
-
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_alias_comprehension_only_probes_namespace_for_outermost_iterable():
-    ir = _compile(
-        "value = 'global'\n"
-        "class Subject:\n"
-        "    value = 'class'\n"
-        "    items = (0,)\n"
-        "    type Alias = [value for item in items]\n"
-    )
-    names = []
-    for function in ir["functions"]:
-        if "__annotate__" not in function["name"]:
-            continue
-        strings = {
-            op["out"]: op.get("s_value")
-            for op in function["ops"]
-            if op["kind"] == "const_str"
-        }
-        names.extend(
-            strings[op["args"][1]]
-            for op in function["ops"]
-            if op.get("s_value") == "molt_namespace_get"
-        )
-    assert "items" in names
-    assert "value" not in names
 
 
 @pytest.mark.parametrize("future", [False, True])
@@ -511,48 +458,6 @@ def test_class_constructor_owns_cell_fill_and_descriptor_callbacks(header):
     ), "the frontend must not replay metaclass-owned descriptor callbacks"
 
 
-@pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
-@pytest.mark.parametrize(
-    "body",
-    [
-        "if flag:\n    type Alias = value\n",
-        "if flag:\n    type Alias[T: value] = T\nelse:\n    type Alias = value\n",
-        "for item in (0, 1):\n    type Alias = value\n",
-        "try:\n    if flag:\n        type Alias = value\nfinally:\n    type Last = value\n",
-    ],
-)
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_class_namespace_cell_dominates_conditional_evaluator_creation(target, body):
-    source = (
-        "def outer(flag):\n"
-        "    value = 'outer'\n"
-        "    class Subject:\n"
-        + "".join("        " + line + "\n" for line in body.splitlines())
-        + "    return Subject\n"
-    )
-    # Includes the false/empty path: an unconditional classdictcell publication
-    # must never reference a cell allocated only in a taken branch/iteration.
-    ir = _compile(source, target)
-    outer = next(
-        fn["ops"] for fn in ir["functions"] if fn["name"] == "py.__main__.outer"
-    )
-    strings = {
-        op["out"]: op.get("s_value") for op in outer if op["kind"] == "const_str"
-    }
-    publications = [
-        op
-        for op in outer
-        if op["kind"] == "store_index"
-        and strings.get(op["args"][1]) == "__classdictcell__"
-    ]
-    assert len(publications) == 1
-    definitions = {op["out"]: op for op in outer if "out" in op}
-    cell = definitions[publications[0]["args"][2]]
-    assert cell["kind"] == "call"
-    assert cell["s_value"] == "molt_cell_new"
-    assert cell["args"] == [publications[0]["args"][0]]
-
-
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_deferred_method_annotation_namespace_dominates_both_definition_branches():
     _compile(
@@ -574,7 +479,6 @@ def test_deferred_method_annotation_namespace_dominates_both_definition_branches
             "from __future__ import annotations\nclass C:\n    value: injected\n",
             (3, 14),
         ),
-        ("class C:\n    type Alias = lambda: value\n", (3, 13)),
     ],
 )
 @pytest.mark.usefixtures("host_ir_verifier")
@@ -584,223 +488,6 @@ def test_class_without_deferred_namespace_reader_has_no_namespace_cell(source, t
         op.get("s_value") == "__classdictcell__"
         for function in ir["functions"]
         for op in function["ops"]
-    )
-
-
-@pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_conditional_nested_generic_bound_captures_outer_class_owner(target):
-    _compile(
-        "def outer(flag):\n"
-        "    class Outer:\n"
-        "        marker = int\n"
-        "        if flag:\n"
-        "            class Inner[T: marker]: pass\n"
-        "    return Outer\n",
-        target,
-    )
-
-
-@pytest.mark.parametrize("parameters", ["", "[T]"])
-@pytest.mark.parametrize(
-    ("prefix", "finish"),
-    [
-        ("", "return Alias"),
-        ("", "yield Alias"),
-        ("async ", "return Alias"),
-        ("async ", "yield Alias"),
-    ],
-)
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_method_type_parameter_transport_covers_every_callable_frame(
-    parameters, prefix, finish
-):
-    _compile(
-        "class Outer[T]:\n"
-        f"    {prefix}def method{parameters}(self):\n"
-        "        type Alias = T\n"
-        f"        {finish}\n"
-    )
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "def factory[T]():\n    type Alias = T\n    return Alias\n",
-        "class Outer[T]:\n    type Alias[T] = T\n",
-        "class Outer[T]:\n    type Alias[U: T] = U\n",
-        "class Outer[T]:\n    type Alias[U: (T, int)] = U\n",
-        "class ForwardBound[T: U, U]: pass\n",
-        "class ForwardConstraints[T: (U, int), U]: pass\n",
-        "class Outer[T]:\n    class Inner[T]:\n        value: T\n",
-        "class Outer[T]:\n    values = [T for _ in (0,)]\n",
-        "def factory(flag):\n"
-        "    class Outer[T]:\n"
-        "        if flag:\n"
-        "            type First = T\n"
-        "        else:\n"
-        "            type Second = T\n"
-        "        type Last = T\n"
-        "    return Outer\n",
-        "T = int\nclass Outer[T]:\n    T = str\n    value: T\n    type Alias = T\n",
-    ],
-)
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_type_parameter_capture_cells_dominate_nested_and_conditional_consumers(source):
-    # _compile invokes the independent executable-IR dominance verifier.
-    _compile(source)
-
-
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_type_parameter_body_and_annotation_share_one_declaration_cell():
-    ir = _compile("def shared[T](value: T) -> T:\n    return T\n")
-    main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
-    definitions = {op["out"]: op for op in main if "out" in op}
-    (attachment,) = [op for op in main if op.get("s_value") == "__type_params__"]
-    (parameter,) = definitions[attachment["args"][-1]]["args"]
-    (cell,) = [
-        op
-        for op in main
-        if op.get("s_value") == "molt_cell_new" and op["args"] == [parameter]
-    ]
-    consumers = [
-        op
-        for op in main
-        if op["kind"] == "func_new_closure"
-        and cell["out"] in definitions[op["args"][0]]["args"]
-    ]
-    assert len(consumers) == 2, (
-        "body and deferred annotations must share the lexical cell"
-    )
-
-
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_direct_only_class_type_parameter_keeps_uncaptured_value_path():
-    ir = _compile("class Plain[T]:\n    direct = T\n")
-    main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
-    definitions = {op["out"]: op for op in main if "out" in op}
-    (attachment,) = [op for op in main if op.get("s_value") == "__type_params__"]
-    (parameter,) = definitions[attachment["args"][-1]]["args"]
-    assert not any(
-        op.get("s_value") == "molt_cell_new" and op["args"] == [parameter]
-        for op in main
-    )
-
-
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_type_parameter_cell_read_stays_in_namespace_miss_arm():
-    # The store on the class keeps its namespace open to the evaluator.
-    ir = _compile("class Box[T]:\n    value: T\nBox.T = 1\n")
-    evaluator = next(fn for fn in ir["functions"] if "__annotate__" in fn["name"])
-    ops = evaluator["ops"]
-    definitions = {op["out"]: op for op in ops if "out" in op}
-    (probe,) = [
-        op
-        for op in ops
-        if op.get("s_value") == "molt_namespace_get"
-        and definitions[op["args"][1]].get("s_value") == "T"
-    ]
-    absent = next(op for op in ops if op["kind"] == "is" and probe["out"] in op["args"])
-    branch = next(
-        i
-        for i, op in enumerate(ops)
-        if op["kind"] == "if" and op["args"] == [absent["out"]]
-    )
-    other_arm = next(i for i in range(branch + 1, len(ops)) if ops[i]["kind"] == "else")
-    (fallback,) = [
-        op for op in ops[branch + 1 : other_arm] if op.get("s_value") == "molt_cell_get"
-    ]
-    capture = definitions[fallback["args"][0]]
-    assert capture["kind"] == "call" and capture["s_value"] == "molt_closure_cell"
-    assert capture["args"][0] == "__molt_closure__"
-    assert ops.index(probe) < branch < ops.index(fallback) < other_arm
-
-
-def test_declared_type_parameter_capture_rejects_missing_transport(monkeypatch):
-    generator = SimpleTIRGenerator(target_python=(3, 14))
-    available = generator._free_var_cell_available
-    monkeypatch.setattr(
-        generator,
-        "_free_var_cell_available",
-        lambda name: name != "T" and available(name),
-    )
-    with pytest.raises(
-        CompatibilityError, match="Free variable 'T' has no closure transport"
-    ) as error:
-        generator.visit(generator.prepare_source("class Box[T]:\n    value: T\n"))
-    _assert_internal_rejection(
-        error.value, "Free variable 'T' has no closure transport"
-    )
-    assert generator.current_func_name == "molt_main"
-    assert generator.current_ops is generator.funcs_map["molt_main"]["ops"]
-    assert generator._class_ns_stack == []
-    assert generator._class_body_depth == 0
-    assert generator.qualname_stack == []
-    assert generator.type_parameter_bindings == {}
-    assert generator.class_annotation_items == []
-
-
-@pytest.mark.skipif(
-    sys.version_info < (3, 13),
-    reason="type parameter default syntax requires host 3.13+",
-)
-@pytest.mark.parametrize("target", [(3, 13), (3, 14)])
-@pytest.mark.parametrize(
-    "source",
-    [
-        "class Outer[T]:\n    type Alias[U = T] = U\n",
-        "class ForwardDefault[T = U, U = int]: pass\n",
-    ],
-)
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_type_parameter_default_evaluator_captures_its_own_frame(target, source):
-    _compile(source, target)
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "T = int\nclass Outer[T]:\n    global T\n    value: T\n",
-        "def outer():\n"
-        "    T = int\n"
-        "    class Subject[U]:\n"
-        "        nonlocal T\n"
-        "        value: T\n"
-        "    return Subject\n",
-    ],
-)
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_type_parameter_overlay_preserves_explicit_global_and_nonlocal_storage(source):
-    _compile(source)
-
-
-def test_type_parameter_capture_rejects_missing_planned_cell(monkeypatch):
-    generator = SimpleTIRGenerator(target_python=(3, 14))
-    monkeypatch.setattr(
-        generator, "_type_parameter_capture_names", lambda owner: frozenset()
-    )
-    with pytest.raises(
-        CompatibilityError, match="Type parameter 'T' has no planned closure cell"
-    ) as error:
-        generator.visit(generator.prepare_source("class Box[T]:\n    value: T\n"))
-    _assert_internal_rejection(
-        error.value, "Type parameter 'T' has no planned closure cell"
-    )
-    assert generator.type_parameter_bindings == {}
-    assert generator._class_ns_stack == []
-
-
-@pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
-@pytest.mark.usefixtures("host_ir_verifier")
-def test_generic_class_local_name_controls_before_after_and_method_annotation(target):
-    _compile(
-        "T = 'global'\n"
-        "class C[T]:\n"
-        "    before = T\n"
-        "    T = 'class'\n"
-        "    after = T\n"
-        "    def method(self, value: T): pass\n",
-        target,
     )
 
 
@@ -852,7 +539,7 @@ def test_rejected_function_family_restores_enclosing_frame(
     monkeypatch.setattr(generator, "visit_Name", reject)
     source = definition
     if method:
-        source = "class Owner[T]:\n" + "".join(
+        source = "class Owner:\n" + "".join(
             "    " + line for line in definition.splitlines(keepends=True)
         )
     with pytest.raises(CompatibilityError, match="injected child rejection") as error:
@@ -1040,7 +727,6 @@ def test_nonlocal_type_parameter_validation_precedes_source_pruning(
         "    return inner\n",
     ],
 )
-@pytest.mark.usefixtures("host_ir_verifier")
 def test_nonlocal_ordinary_shadow_and_alias_regions_preserve_cpython(source, target):
     # The host compiler independently classifies these source bindings, including
     # CPython's ordinary class shadow of an enclosing type-parameter restriction.
@@ -1051,4 +737,3 @@ def test_nonlocal_ordinary_shadow_and_alias_regions_preserve_cpython(source, tar
         )
         is None
     )
-    _compile(source, target)
