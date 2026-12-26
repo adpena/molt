@@ -20470,6 +20470,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_intern_static_name__molt_context_b975588d9db84349",
         },
+        "molt_interpolation" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_interpolation__molt_context_b975588d9db84349",
+        },
         "molt_invert" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_invert__molt_context_b975588d9db84349",
@@ -26193,6 +26197,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_tempfile_mkstemp" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_tempfile_mkstemp__molt_context_b975588d9db84349",
+        },
+        "molt_template" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_template__molt_context_b975588d9db84349",
         },
         "molt_text_io_wrapper_init" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

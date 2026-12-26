@@ -21,9 +21,10 @@ pub enum RuntimeRoot {
     MoltGpuTensor = 10,
     Select = 11,
     Socketserver = 12,
-    Sys = 13,
-    Typing = 14,
-    Zipimport = 15,
+    StringTemplatelib = 13,
+    Sys = 14,
+    Typing = 15,
+    Zipimport = 16,
 }
 
 /// One step the runtime takes when the body of a pinned module completes.
@@ -54,7 +55,7 @@ impl CompletionStep {
 }
 
 impl RuntimeRoot {
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
     pub const ALL: [RuntimeRoot; Self::COUNT] = [
         RuntimeRoot::PrivateFrozenImportlib,
         RuntimeRoot::PrivateFrozenImportlibExternal,
@@ -69,6 +70,7 @@ impl RuntimeRoot {
         RuntimeRoot::MoltGpuTensor,
         RuntimeRoot::Select,
         RuntimeRoot::Socketserver,
+        RuntimeRoot::StringTemplatelib,
         RuntimeRoot::Sys,
         RuntimeRoot::Typing,
         RuntimeRoot::Zipimport,
@@ -90,6 +92,7 @@ impl RuntimeRoot {
             RuntimeRoot::MoltGpuTensor => "molt.gpu.tensor",
             RuntimeRoot::Select => "select",
             RuntimeRoot::Socketserver => "socketserver",
+            RuntimeRoot::StringTemplatelib => "string.templatelib",
             RuntimeRoot::Sys => "sys",
             RuntimeRoot::Typing => "typing",
             RuntimeRoot::Zipimport => "zipimport",
@@ -143,6 +146,7 @@ impl RuntimeRoot {
                 "molt_http_client_connection_getresponse",
                 "molt_urllib_request_open",
             ],
+            RuntimeRoot::StringTemplatelib => &["template_reduce"],
             RuntimeRoot::Sys => &[
                 "molt_importlib_import_transaction",
                 "the completion of _frozen_importlib",
@@ -203,7 +207,7 @@ impl RuntimeRoot {
 
 /// Stamped into the module registry header; install refuses a runtime
 /// whose loader dependencies differ.
-pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xd977904eb4e12769;
+pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x135beb6f338b11e2;
 impl crate::RuntimeCallable {
     pub const MOLT_OBJECT_REDUCE_MEMBER: crate::NameId = crate::NameId::DunderReduce;
     pub const MOLT_OBJECT_REDUCE_EX_MEMBER: crate::NameId = crate::NameId::DunderReduceEx;
@@ -461,6 +465,7 @@ impl crate::RuntimeCallable {
             Self::molt_select_poll => &[RuntimeRoot::Select],
             Self::molt_typing_types => &[RuntimeRoot::Typing],
             Self::molt_urllib_request_open => &[RuntimeRoot::Socketserver],
+            Self::template_reduce => &[RuntimeRoot::StringTemplatelib],
             _ => &[],
         }
     }

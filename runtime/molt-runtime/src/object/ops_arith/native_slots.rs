@@ -68,6 +68,7 @@ pub(crate) unsafe fn is_sequence_slot(raw: Option<u64>) -> bool {
         fn_key!(deque_iadd),
         fn_key!(deque_mul),
         fn_key!(deque_imul),
+        fn_key!(template_add),
     ]
     .into_iter()
     .any(|symbol| unsafe { crate::call::type_policy::callable_matches_runtime_symbol(raw, symbol) })

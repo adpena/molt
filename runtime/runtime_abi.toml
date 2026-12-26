@@ -1759,7 +1759,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "17555361eccd8c8b"
+fingerprint = "4ec3a9e4179d305e"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -1773,6 +1773,9 @@ typing_parameter_prefix = ["name", "covariant", "contravariant", "infer_variance
 typing_alias_prefix = ["name", "module", "qualname", "type_params", "value", "evaluate_value"]
 typing_single_prefix = ["value"]
 sentinel_prefix = ["name", "module", "representation"]
+template_prefix = ["strings", "interpolations"]
+interpolation_prefix = ["value", "expression", "conversion", "format_spec"]
+template_iterator_prefix = ["template", "position"]
 mapping_proxy_prefix = ["mapping"]
 compiled_extension_loader_prefix = ["requested"]
 
@@ -1853,6 +1856,7 @@ family_bits = 8
 families = [
   "no_selector", "struct_sequence", "callable", "root_metadata", "exception",
   "wrapper", "numeric", "io", "partial", "sentinel", "context", "typing",
+  "template",
 ]
 
 [native_descriptor_storage.selectors]
@@ -1860,6 +1864,7 @@ NumericMember = { first = 1, cases = ["integer_real", "integer_imag", "integer_d
 IoOperation = { first = 1, cases = ["dictionary", "closed", "name", "mode", "encoding", "errors", "newlines", "line_buffering", "write_through", "buffer", "closefd", "raw"] }
 PartialMember = { first = 0, cases = ["function", "arguments", "keywords", "dictionary"] }
 TypingMember = { first = 0, cases = ["name", "module", "bound", "constraints", "default", "covariant", "contravariant", "infer_variance", "evaluate_bound", "evaluate_constraints", "evaluate_default", "args", "kwargs", "origin", "qualname", "type_params", "parameters", "value", "evaluate_value"] }
+TemplateMember = { first = 0, cases = ["strings", "interpolations", "values", "value", "expression", "conversion", "format_spec"] }
 SentinelMember = { first = 0, cases = ["name", "module"] }
 WrapperMemberSelector = { first = 1, cases = [
   "primary_reference", "setter", "deleter", "doc", "name", "abstract", "dictionary",
@@ -3098,6 +3103,18 @@ name = "type_alias"
 boxed_call = true
 type = 4
 runtime_name = "molt_type_alias"
+
+[[import]]
+name = "interpolation"
+boxed_call = true
+type = 6
+runtime_name = "molt_interpolation"
+
+[[import]]
+name = "template"
+boxed_call = true
+type = 3
+runtime_name = "molt_template"
 
 [[import]]
 name = "generic_base"
@@ -14973,6 +14990,43 @@ path = "crate::builtins::types::sentinel::sentinel_or"
 [[runtime_callable]]
 name = "sentinel_ror"
 path = "crate::builtins::types::sentinel::sentinel_ror"
+
+[[runtime_callable]]
+name = "template_new"
+path = "crate::builtins::types::template::template_new"
+
+[[runtime_callable]]
+name = "template_repr"
+path = "crate::builtins::types::template::template_repr"
+
+[[runtime_callable]]
+name = "template_iter"
+path = "crate::builtins::types::template::template_iter"
+
+[[runtime_callable]]
+name = "template_add"
+path = "crate::builtins::types::template::template_add"
+
+[[runtime_callable]]
+name = "template_reduce"
+path = "crate::builtins::types::template::template_reduce"
+runtime_roots = ["string.templatelib"]
+
+[[runtime_callable]]
+name = "template_get"
+path = "crate::builtins::types::template::template_get"
+
+[[runtime_callable]]
+name = "template_iterator_next"
+path = "crate::builtins::types::template::template_iterator_next"
+
+[[runtime_callable]]
+name = "interpolation_new"
+path = "crate::builtins::types::template::interpolation_new"
+
+[[runtime_callable]]
+name = "interpolation_reduce"
+path = "crate::builtins::types::template::interpolation_reduce"
 
 [[runtime_callable]]
 name = "molt_typing_types"

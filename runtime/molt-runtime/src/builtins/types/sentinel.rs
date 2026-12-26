@@ -46,6 +46,7 @@ fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: SentinelM
         name,
         NativeDescriptorFlavor::Member,
         NativeDescriptorSelector::Sentinel(member),
+        None,
         AttributeCallbacks {
             getter: fn_ref!(sentinel_get),
             writers: matches!(member, SentinelMember::Module)

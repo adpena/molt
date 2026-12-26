@@ -1902,9 +1902,6 @@ CANONICAL_WILDCARD_WRITES: Final[tuple[tuple[PythonIdentity, MemberMask], ...]] 
 
 ANY_CANONICAL_MODULE_IDENTITY: Final[IdentityMask] = 26328072917139296674479506920917608079723774311305879657742598821
 # The module attributes the import protocol reads on a done module.
-TEMPLATE_MODULE: Final[str] = 'string.templatelib'
-TEMPLATE_TYPE: Final[str] = 'Template'
-INTERPOLATION_TYPE: Final[str] = 'Interpolation'
 IMPORT_SPEC_ATTRIBUTES: Final[frozenset[str]] = frozenset(('__spec__', '__class__', '__path__'))
 IMPORT_SPEC_INITIALIZING: Final[str] = '_initializing'
 

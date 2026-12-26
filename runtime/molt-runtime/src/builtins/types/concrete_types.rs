@@ -1630,30 +1630,37 @@ pub(crate) fn molt_types_simplenamespace_eq_attached_body(
     })
 }
 
+/// The words of a payload that holds only boxed values.
+unsafe fn boxed_words<'a>(
+    shape: crate::object::ObjectShapeId,
+    ptr: *mut u8,
+) -> Option<&'a mut [u64]> {
+    use crate::object::ObjectShapeId as Shape;
+    use molt_codegen_abi as abi;
+    let bytes = match shape {
+        Shape::TypesTypingParameter => size_of::<abi::TypingParameterPayload>(),
+        Shape::TypesTypingAlias => size_of::<abi::TypingAliasPayload>(),
+        Shape::TypesTypingSingle => size_of::<abi::TypingSinglePayload>(),
+        Shape::TypesTemplate => size_of::<abi::TemplatePayload>(),
+        Shape::TypesInterpolation => size_of::<abi::InterpolationPayload>(),
+        Shape::TypesTemplateIterator => size_of::<abi::TemplateIteratorPayload>(),
+        _ => return None,
+    };
+    Some(unsafe { std::slice::from_raw_parts_mut(ptr.cast(), bytes / size_of::<u64>()) })
+}
+
 pub(crate) unsafe fn types_visit_owned_edges(
     shape: crate::object::ObjectShapeId,
     ptr: *mut u8,
     mut visit: impl FnMut(u64),
 ) {
+    if let Some(words) = unsafe { boxed_words(shape, ptr) } {
+        return words.iter().copied().for_each(visit);
+    }
     match shape {
         crate::object::ObjectShapeId::TypesMappingProxy => {
             visit(unsafe { mappingproxy_mapping_bits(ptr) });
         }
-        crate::object::ObjectShapeId::TypesTypingParameter => unsafe {
-            for bits in (&*ptr.cast::<molt_codegen_abi::TypingParameterPayload>()).owned_values() {
-                visit(bits);
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingAlias => unsafe {
-            for bits in (&*ptr.cast::<molt_codegen_abi::TypingAliasPayload>()).owned_values() {
-                visit(bits);
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingSingle => unsafe {
-            for bits in (&*ptr.cast::<molt_codegen_abi::TypingSinglePayload>()).owned_values() {
-                visit(bits);
-            }
-        },
         crate::object::ObjectShapeId::TypesSentinel => unsafe {
             super::sentinel::visit_owned_edges(ptr, visit);
         },
@@ -1672,6 +1679,9 @@ pub(crate) unsafe fn types_detach_owned_edges(
     ptr: *mut u8,
     mut detach: impl FnMut(u64),
 ) {
+    if let Some(words) = unsafe { boxed_words(shape, ptr) } {
+        return words.iter_mut().map(std::mem::take).for_each(detach);
+    }
     match shape {
         crate::object::ObjectShapeId::TypesMappingProxy => unsafe {
             let old = std::mem::replace(
@@ -1679,22 +1689,6 @@ pub(crate) unsafe fn types_detach_owned_edges(
                 MoltObject::none().bits(),
             );
             detach(old);
-        },
-        crate::object::ObjectShapeId::TypesTypingParameter => unsafe {
-            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingParameterPayload>()).owned_slots()
-            {
-                detach(std::mem::take(slot));
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingAlias => unsafe {
-            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingAliasPayload>()).owned_slots() {
-                detach(std::mem::take(slot));
-            }
-        },
-        crate::object::ObjectShapeId::TypesTypingSingle => unsafe {
-            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingSinglePayload>()).owned_slots() {
-                detach(std::mem::take(slot));
-            }
         },
         crate::object::ObjectShapeId::TypesSentinel => unsafe {
             super::sentinel::detach_owned_edges(ptr, detach);

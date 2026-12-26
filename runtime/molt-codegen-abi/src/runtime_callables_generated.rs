@@ -313,6 +313,8 @@ pub enum RuntimeCallable {
     int_sub_slot = 0xFFFFFF0266209DB7,
     int_truediv_slot = 0xFFFFFF7D7BE0D888,
     int_xor_slot = 0xFFFFFFEC179222DA,
+    interpolation_new = 0xFFFFFF608EAC4897,
+    interpolation_reduce = 0xFFFFFFB805A7EBDB,
     io_base_check_closed = 0xFFFFFFE2280CDD40,
     io_base_check_readable = 0xFFFFFF036322BE83,
     io_base_check_seekable = 0xFFFFFF19F9A6EEAA,
@@ -3320,6 +3322,13 @@ pub enum RuntimeCallable {
     super_init = 0xFFFFFFFD0C34A129,
     super_new = 0xFFFFFFE3A8441927,
     syntax_str = 0xFFFFFF49D87DC5F3,
+    template_add = 0xFFFFFF68F0A8D46E,
+    template_get = 0xFFFFFF5BF8BBE180,
+    template_iter = 0xFFFFFF38E4986BB2,
+    template_iterator_next = 0xFFFFFF76D5DC0756,
+    template_new = 0xFFFFFFFACD8D4AAB,
+    template_reduce = 0xFFFFFFEC8A42F007,
+    template_repr = 0xFFFFFFA7353470D1,
     text_base_readline = 0xFFFFFF5074C6AAD1,
     text_base_write = 0xFFFFFF6D3B4AD2F9,
     traceback_new = 0xFFFFFF609B008E29,
@@ -3739,6 +3748,8 @@ const _: () = {
     assert!(RuntimeCallable::int_sub_slot.key() == runtime_callable_key("int_sub_slot"));
     assert!(RuntimeCallable::int_truediv_slot.key() == runtime_callable_key("int_truediv_slot"));
     assert!(RuntimeCallable::int_xor_slot.key() == runtime_callable_key("int_xor_slot"));
+    assert!(RuntimeCallable::interpolation_new.key() == runtime_callable_key("interpolation_new"));
+    assert!(RuntimeCallable::interpolation_reduce.key() == runtime_callable_key("interpolation_reduce"));
     assert!(RuntimeCallable::io_base_check_closed.key() == runtime_callable_key("io_base_check_closed"));
     assert!(RuntimeCallable::io_base_check_readable.key() == runtime_callable_key("io_base_check_readable"));
     assert!(RuntimeCallable::io_base_check_seekable.key() == runtime_callable_key("io_base_check_seekable"));
@@ -6746,6 +6757,13 @@ const _: () = {
     assert!(RuntimeCallable::super_init.key() == runtime_callable_key("super_init"));
     assert!(RuntimeCallable::super_new.key() == runtime_callable_key("super_new"));
     assert!(RuntimeCallable::syntax_str.key() == runtime_callable_key("syntax_str"));
+    assert!(RuntimeCallable::template_add.key() == runtime_callable_key("template_add"));
+    assert!(RuntimeCallable::template_get.key() == runtime_callable_key("template_get"));
+    assert!(RuntimeCallable::template_iter.key() == runtime_callable_key("template_iter"));
+    assert!(RuntimeCallable::template_iterator_next.key() == runtime_callable_key("template_iterator_next"));
+    assert!(RuntimeCallable::template_new.key() == runtime_callable_key("template_new"));
+    assert!(RuntimeCallable::template_reduce.key() == runtime_callable_key("template_reduce"));
+    assert!(RuntimeCallable::template_repr.key() == runtime_callable_key("template_repr"));
     assert!(RuntimeCallable::text_base_readline.key() == runtime_callable_key("text_base_readline"));
     assert!(RuntimeCallable::text_base_write.key() == runtime_callable_key("text_base_write"));
     assert!(RuntimeCallable::traceback_new.key() == runtime_callable_key("traceback_new"));

@@ -45,6 +45,7 @@ mod pinned_members;
 #[cfg(test)]
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
+pub(crate) mod template;
 pub(crate) mod typing;
 pub use typing::{
     molt_generic_base, molt_type_alias, molt_type_parameter, molt_typing_idfunc, molt_typing_types,
@@ -128,6 +129,9 @@ define_types_runtime_state! {
     mappingproxy_class,
     simplenamespace_class,
     sentinel_class,
+    template_class,
+    interpolation_class,
+    template_iterator_class,
     ast_base,
     ast_load,
     ast_node_types,

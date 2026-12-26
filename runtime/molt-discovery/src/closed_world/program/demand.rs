@@ -608,6 +608,8 @@ struct SourceDemands {
     withheld: HashSet<molt_codegen_abi::RuntimeCallable>,
     /// How a native import object can reach the program.
     importer_reach: ImporterReach,
+    /// Some reached unit makes a template string.
+    makes_template: bool,
     opened_modules: HashSet<ModuleId>,
     module_implementers: HashMap<Symbol, HashSet<Callable>>,
     stores: Vec<(Symbol, Callable)>,
@@ -643,6 +645,7 @@ impl SourceDemands {
     ) {
         self.unit_visits += 1;
         self.observe_importers(scan);
+        self.makes_template |= scan.makes_template;
         for &(call, effect) in &scan.unary_invocations {
             self.unary_invocations
                 .entry((module, call))
@@ -3898,7 +3901,7 @@ impl SourceDemands {
         DemandDiscovery {
             text_callers: self.text_callers(),
             mapping_writes: self.mapping_writes(),
-            runtime_calls: self.runtime_calls.clone(),
+            runtime_calls: self.reached_runtime_calls(),
             modules,
             read_callables: self.read.clone(),
             receivers,

@@ -172,6 +172,22 @@ impl SourceDemands {
         }
     }
 
+    /// The runtime entries the program can call. An object's reduction calls
+    /// the reduction of its own type, so a program that makes a template and
+    /// reduces an object can call the template's.
+    pub(super) fn reached_runtime_calls(&self) -> HashSet<molt_codegen_abi::RuntimeCallable> {
+        use molt_codegen_abi::RuntimeCallable;
+        let mut calls = self.runtime_calls.clone();
+        if self.makes_template
+            && RuntimeCallable::ROOTED_OBJECT_METHODS
+                .iter()
+                .any(|(_, entry)| calls.contains(entry))
+        {
+            calls.insert(RuntimeCallable::template_reduce);
+        }
+        calls
+    }
+
     /// Admit the importer entries that a new fact lets the program reach.
     pub(super) fn reach_importers(&mut self) {
         if self.importer_reach.computed {

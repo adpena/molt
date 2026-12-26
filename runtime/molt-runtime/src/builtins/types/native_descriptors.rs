@@ -38,6 +38,7 @@ pub(crate) enum NativeDescriptorSelector {
     Partial(PartialMember),
     Sentinel(SentinelMember),
     Typing(molt_codegen_abi::TypingMember),
+    Template(molt_codegen_abi::TemplateMember),
     Context(ContextProperty),
 }
 
@@ -55,6 +56,7 @@ impl NativeDescriptorSelector {
             Self::Io(field) => (Family::Io, field as u32),
             Self::Partial(field) => (Family::Partial, field as u32),
             Self::Typing(field) => (Family::Typing, field as u32),
+            Self::Template(field) => (Family::Template, field as u32),
             Self::Sentinel(field) => (Family::Sentinel, field as u32),
             Self::Context(field) => (Family::Context, field as u32),
         };
@@ -76,6 +78,7 @@ impl NativeDescriptorSelector {
             Family::Io => Self::Io(IoOperation::from_abi(code)?),
             Family::Partial => Self::Partial(PartialMember::from_abi(code)?),
             Family::Typing => Self::Typing(molt_codegen_abi::TypingMember::from_abi(code)?),
+            Family::Template => Self::Template(molt_codegen_abi::TemplateMember::from_abi(code)?),
             Family::Sentinel => Self::Sentinel(SentinelMember::from_abi(code)?),
             Family::Context => Self::Context(ContextProperty::from_abi(code)?),
         })
@@ -277,6 +280,7 @@ pub(crate) fn publish_getter(
         name,
         NativeDescriptorFlavor::GetSet,
         NativeDescriptorSelector::NoSelector,
+        None,
         AttributeCallbacks {
             getter,
             writers: None,
@@ -291,6 +295,7 @@ pub(crate) fn publish_attribute(
     name: NameId,
     flavor: NativeDescriptorFlavor,
     operation: NativeDescriptorSelector,
+    doc: Option<&str>,
     callbacks: AttributeCallbacks,
 ) -> bool {
     use crate::state::names::RuntimeName;
@@ -298,6 +303,11 @@ pub(crate) fn publish_attribute(
         molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), bits)
     };
     let absent = || own(MoltObject::none().bits());
+    let doc = match doc.map(|doc| alloc_string(py, doc.as_bytes())) {
+        Some(doc) if doc.is_null() => return false,
+        Some(doc) => own(MoltObject::from_ptr(doc).bits()),
+        None => absent(),
+    };
     let function = |callable, arity| {
         let bits = crate::builtins::methods::alloc_builtin_function(py, callable, arity);
         (bits != 0 && !exception_pending(py)).then(|| own(bits))
@@ -328,7 +338,7 @@ pub(crate) fn publish_attribute(
             operation,
             owner,
             name: key,
-            doc: MoltObject::none().bits(),
+            doc: doc.bits(),
             getter: getter.bits(),
             setter: setter.bits(),
             deleter: deleter.bits(),

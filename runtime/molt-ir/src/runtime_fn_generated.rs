@@ -1484,6 +1484,7 @@ pub enum RuntimeFn {
     IntFromI64,
     IntFromObj,
     IntFromStrOfObj,
+    Interpolation,
     Invert,
     InvokeFfiIc,
     IoClass,
@@ -2654,6 +2655,7 @@ pub enum RuntimeFn {
     TempfileGettempdir,
     TempfileMkdtemp,
     TempfileMkstemp,
+    Template,
     TextIoWrapperInit,
     TextTableInstall,
     ThisPayload,
@@ -4335,6 +4337,7 @@ impl RuntimeFn {
         Self::IntFromI64,
         Self::IntFromObj,
         Self::IntFromStrOfObj,
+        Self::Interpolation,
         Self::Invert,
         Self::InvokeFfiIc,
         Self::IoClass,
@@ -5505,6 +5508,7 @@ impl RuntimeFn {
         Self::TempfileGettempdir,
         Self::TempfileMkdtemp,
         Self::TempfileMkstemp,
+        Self::Template,
         Self::TextIoWrapperInit,
         Self::TextTableInstall,
         Self::ThisPayload,
@@ -5833,7 +5837,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2847;
+    pub const COUNT: usize = 2849;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -28343,6 +28347,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_interpolation",
+        linker_symbol: "molt_interpolation__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 4,
+        param_types: PARAMS_WWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_invert",
         linker_symbol: "molt_invert__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -47720,6 +47738,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_template",
+        linker_symbol: "molt_template__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_text_io_wrapper_init",
         linker_symbol: "molt_text_io_wrapper_init__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -53332,7 +53364,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "74fbaedbf68f5436fe02e22287ff4c99d542f11c1aa44a80fe12754d18693154";
+    "6b7b364041b351bbf1510425e4aceb0bb7bc264b7315fd850529bc4ac0f3ec13";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

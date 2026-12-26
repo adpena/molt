@@ -119,6 +119,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
                     NameId::DefaultFactory,
                     NativeDescriptorFlavor::Member,
                     NativeDescriptorSelector::NoSelector,
+                    None,
                     AttributeCallbacks {
                         getter: fn_ref!(defaultdict_factory),
                         writers: Some([

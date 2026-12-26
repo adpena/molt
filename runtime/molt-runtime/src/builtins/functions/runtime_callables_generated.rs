@@ -513,6 +513,15 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::sentinel::sentinel_repr;
     pub(crate) use crate::builtins::types::sentinel::sentinel_ror;
     pub(crate) use crate::builtins::types::sentinel::sentinel_set;
+    pub(crate) use crate::builtins::types::template::interpolation_new;
+    pub(crate) use crate::builtins::types::template::interpolation_reduce;
+    pub(crate) use crate::builtins::types::template::template_add;
+    pub(crate) use crate::builtins::types::template::template_get;
+    pub(crate) use crate::builtins::types::template::template_iter;
+    pub(crate) use crate::builtins::types::template::template_iterator_next;
+    pub(crate) use crate::builtins::types::template::template_new;
+    pub(crate) use crate::builtins::types::template::template_reduce;
+    pub(crate) use crate::builtins::types::template::template_repr;
     pub(crate) use crate::builtins::types::typing::typing_alias_subscript;
     pub(crate) use crate::builtins::types::typing::typing_delete;
     pub(crate) use crate::builtins::types::typing::typing_eq;
@@ -2897,6 +2906,7 @@ macro_rules! attached_word_targets {
         InspectSignatureData(a0) -> u64 = "molt_inspect_signature_data__molt_context_b975588d9db84349",
         IntFromObj(a0, a1, a2) -> u64 = "molt_int_from_obj__molt_context_b975588d9db84349",
         IntFromStrOfObj(a0, a1, a2) -> u64 = "molt_int_from_str_of_obj__molt_context_b975588d9db84349",
+        Interpolation(a0, a1, a2, a3) -> u64 = "molt_interpolation__molt_context_b975588d9db84349",
         Invert(a0) -> u64 = "molt_invert__molt_context_b975588d9db84349",
         IoClass(a0) -> u64 = "molt_io_class__molt_context_b975588d9db84349",
         IoDefaultBufferSize() -> u64 = "molt_io_default_buffer_size__molt_context_b975588d9db84349",
@@ -4338,6 +4348,7 @@ macro_rules! attached_word_targets {
         TempfileMkdtemp(a0, a1, a2) -> u64 = "molt_tempfile_mkdtemp__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_fs_extra")]
         TempfileMkstemp(a0, a1, a2, a3) -> u64 = "molt_tempfile_mkstemp__molt_context_b975588d9db84349",
+        Template(a0, a1) -> u64 = "molt_template__molt_context_b975588d9db84349",
         TextIoWrapperInit(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_text_io_wrapper_init__molt_context_b975588d9db84349",
         TextTableInstall(a0) -> u64 = "molt_text_table_install__molt_context_b975588d9db84349",
         ThisPayload() -> u64 = "molt_this_payload__molt_context_b975588d9db84349",

@@ -86,20 +86,22 @@ class _ModuleLowerError(RuntimeError):
 class ModuleGenerator(SimpleTIRGenerator):
     """The Python lowering of what Rust left to it.
 
-    Rust alone lowers type parameters and ``type`` statements. The build stops
-    where Python would emit one, and it gives the cause that Rust reported. A
-    body that nothing reads, or that Rust lowered, never comes here.
+    Rust alone lowers type parameters, ``type`` statements and template strings.
+    The build stops where Python would emit one, and it gives the cause that Rust
+    reported. A body that nothing reads, or that Rust lowered, never comes here.
     """
 
     rust_refusal = "Rust got no request for this module"
 
-    def _stop(self, node: ast.AST) -> NoReturn:
+    def _stop(
+        self, node: ast.AST, diagnostic: FrontendDiagnostic, syntax: str
+    ) -> NoReturn:
         raise_compatibility_error(
             self.compat,
             node,
             FrontendRejection(
-                FrontendDiagnostic.TYPE_FORM,
-                f"type parameter syntax that Rust did not lower: {self.rust_refusal}",
+                diagnostic,
+                f"{syntax} that Rust did not lower: {self.rust_refusal}",
             ),
         )
 
@@ -110,11 +112,17 @@ class ModuleGenerator(SimpleTIRGenerator):
         module_override: str | None = None,
     ) -> tuple[list[MoltValue], dict[str, TypeParameterBinding]]:
         if owner.type_params:
-            self._stop(owner)
+            self._stop_type_parameters(owner)
         return [], {}
 
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        self._stop(node)
+        self._stop_type_parameters(node)
+
+    def _stop_type_parameters(self, node: ast.AST) -> NoReturn:
+        self._stop(node, FrontendDiagnostic.TYPE_FORM, "type parameter syntax")
+
+    def visit_TemplateStr(self, node: ast.AST) -> NoReturn:
+        self._stop(node, FrontendDiagnostic.SYNTAX_FORM, "a template string")
 
 
 def _syntax_error_stub_ast(info: ModuleSyntaxErrorInfo) -> ast.Module:

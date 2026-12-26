@@ -1920,13 +1920,7 @@ mod tests {
         let inventory = source.lowering_import_inventory(&context, &policy, &log);
         assert_eq!(
             inventory.providers.into_iter().collect::<Vec<_>>(),
-            [
-                "deferred",
-                "eager",
-                "literal",
-                "string.templatelib",
-                "typing"
-            ],
+            ["deferred", "eager", "literal", "typing"],
         );
         assert!(
             inventory.obligations.is_empty(),
@@ -1962,10 +1956,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(
-            activated.imports,
-            ["deferred", "literal", "typing", "string.templatelib"]
-        );
+        assert_eq!(activated.imports, ["deferred", "literal", "typing"]);
     }
 
     #[test]

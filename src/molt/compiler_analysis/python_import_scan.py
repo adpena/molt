@@ -76,7 +76,6 @@ from molt.compiler_analysis.python_namespace_writes import (
     python_package_name,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
-    TEMPLATE_MODULE,
     IMPORT_CALLABLES,
     PythonImportBehavior,
     PythonImportCallable,
@@ -863,7 +862,6 @@ def _collect_imports(
     imports: list[str] = []
     needs_typing = False
     needs_string_templatelib = False
-    template_str_cls = getattr(ast, "TemplateStr", None)
     base_import_context = ModuleImportContext(
         module_name,
         is_package,
@@ -2627,8 +2625,6 @@ def _collect_imports(
                         python_node_source_key(node), "expose", None, None
                     )
                 )
-        elif template_str_cls is not None and isinstance(node, template_str_cls):
-            needs_string_templatelib = True
         elif isinstance(node, ast.Call):
             _collect_import_call(node)
 
@@ -2714,8 +2710,6 @@ def _collect_imports(
         _runtime_import_protocol.append(uses_runtime_import_protocol)
     if needs_typing:
         imports.append("typing")
-    if needs_string_templatelib:
-        imports.append(TEMPLATE_MODULE)
     return imports
 
 

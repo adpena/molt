@@ -31,37 +31,37 @@ use molt_codegen_abi::{
 use molt_runtime_core::ProtectedRuntimeValue as Owned;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn none() -> u64 {
+pub(super) fn none() -> u64 {
     MoltObject::none().bits()
 }
-fn retain(py: &PyToken<'_>, bits: u64) -> u64 {
+pub(super) fn retain(py: &PyToken<'_>, bits: u64) -> u64 {
     inc_ref_bits(py, bits);
     bits
 }
-fn owned<'a>(py: &'a PyToken<'_>, bits: u64) -> Option<Owned<'a>> {
+pub(super) fn owned<'a>(py: &'a PyToken<'_>, bits: u64) -> Option<Owned<'a>> {
     let value = unsafe { Owned::from_owned_bits(py.core_token(), bits) };
     (!exception_pending(py)).then_some(value)
 }
-fn allocated(ptr: *mut u8) -> u64 {
+pub(super) fn allocated(ptr: *mut u8) -> u64 {
     if ptr.is_null() {
         none()
     } else {
         MoltObject::from_ptr(ptr).bits()
     }
 }
-fn text(py: &PyToken<'_>, value: &str) -> u64 {
+pub(super) fn text(py: &PyToken<'_>, value: &str) -> u64 {
     if exception_pending(py) {
         return none();
     }
     allocated(alloc_string(py, value.as_bytes()))
 }
-fn tuple(py: &PyToken<'_>, values: &[u64]) -> u64 {
+pub(super) fn tuple(py: &PyToken<'_>, values: &[u64]) -> u64 {
     if exception_pending(py) {
         return none();
     }
     allocated(alloc_tuple(py, values))
 }
-fn type_error<T: crate::builtins::exceptions::ExceptionSentinel>(
+pub(super) fn type_error<T: crate::builtins::exceptions::ExceptionSentinel>(
     py: &PyToken<'_>,
     message: &str,
 ) -> T {
@@ -714,7 +714,7 @@ fn instance(bits: u64) -> Option<Instance> {
 fn bad_receiver<T: crate::builtins::exceptions::ExceptionSentinel>(py: &PyToken<'_>) -> T {
     type_error(py, "invalid typing descriptor receiver")
 }
-fn is_string(value: u64) -> bool {
+pub(super) fn is_string(value: u64) -> bool {
     obj_from_bits(value)
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
@@ -724,7 +724,7 @@ fn tuple_ptr(value: u64) -> Option<*mut u8> {
         .as_ptr()
         .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TUPLE })
 }
-fn get<'a>(py: &'a PyToken<'_>, value: u64, name: NameId) -> Option<Owned<'a>> {
+pub(super) fn get<'a>(py: &'a PyToken<'_>, value: u64, name: NameId) -> Option<Owned<'a>> {
     let key = name.bits(py);
     if key == 0 {
         return None;

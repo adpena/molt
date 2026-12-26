@@ -112,6 +112,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
                     NameId::DunderDoc,
                     NativeDescriptorFlavor::Member,
                     NativeDescriptorSelector::NoSelector,
+                    None,
                     AttributeCallbacks {
                         getter: fn_ref!(tuplegetter_doc_get),
                         writers: Some([

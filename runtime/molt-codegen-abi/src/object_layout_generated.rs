@@ -1718,6 +1718,29 @@ pub struct TypingSinglePayload {
 const _: () = assert!(::core::mem::size_of::<TypingSinglePayload>() == 8);
 
 #[repr(C)]
+pub struct TemplatePayload {
+    pub strings: u64,
+    pub interpolations: u64,
+}
+const _: () = assert!(::core::mem::size_of::<TemplatePayload>() == 16);
+
+#[repr(C)]
+pub struct InterpolationPayload {
+    pub value: u64,
+    pub expression: u64,
+    pub conversion: u64,
+    pub format_spec: u64,
+}
+const _: () = assert!(::core::mem::size_of::<InterpolationPayload>() == 32);
+
+#[repr(C)]
+pub struct TemplateIteratorPayload {
+    pub template: u64,
+    pub position: u64,
+}
+const _: () = assert!(::core::mem::size_of::<TemplateIteratorPayload>() == 16);
+
+#[repr(C)]
 pub struct FunctoolsPartialPayload {
     pub func: u64,
     pub args: u64,
@@ -1945,6 +1968,61 @@ impl TypingSinglePayload {
     }
 }
 
+impl TemplatePayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 2] {
+        [self.strings, self.interpolations]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 2] {
+        [&mut self.strings, &mut self.interpolations]
+    }
+}
+
+impl InterpolationPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 4] {
+        [
+            self.value,
+            self.expression,
+            self.conversion,
+            self.format_spec,
+        ]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 4] {
+        [
+            &mut self.value,
+            &mut self.expression,
+            &mut self.conversion,
+            &mut self.format_spec,
+        ]
+    }
+}
+
+impl TemplateIteratorPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 2] {
+        [self.template, self.position]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 2] {
+        [&mut self.template, &mut self.position]
+    }
+}
+
 #[repr(C, align(8))]
 pub struct FunctoolsLruOrderWord<Order>(pub *mut Order);
 
@@ -2092,6 +2170,17 @@ pub const CLASS_SHAPED_STORAGE_ABI: u64 = crate::fingerprint_words([
     ::core::mem::offset_of!(TypingAliasPayload, value) as u64,
     ::core::mem::size_of::<TypingSinglePayload>() as u64,
     ::core::mem::offset_of!(TypingSinglePayload, value) as u64,
+    ::core::mem::size_of::<TemplatePayload>() as u64,
+    ::core::mem::offset_of!(TemplatePayload, interpolations) as u64,
+    ::core::mem::offset_of!(TemplatePayload, strings) as u64,
+    ::core::mem::size_of::<InterpolationPayload>() as u64,
+    ::core::mem::offset_of!(InterpolationPayload, conversion) as u64,
+    ::core::mem::offset_of!(InterpolationPayload, expression) as u64,
+    ::core::mem::offset_of!(InterpolationPayload, format_spec) as u64,
+    ::core::mem::offset_of!(InterpolationPayload, value) as u64,
+    ::core::mem::size_of::<TemplateIteratorPayload>() as u64,
+    ::core::mem::offset_of!(TemplateIteratorPayload, position) as u64,
+    ::core::mem::offset_of!(TemplateIteratorPayload, template) as u64,
     ::core::mem::size_of::<FunctoolsPartialPayload>() as u64,
     ::core::mem::offset_of!(FunctoolsPartialPayload, args) as u64,
     ::core::mem::offset_of!(FunctoolsPartialPayload, func) as u64,
@@ -2109,6 +2198,9 @@ pub const CLASS_SHAPED_STORAGE_ABI: u64 = crate::fingerprint_words([
     TypingParameterPayload::INSTANCE_BYTES as u64,
     TypingAliasPayload::INSTANCE_BYTES as u64,
     TypingSinglePayload::INSTANCE_BYTES as u64,
+    TemplatePayload::INSTANCE_BYTES as u64,
+    InterpolationPayload::INSTANCE_BYTES as u64,
+    TemplateIteratorPayload::INSTANCE_BYTES as u64,
     CompiledExtensionLoaderPayload::INSTANCE_BYTES as u64,
     ::core::mem::offset_of!(CompiledExtensionLoaderPayload, requested) as u64,
     FunctoolsLruPayload::<()>::INSTANCE_BYTES as u64,
@@ -2508,6 +2600,7 @@ pub enum NativeDescriptorFamily {
     Sentinel = 9,
     Context = 10,
     Typing = 11,
+    Template = 12,
 }
 impl NativeDescriptorFamily {
     const fn from_raw(raw: u64) -> Option<Self> {
@@ -2524,6 +2617,7 @@ impl NativeDescriptorFamily {
             9 => Some(Self::Sentinel),
             10 => Some(Self::Context),
             11 => Some(Self::Typing),
+            12 => Some(Self::Template),
             _ => None,
         }
     }
@@ -2662,6 +2756,32 @@ impl TypingMember {
             16 => Some(Self::Parameters),
             17 => Some(Self::Value),
             18 => Some(Self::EvaluateValue),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TemplateMember {
+    Strings = 0,
+    Interpolations = 1,
+    Values = 2,
+    Value = 3,
+    Expression = 4,
+    Conversion = 5,
+    FormatSpec = 6,
+}
+impl TemplateMember {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Strings),
+            1 => Some(Self::Interpolations),
+            2 => Some(Self::Values),
+            3 => Some(Self::Value),
+            4 => Some(Self::Expression),
+            5 => Some(Self::Conversion),
+            6 => Some(Self::FormatSpec),
             _ => None,
         }
     }
@@ -2813,6 +2933,7 @@ pub const NATIVE_DESCRIPTOR_STORAGE_ABI: u64 = crate::fingerprint_words([
     NativeDescriptorFamily::RootMetadata as u64,
     NativeDescriptorFamily::Sentinel as u64,
     NativeDescriptorFamily::StructSequence as u64,
+    NativeDescriptorFamily::Template as u64,
     NativeDescriptorFamily::Typing as u64,
     NativeDescriptorFamily::Wrapper as u64,
     NumericMember::ComplexImag as u64,
@@ -2857,6 +2978,13 @@ pub const NATIVE_DESCRIPTOR_STORAGE_ABI: u64 = crate::fingerprint_words([
     TypingMember::Qualname as u64,
     TypingMember::TypeParams as u64,
     TypingMember::Value as u64,
+    TemplateMember::Conversion as u64,
+    TemplateMember::Expression as u64,
+    TemplateMember::FormatSpec as u64,
+    TemplateMember::Interpolations as u64,
+    TemplateMember::Strings as u64,
+    TemplateMember::Value as u64,
+    TemplateMember::Values as u64,
     SentinelMember::Module as u64,
     SentinelMember::Name as u64,
     WrapperMemberSelector::Abstract as u64,
@@ -7683,12 +7811,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x17555361eccd8c8b;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x4ec3a9e4179d305e;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_17555361eccd8c8b_", $mode)
+        concat!("molt_generated_object_abi_4ec3a9e4179d305e_", $mode)
     };
 }

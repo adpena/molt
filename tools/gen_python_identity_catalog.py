@@ -157,13 +157,6 @@ class ImportCallable:
 
 
 @dataclass(frozen=True)
-class TemplateProvider:
-    module: str
-    template: str
-    interpolation: str
-
-
-@dataclass(frozen=True)
 class Schema:
     identity_bits: tuple[tuple[str, int], ...]
     member_bits: tuple[tuple[str, int], ...]
@@ -181,7 +174,6 @@ class Schema:
     native_initializers: tuple[tuple[str, tuple[str, ...]], ...]
     iterator_members: tuple[tuple[str, str, str, IteratorPayload], ...]
     import_spec_attributes: tuple[str, ...]
-    template_provider: TemplateProvider
     import_spec_initializing: str
     # (variant name, attribute): the attributes whose write changes an
     # instance's type or a closure cell's contents.
@@ -399,7 +391,6 @@ def load_schema(
         "import_callable",
         "native_initializer",
         "iterator_member",
-        "template_provider",
         "import_spec_attributes",
         "import_spec_initializing",
         "identity_write",
@@ -953,7 +944,6 @@ def load_schema(
         tuple(native_initializers),
         tuple(iterator_members),
         _import_spec_attributes(data["import_spec_attributes"]),
-        _template_provider(data["template_provider"]),
         _name(data["import_spec_initializing"], "import_spec_initializing"),
         _identity_writes(data["identity_write"]),
         _builtin_methods(data["builtin_method"]),
@@ -1069,16 +1059,6 @@ def _source_callables(
             )
         )
     return lists[0], lists[1], lists[2]
-
-
-def _template_provider(raw: object) -> TemplateProvider:
-    if not isinstance(raw, dict) or set(raw) != {"module", "template", "interpolation"}:
-        raise SchemaError("invalid template provider")
-    return TemplateProvider(
-        _name(raw["module"], "template module", dotted=True),
-        _name(raw["template"], "template constructor"),
-        _name(raw["interpolation"], "interpolation constructor"),
-    )
 
 
 def _import_spec_attributes(raw: object) -> tuple[str, ...]:
@@ -1575,9 +1555,6 @@ def render_python(schema: Schema) -> str:
     lines.append(f"ANY_CANONICAL_MODULE_IDENTITY: Final[IdentityMask] = {any_module}\n")
     lines.append(
         "# The module attributes the import protocol reads on a done module.\n"
-        f"TEMPLATE_MODULE: Final[str] = {schema.template_provider.module!r}\n"
-        f"TEMPLATE_TYPE: Final[str] = {schema.template_provider.template!r}\n"
-        f"INTERPOLATION_TYPE: Final[str] = {schema.template_provider.interpolation!r}\n"
         f"IMPORT_SPEC_ATTRIBUTES: Final[frozenset[str]] = frozenset({schema.import_spec_attributes!r})\n"
         f"IMPORT_SPEC_INITIALIZING: Final[str] = {schema.import_spec_initializing!r}\n"
         "\n\nclass IdentityWrite(StrEnum):\n"
@@ -1815,18 +1792,9 @@ def render_discovery_rust(schema: Schema) -> str:
             "pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;\n",
         ]
     )
-    # The same role fixes both the module registry slot and its member.
-    template = schema.template_provider
     lines.append(
         f'pub const TYPING_MODULE: &str = "{registry["Typing"]}";\n'
-        f'pub const TEMPLATE_MODULE: &str = "{template.module}";\n'
         f'pub const TYPE_PARAMETERS: &str = "{registry["DunderTypeParams"]}";\n'
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
-        "pub enum SyntaxMember { Template, Interpolation }\n"
-        "impl SyntaxMember { pub const fn binding(self) -> (&'static str, &'static str) { match self {\n"
-        f'Self::Template => (TEMPLATE_MODULE, "{template.template}"),\n'
-        f'Self::Interpolation => (TEMPLATE_MODULE, "{template.interpolation}"),\n'
-        "} } }\n"
     )
     spec = schema.import_spec_attributes
     lines.append(
