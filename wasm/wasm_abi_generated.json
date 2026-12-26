@@ -4560,6 +4560,10 @@
       "context": "Attached",
       "physical_symbol": "molt_bytearray_swapcase__molt_context_b975588d9db84349"
     },
+    "molt_bytearray_take_bytes": {
+      "context": "Attached",
+      "physical_symbol": "molt_bytearray_take_bytes__molt_context_b975588d9db84349"
+    },
     "molt_bytearray_title": {
       "context": "Attached",
       "physical_symbol": "molt_bytearray_title__molt_context_b975588d9db84349"
@@ -21492,6 +21496,7 @@
     "molt_bytearray_startswith_slice__molt_context_b975588d9db84349": "molt_bytearray_startswith_slice__molt_context_b975588d9db84349",
     "molt_bytearray_strip__molt_context_b975588d9db84349": "molt_bytearray_strip__molt_context_b975588d9db84349",
     "molt_bytearray_swapcase__molt_context_b975588d9db84349": "molt_bytearray_swapcase__molt_context_b975588d9db84349",
+    "molt_bytearray_take_bytes__molt_context_b975588d9db84349": "molt_bytearray_take_bytes__molt_context_b975588d9db84349",
     "molt_bytearray_title__molt_context_b975588d9db84349": "molt_bytearray_title__molt_context_b975588d9db84349",
     "molt_bytearray_translate__molt_context_b975588d9db84349": "molt_bytearray_translate__molt_context_b975588d9db84349",
     "molt_bytearray_upper__molt_context_b975588d9db84349": "molt_bytearray_upper__molt_context_b975588d9db84349",

@@ -15003,6 +15003,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_bytearray_swapcase__molt_context_b975588d9db84349",
         },
+        "molt_bytearray_take_bytes" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_bytearray_take_bytes__molt_context_b975588d9db84349",
+        },
         "molt_bytearray_title" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_bytearray_title__molt_context_b975588d9db84349",

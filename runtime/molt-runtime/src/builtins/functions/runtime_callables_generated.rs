@@ -703,6 +703,7 @@ pub(crate) mod targets {
     pub(crate) use crate::molt_bytearray_startswith_method;
     pub(crate) use crate::molt_bytearray_strip;
     pub(crate) use crate::molt_bytearray_swapcase;
+    pub(crate) use crate::molt_bytearray_take_bytes;
     pub(crate) use crate::molt_bytearray_title;
     pub(crate) use crate::molt_bytearray_translate;
     pub(crate) use crate::molt_bytearray_upper;

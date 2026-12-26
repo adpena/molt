@@ -660,6 +660,7 @@ pub enum RuntimeCallable {
     molt_bytearray_startswith_method = 0xFFFFFF39DC969028,
     molt_bytearray_strip = 0xFFFFFFB2BAA429DC,
     molt_bytearray_swapcase = 0xFFFFFFDC8FBD3461,
+    molt_bytearray_take_bytes = 0xFFFFFF15DDC1F156,
     molt_bytearray_title = 0xFFFFFF7C4A8BA4AA,
     molt_bytearray_translate = 0xFFFFFFDD74858DD8,
     molt_bytearray_upper = 0xFFFFFF6E7E6C221A,
@@ -4089,6 +4090,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_bytearray_startswith_method.key() == runtime_callable_key("molt_bytearray_startswith_method"));
     assert!(RuntimeCallable::molt_bytearray_strip.key() == runtime_callable_key("molt_bytearray_strip"));
     assert!(RuntimeCallable::molt_bytearray_swapcase.key() == runtime_callable_key("molt_bytearray_swapcase"));
+    assert!(RuntimeCallable::molt_bytearray_take_bytes.key() == runtime_callable_key("molt_bytearray_take_bytes"));
     assert!(RuntimeCallable::molt_bytearray_title.key() == runtime_callable_key("molt_bytearray_title"));
     assert!(RuntimeCallable::molt_bytearray_translate.key() == runtime_callable_key("molt_bytearray_translate"));
     assert!(RuntimeCallable::molt_bytearray_upper.key() == runtime_callable_key("molt_bytearray_upper"));

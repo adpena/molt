@@ -615,6 +615,68 @@ pub(crate) fn molt_bytearray_resize_attached_body(
     })
 }
 
+pub(crate) fn molt_bytearray_take_bytes_attached_body(
+    _py: &crate::PyToken<'_>,
+    bytearray_bits: u64,
+    count_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let none = MoltObject::none().bits();
+        let bytearray_ptr = match obj_from_bits(bytearray_bits).as_ptr() {
+            Some(ptr) if unsafe { object_type_id(ptr) } == TYPE_ID_BYTEARRAY => ptr,
+            _ => {
+                return raise_exception::<_>(
+                    _py,
+                    BuiltinExc::TypeError,
+                    "bytearray.take_bytes expects bytearray",
+                );
+            }
+        };
+        let requested = if obj_from_bits(count_bits).is_none() {
+            None
+        } else {
+            let error = "n must be an integer or None";
+            match crate::builtins::numbers::index_i64_with_overflow(_py, count_bits, error, None) {
+                Some(count) => Some(count),
+                None => return none,
+            }
+        };
+        // `__index__` can resize the bytearray, so its length is read after it.
+        let size = unsafe { bytearray_len(bytearray_ptr) };
+        let count = match requested {
+            None => size as i64,
+            Some(count) if count < 0 => count + size as i64,
+            Some(count) => count,
+        };
+        if count < 0 || count > size as i64 {
+            let msg = format!("can't take {count} bytes outside size {size}");
+            return raise_exception::<_>(_py, BuiltinExc::IndexError, &msg);
+        }
+        let count = count as usize;
+        unsafe {
+            if let Err(error) =
+                crate::object::buffer_exports::bytearray_require_unexported(_py, bytearray_ptr)
+            {
+                return error;
+            }
+            let taken = alloc_bytes(_py, &bytearray_bytes(bytearray_ptr)[..count]);
+            if taken.is_null() {
+                return none;
+            }
+            let taken = MoltObject::from_ptr(taken).bits();
+            if bytearray_mutate(_py, bytearray_ptr, size - count, |elems| {
+                elems.drain(..count);
+            })
+            .is_none()
+            {
+                dec_ref_bits(_py, taken);
+                return none;
+            }
+            taken
+        }
+    })
+}
+
 fn bytes_decode_impl(
     _py: &PyToken<'_>,
     hay_bits: u64,

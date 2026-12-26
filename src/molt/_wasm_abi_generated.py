@@ -32638,6 +32638,7 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     'molt_bytearray_startswith_slice': RuntimeExecutionAbi('Attached', 'molt_bytearray_startswith_slice__molt_context_b975588d9db84349'),
     'molt_bytearray_strip': RuntimeExecutionAbi('Attached', 'molt_bytearray_strip__molt_context_b975588d9db84349'),
     'molt_bytearray_swapcase': RuntimeExecutionAbi('Attached', 'molt_bytearray_swapcase__molt_context_b975588d9db84349'),
+    'molt_bytearray_take_bytes': RuntimeExecutionAbi('Attached', 'molt_bytearray_take_bytes__molt_context_b975588d9db84349'),
     'molt_bytearray_title': RuntimeExecutionAbi('Attached', 'molt_bytearray_title__molt_context_b975588d9db84349'),
     'molt_bytearray_translate': RuntimeExecutionAbi('Attached', 'molt_bytearray_translate__molt_context_b975588d9db84349'),
     'molt_bytearray_upper': RuntimeExecutionAbi('Attached', 'molt_bytearray_upper__molt_context_b975588d9db84349'),

@@ -12073,6 +12073,9 @@ name = "molt_bytearray_strip"
 name = "molt_bytearray_swapcase"
 
 [[runtime_callable]]
+name = "molt_bytearray_take_bytes"
+
+[[runtime_callable]]
 name = "molt_bytearray_title"
 
 [[runtime_callable]]
