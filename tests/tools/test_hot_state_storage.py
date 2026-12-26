@@ -253,6 +253,54 @@ def test_guard_admits_the_managed_artifact_volume_only_for_hot_pressure(
         lease.release()
 
 
+def test_daily_cargo_targets_do_not_repeat_the_selected_root(tmp_path: Path) -> None:
+    from tools.molt_dev_storage import _collect_cargo_targets
+
+    selected, extra, hot = (tmp_path / name for name in ("selected", "extra", "hot"))
+    for root in (selected, extra, hot):
+        target = root / "target/checkouts/idle"
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").write_text(
+            "Signature: 8a477f597d28d172789f06886806bc55\n"
+        )
+    _bind(extra, hot)
+    env = {"MOLT_EXT_ROOT": str(selected), "MOLT_EXTERNAL_ARTIFACT_ROOTS": str(extra)}
+    for swept, expected in [
+        (None, [selected, extra, hot]),
+        (frozenset([selected]), [extra, hot]),
+    ]:
+        rows = _collect_cargo_targets(tmp_path, env, apply=False, swept=swept)
+        assert sorted(row["path"] for row in rows) == sorted(
+            str(root / "target/checkouts/idle") for root in expected
+        )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX interrupted open")
+def test_daily_supplemental_discovery_stops_before_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import checkout_state
+    from tools.molt_dev_storage import _collect_cargo_targets
+
+    discover = default_paths.hot_state
+
+    def lookup(path: Path) -> default_paths.HotState | None:
+        try:
+            return discover(path)
+        except OSError:
+            return None  # Non-strict path lookups may absorb filesystem errors.
+
+    monkeypatch.setattr(default_paths, "hot_state", lookup)
+    blocked = tmp_path / default_paths.HOT_STATE_RECORD
+    os.mkfifo(blocked)
+    monkeypatch.setattr(checkout_state, "WALK_BUDGET_S", 0.05)
+    env = {"MOLT_EXT_ROOT": str(tmp_path)}
+    rows = _collect_cargo_targets(tmp_path, env, apply=True, swept=frozenset())
+    assert len(rows) == 1 and "daily walk budget" in str(rows[0]["error"])
+    blocked.unlink()
+    assert _collect_cargo_targets(tmp_path, env, apply=True, swept=frozenset()) == []
+
+
 def test_storage_trim_sees_both_managed_guard_roots_under_queue_custody(
     tmp_path: Path,
 ) -> None:

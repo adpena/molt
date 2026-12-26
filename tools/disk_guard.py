@@ -2765,7 +2765,7 @@ def collect(
     ]
 
 
-def _live_checkouts(root: Path) -> tuple[Path, ...]:
+def _live_checkouts(root: Path) -> Iterable[Path]:
     """Every live worktree of the artifact root's families, for liveness.
 
     ``registered_worktree_roots`` keeps only worktrees inside the artifact
@@ -2775,15 +2775,11 @@ def _live_checkouts(root: Path) -> tuple[Path, ...]:
     running checkout's family is read without the scope filter."""
     from molt.source_root import compiler_source_root
 
-    live = set(registered_worktree_roots(root))
-    directories = git_directories(compiler_source_root())
-    if directories is not None:
-        live.update(
-            _registered_worktrees_from_common(
-                directories[1], scope=Path(os.path.abspath(os.sep))
-            )
+    yield from registered_worktree_roots(root)
+    if directories := git_directories(compiler_source_root()):
+        yield from _registered_worktrees_from_common(
+            directories[1], scope=Path(os.path.abspath(os.sep))
         )
-    return tuple(sorted(live, key=_norm))
 
 
 def retire_environments(
@@ -2927,7 +2923,7 @@ def collect_due(
     *,
     root: str | os.PathLike[str] | None = None,
     env: Mapping[str, str] | None = None,
-    auxiliary: Callable[[], None] | None = None,
+    auxiliary: Callable[[frozenset[Path]], None] | None = None,
     pressure_only: bool = False,
 ) -> list[ReclaimResult]:
     """Collect one due maintenance attempt, holding admission through completion.
@@ -2950,7 +2946,8 @@ def collect_due(
             ]
         results = collect(root=resolved_root, env=environment)
         if auxiliary is not None:
-            auxiliary()
+            scopes = (run.scope_roots for run in results if run.operation == "gc")
+            auxiliary(frozenset(Path(path) for scope in scopes for path in scope))
         return results
 
 

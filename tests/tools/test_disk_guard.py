@@ -1859,6 +1859,11 @@ def test_daily_pressure_uses_hot_free_space_and_keeps_cross_volume_custody(
 
     monkeypatch.setattr(dg, "_device_of", device)
     monkeypatch.setattr(dg, "_default_free_fn", free)
+
+    def forbidden_inventory(_root: Path) -> Iterator[Path]:
+        yield pytest.fail("no legacy image needs a cross-volume checkout inventory")
+
+    monkeypatch.setattr(dg, "_live_checkouts", forbidden_inventory)
     hot_pressure, _, _, artifact_pressure = dg.collect(root=artifact, env={})
 
     assert hot_pressure.root == str(hot)
@@ -5836,7 +5841,7 @@ def test_external_llvm_use_writes_only_admitted_control_files(
     }[selector]
     environment = {**sdk_environment, name: str(prefix)}
     with (
-        storage_write_check(ROOT, environment),
+        storage_write_check(tmp_path, environment),
         toolchain_state_use((prefix,), create=True),
     ):
         pass
@@ -5844,7 +5849,7 @@ def test_external_llvm_use_writes_only_admitted_control_files(
     assert written
     assert all(
         not claim.path.is_relative_to(prefix)
-        for claim in checkout_state_control_claims(ROOT, environment)
+        for claim in checkout_state_control_claims(tmp_path, environment)
     )
 
 
@@ -5865,7 +5870,7 @@ def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
     (prefix / "sdk").mkdir(parents=True)
     environment = {**sdk_environment, "WASI_SDK_PATH": str(prefix / "sdk")}
     with (
-        storage_write_check(ROOT, environment),
+        storage_write_check(tmp_path, environment),
         toolchain_state_use((prefix,), create=True),
     ):
         pass

@@ -20,7 +20,7 @@ import shutil
 import stat
 import time
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -683,7 +683,7 @@ def retire_checkout_bytecode(
 def retire_unused(
     artifact_root: Path,
     *,
-    checkouts: Sequence[Path],
+    checkouts: Iterable[Path],
     now: float | None = None,
     apply: bool = True,
 ) -> list[dict[str, str]]:
@@ -732,13 +732,17 @@ def retire_unused(
             )
         retired.extend(_prune_bytecode(root / _BYTECODE_DIRNAME, apply))
     # The images the shared environments replaced: one directory per checkout.
-    live = {checkout_component(path): path for path in checkouts}
     legacy = artifact_root / "build-environments" / "development"
-    # No live checkout found: liveness is unknown, so nothing legacy retires.
-    if legacy.is_dir() and live:
+    # Only a legacy image can require a cross-volume Git inventory.
+    live = None
+    if legacy.is_dir():
         for owner in sorted(legacy.iterdir()):
             if owner.name.startswith(".") or owner.is_symlink() or not owner.is_dir():
                 continue
+            if live is None:
+                live = {checkout_component(path): path for path in checkouts}
+                if not live:
+                    break  # Unknown liveness retains every legacy image.
             checkout = live.get(owner.name)
             if checkout is not None:
                 # A live checkout gives up its image a day after it gained the

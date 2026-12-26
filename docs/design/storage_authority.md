@@ -965,6 +965,22 @@ and cannot switch under a running build.
   listed root that exists, each with its hot mirror, so a root the list still
   names keeps its targets visible after the binding moves.
 
+The daily collector passes the Cargo roots already examined to the
+auxiliary trim. Each remaining root gets one scan under the full set of
+target protections. Manual trim still visits the complete set. On POSIX
+the detached collector gives read-only root discovery one daily walk
+budget. Expiry is a failed maintenance result and prevents supplemental
+Cargo retirement. The timer is disarmed before acquiring a retirement
+lease. It does not bound later I/O, manual trim or Windows discovery.
+
+Count each cache path once before applying recency and byte limits. A
+second reference cannot charge the same bytes again or occupy another
+retention slot. Resolve the worktree family for legacy Python environment
+retirement only on the first actual legacy image. Collect modern shared
+environments and bytecode independently. Scanning all worktrees when
+the legacy directory was absent blocked even an isolated pressure test
+in an external checkout's Git pointer read on 2026-12-26.
+
 A hot shortfall only affects writers using that mirror. Selecting the
 artifact root fixes the checkout target even when a previous mirror has
 space or an older target. Only retirement reads both coordinates.

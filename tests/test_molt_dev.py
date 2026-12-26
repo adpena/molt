@@ -18882,8 +18882,9 @@ class TestStorageAuthority:
             ),
         )
         rows = molt_dev_storage.retire_regenerable(
-            roots, kind="ruff-cache", now=now, apply=True
+            [*roots, roots[0]], kind="ruff-cache", now=now, apply=True
         )
+        assert len(rows) == len(roots)
         assert roots[0].is_dir() and roots[1].is_dir() and not roots[2].exists()
         assert [row["path"] for row in rows if row["action"] == "retire"] == [
             str(roots[2])
@@ -19036,13 +19037,9 @@ class TestStorageAuthority:
 
         calls = []
         monkeypatch.setattr(disk_guard, "collect", lambda **_: [])
-        disk_guard.collect_due(
-            root=tmp_path, env={}, auxiliary=lambda: calls.append("trim")
-        )
-        disk_guard.collect_due(
-            root=tmp_path, env={}, auxiliary=lambda: calls.append("duplicate")
-        )
-        assert calls == ["trim"]
+        for _ in range(2):
+            disk_guard.collect_due(root=tmp_path, env={}, auxiliary=calls.append)
+        assert calls == [frozenset()]
 
     @pytest.mark.parametrize("ambient_temp", [False, True])
     def test_landing_gate_environment_carries_the_canonical_run_context(
