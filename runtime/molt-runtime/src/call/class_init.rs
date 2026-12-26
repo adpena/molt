@@ -1,5 +1,6 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::builtins::attr::lookup_special_method;
 use crate::builtins::exceptions::{
     exception_layout_kind_for_class, exception_typed_fields_replace_internal,
     molt_exception_init_attached_body, molt_exceptiongroup_init_attached_body,
