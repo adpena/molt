@@ -13,6 +13,7 @@ fn cache() -> NativeObjectCache {
     ));
     NativeObjectCache {
         object_root: cache_root.join("objects"),
+        refused_root: cache_root.clone(),
         cache_root,
         authority: ObjectAuthority::from_manifest(&serde_json::json!({"compiler_fingerprint": "compiler-a", "cache_variant": "profile=dev;codegen_env=a", "executing_backend_sha256": "binary-a", "effective_codegen": "isa-a"})).unwrap(),
         executable: std::env::current_exe().unwrap(),
@@ -187,6 +188,7 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
         let other = NativeObjectCache {
             object_root: cache.object_root.clone(),
             cache_root: cache.cache_root.clone(),
+            refused_root: cache.refused_root.clone(),
             authority: ObjectAuthority::from_manifest(&changed_authority).unwrap(),
             executable: cache.executable.clone(),
             stamp: cache.stamp,

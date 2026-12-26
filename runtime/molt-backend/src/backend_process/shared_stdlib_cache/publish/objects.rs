@@ -30,8 +30,11 @@ const MAX_ORIGIN_BYTES: usize = 16_384;
 pub(crate) struct NativeObjectCache {
     /// Only constituent objects can outlive the run that links them.
     object_root: PathBuf,
-    /// Request-owned projections, application plans and refused emissions.
+    /// Request-owned projections and application plans.
     cache_root: PathBuf,
+    /// Refused emissions. An error names one, so they outlive the request and
+    /// end with the run.
+    refused_root: PathBuf,
     authority: ObjectAuthority,
     /// The backend executable whose bytes the authority binds, and its file
     /// stamp when they were hashed. Workers run that path; a rebuild that
@@ -260,16 +263,21 @@ impl NativeObjectCache {
         };
         eprintln!("MOLT_BACKEND: native objects keyed by {basis}");
         let cache_root = stdlib_archive_cache_root(archive)?;
-        let object_root = environment
+        let run = environment
             .var_os(BackendEnv::MOLT_RUN_WORKSPACE)
             .filter(|workspace| !workspace.is_empty() && cache_root.starts_with(workspace))
+            .map(PathBuf::from);
+        let object_root = run
+            .as_ref()
             .and_then(|_| environment.var_os(BackendEnv::MOLT_CACHE))
             .filter(|root| !root.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| cache_root.clone());
+        let refused_root = run.unwrap_or_else(|| cache_root.clone());
         Ok(Some(Self {
             object_root,
             cache_root,
+            refused_root,
             authority: ObjectAuthority::from_manifest(&authority)?,
             executable,
             stamp,
@@ -392,7 +400,7 @@ impl NativeObjectCache {
     /// the same input holds different bytes. Outside every entry directory, so
     /// keeping it is not a use of the entry; eviction owns no name here.
     fn refused_object_path(&self, key: &[u8; 32], digest: &[u8; 32]) -> PathBuf {
-        self.cache_root.join("native-stdlib-refused").join(format!(
+        self.refused_root.join("native-stdlib-refused").join(format!(
             "{}-{}.o",
             bytes_to_lower_hex(key),
             bytes_to_lower_hex(digest)
