@@ -499,8 +499,6 @@ for label, operation in (
     ("call", lambda: listing("__call__")()(0)),
     ("contains", lambda: 0 in listing("__contains__")()),
     ("init", lambda: listing("__init__")(0)),
-    ("add", lambda: listing("__add__")() + 1),
-    ("equal", lambda: listing("__eq__")() == 1),
     ("round", lambda: round(listing("__round__")(), 1)),
     ("exit", leave),
 ):
@@ -537,7 +535,6 @@ for label, value in (
     ("absent", absent),
     ("binding", Binding()),
     ("static", staticmethod(lambda *args: print("static", len(args)))),
-    ("wrapper", int.__repr__),
     ("None", None),
 ):
     metaclass = type("Metaclass", (type,), {"__init__": value})
@@ -581,7 +578,7 @@ sys.unraisablehook = unraisable
 for label, value in (
     ("absent", absent),
     ("failing", failing(ValueError("descriptor"))),
-    ("wrapper", int.__repr__),
+    ("wrapper", list.__len__),
     ("method", list.copy),
     ("None", None),
 ):

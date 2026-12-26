@@ -1,3 +1,4 @@
+# MOLT_ENV: MOLT_CAPABILITIES=fs,env,time,random,os.getpid
 """Purpose: ModuleSpec type identity, construction, parent and mutation contract."""
 
 import _frozen_importlib
