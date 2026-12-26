@@ -29,7 +29,8 @@ for read in (
         read()
     except (AttributeError, TypeError) as error:
         print(type(error).__name__, error)
-print(type(union_type).__repr__, type(union_type).__or__)
+print(type(union_type).__repr__, type(union_type).__or__, "__module__" in type(union_type).__dict__)
+print(repr(union_type.__eq__).split(" at 0x")[0], repr([].append).split(" at 0x")[0])
 print(union_type.__args__)
 print(repr(list[int | str]))
 print(isinstance(alias_list, type(list[int])))

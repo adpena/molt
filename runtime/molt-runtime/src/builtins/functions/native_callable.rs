@@ -1088,7 +1088,7 @@ pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> 
                     return None;
                 }
             };
-            let receiver_type = format_class_name_bytes(class);
+            let receiver_type = crate::builtins::classes::class_tp_name(py, class);
             dec_ref_bits(py, class);
             let address = obj_from_bits(receiver)
                 .as_ptr()

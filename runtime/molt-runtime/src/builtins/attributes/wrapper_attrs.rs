@@ -211,8 +211,8 @@ pub(crate) struct WrapperMembersPublication<'guard> {
     version_key: u64,
     staged_owners: Vec<PtrDropGuard<'guard>>,
     publications: Vec<(Option<*mut u8>, *mut u8, *mut u8)>,
-    /// The class of `int | str` and its name on the new target.
-    union_name: Option<(*mut u8, u64)>,
+    /// The class of `int | str`, with its name and its module on the new target.
+    union_name: Option<(*mut u8, u64, u64)>,
     native_invalidation: molt_cpython_abi::api::typeobj::TypeNamespaceInvalidation,
 }
 
@@ -223,13 +223,14 @@ impl<'guard> WrapperMembersPublication<'guard> {
             for &(_, live, staged) in &self.publications {
                 crate::object::ops::dict_publish_staged(py, live, staged);
             }
-            if let Some((class, name)) = self.union_name {
-                layout::class_publish_static_name(py, class, name);
-            }
             for &(class, _, _) in &self.publications {
                 if let Some(class) = class {
                     class_bump_layout_version(class);
                 }
+            }
+            if let Some((class, name, module)) = self.union_name {
+                layout::class_publish_static_name(py, class, name, module);
+                class_bump_layout_version(class);
             }
             runtime_state(py)
                 .attributes
@@ -437,7 +438,8 @@ pub(crate) fn prepare_wrapper_members<'guard>(
         let name_owner = PtrDropGuard::new(py, obj_from_bits(name_bits).as_ptr()?);
         let mut union_name = None;
         if crate::NameId::from_bits(py, layout::class_name_bits(union_class)) != Some(name) {
-            // The name of a static class that C holds cannot change.
+            // A static class has only a compact C view, whose name cannot
+            // change. The call refuses when C holds one, and changes nothing.
             if !molt_cpython_abi::bridge::GLOBAL_BRIDGE.update_type_identity_view(
                 builtins.union_type,
                 name_bits,
@@ -446,21 +448,10 @@ pub(crate) fn prepare_wrapper_members<'guard>(
                 crate::cpython_abi_hooks::propagate_native_failure(py, "union class name");
                 return None;
             }
-            let dictionary = class_dict_bits(union_class);
-            let live = obj_from_bits(dictionary).as_ptr()?;
-            let staged_bits = crate::object::ops_dict::molt_dict_copy_attached_body(py, dictionary);
-            let staged = obj_from_bits(staged_bits).as_ptr()?;
-            staged_owners.push(PtrDropGuard::new(py, staged));
-            let key = crate::NameId::DunderModule.owned_bits(py)?;
-            let _key_owner = PtrDropGuard::new(py, obj_from_bits(key).as_ptr()?);
             let module_bits = module.owned_bits(py)?;
-            let _module_owner = PtrDropGuard::new(py, obj_from_bits(module_bits).as_ptr()?);
-            if !dict_set_in_place(py, staged, key, module_bits) {
-                return None;
-            }
-            publications.push((Some(union_class), live, staged));
+            staged_owners.push(PtrDropGuard::new(py, obj_from_bits(module_bits).as_ptr()?));
             staged_owners.push(name_owner);
-            union_name = Some((union_class, name_bits));
+            union_name = Some((union_class, name_bits, module_bits));
         }
 
         // Hook installation readies static types before the compiled entry can
