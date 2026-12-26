@@ -178,41 +178,32 @@ def configured_artifact_root_text(env: Mapping[str, str] | None = None) -> str |
     return raw or None
 
 
-def _run_and_owner(env: Mapping[str, str] | None) -> tuple[Path, Path] | None:
-    """The declared run workspace and the artifact root this process selected."""
-    view = os.environ if env is None else env
-    workspace = view.get("MOLT_RUN_WORKSPACE")
-    owner = configured_artifact_root_text(view) if workspace else None
-    if not workspace or not owner:
-        return None
-    return Path(workspace).resolve(), Path(owner).resolve()
-
-
 def run_workspace(env: Mapping[str, str] | None = None) -> Path | None:
     """A nested artifact authority never inherits its parent's workspace."""
-    declared = _run_and_owner(env)
-    if declared is None:
+    view = os.environ if env is None else env
+    workspace = view.get("MOLT_RUN_WORKSPACE")
+    if not workspace:
         return None
-    workspace, owner = declared
-    return workspace if workspace.is_relative_to(owner) else None
+    owner = configured_artifact_root_text(view)
+    if not owner:
+        return None
+    path = Path(workspace).resolve()
+    return path if path.is_relative_to(Path(owner).resolve()) else None
 
 
 def run_private_root(cache: Path, env: Mapping[str, str] | None = None) -> Path | None:
-    """Where bytes that no later run reads go, when ``cache`` outlives this run.
+    """The run's workspace, when ``cache`` outlives the run.
 
-    That is the run's workspace, or an artifact root nested inside it: a test
-    session binds its own root in the workspace and keeps the host's cache to
-    reuse objects. A cache that already lies in the workspace ends with the run.
+    Bytes that no later build reads go there. The artifact root has no say: a
+    test session binds its own root, yet keeps the host's cache for objects. A
+    cache inside the workspace already ends with the run.
     """
-    declared = _run_and_owner(env)
-    if declared is None:
+    view = os.environ if env is None else env
+    declared = view.get("MOLT_RUN_WORKSPACE")
+    if not declared:
         return None
-    workspace, owner = declared
-    if cache.resolve().is_relative_to(workspace):
-        return None
-    if workspace.is_relative_to(owner):
-        return workspace
-    return owner if owner.is_relative_to(workspace) else None
+    workspace = Path(declared).resolve()
+    return None if cache.resolve().is_relative_to(workspace) else workspace
 
 
 @functools.lru_cache(maxsize=1)

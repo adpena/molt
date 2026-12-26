@@ -97,35 +97,22 @@ def test_build_scope_owns_cached_managed_target_and_control(tmp_path, monkeypatc
         assert allowed is True
 
 
-@pytest.mark.parametrize(
-    ("artifact_root", "cache", "private"),
-    [
-        ("host", "host/.molt_cache", "host/run"),
-        ("host/run/session", "host/.molt_cache", "host/run/session"),
-        ("host/run/session", "host/run/session/case", None),
-        ("other", "host/.molt_cache", None),
-    ],
-    ids=["gate", "test-session", "cache-in-run", "unrelated-root"],
-)
-def test_a_run_never_leaves_a_private_archive_in_a_cache_that_outlives_it(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    artifact_root: str,
-    cache: str,
-    private: str | None,
+@pytest.mark.parametrize("cache", ["host/.molt_cache", "host/run/session/case"])
+def test_a_run_leaves_no_private_archive_in_a_cache_that_outlives_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache: str
 ) -> None:
-    monkeypatch.setenv("MOLT_RUN_WORKSPACE", str(tmp_path / "host/run"))
-    monkeypatch.setenv("MOLT_EXT_ROOT", str(tmp_path / artifact_root))
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / cache))
+    run = tmp_path / "host/run"
+    selected = tmp_path / cache
+    monkeypatch.setenv("MOLT_RUN_WORKSPACE", str(run))
+    monkeypatch.setenv("MOLT_EXT_ROOT", str(run / "session"))
+    monkeypatch.setenv("MOLT_CACHE", str(selected))
     with build_output_layout.build_scope():
         root = build_output_layout._resolve_cache_root(tmp_path, None)
         assert root == build_output_layout._resolve_cache_root(tmp_path, None)
-        if private is None:
-            assert root == tmp_path / cache
-            return
-        assert root.is_relative_to(tmp_path / private)
+        assert root.is_relative_to(run)
+        root.mkdir(parents=True, exist_ok=True)
         (root / "stdlib.a").write_bytes(b"archive")
-    assert not root.exists()
+    assert root.exists() is (root == selected)
 
 
 @pytest.mark.parametrize("materialize", [False, True])
