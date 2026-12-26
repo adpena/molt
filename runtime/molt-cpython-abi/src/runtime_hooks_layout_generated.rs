@@ -1688,7 +1688,7 @@ pub struct RuntimeHooks {
 }
 
 pub const RUNTIME_HOOKS_ABI_MAGIC: u64 = 0x4d4f4c54484f4f4b;
-pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 98;
+pub const RUNTIME_HOOKS_ABI_VERSION: u32 = 99;
 
 impl RuntimeHookTableIdentity {
     pub const CURRENT: Self = Self(molt_codegen_abi::fingerprint_words([

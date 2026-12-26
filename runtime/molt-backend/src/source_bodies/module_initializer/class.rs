@@ -552,7 +552,7 @@ impl<'t> Emitter<'t> {
             .filter(|symbol| !symbol.is_empty() && **symbol != own)
             .ok_or(BodyRefusal::MissingSymbol)?;
         let layout = &plan.code;
-        let name = format!("<generic parameters of {}>", plan.binding);
+        let name = format!("<generic parameters of {}>", plan.name);
         let declaration = CompiledDeclaration {
             first_line: plan.first_line,
             posonly: 0,

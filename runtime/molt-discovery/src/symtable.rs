@@ -1638,7 +1638,7 @@ impl<'a> Builder<'a> {
                 let generic = !type_params.is_empty();
                 if generic {
                     self.enter_type_param_block(
-                        name,
+                        self.tree.definition_name(id).unwrap_or(name),
                         TypeParameterOwner::Function {
                             keyword_defaults: kw_defaults.iter().any(Option::is_some),
                         },
@@ -1682,7 +1682,8 @@ impl<'a> Builder<'a> {
                 let saved = self.private.clone();
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(name, TypeParameterOwner::Class, line)?;
+                    let spelled = self.tree.definition_name(id).unwrap_or(name);
+                    self.enter_type_param_block(spelled, TypeParameterOwner::Class, line)?;
                     self.private = Some(name.clone());
                     self.mangled.push(HashSet::new());
                     let set = self.mangled.len() - 1;
@@ -1727,15 +1728,15 @@ impl<'a> Builder<'a> {
                 let Node::Name { id: alias, .. } = self.node(*name) else {
                     unreachable!("a type alias names a Name")
                 };
+                let name = self.tree.definition_name(id).unwrap_or(alias);
                 let in_class = self.entries[self.cur()].block == Block::Class;
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(alias, TypeParameterOwner::Alias, line)?;
+                    self.enter_type_param_block(name, TypeParameterOwner::Alias, line)?;
                     for &param in type_params {
                         self.type_param(param)?;
                     }
                 }
-                let name = self.tree.definition_name(id).unwrap_or(alias);
                 let entry = self.enter_block(Block::TypeAlias, name, line)?;
                 self.writes.aliases.insert(id, entry);
                 self.ste().type_expression = Some(*value);

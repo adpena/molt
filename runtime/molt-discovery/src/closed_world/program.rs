@@ -96,8 +96,9 @@ pub struct ClassStatementPlan<'a> {
 
 /// The code object that evaluates a statement's type parameters (PEP 695).
 pub struct TypeParameterPlan<'a> {
-    /// Its name encloses the source spelling, which is never mangled.
-    pub binding: &'a str,
+    /// The name of the statement as the source spells it. A private name in a
+    /// class keeps its spelling here.
+    pub name: &'a str,
     pub first_line: u32,
     pub code: CodeNameLayout<'a>,
 }
@@ -744,21 +745,11 @@ impl ProgramSource {
 
     /// The scope around a generic class, function or alias.
     pub fn type_parameter_scope(&self, owner: NodeId) -> Option<TypeParameterPlan<'_>> {
-        let (binding, decorators) = match self.tree.node(owner) {
-            Node::ClassDef {
-                name,
-                decorator_list,
-                ..
+        let decorators = match self.tree.node(owner) {
+            Node::ClassDef { decorator_list, .. } | Node::FunctionDef { decorator_list, .. } => {
+                decorator_list.as_slice()
             }
-            | Node::FunctionDef {
-                name,
-                decorator_list,
-                ..
-            } => (name, decorator_list.as_slice()),
-            Node::TypeAlias { name, .. } => match self.tree.node(*name) {
-                Node::Name { id, .. } => (id, &[][..]),
-                _ => return None,
-            },
+            Node::TypeAlias { .. } => &[],
             _ => return None,
         };
         let rows = &self.code_metadata.type_parameters;
@@ -767,7 +758,7 @@ impl ProgramSource {
             .ok()?;
         let scope = &rows[index];
         Some(TypeParameterPlan {
-            binding,
+            name: self.tree.definition_name(owner)?,
             first_line: self.definition_first_line(self.tree.position(owner)?.line, decorators),
             code: self.scopes().type_parameter_layout(
                 &self.tree,

@@ -2061,7 +2061,10 @@ impl<'t> Emitter<'t> {
         cell: String,
         pos: Option<Position>,
     ) -> Operand {
-        if self.callable_scope.is_some_and(|(_, scope)| scope == owner) {
+        // A type parameter scope runs here inline, but it has its own frame. A
+        // cell of the function around it is a free variable there.
+        let own_frame = self.type_slots.is_none();
+        if own_frame && self.callable_scope.is_some_and(|(_, scope)| scope == owner) {
             let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
             self.check_local(&value, name, pos);
             value

@@ -815,7 +815,8 @@ magic = 0x4d4f_4c54_484f_4f4b
 # Version 80 binds the CPython 3.15 GIL split native refcount prefix.
 # Version 81 binds the CPython 3.15 thread and error-state C views.
 # Version 98 authenticates the callback order, signature, records and name catalogue.
-version = 98
+# Version 99 adds PythonConstructor to the type metadata fields.
+version = 99
 callback_carriers = [
   { name = "DictPublishCallback", args = [["", "*mut std::ffi::c_void"]], result = "i32" },
   { name = "ExtensionInitCallback", args = [], result = "*mut crate::abi_types::PyObject" },
