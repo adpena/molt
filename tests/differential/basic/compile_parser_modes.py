@@ -32,11 +32,12 @@ def main() -> None:
     _syntax_error("bad-bytes", b"'\xe9'", "exec")
     _syntax_error("bad-cookie", b"# coding: nope\n1", "exec")
     _syntax_error("bad-mark", b"\xef\xbb\xbf# coding: latin-1\n1", "exec")
-    for source in ("1\0", b"1\0", 1, None, "'\ud800'", memoryview(b"1x1x")[::2]):
-        try:
-            compile(source, "<compile-parser-modes>", "exec")
-        except (SyntaxError, TypeError, UnicodeEncodeError) as exc:
-            print("source", type(exc).__name__, exc)
+    for source in ("1\0", b"1\0", b"'\xe9'\0", b"# coding: nope\n1\0", 1, None, "'\ud800'", memoryview(b"1x1x")[::2]):
+        for mode in ("exec", "wrong"):
+            try:
+                compile(source, "<compile-parser-modes>", mode)
+            except (SyntaxError, TypeError, ValueError) as exc:
+                print("source", type(exc).__name__, exc)
 
     _syntax_error("bad-parse", "def f(:\n    pass\n", "exec")
     _syntax_error("bad-indent", "if True:\npass\n", "exec")
