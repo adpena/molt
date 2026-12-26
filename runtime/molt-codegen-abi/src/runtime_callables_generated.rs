@@ -3033,7 +3033,6 @@ pub enum RuntimeCallable {
     molt_typing_get_args = 0xFFFFFFE4802C8723,
     molt_typing_get_origin = 0xFFFFFF420D1BE4E0,
     molt_typing_idfunc = 0xFFFFFFAF45D7831F,
-    molt_typing_type_param = 0xFFFFFF7B25654271,
     molt_typing_types = 0xFFFFFFCD2BBF6F91,
     molt_unicodedata_bidirectional = 0xFFFFFF048BF254A9,
     molt_unicodedata_category = 0xFFFFFF3951A11DF8,
@@ -6460,7 +6459,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_typing_get_args.key() == runtime_callable_key("molt_typing_get_args"));
     assert!(RuntimeCallable::molt_typing_get_origin.key() == runtime_callable_key("molt_typing_get_origin"));
     assert!(RuntimeCallable::molt_typing_idfunc.key() == runtime_callable_key("molt_typing_idfunc"));
-    assert!(RuntimeCallable::molt_typing_type_param.key() == runtime_callable_key("molt_typing_type_param"));
     assert!(RuntimeCallable::molt_typing_types.key() == runtime_callable_key("molt_typing_types"));
     assert!(RuntimeCallable::molt_unicodedata_bidirectional.key() == runtime_callable_key("molt_unicodedata_bidirectional"));
     assert!(RuntimeCallable::molt_unicodedata_category.key() == runtime_callable_key("molt_unicodedata_category"));

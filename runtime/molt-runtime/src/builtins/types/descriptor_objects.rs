@@ -476,57 +476,6 @@ pub(crate) fn molt_generic_alias_type_new_attached_body(
     })
 }
 
-pub(crate) fn molt_typing_type_param_attached_body(
-    _py: &crate::PyToken<'_>,
-    typevar_ctor_bits: u64,
-    name_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let name_obj = obj_from_bits(name_bits);
-        let Some(name_ptr) = name_obj.as_ptr() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "type parameter name must be str",
-            );
-        };
-        unsafe {
-            if object_type_id(name_ptr) != TYPE_ID_STRING {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "type parameter name must be str",
-                );
-            }
-        }
-        let builder_bits = molt_callargs_new_attached_body(_py, 1, 0);
-        if builder_bits == 0 {
-            return MoltObject::none().bits();
-        }
-        unsafe {
-            let _ = molt_callargs_push_pos_attached_body(_py, builder_bits, name_bits);
-        }
-        let typevar_bits = molt_call_bind_attached_body(_py, typevar_ctor_bits, builder_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let Some(flag_name_bits) = crate::NameId::PrivatePep695.owned_bits(_py) else {
-            return MoltObject::none().bits();
-        };
-        let _ = molt_set_attr_name_attached_body(
-            _py,
-            typevar_bits,
-            flag_name_bits,
-            MoltObject::from_bool(true).bits(),
-        );
-        dec_ref_bits(_py, flag_name_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        typevar_bits
-    })
-}
-
 include!("../../attached_exports_generated/builtins/types/descriptor_objects.rs");
 
 #[cfg(test)]
@@ -536,6 +485,7 @@ mod super_frame_tests {
         PythonArgumentZero, PythonFrameContext, frame_stack_pop, frame_stack_push,
         frame_stack_set_python_context,
     };
+    use crate::{molt_call_bind_attached_body, molt_callargs_new_attached_body};
 
     fn cell(py: &PyToken<'_>, bits: u64) -> u64 {
         let ptr = crate::object::cells::alloc_cell(py, bits);

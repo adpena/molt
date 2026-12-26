@@ -1904,8 +1904,6 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
     assert imports["env_mapping_keys"]["runtime_name"] == "molt_env_mapping_keys"
     assert imports["env_mapping_keys"]["callable_arity"] == 0
     assert imports["env_mapping_keys"].get("callable_result", "i64") == "i64"
-    assert imports["typing_type_param"]["runtime_name"] == "molt_typing_type_param"
-    assert imports["typing_type_param"]["callable_arity"] == 2
 
     # Every callable import is a catalog row keyed by its runtime name (HF-881).
     catalog = {row.name: row for row in gen._runtime_callable_catalog(data)}

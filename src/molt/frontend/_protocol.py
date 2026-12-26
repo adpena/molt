@@ -744,10 +744,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, node: ast.AsyncFunctionDef, definition: FunctionDefinitionValues
     ) -> None: ...
 
-    def _emit_attach_type_params(
-        self, owner: MoltValue, type_params: Sequence[MoltValue]
-    ) -> None: ...
-
     def _emit_attribute_load(
         self,
         node: ast.Attribute,
@@ -1277,10 +1273,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, obj: MoltValue, expected_class: ClassId
     ) -> MoltValue: ...
 
-    def _emit_lazy_type_value_evaluator(
-        self, expression: ast.expr, *, name: str, module_override: str | None = ...
-    ) -> MoltValue: ...
-
     def _emit_line_marker(
         self,
         lineno: int,
@@ -1619,10 +1611,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_tuple_item(
         self, pair: MoltValue, index: int, type_hint: TypeHint
-    ) -> MoltValue: ...
-
-    def _emit_type_alias_value(
-        self, node: ast.TypeAlias, *, module_override: str | None = ...
     ) -> MoltValue: ...
 
     def _emit_type_error(self, message: str | MoltValue) -> None: ...
@@ -2612,11 +2600,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, *, func_id: str, node: ast.Call
     ) -> MoltValue | None: ...
 
-    def _type_parameter_capture_names(
-        self,
-        owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.TypeAlias,
-    ) -> frozenset[str]: ...
-
     @contextmanager
     def _type_parameter_scope(
         self, bindings: dict[str, TypeParameterBinding]
@@ -2824,8 +2807,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def visit_TryStar(self, node: ast.TryStar) -> None: ...
 
     def visit_Tuple(self, node: ast.Tuple) -> Any: ...
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None: ...
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> Any: ...
 

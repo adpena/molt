@@ -2173,7 +2173,6 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_typing_get_args",
     "molt_typing_get_origin",
     "molt_typing_idfunc",
-    "molt_typing_type_param",
     "molt_typing_types",
     "molt_unicodedata_bidirectional",
     "molt_unicodedata_category",

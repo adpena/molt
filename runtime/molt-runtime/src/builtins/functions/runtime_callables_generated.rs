@@ -4539,7 +4539,6 @@ macro_rules! attached_word_targets {
         TypingGetArgs(a0) -> u64 = "molt_typing_get_args__molt_context_b975588d9db84349",
         TypingGetOrigin(a0) -> u64 = "molt_typing_get_origin__molt_context_b975588d9db84349",
         TypingIdfunc(a0) -> u64 = "molt_typing_idfunc__molt_context_b975588d9db84349",
-        TypingTypeParam(a0, a1) -> u64 = "molt_typing_type_param__molt_context_b975588d9db84349",
         TypingTypes() -> u64 = "molt_typing_types__molt_context_b975588d9db84349",
         #[cfg(feature = "stdlib_text")]
         UnicodedataBidirectional(a0) -> u64 = "molt_unicodedata_bidirectional__molt_context_b975588d9db84349",

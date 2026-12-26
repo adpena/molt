@@ -56,15 +56,3 @@ pub unsafe extern "C" fn molt_generic_alias_type_new(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_generic_alias_type_new_attached_body(_py, cls_bits, origin_bits, args_bits)
 }
-#[unsafe(export_name = "molt_typing_type_param__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_typing_type_param(
-    __context: u64,
-    typevar_ctor_bits: u64,
-    name_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_typing_type_param);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_typing_type_param_attached_body(_py, typevar_ctor_bits, name_bits)
-}
