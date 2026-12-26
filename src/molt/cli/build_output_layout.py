@@ -35,7 +35,7 @@ from molt.default_paths import (
     BUILD_ARTIFACTS_CACHE_DIRECTORY,
     _default_molt_bin,
     _default_molt_cache,
-    run_workspace,
+    run_private_root,
 )
 from molt.process_environment import ProcessEnvironment
 from molt.backend_executable_names import CodegenBackend
@@ -255,30 +255,31 @@ def _resolve_cache_root_cached(
 
 
 def _resolve_cache_root(project_root: Path, cache_dir: str | None) -> Path:
-    # A closure archive and the application that consumes it share one
-    # lifetime. Explicit export directories remain owned by their caller.
-    workspace = None if cache_dir else run_workspace()
-    if workspace is not None:
-        from tempfile import TemporaryDirectory
-
-        root = workspace / "projections"
-        scope = _BUILD_SCOPE.get()
-        if scope is None:
-            return root
-        if scope.projections is None:
-            # The farm workspace may run thousands of programs. Keep the
-            # shared object store across builds, but release each private
-            # archive after its last linker and cache reader have closed.
-            root.mkdir(parents=True, exist_ok=True)
-            scope.projections = Path(
-                scope.stack.enter_context(TemporaryDirectory(dir=root))
-            )
-        return scope.projections
-    return _resolve_cache_root_cached(
+    selected = _resolve_cache_root_cached(
         os.fspath(project_root),
         cache_dir,
         "" if cache_dir else os.fspath(_default_molt_cache()),
     )
+    # A closure archive and the application that consumes it share one
+    # lifetime. Explicit export directories remain owned by their caller.
+    private = None if cache_dir else run_private_root(selected)
+    if private is None:
+        return selected
+    from tempfile import TemporaryDirectory
+
+    root = private / "projections"
+    scope = _BUILD_SCOPE.get()
+    if scope is None:
+        return root
+    if scope.projections is None:
+        # The farm workspace may run thousands of programs. Keep the
+        # shared object store across builds, but release each private
+        # archive after its last linker and cache reader have closed.
+        root.mkdir(parents=True, exist_ok=True)
+        scope.projections = Path(
+            scope.stack.enter_context(TemporaryDirectory(dir=root))
+        )
+    return scope.projections
 
 
 @typed_cache(maxsize=256)
