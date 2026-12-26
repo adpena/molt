@@ -689,7 +689,7 @@ attached!(deque_delitem, py, (bits, key), {
     let Some(deque) = receiver(py, bits) else {
         return none();
     };
-    if let Some(position) = position(py, deque, key) {
+    if let Some(position) = position(py, deque, key, true) {
         delete(py, deque, position);
     }
     none()
