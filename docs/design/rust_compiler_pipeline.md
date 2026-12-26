@@ -1579,14 +1579,15 @@ audit. A broken batch or a missing answer is a protocol error.
   emission as separate switch obligations.
 
 On arm64 macOS against `493f46a5b3`, with compiler products already built,
-the 786-module classification took 1.879 → 0.307 s with empty records and
-0.995 → 0.176 s for the median of three warm repeats. The candidate sent
+the 786-module classification on the reviewed source (`795eccc829`)
+took 1.879 → 0.413 s with empty records and
+0.995 → 0.173 s for the median of three warm repeats. The candidate sent
 98 sources in one inventory batch and none on each repeat. The ordinary
 syntax wave still admitted 782 sources on each run. The normalized status,
 intrinsic, facade and unresolved outputs agreed on all eight runs. Parent
-peak RSS across four calls went from 270,204,928 to 175,620,096 bytes.
+peak RSS across four calls went from 270,204,928 to 179,798,016 bytes.
 These figures exclude compiler construction and child RSS. They measure
-classification only. The full critical allowlist command took 24.20 → 3.28 s
+classification only. The full critical allowlist command took 24.20 → 3.51 s
 in one warm comparison, including process startup.
 
 **The switch itself** is one change. It deletes every crossing: the launcher's
@@ -1607,7 +1608,8 @@ solver at `fdf31676d7`, `import_for` can return a cached module before
 checking whether the requester may see it. Replay both requester orders,
 including parent packages. Compare site refusals and effects as well as
 admitted modules. Reaching a resource limit must leave the run incomplete.
-Neither experiment establishes the launcher contract.
+The [solver replay](discovery_value_flow.md#work-order-and-import-diagnostics-hf-1445)
+also lost a relative import. Neither experiment establishes the launcher contract.
 
 **Risks.** Poison handling touches every pass. A fact can encode a case
 again under another name. A subtlety the donor handled can surface late,

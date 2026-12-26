@@ -1350,6 +1350,58 @@ bodies; or a module or body that CPython enters is missing.
 - A fact that no consumer reads can be wrong for a long time. The demand set is one. The new solver's set must
   decide what is compiled, or no test can find its faults.
 
+## Work order and import diagnostics (HF-1445)
+
+On 2026-12-26 the branch solver at `fdf31676d7` failed two independent
+checks on arm64 macOS. The installed compiler does not run that solver.
+
+1. In `flow::solve::image::tests::a_relative_name_beside_an_open_name_keeps_its_import`,
+   both orders kept `xml.dom` at the default share and both lost it at
+   `Some(0)`. The fixture names the package and the relative child separately.
+   A completed solve can still omit a required module.
+2. With `VALUE_FLOW_SHARE=0`, the image settings and the same inputs, both
+   orders finished all eight programs below. The exact module names, live
+   (module, body ordinal) pairs and unresolved sites agreed. The **causes**
+   at those sites differed in every pair.
+
+| Program | Cause records only in Oldest | Only in Newest |
+| --- | ---: | ---: |
+| `functools` | 45 | 301 |
+| `json` | 297 | 934 |
+| `re` | 297 | 732 |
+| `dbm` | 0 | 237 |
+| `idlelib.__main__` | 268 | 5,119 |
+| `builtin_sentinel.py` | 235 | 350 |
+| `stdlib_allowlist_calls.py` | 275 | 2,197 |
+| `unittest_mock_protocol.py` | 315 | 4,396 |
+
+The observer used the `value_flow` example's image settings, pinned 3.15.2
+members (4,133 rows) and roots in order (Molt stdlib, then CPython Lib).
+After `finish` and `seal` it compared the full lists with multiplicity.
+A source record names the module, operation and cause. The environment
+has no operation. Counts include live initializers. Repeating `functools`
+reproduced each order's own lists. These are unresolved imports, not
+counts of rejected programs.
+
+All 15,998 differences were at operations already marked `Open`. Of those,
+15,993 were `Native`. The five `Target` differences mapped to three
+3.15.2 calls at `inspect.py:3484`, `sysconfig/__init__.py:361` and
+`traceback.py:1921`. The solver fingerprint drops more specific causes
+at open sites. Applying that rule to the image made all eight comparisons
+agree but broke four of the 16 passing image tests. It hid computed names,
+relative anchors and escaped importers. Reject that rule for publication.
+Preserve the source operation and its import obligations independently of
+the order in which the callee acquires possible values.
+
+**Cost before native effects.** The unmodified `closed-least functools`
+run in Oldest order reached 8.43 GiB at 10.94 s and the 8 GiB guard stopped
+it. This run establishes no lower bound on module count. In a separate experiment, letting
+open values absorb members in the closed arm after the first stage gave
+370 modules but 9,994 versus 10,015 live bodies. Across both closed arms
+and eight programs, all 16 pairs differed on bodies and four differed on
+modules. Discard that change. Keep the 60 s and 8 GiB bounds. An incomplete
+run cannot authorize an image or rank native effects.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For

@@ -1164,6 +1164,7 @@ def test_admission_accepts_attested_empty_runtime_imports() -> None:
     ) == ((), [])
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.parametrize(
     "imported_module", ["nativepkg.missing", "nativepkg._sibling", "nativepkg._native"]
 )
@@ -1197,8 +1198,8 @@ def test_attested_runtime_module_without_python_source_survives_admission(
     artifact = next(
         item for item in plan.artifacts if item.module == "nativepkg._native"
     )
-    # Missing Python source cannot distinguish a missing dependency from a
-    # native sibling/self module. Preserve the exact fact for graph resolution.
+    # Rust reads the Python parent. Only graph resolution can tell a missing
+    # leaf from a native sibling or the requesting extension itself.
     assert imported_module in artifact.runtime_python_imports
 
 
