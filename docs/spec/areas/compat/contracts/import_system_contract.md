@@ -231,7 +231,7 @@ protocol; it does not establish preservation of arbitrary finder results.
 | Uncached child | Import the parent through the existing module transaction, then pass its exact `__path__` object to the finders. |
 | Registered finder returns `None` | Advance only to the next registered finder. Exhaustion returns `None`; an empty path first calls `_warnings.warn("sys.meta_path is empty", ImportWarning)` and propagates its failure. |
 | Finder raises | Propagate that exception after the single specified call; `TypeError` is not an arity probe. |
-| Finder supplies a spec | Select any callback-published public spec under CPython's precedence rule, apply extension admission, then return it. |
+| Finder supplies a spec | Select any callback-published public spec under CPython's precedence rule and return it. A spec search opens no extension file, so it needs no extension admission. |
 
 Finder results are not memoized by finder identity: both absence and successful
 results can change on the next invocation. `PathFinder` alone consults path hooks
@@ -808,8 +808,9 @@ separate from host graph and binding-fact validation.
   current MRO. Class names, writable attributes, facade aliases, and
   `sys.modules` membership are not loader identity. A declared loader needs
   an origin even when its artifact has a nonstandard suffix. File/archive
-  custody and manifest validation remain mandatory at every finder/import
-  boundary; a loader declaration grants no execution capability.
+  custody and manifest validation remain mandatory at every import and
+  load boundary; a loader declaration grants no execution capability.
+  `importlib.util.find_spec` returns the spec alone, as in CPython.
 - Explicit external package admission is also native-artifact custody. Any
   package-local `.so`/`.pyd` artifact discovered under an admitted package must
   have a nearby `extension_manifest.json` sidecar whose module name, extension
