@@ -955,7 +955,8 @@ and cannot switch under a running build.
   checkout. Unset or empty means the checkout family's custody root.
 - Precedence: `MOLT_EXT_ROOT` wins; then the family's durable binding record;
   then this list, read only when `MOLT_PREFER_EXTERNAL_ARTIFACTS` or
-  `MOLT_REQUIRE_EXTERNAL_ARTIFACTS` asks for an external root.
+  `MOLT_REQUIRE_EXTERNAL_ARTIFACTS` asks for an external root. A pinned
+  controller reads the record of the repository that published it.
 - Order: the first healthy entry is the artifact root. Healthy means: not
   inside the checkout, `MOLT_EXTERNAL_MIN_FREE_GB` (default 20 GiB) free, and
   writable. Later entries are fallbacks for a whole artifact root, never for

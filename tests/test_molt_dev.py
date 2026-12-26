@@ -18678,8 +18678,8 @@ class TestStorageAuthority:
         self,
         tmp_path,
     ):
-        from molt.dx import set_artifact_root_binding
-        from tools.controller_source import controllers_root
+        from molt.dx import artifact_root, set_artifact_root_binding
+        from tools.controller_source import RECORD_NAME, controllers_root
 
         repo, common, artifact = (
             tmp_path / "source",
@@ -18691,7 +18691,19 @@ class TestStorageAuthority:
         artifact.mkdir()
         _storage_git(repo, "init", "-q", "--separate-git-dir", str(common))
         set_artifact_root_binding(repo, artifact, {})
-        assert controllers_root(common).is_relative_to(artifact)
+        root = controllers_root(common)
+        assert root.is_relative_to(artifact)
+        # Every launch of the archive reads its repository's binding, before
+        # the environment's list (2026-12-25: 31 s for each guarded command).
+        controller = root / ("a" * 32)
+        controller.mkdir(parents=True)
+        (controller / RECORD_NAME).write_text(
+            json.dumps({"common_dir": str(common)}), encoding="utf-8"
+        )
+        listed = tmp_path / "listed"
+        listed.mkdir()
+        env = {"MOLT_EXTERNAL_ARTIFACT_ROOTS": str(listed)}
+        assert artifact_root(controller, env, prefer_external=True) == artifact
 
     def test_isolated_linked_coordination_locks_stay_inside_common_git(self, tmp_path):
         from molt.checkout_state import checkout_state_lock_paths

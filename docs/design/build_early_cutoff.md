@@ -471,14 +471,6 @@ handle and close it directly. Callers retaining a handle for later consumption
 still get a rewind. The lifetime is
 the compiler operation, as with [rustc's shared compilation data](https://rustc-dev-guide.rust-lang.org/memory.html).
 
-Installed stdlib summary admission binds the release manifest digest to one
-stable read. A compiler operation retains that same immutable archive for
-frontend consumers and refuses a different live file generation during the
-operation. Release verification outside the operation streams the digest
-without retaining the archive. The build record uses its existing consumed
-read receipt and validates the checksum on reuse. A separate raw read still
-retains its independent obligation.
-
 Wasm runtime admission derives layout facts and any new typed linking obligations
 from the same content-verified member bytes. The structural validator runs
 while that direct-file observation is held, and the closing fence precedes

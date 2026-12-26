@@ -58,7 +58,7 @@ those landing vs which proceed now.
 > **Mandate alignment.** Performance contract: molt MUST beat every CPython-based stack
 > (uvicorn/granian/hypercorn/gunicorn on CPython 3.12) on every web bench, every target,
 > every profile (§9 names the multipliers). Parity contract: stdlib http/socket/ssl
-> byte-identical to CPython 3.12+ except the four global carve-outs (no exec/eval/compile,
+> byte-identical to CPython 3.12+ except the four global carve-outs (no exec/eval of a text that the build did not compile,
 > no runtime monkeypatch, no unrestricted reflection — none of which touch this subsystem).
 > Every UNLEASHED deviation names the exact guarantee it trades (§3).
 
