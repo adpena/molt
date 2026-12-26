@@ -112,6 +112,7 @@ except ValueError as exc:
 # A search over an object that is no container, or whose `__iter__` fails.
 import math
 import operator
+import sys
 
 
 class NoContains:
@@ -443,3 +444,148 @@ wide = type("a" + "\u00e9" * 150, (), {"__contains__": None})
 for read in (lambda: 1 in wide(), lambda: iter(wide()), lambda: len(wide()), lambda: wide()[0]):
     text = outcome(read)
     print(len(text), ascii(text[-30:]))
+
+
+# A declared method can remove itself while the operation binds it. The
+# operation reads the class once, so the method stays declared.
+class Once:
+    def __init__(self, name):
+        self.name = name
+
+    def __get__(self, instance, owner=None):
+        for klass in type(instance).__mro__:
+            if klass.__dict__.get(self.name) is self:
+                delattr(klass, self.name)
+        raise AttributeError("gone")
+
+
+def once(name, bases=(), **names):
+    return type("Once", bases, {name: Once(name), **names})()
+
+
+absent = failing(AttributeError("descriptor"))
+print("once bool", outcome(lambda: bool(once("__bool__", __len__=absent))))
+print("once contains", outcome(lambda: 1 in once("__contains__", __iter__=lambda self: iter([1]))))
+print("once list", outcome(lambda: 1 in once("__contains__", (list,), __iter__=lambda self: iter([1]))))
+print("once repr", outcome(lambda: repr(once("__repr__")).split(" at 0x")[0]))
+print("once iter", outcome(lambda: iter(once("__iter__"))))
+print("once items", outcome(lambda: list(once("__iter__", __getitem__=lambda self, i: [1, 2][i]))))
+print("once hash", outcome(lambda: hash(once("__hash__"))))
+print("once await", outcome(lambda: drive(awaits(once("__await__")))))
+
+
+# A slot function passes the receiver as an argument. The error of a native
+# method names its own class then, and the class of the receiver when it is bound.
+class Listing(list):
+    pass
+
+
+def listing(name, value=list.copy):
+    return type("Listing", (list,), {name: value})
+
+
+def leave():
+    with type("Listing", (list,), {"__enter__": list.copy, "__exit__": list.copy})():
+        pass
+
+
+stored = Listing().copy
+for label, operation in (
+    ("stored", lambda: stored(0)),
+    ("explicit", lambda: list.copy(Listing(), 0)),
+    ("descriptor", lambda: list.copy.__get__(Listing())(0)),
+    ("method", lambda: type(Once("name").__get__)(list.copy, Listing())(0)),
+    ("getitem", lambda: listing("__getitem__")()[0]),
+    ("call", lambda: listing("__call__")()(0)),
+    ("contains", lambda: 0 in listing("__contains__")()),
+    ("init", lambda: listing("__init__")(0)),
+    ("add", lambda: listing("__add__")() + 1),
+    ("equal", lambda: listing("__eq__")() == 1),
+    ("round", lambda: round(listing("__round__")(), 1)),
+    ("exit", leave),
+):
+    print("noargs", label, outcome(operation))
+
+
+# The class of the new object selects `__init__`, also for a metaclass.
+class Meta(type):
+    def __new__(cls, name, bases, names):
+        return type.__new__(SubMeta, name, bases, names)
+
+    def __init__(self, *args):
+        print("Meta.__init__")
+
+
+class SubMeta(Meta):
+    def __init__(self, *args):
+        print("SubMeta.__init__", len(args))
+
+
+print(type(Meta("Made", (), {})).__name__)
+
+
+class Stated(metaclass=Meta):
+    pass
+
+
+class Binding:
+    def __get__(self, instance, owner=None):
+        return lambda *args: print("binding", len(args))
+
+
+for label, value in (
+    ("absent", absent),
+    ("binding", Binding()),
+    ("static", staticmethod(lambda *args: print("static", len(args)))),
+    ("wrapper", int.__repr__),
+    ("None", None),
+):
+    metaclass = type("Metaclass", (type,), {"__init__": value})
+    print("metaclass", label, outcome(lambda: type(metaclass("Made", (), {})).__name__))
+
+
+# The class of a new exception also selects its keywords.
+class Outer(Exception):
+    def __new__(cls, *args, **keywords):
+        return Exception.__new__(Inner)
+
+
+class Inner(Outer):
+    pass
+
+
+class Import(ImportError):
+    def __new__(cls, *args, **keywords):
+        return ImportError.__new__(SubImport, "message")
+
+
+class SubImport(Import):
+    pass
+
+
+def imported(**keywords):
+    error = Import("text", **keywords)
+    return type(error).__name__, error.args, error.name, error.path, error.msg
+
+
+print(outcome(lambda: Outer(1, name=2)))
+print(outcome(lambda: imported(name="n")), outcome(lambda: imported(other=1)))
+
+
+# A finalizer that does not bind is silent. One that fails is reported.
+def unraisable(report):
+    print("unraisable", report.exc_type.__name__, report.exc_value)
+
+
+sys.unraisablehook = unraisable
+for label, value in (
+    ("absent", absent),
+    ("failing", failing(ValueError("descriptor"))),
+    ("wrapper", int.__repr__),
+    ("method", list.copy),
+    ("None", None),
+):
+    print("finalizer", label)
+    finalized = type("Finalized", (), {"__del__": value})()
+    del finalized
+sys.unraisablehook = sys.__unraisablehook__

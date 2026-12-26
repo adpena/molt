@@ -376,7 +376,11 @@ pub(crate) unsafe fn construct_exception_from_args(
             let (kw_names, kw_values) = (view.kw_names, view.kw_values);
             let failed = exception_pending(_py)
                 || apply_builtin_exception_keywords(
-                    _py, class_bits, inst_bits, kw_names, kw_values,
+                    _py,
+                    type_of_bits(_py, inst_bits),
+                    inst_bits,
+                    kw_names,
+                    kw_values,
                 );
             dec_ref_bits(_py, init_bits);
             if failed {

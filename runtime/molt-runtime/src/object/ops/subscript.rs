@@ -2394,30 +2394,22 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                 let dispatches = !builtin_only
                     && (object_type_id(ptr) == crate::TYPE_ID_FOREIGN
                         || !crate::object::iterable::builtin_receiver(_py, ptr));
-                if dispatches
-                    && let Some(method) = match crate::builtins::attr::lookup_special_method(
-                        _py,
-                        container_bits,
-                        crate::NameId::DunderContains,
-                    )
-                    .into_result()
-                    {
-                        Ok(value) => value,
-                        Err(()) => return MoltObject::none().bits(),
-                    }
-                {
-                    return call_contains(_py, container_bits, method, item_bits);
-                }
                 if dispatches {
-                    // `slot_sq_contains` searches the iterator when the method
-                    // is absent on the object. The storage is not consulted.
-                    match crate::builtins::attr::has_special_method(
-                        _py,
-                        container_bits,
-                        crate::NameId::DunderContains,
-                    ) {
-                        Ok(true) => return iterable_contains(_py, container_bits, item_bits),
-                        Ok(false) => {}
+                    use crate::builtins::attr::{
+                        DescriptorCallPolicy, SlotMethod, lookup_slot_method,
+                    };
+                    let name = crate::NameId::DunderContains;
+                    let policy = DescriptorCallPolicy::of_slot(name);
+                    match lookup_slot_method(_py, container_bits, name, policy) {
+                        Ok(SlotMethod::Found(method)) => {
+                            return call_contains(_py, container_bits, method, item_bits);
+                        }
+                        // `slot_sq_contains` searches the iterator. The
+                        // storage is not consulted.
+                        Ok(SlotMethod::Absent) => {
+                            return iterable_contains(_py, container_bits, item_bits);
+                        }
+                        Ok(SlotMethod::Undeclared) => {}
                         Err(()) => return MoltObject::none().bits(),
                     }
                 }

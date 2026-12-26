@@ -2,7 +2,9 @@
 #![allow(clippy::items_after_test_module)]
 
 use crate::BuiltinExc;
-use crate::builtins::attr::lookup_special_method;
+use crate::builtins::attr::{
+    DescriptorCallPolicy, SlotMethod, lookup_slot_method, lookup_special_method,
+};
 use crate::builtins::numbers::{index_bigint_integral_bits, index_integral_payload_bits};
 use crate::object::ops::as_float_extended;
 use crate::*;
@@ -1020,19 +1022,14 @@ pub(crate) unsafe fn try_format_special_method_bits(
     slot: crate::NameId,
 ) -> Option<u64> {
     unsafe {
-        let method =
-            match lookup_special_method(py, MoltObject::from_ptr(ptr).bits(), slot).into_result() {
-                Ok(Some(method)) => method,
-                Ok(None) => {
-                    let receiver = MoltObject::from_ptr(ptr).bits();
-                    return match crate::builtins::attr::has_special_method(py, receiver, slot) {
-                        Ok(false) => None,
-                        Ok(true) => Some(absent_repr(py, ptr)),
-                        Err(()) => Some(MoltObject::none().bits()),
-                    };
-                }
-                Err(()) => return Some(MoltObject::none().bits()),
-            };
+        let receiver = MoltObject::from_ptr(ptr).bits();
+        let policy = DescriptorCallPolicy::of_slot(slot);
+        let method = match lookup_slot_method(py, receiver, slot, policy) {
+            Ok(SlotMethod::Found(method)) => method,
+            Ok(SlotMethod::Undeclared) => return None,
+            Ok(SlotMethod::Absent) => return Some(absent_repr(py, ptr)),
+            Err(()) => return Some(MoltObject::none().bits()),
+        };
         let slot = match slot {
             crate::NameId::DunderStr => molt_cpython_abi::slot_result::SlotResult::Str,
             crate::NameId::DunderRepr => molt_cpython_abi::slot_result::SlotResult::Repr,

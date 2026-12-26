@@ -549,7 +549,7 @@ mod traceback_format_tests {
                 },
             ];
             let state = crate::runtime_state(py);
-            let saved_version = *state.sys_version_info.lock().unwrap();
+            let saved_version = state.sys_version_info.get();
             for (minor, expected) in [
                 (
                     12,
@@ -564,13 +564,13 @@ mod traceback_format_tests {
                     "  File \"<first>\", line 3, in first\n    value = source\n            ^^^^^^\n",
                 ),
             ] {
-                *state.sys_version_info.lock().unwrap() = Some(PythonVersionInfo {
+                state.sys_version_info.replace(Some(PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
                     releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
-                });
+                }));
                 let entries = traceback_payload_to_formatted_entries(py, &payload)
                     .unwrap()
                     .into_iter()
@@ -592,7 +592,7 @@ mod traceback_format_tests {
                 );
                 payload[0].line.pop();
             }
-            *state.sys_version_info.lock().unwrap() = saved_version;
+            state.sys_version_info.replace(saved_version);
             crate::MoltObject::none().bits()
         });
     }

@@ -11125,7 +11125,7 @@ mod tests {
             for minor in [12, 13, 14] {
                 let mut target = previous;
                 target.minor = minor;
-                *state.sys_version_info.lock().unwrap() = Some(target);
+                state.sys_version_info.replace(Some(target));
                 SYS_LOOKUP_REPORTS.store(0, AtomicOrdering::SeqCst);
                 for raising in [false, true] {
                     molt_cpython_abi::api::errors::PyErr_SetString(
@@ -11200,7 +11200,7 @@ mod tests {
             assert!(!crate::exception_pending(py));
             // Release the adversarial namespace before cache restoration.
             crate::dict_clear_in_place(py, dict);
-            *state.sys_version_info.lock().unwrap() = Some(previous);
+            state.sys_version_info.replace(Some(previous));
             for bits in [modules_name, modules_key, modules_class, key, class, sys] {
                 dec_ref_bits(py, bits);
             }

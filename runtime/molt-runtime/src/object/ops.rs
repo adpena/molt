@@ -2009,29 +2009,24 @@ pub(crate) fn protocol_type_name(py: &PyToken<'_>, bits: u64, precision: usize) 
     molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&name, precision)
 }
 
-/// The binding of `__len__` failed in a truth test. `slot_nb_bool` treats it
-/// as optional. A class without `__bool__` uses its length slot, which does not.
-fn length_absent_after_bool(py: &PyToken<'_>, bits: u64) -> Result<(), ()> {
-    use crate::builtins::attr::{DescriptorCallPolicy, descriptor_hook_result, has_special_method};
-    let has_bool = molt_cpython_abi::api::errors::with_preserved_error(|| unsafe {
-        has_special_method(py, bits, crate::NameId::DunderBool)
-    });
-    if has_bool != Ok(true) {
-        return Err(());
-    }
-    descriptor_hook_result(py, Err(()), DescriptorCallPolicy::Optional).map(|_| ())
-}
-
 fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
+    use crate::builtins::attr::{DescriptorCallPolicy, SlotMethod, lookup_slot_method};
     unsafe {
+        // `slot_nb_bool` treats the length as optional. A class without
+        // `__bool__` uses its length slot, which requires it.
+        let length_policy;
         {
-            let call_bits = crate::builtins::attr::lookup_special_method(
+            let truth = lookup_slot_method(
                 _py,
                 obj.bits(),
                 crate::NameId::DunderBool,
-            )
-            .into_result()?;
-            if let Some(call_bits) = call_bits {
+                DescriptorCallPolicy::of_slot(crate::NameId::DunderBool),
+            )?;
+            length_policy = match truth {
+                SlotMethod::Undeclared => DescriptorCallPolicy::Required,
+                SlotMethod::Found(_) | SlotMethod::Absent => DescriptorCallPolicy::Optional,
+            };
+            if let SlotMethod::Found(call_bits) = truth {
                 let mut method = Some(molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
                     _py.core_token(),
                     call_bits,
@@ -2083,17 +2078,9 @@ fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
             }
         }
         {
-            let call_bits = match crate::builtins::attr::lookup_special_method(
-                _py,
-                obj.bits(),
-                crate::NameId::DunderLen,
-            )
-            .into_result()
-            {
-                Ok(call_bits) => call_bits,
-                Err(()) => return length_absent_after_bool(_py, obj.bits()).map(|()| true),
-            };
-            if let Some(call_bits) = call_bits {
+            let length =
+                lookup_slot_method(_py, obj.bits(), crate::NameId::DunderLen, length_policy)?;
+            if let SlotMethod::Found(call_bits) = length {
                 let method = molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
                     _py.core_token(),
                     call_bits,
@@ -2260,14 +2247,6 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
     Ok(false)
 }
 
-fn union_type_display_name(_py: &PyToken<'_>) -> &'static str {
-    if runtime_target_minor(_py) >= 14 {
-        "types.Union"
-    } else {
-        "types.UnionType"
-    }
-}
-
 pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str> {
     if obj.is_int() {
         return Cow::Borrowed("int");
@@ -2327,7 +2306,10 @@ pub(crate) fn type_name(_py: &PyToken<'_>, obj: MoltObject) -> Cow<'static, str>
                 TYPE_ID_TYPE => Cow::Borrowed("type"),
                 crate::TYPE_ID_LAZY_IMPORT => Cow::Borrowed("lazy_import"),
                 TYPE_ID_GENERIC_ALIAS => Cow::Borrowed("types.GenericAlias"),
-                TYPE_ID_UNION => Cow::Borrowed(union_type_display_name(_py)),
+                TYPE_ID_UNION => Cow::Owned(crate::builtins::classes::class_tp_name_text(
+                    _py,
+                    builtin_classes(_py).union_type,
+                )),
                 TYPE_ID_GENERATOR => Cow::Borrowed("generator"),
                 TYPE_ID_ASYNC_GENERATOR => Cow::Borrowed("async_generator"),
                 TYPE_ID_ENUMERATE => Cow::Borrowed("enumerate"),

@@ -3,7 +3,7 @@ use molt_obj_model::python_version::PythonVersionInfo;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering as AtomicOrdering,
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering as AtomicOrdering,
 };
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -428,6 +428,38 @@ fn next_runtime_serial() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The Python target that the compiled startup committed, as its
+/// `PY_VERSION_HEX`. Zero means that no target is committed. Each operation
+/// with a rule of one version reads it, so the read takes no lock.
+#[derive(Default)]
+pub(crate) struct TargetVersion(AtomicU32);
+
+impl TargetVersion {
+    #[inline]
+    pub(crate) fn get(&self) -> Option<PythonVersionInfo> {
+        PythonVersionInfo::from_hex(self.0.load(AtomicOrdering::Acquire))
+    }
+
+    /// Commit `info` once. Returns the committed target when there is one.
+    pub(crate) fn commit(&self, info: PythonVersionInfo) -> Option<PythonVersionInfo> {
+        self.0
+            .compare_exchange(
+                0,
+                info.hex(),
+                AtomicOrdering::AcqRel,
+                AtomicOrdering::Acquire,
+            )
+            .err()
+            .and_then(PythonVersionInfo::from_hex)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace(&self, info: Option<PythonVersionInfo>) -> Option<PythonVersionInfo> {
+        let hex = info.map_or(0, PythonVersionInfo::hex);
+        PythonVersionInfo::from_hex(self.0.swap(hex, AtomicOrdering::AcqRel))
+    }
+}
+
 pub(crate) struct RuntimeState {
     policy: OnceLock<RuntimePolicy>,
     // Scoped to one cold replay, through shared worker cleanup.
@@ -468,7 +500,7 @@ pub(crate) struct RuntimeState {
     pub(crate) exceptions: ExceptionsRuntimeState,
     pub(crate) codec_error_handlers: Mutex<HashMap<String, u64>>,
     pub(crate) argv: Mutex<Vec<Vec<u8>>>,
-    pub(crate) sys_version_info: Mutex<Option<PythonVersionInfo>>,
+    pub(crate) sys_version_info: TargetVersion,
     pub(crate) hash_secret: OnceLock<HashSecret>,
     pub(crate) utf8_index_cache: Mutex<Utf8CacheStore>,
     pub(crate) utf8_count_cache: Vec<Mutex<Utf8CountCacheStore>>,
@@ -636,7 +668,7 @@ impl RuntimeState {
                 handlers
             }),
             argv: Mutex::new(Vec::new()),
-            sys_version_info: Mutex::new(None),
+            sys_version_info: TargetVersion::default(),
             hash_secret: OnceLock::new(),
             utf8_index_cache: Mutex::new(Utf8CacheStore::new()),
             utf8_count_cache: build_utf8_count_cache(),

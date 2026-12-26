@@ -1114,6 +1114,7 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
 }
 
 unsafe fn hash_from_dunder(_py: &PyToken<'_>, obj: MoltObject) -> Option<i64> {
+    use crate::builtins::attr::{DescriptorCallPolicy, SlotMethod, lookup_slot_method};
     unsafe {
         let hash_name_bits = crate::NameId::DunderHash.bits(_py);
         let class_bits = type_of_bits(_py, obj.bits());
@@ -1127,17 +1128,11 @@ unsafe fn hash_from_dunder(_py: &PyToken<'_>, obj: MoltObject) -> Option<i64> {
             Err(()) => return Some(-1),
         }
         let name = crate::NameId::DunderHash;
-        let call_bits = match crate::builtins::attr::lookup_special_method(_py, obj.bits(), name)
-            .into_result()
-        {
-            Ok(Some(bits)) => bits,
-            Ok(None) => {
-                return match crate::builtins::attr::has_special_method(_py, obj.bits(), name) {
-                    Ok(false) => None,
-                    Ok(true) => Some(hash_unhashable(_py, obj)),
-                    Err(()) => Some(-1),
-                };
-            }
+        let policy = DescriptorCallPolicy::of_slot(name);
+        let call_bits = match lookup_slot_method(_py, obj.bits(), name, policy) {
+            Ok(SlotMethod::Found(bits)) => bits,
+            Ok(SlotMethod::Undeclared) => return None,
+            Ok(SlotMethod::Absent) => return Some(hash_unhashable(_py, obj)),
             Err(()) => return Some(-1),
         };
         if obj_from_bits(call_bits).is_none() {

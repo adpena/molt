@@ -335,14 +335,27 @@ sys.pycache_prefix = previous_cache_prefix
 
 # Metadata preparation does not require executing a new runtime source body.
 # This exercises the ZIP producer on both targets without host source access.
-import tempfile
-import zipfile
+import os
 import zipimport
 
-with tempfile.TemporaryDirectory(prefix="molt_zip_spec_") as root:
-    archive = root + "/metadata.zip"
-    with zipfile.ZipFile(archive, "w") as writer:
-        writer.writestr("cache_zip_member.py", "")
+
+def words(*values):
+    return b"".join(value.to_bytes(width, "little") for width, value in values)
+
+
+# One stored, empty member: local header, directory entry, end record.
+member = b"cache_zip_member.py"
+shared = words((2, 20), (2, 0), (2, 0), (2, 0), (2, 33), (4, 0), (4, 0), (4, 0), (2, len(member)), (2, 0))
+local = b"PK\x03\x04" + shared + member
+entry = b"PK\x01\x02" + words((2, 20)) + shared + words((2, 0), (2, 0), (2, 0), (4, 0), (4, 0)) + member
+end = b"PK\x05\x06" + words((2, 0), (2, 0), (2, 1), (2, 1), (4, len(entry)), (4, len(local)), (2, 0))
+
+root = f"molt_zip_spec_{os.getpid()}"
+archive = root + "/metadata.zip"
+os.mkdir(root)
+try:
+    with open(archive, "wb") as writer:
+        writer.write(local + entry + end)
     finder = zipimport.zipimporter(archive)
     zip_spec = finder.find_spec("cache_zip_member")
     zip_module = importlib.util.module_from_spec(zip_spec)
@@ -354,3 +367,6 @@ with tempfile.TemporaryDirectory(prefix="molt_zip_spec_") as root:
         zip_module.__dict__.get("__cached__") == zip_spec.cached,
         zip_module.__file__ == zip_spec.origin,
     )
+finally:
+    os.remove(archive)
+    os.rmdir(root)

@@ -117,16 +117,17 @@ fn locals_identity_and_snapshot_contents_follow_runtime_target_version() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let state = crate::runtime_state(py);
-        let saved_version = *state.sys_version_info.lock().unwrap();
+        let saved_version = state.sys_version_info.get();
         for minor in [12, 13, 14, 15] {
-            *state.sys_version_info.lock().unwrap() =
-                Some(molt_obj_model::python_version::PythonVersionInfo {
+            state.sys_version_info.replace(Some(
+                molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
                     releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
-                });
+                },
+            ));
             for module in [false, true] {
                 use crate::object::layout::CodeScopeKind;
                 let (scope, name) = if module {
@@ -253,7 +254,7 @@ fn locals_identity_and_snapshot_contents_follow_runtime_target_version() {
                 }
             }
         }
-        *state.sys_version_info.lock().unwrap() = saved_version;
+        state.sys_version_info.replace(saved_version);
     });
 }
 
