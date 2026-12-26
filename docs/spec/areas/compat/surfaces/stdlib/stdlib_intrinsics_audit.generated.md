@@ -17,11 +17,11 @@
 - Each audit scan reports all failed gates. `--json-out` preserves diagnostics on failure and marks incomplete analysis explicitly; `--update-doc` publishes this document only after all gates pass.
 
 ## Progress Summary (Generated)
-- Total audited modules: `786`
+- Total audited modules: `779`
 - `intrinsic-backed`: `16`
 - `intrinsic-partial`: `33`
 - `intrinsic-support`: `0`
-- `python-compiled`: `737`
+- `python-compiled`: `730`
 - `stub`: `0`
 - `policy-gate`: `0`
 
@@ -133,12 +133,6 @@
 - `_ast_unparse`
 - `_blake2`
 - `_bz2`
-- `_codecs_cn`
-- `_codecs_hk`
-- `_codecs_iso2022`
-- `_codecs_jp`
-- `_codecs_kr`
-- `_codecs_tw`
 - `_collections_abc`
 - `_colorize`
 - `_compat_pickle`
@@ -157,7 +151,6 @@
 - `_lzma`
 - `_markupbase`
 - `_md5`
-- `_multibytecodec`
 - `_opcode_metadata`
 - `_osx_support`
 - `_pickle`
