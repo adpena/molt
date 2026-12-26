@@ -1512,8 +1512,7 @@ fn unpack_too_many_message(_py: &PyToken<'_>, expected: usize, actual: usize) ->
 /// A class with an `__iter__` that is absent on the object keeps the text of
 /// `iter`. None when the look at the class raised.
 fn unpack_non_iterable_message(_py: &PyToken<'_>, seq_bits: u64) -> Option<String> {
-    let name =
-        crate::builtins::classes::c_message_name(class_name_for_error(type_of_bits(_py, seq_bits)));
+    let name = crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, seq_bits));
     let iter = crate::NameId::DunderIter;
     let declared = unsafe { crate::builtins::attr::has_special_method(_py, seq_bits, iter) };
     Some(if declared.ok()? {

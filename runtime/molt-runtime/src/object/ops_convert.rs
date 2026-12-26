@@ -553,7 +553,7 @@ pub(crate) fn molt_float_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bi
         }
         let msg = format!(
             "float() argument must be a string or a real number, not '{}'",
-            class_name_for_error(type_of_bits(_py, val_bits))
+            crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, val_bits))
         );
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -1624,7 +1624,7 @@ pub(crate) fn molt_int_from_obj_attached_body(
             BuiltinExc::TypeError,
             &format!(
                 "int() argument must be a string, a bytes-like object or a real number, not '{}'",
-                class_name_for_error(type_of_bits(_py, val_bits))
+                crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, val_bits))
             ),
         )
     })
