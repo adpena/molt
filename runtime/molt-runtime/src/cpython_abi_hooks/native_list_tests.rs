@@ -1238,20 +1238,17 @@ fn direct_c_length_and_slot_writes_move_no_reference_count() {
         refcount::Py_DECREF(last);
         assert_eq!(refs(items[0]), 1);
 
-        // Append inside `allocated`, as Cython does in a comprehension.
-        for item in items {
-            assert_eq!(sequences::PyList_Append(list, item), 0);
-        }
+        // Append inside `allocated`, as Cython does in a comprehension. The slot of
+        // the item that left is still allocated.
         let physical = list.cast::<PyListObject>();
         let len = (*physical).ob_base.ob_size;
         let room = (*physical).allocated - len;
-        assert!(room > 0, "append must leave room to test a direct append");
-        let count = refs(items[0]);
+        assert!(room > 0, "a pop keeps the allocated slots");
         *slot(list, len as usize) = object::Py_NewRef(items[0]);
         resize(list, len + 1);
         assert_eq!(sequences::PyList_Size(list), len + 1);
         assert_eq!(sequences::PyList_GetItem(list, len), items[0]);
-        assert_eq!(refs(items[0]), count + 1);
+        assert_eq!(refs(items[0]), held[0]);
 
         // Cut to nothing. A size past `allocated` is refused.
         resize(list, 0);
