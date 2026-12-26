@@ -2,10 +2,12 @@
 #![allow(clippy::items_after_test_module)]
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::attr::{
     DescriptorCallPolicy, SlotMethod, lookup_slot_method, lookup_special_method,
 };
 use crate::builtins::numbers::{index_bigint_integral_bits, index_integral_payload_bits};
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops::as_float_extended;
 use crate::*;
 use molt_obj_model::MoltObject;
@@ -737,7 +739,7 @@ pub(crate) fn format_class_name_bytes(class_bits: u64) -> Vec<u8> {
         .as_ptr()
         .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_TYPE)
         .and_then(|ptr| string_obj_bytes(obj_from_bits(unsafe { class_name_bits(ptr) })))
-        .unwrap_or_else(|| class_name_for_error(class_bits).into_bytes())
+        .unwrap_or_else(|| b"<class>".to_vec())
 }
 
 /// Keep decoded elements alive across callbacks using their storage's existing
@@ -856,7 +858,7 @@ fn format_default_object_repr(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
         .as_ptr()
         .filter(|class| unsafe { object_type_id(*class) } == TYPE_ID_TYPE)
         .and_then(|class| format_qualified_type_name(py, class))
-        .unwrap_or_else(|| class_name_for_error(class_bits).into_bytes());
+        .unwrap_or_else(|| b"<class>".to_vec());
     let mut out = FormatBuffer::from("<");
     out.push_bytes(&name);
     out.push_str(&format!(" object at 0x{:x}>", ptr as usize));
@@ -873,7 +875,7 @@ pub(crate) extern "C" fn object_repr_slot(__context: u64, bits: u64) -> u64 {
             Some(ptr) => format_default_object_repr(py, ptr),
             None => format!(
                 "<{} object at 0x{bits:x}>",
-                class_name_for_error(type_of_bits(py, bits))
+                object_type_name(py, TypeNameForm::TpName, bits)
             )
             .into(),
         };
@@ -1174,8 +1176,14 @@ unsafe fn dict_repr_contents(
     unsafe {
         let frozen = object_type_id(storage) == TYPE_ID_FROZENDICT;
         let mut out = if frozen {
-            let mut out =
-                FormatBuffer::from(type_name(py, MoltObject::from_ptr(receiver)).as_ref());
+            let mut out = FormatBuffer::from(
+                object_type_name(
+                    py,
+                    TypeNameForm::TpName,
+                    MoltObject::from_ptr(receiver).bits(),
+                )
+                .as_ref(),
+            );
             out.push('(');
             if dict_len(storage) == 0 {
                 out.push(')');
@@ -1275,7 +1283,7 @@ pub(crate) extern "C" fn type_repr_slot(__context: u64, bits: u64) -> u64 {
             BuiltinExc::TypeError,
             &format!(
                 "descriptor '__repr__' requires a 'type' object but received a '{}'",
-                type_name(py, obj_from_bits(bits)),
+                object_type_name(py, TypeNameForm::TpName100, bits),
             ),
         )
     })
@@ -1571,7 +1579,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             if type_id == TYPE_ID_BYTEARRAY {
                 let len = bytes_len(ptr);
                 let bytes = std::slice::from_raw_parts(bytes_data(ptr), len);
-                let name = class_name_for_error(type_of_bits(_py, obj.bits()));
+                let name = object_type_name(_py, TypeNameForm::TpName, obj.bits());
                 return format!("{name}({})", format_bytes(bytes)).into();
             }
             if type_id == TYPE_ID_RANGE {
@@ -1853,7 +1861,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                     return Vec::new().into();
                 };
                 let mut out = FormatBuffer::from("");
-                out.push_str(&class_name_for_error(type_of_bits(_py, obj.bits())));
+                out.push_str(&object_type_name(_py, TypeNameForm::TpName, obj.bits()));
                 out.push('(');
                 out.push_output(_py, format_obj_output(_py, obj_from_bits(list)));
                 out.push(')');
@@ -2780,7 +2788,7 @@ fn unknown_format_code_error(
         crate::BuiltinExc::ValueError,
         Cow::Owned(format!(
             "Unknown format code '{display}' for object of type '{}'",
-            type_name(_py, obj)
+            object_type_name(_py, TypeNameForm::TpName200, obj.bits())
         )),
     )
 }
@@ -2798,7 +2806,7 @@ fn unsupported_format_string_error(_py: &PyToken<'_>, obj: MoltObject) -> Format
         crate::BuiltinExc::TypeError,
         Cow::Owned(format!(
             "unsupported format string passed to {}.__format__",
-            type_name(_py, obj)
+            object_type_name(_py, TypeNameForm::TpName200, obj.bits())
         )),
     )
 }
@@ -2822,7 +2830,11 @@ impl FormatParseError {
                 let mut message = b"Invalid format specifier '".to_vec();
                 message.extend_from_slice(spec);
                 message.extend_from_slice(
-                    format!("' for object of type '{}'", type_name(py, obj)).as_bytes(),
+                    format!(
+                        "' for object of type '{}'",
+                        object_type_name(py, TypeNameForm::TpName200, obj.bits())
+                    )
+                    .as_bytes(),
                 );
                 FormatError::Bytes(crate::BuiltinExc::ValueError, message).raise(py)
             }

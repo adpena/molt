@@ -1,6 +1,8 @@
 //! Hash functions — extracted from ops.rs.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::randomness::{fill_os_random, os_random_supported};
 use crate::*;
 use molt_cpython_abi::abi_types::{Py_hash_t, Py_uhash_t};
@@ -792,7 +794,7 @@ pub(crate) fn hash_frozendict(py: &PyToken<'_>, ptr: *mut u8) -> i64 {
 }
 
 fn hash_unhashable(_py: &PyToken<'_>, obj: MoltObject) -> i64 {
-    let name = crate::builtins::classes::class_tp_name_text(_py, type_of_bits(_py, obj.bits()));
+    let name = object_type_name(_py, TypeNameForm::TpName200, obj.bits());
     let msg = format!("unhashable type: '{name}'");
     raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
     -1
@@ -1148,26 +1150,19 @@ pub(crate) fn hash_bits(_py: &PyToken<'_>, bits: u64) -> u64 {
     hash_bits_signed(_py, bits) as u64
 }
 
-fn hash_descriptor_type_error(_py: &PyToken<'_>, self_bits: u64, expected: &str) -> u64 {
-    let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
-    let msg = format!(
-        "descriptor '__hash__' requires a '{}' object but received '{}'",
-        expected, type_label
-    );
-    raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
+fn hash_descriptor_type_error(py: &PyToken<'_>, self_bits: u64, expected: &str) -> u64 {
+    let given = object_type_name(py, TypeNameForm::TpName100, self_bits);
+    let message =
+        format!("descriptor '__hash__' requires a '{expected}' object but received a '{given}'");
+    raise_exception::<_>(py, BuiltinExc::TypeError, &message)
 }
 
 pub(crate) fn molt_int_hash_method_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let obj = obj_from_bits(self_bits);
-        let value_bits =
-            if obj.is_int() || obj.is_bool() || bigint_ptr_from_bits(self_bits).is_some() {
-                self_bits
-            } else if let Some(bits) = int_subclass_value_bits_raw(self_bits) {
-                bits
-            } else {
-                return hash_descriptor_type_error(_py, self_bits, "int");
-            };
+        let Some(receiver) = crate::object::ops_convert::int_receiver(_py, self_bits) else {
+            return MoltObject::none().bits();
+        };
+        let value_bits = receiver.bits();
         let value = obj_from_bits(value_bits);
         let hash = if let Some(ptr) = bigint_ptr_from_bits(value_bits) {
             hash_bigint(ptr)
@@ -1183,8 +1178,8 @@ pub(crate) fn molt_float_hash_method_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = crate::object::ops::as_float_extended(obj_from_bits(self_bits)) else {
-            return hash_descriptor_type_error(_py, self_bits, "float");
+        let Some(value) = crate::object::ops_convert::float_receiver(_py, self_bits) else {
+            return MoltObject::none().bits();
         };
         let hash = hash_float(value);
         int_bits_from_i64(_py, hash)

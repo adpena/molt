@@ -2333,7 +2333,8 @@ mod delivery_tests {
     fn take_pending_exception_kind(py: &PyToken<'_>) -> String {
         assert!(exception_pending(py), "expected a pending exception");
         let raised = crate::molt_exception_last_attached_body(py);
-        let kind = crate::type_name(py, obj_from_bits(raised)).to_string();
+        let kind =
+            crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, raised);
         crate::molt_exception_clear_attached_body(py);
         dec_ref_bits(py, raised);
         kind

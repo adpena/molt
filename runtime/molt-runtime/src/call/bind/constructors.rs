@@ -5,7 +5,9 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
 use crate::builtins::native_arguments::{KeywordOnlyCall, NativeKeywords, bind_keyword_only};
+use crate::builtins::type_names::class_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 
 pub(crate) unsafe fn dispatch_init_subclass_hooks(
@@ -381,7 +383,7 @@ pub(super) unsafe fn call_type_with_arguments(
             }
 
             if !kw_names.is_empty() {
-                let class_name = class_name_for_error(class_bits);
+                let class_name = class_type_name(_py, TypeNameForm::TpName200, class_bits);
                 let msg = format!("{class_name}() takes no keyword arguments");
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -389,7 +391,7 @@ pub(super) unsafe fn call_type_with_arguments(
         }
         let is_exc_subclass = issubclass_bits(class_bits, builtins.base_exception);
         if trace_call_type_builder_enabled() {
-            let class_name = class_name_for_error(class_bits);
+            let class_name = class_type_name(_py, TypeNameForm::TpName, class_bits);
             eprintln!(
                 "[DEBUG] call_type_with_arguments: class={} bits={:#x} is_exc_subclass={}",
                 class_name, class_bits, is_exc_subclass

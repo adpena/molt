@@ -4,6 +4,8 @@
 //! linker symbol so that `wasm-ld --gc-sections` can drop unused entries.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_obj_model::MoltObject;
 use molt_obj_model::unicode::CaseOperation;
@@ -33,7 +35,7 @@ pub use {
 
 /// `_PyArg_BadArgument`: `label` names the argument, and None is named by value.
 pub(crate) fn bad_argument(py: &PyToken<'_>, label: &str, expected: &str, bits: u64) -> u64 {
-    let found = crate::object::ops::argument_type_name(py, bits);
+    let found = object_type_name(py, TypeNameForm::BadArgument, bits);
     raise_exception(
         py,
         BuiltinExc::TypeError,
@@ -134,7 +136,7 @@ pub(super) fn validate_string_receiver(
         &format!(
             "descriptor '{}' for 'str' objects doesn't apply to a '{}' object",
             method.as_str(),
-            crate::object::ops::protocol_type_name(py, hay_bits, 100)
+            object_type_name(py, TypeNameForm::TpName100, hay_bits)
         ),
     );
     None
@@ -934,7 +936,7 @@ pub(crate) fn molt_string_startswith_slice_attached_body(
                             None => {
                                 let msg = format!(
                                     "tuple for startswith must only contain str, not {}",
-                                    type_name(_py, elem)
+                                    object_type_name(_py, TypeNameForm::TpName100, elem.bits())
                                 );
                                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                             }
@@ -942,7 +944,7 @@ pub(crate) fn molt_string_startswith_slice_attached_body(
                         if object_type_id(elem_ptr) != TYPE_ID_STRING {
                             let msg = format!(
                                 "tuple for startswith must only contain str, not {}",
-                                type_name(_py, elem)
+                                object_type_name(_py, TypeNameForm::TpName100, elem.bits())
                             );
                             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                         }
@@ -959,7 +961,7 @@ pub(crate) fn molt_string_startswith_slice_attached_body(
             }
             let msg = format!(
                 "startswith first arg must be str or a tuple of str, not {}",
-                type_name(_py, needle)
+                object_type_name(_py, TypeNameForm::TpName100, needle.bits())
             );
             raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
         }
@@ -1039,7 +1041,7 @@ pub(crate) fn molt_string_endswith_slice_attached_body(
                             None => {
                                 let msg = format!(
                                     "tuple for endswith must only contain str, not {}",
-                                    type_name(_py, elem)
+                                    object_type_name(_py, TypeNameForm::TpName100, elem.bits())
                                 );
                                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                             }
@@ -1047,7 +1049,7 @@ pub(crate) fn molt_string_endswith_slice_attached_body(
                         if object_type_id(elem_ptr) != TYPE_ID_STRING {
                             let msg = format!(
                                 "tuple for endswith must only contain str, not {}",
-                                type_name(_py, elem)
+                                object_type_name(_py, TypeNameForm::TpName100, elem.bits())
                             );
                             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                         }
@@ -1064,7 +1066,7 @@ pub(crate) fn molt_string_endswith_slice_attached_body(
             }
             let msg = format!(
                 "endswith first arg must be str or a tuple of str, not {}",
-                type_name(_py, needle)
+                object_type_name(_py, TypeNameForm::TpName100, needle.bits())
             );
             raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
         }
@@ -1079,13 +1081,16 @@ pub(crate) fn molt_string_endswith_slice_attached_body(
 fn str_sub_arg_type_msg(_py: &PyToken<'_>, method: NameId, needle: MoltObject) -> String {
     if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
         // The bare form of 3.12 keeps the type name "NoneType".
-        let rendered = crate::object::ops::argument_type_name(_py, needle.bits());
+        let rendered = object_type_name(_py, TypeNameForm::BadArgument, needle.bits());
         format!(
             "{}() argument 1 must be str, not {rendered}",
             method.as_str()
         )
     } else {
-        format!("must be str, not {}", type_name(_py, needle))
+        format!(
+            "must be str, not {}",
+            object_type_name(_py, TypeNameForm::TpName100, needle.bits())
+        )
     }
 }
 
@@ -1352,7 +1357,7 @@ pub(crate) fn molt_string_join_attached_body(
                         let Some(ptr) = as_str(item) else {
                             let message = format!(
                                 "sequence item 0: expected str instance, {} found",
-                                type_name(_py, obj_from_bits(item)),
+                                object_type_name(_py, TypeNameForm::TpName80, item),
                             );
                             dec_ref_bits(_py, item);
                             return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
@@ -1372,7 +1377,7 @@ pub(crate) fn molt_string_join_attached_body(
                     JoinScan::NotStr { index, item } => {
                         let message = format!(
                             "sequence item {index}: expected str instance, {} found",
-                            type_name(_py, obj_from_bits(item)),
+                            object_type_name(_py, TypeNameForm::TpName80, item),
                         );
                         dec_ref_bits(_py, item);
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
@@ -1507,11 +1512,11 @@ pub(crate) fn molt_string_replace_attached_body(
         let hay = obj_from_bits(hay_bits);
         let needle = obj_from_bits(needle_bits);
         let replacement = obj_from_bits(replacement_bits);
-        let count_err = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(count_bits))
+        let count = index_i64_from_obj(
+            _py,
+            count_bits,
+            crate::builtins::numbers::not_an_integer(_py, count_bits),
         );
-        let count = index_i64_from_obj(_py, count_bits, &count_err);
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
@@ -1525,7 +1530,7 @@ pub(crate) fn molt_string_replace_attached_body(
                     None => {
                         let msg = format!(
                             "replace() argument 1 must be str, not {}",
-                            type_name(_py, needle)
+                            object_type_name(_py, TypeNameForm::BadArgument, needle.bits())
                         );
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                     }
@@ -1533,7 +1538,7 @@ pub(crate) fn molt_string_replace_attached_body(
                 if object_type_id(needle_ptr) != TYPE_ID_STRING {
                     let msg = format!(
                         "replace() argument 1 must be str, not {}",
-                        type_name(_py, needle)
+                        object_type_name(_py, TypeNameForm::BadArgument, needle.bits())
                     );
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
@@ -1542,7 +1547,7 @@ pub(crate) fn molt_string_replace_attached_body(
                     None => {
                         let msg = format!(
                             "replace() argument 2 must be str, not {}",
-                            type_name(_py, replacement)
+                            object_type_name(_py, TypeNameForm::BadArgument, replacement.bits())
                         );
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                     }
@@ -1550,7 +1555,7 @@ pub(crate) fn molt_string_replace_attached_body(
                 if object_type_id(repl_ptr) != TYPE_ID_STRING {
                     let msg = format!(
                         "replace() argument 2 must be str, not {}",
-                        type_name(_py, replacement)
+                        object_type_name(_py, TypeNameForm::BadArgument, replacement.bits())
                     );
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }

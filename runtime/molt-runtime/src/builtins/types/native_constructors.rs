@@ -3,10 +3,12 @@
 //! heap subtypes. Explicit descriptors run only their named constructor phase.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::classes::BuiltinClasses;
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::NativeCallableSpec;
 use crate::builtins::native_arguments::NativeArguments as Arguments;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::native_instance::NativePayload;
 use crate::*;
 
@@ -210,8 +212,8 @@ pub(crate) fn exact_receiver(
     let (class, ptr) =
         crate::builtins::type_ops::native_subtype(py, declaring, call.positional.first().copied())?;
     if class != declaring {
-        let base = crate::builtins::classes::class_tp_name_text(py, declaring);
-        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        let base = class_type_name(py, TypeNameForm::TpName, declaring);
+        let name = class_type_name(py, TypeNameForm::TpName, class);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -262,7 +264,7 @@ pub(crate) extern "C" fn exception_new(
             match crate::builtins::exceptions::init_reads_call(py, class) {
                 Ok(true) => {}
                 Ok(false) => {
-                    let name = crate::builtins::classes::class_tp_name_text(py, class);
+                    let name = class_type_name(py, TypeNameForm::TpName200, class);
                     return raise_exception(
                         py,
                         BuiltinExc::TypeError,
@@ -344,7 +346,7 @@ pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -
         // Argument Clinic converts in declaration order; `tb_new_impl` then
         // checks `tb_next`.
         if type_of_bits(py, frame) != classes.frame {
-            let given = crate::object::ops::argument_type_name(py, frame);
+            let given = object_type_name(py, TypeNameForm::BadArgument, frame);
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -358,7 +360,7 @@ pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -
             return none;
         };
         if !obj_from_bits(next).is_none() && type_of_bits(py, next) != classes.traceback {
-            let given = type_name(py, obj_from_bits(next));
+            let given = object_type_name(py, TypeNameForm::TpName, next);
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -930,7 +932,7 @@ fn decode_string(py: &PyToken<'_>, value: u64, encoding: Option<u64>, errors: Op
             }
             let message = format!(
                 "decoding to str: need a bytes-like object, {} found",
-                type_name(py, obj_from_bits(value))
+                object_type_name(py, TypeNameForm::TpName80, value)
             );
             return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
         }

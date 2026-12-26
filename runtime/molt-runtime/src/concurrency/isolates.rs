@@ -41,7 +41,7 @@ use crate::{
     exception_pending, format_exception_with_traceback, inc_ref_bits, is_truthy,
     molt_exception_clear_attached_body, molt_exception_last_pending_attached_body,
     molt_module_get_attr_attached_body, obj_from_bits, object_type_id, ptr_from_bits,
-    runtime_state, string_obj_to_owned, to_i64,
+    runtime_state, string_obj_to_owned,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2842,41 +2842,27 @@ pub(crate) fn molt_thread_current_native_id_attached_body(_py: &crate::PyToken<'
 
 #[cfg(not(target_arch = "wasm32"))]
 /// # Safety
-/// This function must be called through the runtime FFI entrypoint while runtime state is valid.
-pub(crate) unsafe fn molt_thread_stack_size_get_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let size = THREAD_STACK_SIZE_BYTES.load(AtomicOrdering::Acquire);
-        MoltObject::from_int(size as i64).bits()
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// # Safety
 /// `size_bits` must be an integer object representing the requested stack size.
 pub(crate) unsafe fn molt_thread_stack_size_set_attached_body(
     _py: &crate::PyToken<'_>,
     size_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(size_i64) = to_i64(obj_from_bits(size_bits)) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "size must be 0 or a positive integer",
-            );
-        };
-        if size_i64 < 0 {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "size must be 0 or a positive integer",
-            );
+        let size = crate::builtins::numbers::index_ssize_from_obj(_py, size_bits);
+        if crate::exception_pending(_py) {
+            return MoltObject::none().bits();
         }
-        let size = size_i64 as usize;
-        if size != 0 && size < THREAD_STACK_SIZE_MIN {
-            let msg = format!("size not valid: {size} bytes");
+        if size != 0 && size < THREAD_STACK_SIZE_MIN as i64 {
+            let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
+                format!("size must be at least {THREAD_STACK_SIZE_MIN} bytes")
+            } else if size < 0 {
+                "size must be 0 or a positive value".to_owned()
+            } else {
+                format!("size not valid: {size} bytes")
+            };
             return raise_exception::<_>(_py, BuiltinExc::ValueError, &msg);
         }
+        let size = size as usize;
         let prev = THREAD_STACK_SIZE_BYTES.swap(size, AtomicOrdering::AcqRel);
         MoltObject::from_int(prev as i64).bits()
     })
@@ -3245,11 +3231,6 @@ pub(crate) fn molt_thread_current_native_id_attached_body(_py: &crate::PyToken<'
     // WASM has no OS TID, but CPython's API contract is a stable non-zero int.
     // Use the same single-thread identity authority as get_ident().
     MoltObject::from_int(WASM_MAIN_THREAD_IDENT).bits()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn molt_thread_stack_size_get_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    MoltObject::from_int(0).bits()
 }
 
 #[cfg(target_arch = "wasm32")]

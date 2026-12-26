@@ -513,7 +513,7 @@ fn text_and_index<'a>(
     let Some(storage) = storage else {
         let message = format!(
             "first argument must be a string, not {}",
-            type_name(py, obj_from_bits(*text))
+            object_type_name(py, TypeNameForm::TpName80, *text)
         );
         return raise_exception(py, BuiltinExc::TypeError, &message);
     };

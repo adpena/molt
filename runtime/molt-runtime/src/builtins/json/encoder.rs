@@ -86,9 +86,8 @@ impl<'a> Encoder<'a, '_> {
         Err(Raised)
     }
 
-    /// The `tp_name` of a value's type.
-    fn given(&self, bits: u64) -> std::borrow::Cow<'static, str> {
-        type_name(self.py, obj_from_bits(bits))
+    fn given(&self, form: TypeNameForm, bits: u64) -> String {
+        object_type_name(self.py, form, bits)
     }
 
     fn is(&self, class: u64, base: u64) -> bool {
@@ -174,7 +173,7 @@ impl<'a> Encoder<'a, '_> {
     fn enter_container(&mut self, bits: u64, bracket: u8) -> Encode<()> {
         self.mark(bits)?;
         if let Some(Err(indent)) = self.indent {
-            let given = self.given(indent);
+            let given = self.given(TypeNameForm::TpName200, indent);
             let message = format!("can only concatenate str (not \"{given}\") to str");
             return self.raise(BuiltinExc::TypeError, message);
         }
@@ -210,11 +209,12 @@ impl<'a> Encoder<'a, '_> {
         let method = self.adopt(method)?;
         let answer = self.adopt(unsafe { call_callable0(py, method.bits()) })?;
         let message = if self.minor < 15 {
-            let (class, given) = (self.given(bits), self.given(answer.bits()));
+            let [class, given] =
+                [bits, answer.bits()].map(|bits| self.given(TypeNameForm::TpName200, bits));
             format!("{class}.items() returned a non-iterable (type {given})")
         } else {
-            let names = [bits, answer.bits()].map(|bits| self.full_name(bits));
-            let [class, given] = names.each_ref().map(|name| String::from_utf8_lossy(name));
+            let [class, given] =
+                [bits, answer.bits()].map(|bits| self.given(TypeNameForm::FullName, bits));
             format!("{class}.items() must return an iterable, not {given}")
         };
         let rows = materialize_sequence(py, answer.bits(), &message).ok_or(Raised)?;
@@ -264,7 +264,7 @@ impl<'a> Encoder<'a, '_> {
                     } else if self.skipkeys {
                         continue;
                     } else {
-                        let given = self.given(name.bits());
+                        let given = self.given(TypeNameForm::TpName100, name.bits());
                         let expected = "keys must be str, int, float, bool or None";
                         let message = format!("{expected}, not {given}");
                         return self.raise(BuiltinExc::TypeError, message);
@@ -350,7 +350,7 @@ impl<'a> Encoder<'a, '_> {
         let answer = self.adopt(unsafe { call_callable1(self.py, self.encoder, bits) })?;
         let write = |text: &[u8]| self.out.extend_from_slice(text);
         if unsafe { with_string_bytes(obj_from_bits(answer.bits()), write) }.is_none() {
-            let given = self.given(answer.bits());
+            let given = self.given(TypeNameForm::TpName80, answer.bits());
             let message = format!("encoder() must return a string, not {given}");
             return self.raise(BuiltinExc::TypeError, message);
         }
@@ -510,23 +510,15 @@ fn quoted(py: &PyToken<'_>, function: &str, bits: u64, ascii: bool) -> u64 {
     let message = if runtime_target_minor(py) < 15 {
         format!(
             "first argument must be a string, not {}",
-            type_name(py, value)
+            object_type_name(py, TypeNameForm::TpName80, bits)
         )
     } else {
         format!(
             "{function}() argument must be str, not {}",
-            argument(py, bits)
+            object_type_name(py, TypeNameForm::BadArgument, bits)
         )
     };
     raise_exception(py, BuiltinExc::TypeError, &message)
-}
-
-/// The type of an argument as `_PyArg_BadArgument` names it.
-fn argument(py: &PyToken<'_>, bits: u64) -> std::borrow::Cow<'static, str> {
-    match obj_from_bits(bits) {
-        value if value.is_none() => "None".into(),
-        value => type_name(py, value),
-    }
 }
 
 pub(crate) fn molt_json_encode_basestring_obj_attached_body(
@@ -574,12 +566,23 @@ pub(crate) fn molt_json_iterencode_attached_body(
             .each_ref()
             .map(|text| unsafe { string_storage(text.bits()) });
         let markers = crate::object::ops::dict_backing_bits(_py, markers_bits);
+        let argument = |form, bits| object_type_name(_py, form, bits);
         let wrong = match ((key_separator, item_separator), markers) {
-            ((None, _), _) => Some((5, "str", argument(_py, key_separator_bits))),
-            ((_, None), _) => Some((6, "str", argument(_py, item_separator_bits))),
-            (_, Ok(None)) if markers_bits != none => {
-                Some((1, "dict or None", argument(_py, markers_bits)))
-            }
+            ((None, _), _) => Some((
+                5,
+                "str",
+                argument(TypeNameForm::BadArgument, key_separator_bits),
+            )),
+            ((_, None), _) => Some((
+                6,
+                "str",
+                argument(TypeNameForm::BadArgument, item_separator_bits),
+            )),
+            (_, Ok(None)) if markers_bits != none => Some((
+                1,
+                "dict or None",
+                argument(TypeNameForm::TpName200, markers_bits),
+            )),
             _ => None,
         };
         if let Some((position, expected, given)) = wrong {
@@ -639,7 +642,8 @@ pub(crate) fn molt_json_iterencode_attached_body(
                 let message = "bad argument to internal function";
                 return raise_exception(_py, BuiltinExc::SystemError, message);
             }
-            let message = format!("'{}' object can't be repeated", encoder.given(indent));
+            let given = encoder.given(TypeNameForm::TpName200, indent);
+            let message = format!("'{given}' object can't be repeated");
             return raise_exception(_py, BuiltinExc::TypeError, &message);
         }
         let value = encoder.retain(obj_bits);

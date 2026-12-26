@@ -225,7 +225,11 @@ impl SocketHandleError {
         match self {
             Self::Invalid => raise_exception(py, BuiltinExc::TypeError, "invalid socket"),
             Self::NonInteger(obj) => {
-                let class = class_name_for_error(type_of_bits(py, obj.bits()));
+                let class = crate::builtins::type_names::object_type_name(
+                    py,
+                    crate::TypeNameForm::TpName200,
+                    obj.bits(),
+                );
                 raise_exception(
                     py,
                     BuiltinExc::TypeError,

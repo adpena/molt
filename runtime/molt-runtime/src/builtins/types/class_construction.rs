@@ -1,6 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::class_layout::{try_is_real_instance, try_is_real_subtype};
 use crate::object::seq_access::with_immutable_tuple_slice;
 
@@ -498,8 +500,8 @@ fn prepare_class_impl(
             }
         };
         if !mapping {
-            let meta_name = class_name_for_error(winner_bits);
-            let ns_type = type_name(_py, obj_from_bits(val_bits)).into_owned();
+            let meta_name = class_type_name(_py, TypeNameForm::TpName200, winner_bits);
+            let ns_type = object_type_name(_py, TypeNameForm::TpName200, val_bits);
             dec_ref_bits(_py, val_bits);
             dec_ref_bits(_py, winner_bits);
             dec_ref_bits(_py, kwds_copy_bits);

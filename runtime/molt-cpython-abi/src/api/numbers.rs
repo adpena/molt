@@ -8,13 +8,13 @@ use crate::bridge::{GLOBAL_BRIDGE, ResolvedPyObject, RuntimeValue, resolved_molt
 use crate::hooks::hooks_or_stubs;
 use molt_codegen_abi::NameId;
 use molt_codegen_abi::{CPYTHON_LONG_DIGIT_BITS, CPYTHON_LONG_SMALL_MAX, CPYTHON_LONG_SMALL_MIN};
-use molt_lang_obj_model::MoltObject;
 use molt_lang_obj_model::float_bits::{
     FloatNarrowError, f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_bits, f64_to_f32_bits,
 };
 use molt_lang_obj_model::int_literal::{
     IntLiteralErrorKind, ScannedIntLiteral, scan_int_literal_with_limit,
 };
+use molt_lang_obj_model::{MoltObject, TypeNameForm};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_double, c_int, c_long, c_longlong, c_ulong, c_ulonglong};
@@ -2041,7 +2041,7 @@ pub unsafe fn float_as_double(op: *mut PyObject) -> Result<c_double, crate::Erro
                 }
                 None => {
                     let message = format!("must be real number, not {}", unsafe {
-                        crate::api::object::type_name_lossy(op)
+                        crate::api::typeobj::object_type_name(op, TypeNameForm::TpName50)
                     });
                     unsafe {
                         crate::api::errors::set_python_error_bytes(

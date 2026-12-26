@@ -9,7 +9,9 @@
 //! registry. No host function pointer is embedded in the object.
 
 use super::*;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::builtins::type_names::{class_type_name, full_name_from, object_type_name};
 use crate::object::function_metadata::CallableMetadata;
 pub(crate) use crate::object::layout::{
     NativeDescriptorFlavor, native_descriptor_deleter_bits, native_descriptor_doc_bits,
@@ -507,7 +509,7 @@ fn descriptor_ptr(
 unsafe fn descriptor_text(py: &PyToken<'_>, ptr: *mut u8) -> (String, String) {
     let name = string_obj_to_owned(obj_from_bits(unsafe { native_descriptor_name_bits(ptr) }))
         .unwrap_or_else(|| "?".to_owned());
-    let owner = crate::builtins::classes::class_tp_name_text(py, unsafe {
+    let owner = class_type_name(py, TypeNameForm::TpName, unsafe {
         native_descriptor_owner_bits(ptr)
     });
     (name, owner)
@@ -570,7 +572,7 @@ unsafe fn validate_receiver(py: &PyToken<'_>, ptr: *mut u8, instance: u64) -> bo
         BuiltinExc::TypeError,
         &format!(
             "descriptor '{name}' for '{owner_name}' objects doesn't apply to a '{}' object",
-            type_name(py, obj_from_bits(instance)),
+            object_type_name(py, TypeNameForm::TpName100, instance),
         ),
     )
 }
@@ -616,7 +618,7 @@ unsafe fn managed_slot_location(
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '{name}' for '{owner_name}' objects doesn't apply to a '{}' object",
-                    type_name(py, obj_from_bits(instance)),
+                    object_type_name(py, TypeNameForm::TpName100, instance),
                 ),
             );
             return None;
@@ -639,7 +641,11 @@ unsafe fn managed_slot_missing(py: &PyToken<'_>, descriptor: *mut u8, instance: 
     let (name, _) = unsafe { descriptor_text(py, descriptor) };
     crate::builtins::attr::attr_error_with_obj(
         py,
-        type_name(py, obj_from_bits(instance)),
+        object_type_name(
+            py,
+            full_name_from(py, 13, TypeNameForm::TpName200),
+            instance,
+        ),
         &name,
         instance,
     )
@@ -964,7 +970,7 @@ unsafe fn native_descriptor_qualname_from_ptr(py: &PyToken<'_>, ptr: *mut u8) ->
                 crate::object::layout::class_qualname_bits(owner_ptr)
             }))
         })
-        .unwrap_or_else(|| class_name_for_error(owner));
+        .unwrap_or_else(|| class_type_name(py, TypeNameForm::ShortName, owner));
     let name = string_obj_to_owned(obj_from_bits(unsafe { native_descriptor_name_bits(ptr) }))
         .unwrap_or_else(|| "?".to_owned());
     let qualname = format!("{owner_qualname}.{name}");
@@ -1636,7 +1642,7 @@ mod tests {
                             getset_descriptor_class(py)
                         },
                         "{name} on {}",
-                        class_name_for_error(owner),
+                        class_type_name(py, TypeNameForm::TpName, owner),
                     );
                     let unbound =
                         unsafe { native_descriptor_get(py, descriptor, None, Some(owner)) }

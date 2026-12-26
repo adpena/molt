@@ -6,7 +6,6 @@ from _intrinsics import require_intrinsic as _require_intrinsic
 
 _MOLT_ARRAY_DECLARE_BUFFER = _require_intrinsic("molt_array_declare_buffer")
 _MOLT_ARRAY_NEW = _require_intrinsic("molt_array_new")
-_MOLT_ARRAY_FROM_LIST = _require_intrinsic("molt_array_from_list")
 _MOLT_ARRAY_APPEND = _require_intrinsic("molt_array_append")
 _MOLT_ARRAY_BUFFER_INFO = _require_intrinsic("molt_array_buffer_info")
 _MOLT_ARRAY_COUNT = _require_intrinsic("molt_array_count")
@@ -44,25 +43,13 @@ class array:
     """
 
     def __init__(self, typecode: str, initializer=None) -> None:
-        if not isinstance(typecode, str) or len(typecode) != 1:
-            raise TypeError(
-                "array() argument 1 must be a unicode character, not "
-                + type(typecode).__name__
-            )
-        if typecode not in typecodes:
-            raise ValueError(
-                "bad typecode (must be b, B, u, h, H, i, I, l, L, q, Q, f, or d)"
-            )
-        if initializer is not None:
-            if isinstance(initializer, (list, tuple)):
-                self._handle = _MOLT_ARRAY_FROM_LIST(typecode, list(initializer))
-            elif isinstance(initializer, (bytes, bytearray)):
-                self._handle = _MOLT_ARRAY_NEW(typecode)
-                _MOLT_ARRAY_FROMBYTES(self._handle, initializer)
-            else:
-                self._handle = _MOLT_ARRAY_FROM_LIST(typecode, list(initializer))
+        self._handle = _MOLT_ARRAY_NEW(typecode)
+        if initializer is None:
+            return
+        if isinstance(initializer, (bytes, bytearray)):
+            _MOLT_ARRAY_FROMBYTES(self._handle, initializer)
         else:
-            self._handle = _MOLT_ARRAY_NEW(typecode)
+            _MOLT_ARRAY_EXTEND(self._handle, list(initializer))
 
     @property
     def typecode(self) -> str:
@@ -186,13 +173,9 @@ class array:
 
     def __setitem__(self, index, value) -> None:
         if isinstance(index, slice):
-            if not isinstance(value, array):
-                name = type(value).__name__
-                raise TypeError(
-                    'can only assign array (not "' + name + '") to array slice'
-                )
-            _MOLT_ARRAY_SETITEM(self._handle, index, value._handle)
-            return
+            # The runtime refuses a value that is no array.
+            if isinstance(value, array):
+                value = value._handle
         _MOLT_ARRAY_SETITEM(self._handle, index, value)
 
     def __delitem__(self, index) -> None:

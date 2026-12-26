@@ -13,10 +13,12 @@ use super::{
     ClassSemanticPolicy, NativeDescriptorSelector, RuntimeClassLayout,
     init_cached_runtime_class_configured, types_state,
 };
+use crate::TypeNameForm;
 use crate::builtins::classes::class_fully_qualified_name;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::module_table::ensure_root;
 use crate::builtins::native_arguments::NativeArguments;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::type_ops::type_of_bits;
 use crate::object::ops_arith::native_slots;
 use crate::object::ops_format::{string_obj_bytes, with_string_bytes};
@@ -349,7 +351,7 @@ pub(crate) extern "C" fn interpolation_new(context: u64, args: u64, kwargs: u64)
                 None => {
                     let given = match conversion {
                         true => full_type_name(py, value),
-                        false => crate::object::ops::argument_type_name(py, value),
+                        false => object_type_name(py, TypeNameForm::BadArgument, value),
                     };
                     (BuiltinExc::TypeError, format!("str, not {given}"))
                 }

@@ -347,7 +347,7 @@ impl<'a> NativeCallableSpec<'a> {
 
 /// Read canonical class metadata without treating a foreign wrapper as the
 /// managed class payload. Preserve Python string bytes, including surrogates.
-unsafe fn owner_qualname_bytes(py: &PyToken<'_>, owner: u64) -> Result<Vec<u8>, ()> {
+pub(crate) unsafe fn owner_qualname_bytes(py: &PyToken<'_>, owner: u64) -> Result<Vec<u8>, ()> {
     unsafe {
         let pointer = obj_from_bits(owner).as_ptr().ok_or(())?;
         if object_type_id(pointer) == TYPE_ID_TYPE {
@@ -858,12 +858,8 @@ unsafe fn descriptor_class_name(py: &PyToken<'_>, class: u64) -> Result<Vec<u8>,
             );
             return Err(());
         };
-        // Native diagnostic labels share the target-version C-string
-        // precision rule with the C-API and Python protocol diagnostics.
-        Ok(
-            molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&bytes, 100)
-                .into_bytes(),
-        )
+        let form = crate::TypeNameForm::TpName100;
+        Ok(molt_cpython_abi::api::typeobj::c_type_name(&bytes, form).into_bytes())
     }
 }
 

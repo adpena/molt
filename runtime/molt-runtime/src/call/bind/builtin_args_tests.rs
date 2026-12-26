@@ -115,10 +115,7 @@ fn builtin_materialization_type_keywords_and_set_operands_have_scoped_custody() 
                 kw_names: &[],
                 kw_values: &[],
             };
-            assert!(
-                bind_builtin_set_multi(py, &args, &mut storage, "union", "set", TYPE_ID_SET)
-                    .is_some()
-            );
+            assert!(bind_builtin_set_multi(py, &args, &mut storage, "union", "set").is_some());
             assert_eq!(refs(value), baseline + 1);
             drop(storage);
             assert_eq!(refs(value), baseline);

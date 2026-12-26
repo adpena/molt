@@ -403,7 +403,6 @@ pub enum RuntimeCallable {
     molt_array_declare_buffer = 0xFFFFFF15753BF810,
     molt_array_delitem = 0xFFFFFFDB80A6C66B,
     molt_array_extend = 0xFFFFFF5DF995AC92,
-    molt_array_from_list = 0xFFFFFF1673DEC654,
     molt_array_frombytes = 0xFFFFFF267E030D72,
     molt_array_getitem = 0xFFFFFFC3D70ABD93,
     molt_array_index = 0xFFFFFF396CE66AC9,
@@ -2901,7 +2900,6 @@ pub enum RuntimeCallable {
     molt_thread_registry_snapshot = 0xFFFFFFAAF231F376,
     molt_thread_spawn = 0xFFFFFF649E1E4C78,
     molt_thread_spawn_shared = 0xFFFFFF88EBC6FF57,
-    molt_thread_stack_size_get = 0xFFFFFF4DBA375839,
     molt_thread_stack_size_set = 0xFFFFFFDA73211834,
     molt_thread_submit = 0xFFFFFF003E91F48F,
     molt_thread_timeout_max = 0xFFFFFFBCB10A2F0B,
@@ -3853,7 +3851,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_array_declare_buffer.key() == runtime_callable_key("molt_array_declare_buffer"));
     assert!(RuntimeCallable::molt_array_delitem.key() == runtime_callable_key("molt_array_delitem"));
     assert!(RuntimeCallable::molt_array_extend.key() == runtime_callable_key("molt_array_extend"));
-    assert!(RuntimeCallable::molt_array_from_list.key() == runtime_callable_key("molt_array_from_list"));
     assert!(RuntimeCallable::molt_array_frombytes.key() == runtime_callable_key("molt_array_frombytes"));
     assert!(RuntimeCallable::molt_array_getitem.key() == runtime_callable_key("molt_array_getitem"));
     assert!(RuntimeCallable::molt_array_index.key() == runtime_callable_key("molt_array_index"));
@@ -6351,7 +6348,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_thread_registry_snapshot.key() == runtime_callable_key("molt_thread_registry_snapshot"));
     assert!(RuntimeCallable::molt_thread_spawn.key() == runtime_callable_key("molt_thread_spawn"));
     assert!(RuntimeCallable::molt_thread_spawn_shared.key() == runtime_callable_key("molt_thread_spawn_shared"));
-    assert!(RuntimeCallable::molt_thread_stack_size_get.key() == runtime_callable_key("molt_thread_stack_size_get"));
     assert!(RuntimeCallable::molt_thread_stack_size_set.key() == runtime_callable_key("molt_thread_stack_size_set"));
     assert!(RuntimeCallable::molt_thread_submit.key() == runtime_callable_key("molt_thread_submit"));
     assert!(RuntimeCallable::molt_thread_timeout_max.key() == runtime_callable_key("molt_thread_timeout_max"));

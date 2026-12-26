@@ -1,8 +1,10 @@
 //! Python ModuleType construction shares storage and initialization with imports.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 use crate::builtins::methods::{builtin_func_bits, builtin_variadic_func_bits};
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::{call_vararg_args, call_vararg_kwargs};
 use crate::object::layout::module_set_name_bits;
 use crate::*;
@@ -79,7 +81,7 @@ pub(crate) fn initialize_module_namespace(
             BuiltinExc::TypeError,
             &format!(
                 "descriptor '__init__' requires a 'module' object but received a '{}'",
-                type_name(py, obj_from_bits(module_bits)),
+                object_type_name(py, TypeNameForm::TpName100, module_bits),
             ),
         );
     };
@@ -92,7 +94,7 @@ pub(crate) fn initialize_module_namespace(
             BuiltinExc::TypeError,
             &format!(
                 "module() argument 'name' must be str, not {}",
-                type_name(py, obj_from_bits(name_bits)),
+                object_type_name(py, TypeNameForm::BadArgument, name_bits),
             ),
         );
     }
@@ -192,7 +194,7 @@ pub(crate) fn molt_module_init_attached_body(
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '__init__' requires a 'module' object but received a '{}'",
-                    type_name(py, obj_from_bits(receiver)),
+                    object_type_name(py, TypeNameForm::TpName100, receiver),
                 ),
             );
         }

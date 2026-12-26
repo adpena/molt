@@ -11,6 +11,7 @@
 //! lone surrogate reaches the message as CPython's `%U` keeps it.
 
 use molt_codegen_abi::NameId;
+use molt_lang_obj_model::TypeNameForm;
 
 /// A special method whose result type CPython checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,11 +59,7 @@ pub(crate) unsafe fn native_type_name(
     tp: *mut crate::abi_types::PyTypeObject,
     modern: bool,
 ) -> String {
-    if modern {
-        unsafe { crate::api::typeobj::type_fully_qualified_name(tp) }
-    } else {
-        unsafe { crate::api::typeobj::type_name_with_precision(tp, usize::MAX) }
-    }
+    unsafe { crate::api::typeobj::type_name(tp, TypeNameForm::TpName.or_full_name(modern)) }
 }
 
 /// The `ValueError` text for a negative `__length_hint__()` result. 3.15
@@ -188,14 +185,13 @@ impl SlotResult {
         }
     }
 
-    /// CPython's `%.Ns` width for this text's type names before 3.15
-    /// (`usize::MAX` for `%s`). `%T` has no width.
-    const fn legacy_precision(self) -> usize {
+    /// The form of this text's type names before 3.15.
+    const fn legacy_form(self) -> TypeNameForm {
         match self {
-            Self::Float => 50,
-            Self::Iter | Self::Await | Self::LengthHint => 100,
-            Self::Bool | Self::Annotate | Self::Buffer => usize::MAX,
-            _ => 200,
+            Self::Float => TypeNameForm::TpName50,
+            Self::Iter | Self::Await | Self::LengthHint => TypeNameForm::TpName100,
+            Self::Bool | Self::Annotate | Self::Buffer => TypeNameForm::TpName,
+            _ => TypeNameForm::TpName200,
         }
     }
 
@@ -222,12 +218,7 @@ impl SlotResult {
             return text;
         }
         let width = |name: &[u8]| -> Vec<u8> {
-            let precision = self.legacy_precision();
-            if name.len() <= precision {
-                name.to_vec()
-            } else {
-                crate::api::typeobj::native_name_bytes_with_precision(name, precision).into_bytes()
-            }
+            crate::api::typeobj::c_type_name(name, self.legacy_form()).into_bytes()
         };
         let (owner, actual) = (width(names.owner), width(names.actual));
         let parts: Vec<&[u8]> = match self {

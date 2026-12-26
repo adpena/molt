@@ -11,9 +11,11 @@ use super::{
     ClassSemanticPolicy, NativeDescriptorSelector, RuntimeClassLayout, call_with_kwargs,
     init_cached_runtime_class_configured, types_state,
 };
+use crate::TypeNameForm;
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::{NamedBinding, NativeArguments, bind_named_slots};
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::type_ops::type_of_bits;
 use crate::object::ops_sys::runtime_target_minor;
 use crate::object::{
@@ -654,7 +656,7 @@ fn check_name(py: &PyToken<'_>, label: &str, name: u64) -> bool {
     if is_string(name) {
         return true;
     }
-    let given = crate::object::ops::argument_type_name(py, name);
+    let given = object_type_name(py, TypeNameForm::BadArgument, name);
     type_error(
         py,
         &format!("{label}() argument 'name' must be str, not {given}"),
@@ -1669,8 +1671,8 @@ impl Substitution<'_> {
                         py,
                         &format!(
                             "expected __typing_subst__ of {} objects to return a tuple, not {}",
-                            type_name(py, obj_from_bits(arg)),
-                            type_name(py, obj_from_bits(value.bits()))
+                            object_type_name(py, TypeNameForm::FullName, arg),
+                            object_type_name(py, TypeNameForm::FullName, value.bits())
                         ),
                     );
                 };

@@ -3,7 +3,9 @@ use super::common::{
 };
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 
 crate::builtins::methods::native_method_table!(staticmethod_method_bits, publish_staticmethod_methods, _py, name, [], {
@@ -332,7 +334,7 @@ macro_rules! dict_view_length_entry {
                         &format!(
                             "descriptor '__len__' requires a '{}' object but received a '{}'",
                             stringify!($owner),
-                            type_name(py, obj_from_bits(view)),
+                            object_type_name(py, TypeNameForm::TpName100, view),
                         ),
                     );
                 };

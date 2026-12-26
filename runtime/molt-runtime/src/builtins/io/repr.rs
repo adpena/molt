@@ -3,8 +3,8 @@
 //! `name` and `mode` as attributes, so a subclass and an instance can change
 //! them, and their `repr` can come back to the stream.
 use super::*;
-use crate::builtins::classes::class_tp_name;
 use crate::builtins::platform::getattr_optional_bits;
+use crate::builtins::type_names::class_type_name;
 use crate::object::ops_format::{ReprGuard, format_obj_bytes};
 use crate::object::{StreamLifecycle, ops_sys};
 use crate::{BuiltinExc, NameId};
@@ -40,6 +40,21 @@ fn wrapper_name<'a>(
     })
 }
 
+/// From 3.13 `FileIO` and `TextIOWrapper` name the class of the stream.
+fn names_subclass(py: &PyToken<'_>) -> bool {
+    ops_sys::runtime_target_at_least(py, 3, 13)
+}
+
+/// Those two cut that name. The other streams print it whole.
+fn name_form(py: &PyToken<'_>, class: u64) -> TypeNameForm {
+    match StreamClass::of(py, class) {
+        Some(StreamClass::FileIO | StreamClass::TextIOWrapper) if names_subclass(py) => {
+            TypeNameForm::TpName100
+        }
+        _ => TypeNameForm::TpName,
+    }
+}
+
 /// `Py_ReprEnter` with the refusal that every stream gives.
 fn enter(py: &PyToken<'_>, stream: *mut u8) -> Result<ReprGuard, Raised> {
     let guard = ReprGuard::new(py, stream);
@@ -47,8 +62,8 @@ fn enter(py: &PyToken<'_>, stream: *mut u8) -> Result<ReprGuard, Raised> {
         return Ok(guard);
     }
     if !exception_pending(py) {
-        let class =
-            crate::builtins::classes::class_tp_name_text(py, unsafe { object_class_bits(stream) });
+        let class = unsafe { object_class_bits(stream) };
+        let class = class_type_name(py, name_form(py, class), class);
         let message = format!("reentrant call inside {class}.__repr__");
         raise_exception::<u64>(py, BuiltinExc::RuntimeError, &message);
     }
@@ -139,14 +154,15 @@ pub(crate) extern "C" fn io_stream_repr(context: u64, stream: u64) -> u64 {
         let _stream = OwnedRuntimeValue::retain(py.core_token(), stream);
         let class = unsafe { object_class_bits(pointer) };
         let native = StreamClass::of(py, class);
-        // Through 3.12 these two name their own class for a subclass too.
-        let own_name = !ops_sys::runtime_target_at_least(py, 3, 13);
         let mut out = b"<".to_vec();
-        match native {
-            Some(StreamClass::FileIO) if own_name => out.extend(b"_io.FileIO"),
-            Some(StreamClass::TextIOWrapper) if own_name => out.extend(b"_io.TextIOWrapper"),
-            _ => out.extend(class_tp_name(py, class)),
-        }
+        out.extend(match native {
+            // Through 3.12 these two name their own class for a subclass too.
+            Some(StreamClass::FileIO) if !names_subclass(py) => b"_io.FileIO".to_vec(),
+            Some(StreamClass::TextIOWrapper) if !names_subclass(py) => {
+                b"_io.TextIOWrapper".to_vec()
+            }
+            _ => class_type_name(py, name_form(py, class), class).into_bytes(),
+        });
         let rendered = match native {
             Some(class) if class.is_buffered() => buffered_stream(py, pointer, &mut out),
             Some(StreamClass::TextIOWrapper) => text(py, pointer, &mut out),

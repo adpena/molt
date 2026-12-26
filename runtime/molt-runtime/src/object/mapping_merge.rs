@@ -4,6 +4,8 @@
 
 use super::iterable::OwnedIterator;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{full_name_from, object_type_name};
 use crate::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,8 +112,10 @@ pub(crate) fn output_as_list(
             // Replace the pending TypeError, retaining only the independently
             // handled exception as implicit context, just like PyErr_Format.
             clear_exception(py);
-            let owner = type_name(py, obj_from_bits(source));
-            let result = type_name(py, obj_from_bits(output));
+            let owner =
+                object_type_name(py, full_name_from(py, 15, TypeNameForm::TpName200), source);
+            let result =
+                object_type_name(py, full_name_from(py, 15, TypeNameForm::TpName200), output);
             let owner = owner.as_bytes();
             let result = result.as_bytes();
             let message = [
@@ -329,7 +333,7 @@ pub(crate) unsafe fn unpack_dict(py: &PyToken<'_>, target: *mut u8, source: u64)
         // The strict boundary materializes missing-keys failure. General update
         // still takes its pairs fallback without allocating a synthetic error.
         if outcome == MergeOutcome::NotMapping && !exception_pending(py) {
-            let name = type_name(py, obj_from_bits(source));
+            let name = object_type_name(py, TypeNameForm::TpName100, source);
             raise_exception::<()>(
                 py,
                 BuiltinExc::AttributeError,

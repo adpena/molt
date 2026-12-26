@@ -76,7 +76,10 @@ pub fn molt_inflate_raw_attached_body(_py: &molt_runtime_core::PyToken, data_bit
                 return raise_exception(
                     _py,
                     BuiltinExc::TypeError,
-                    &format!("inflate expects bytes, got {}", type_name(_py, obj)),
+                    &format!(
+                        "inflate expects bytes, got {}",
+                        type_name(_py, TypeNameForm::TpName, data_bits)
+                    ),
                 );
             }
             let input = std::slice::from_raw_parts(bytes_data(_py, ptr), bytes_len(_py, ptr));
@@ -310,7 +313,7 @@ pub fn molt_zlib_crc32_attached_body(
             if obj.is_none() {
                 0u32
             } else {
-                let val = index_i64_from_obj(_py, value_bits, "value must be an integer");
+                let val = index_i64_from_obj(_py, value_bits);
                 if exception_pending(_py) {
                     return MoltObject::none().bits();
                 }
@@ -419,7 +422,7 @@ pub fn molt_zlib_adler32_attached_body(
             if obj.is_none() {
                 1u32 // Adler-32 starts at 1 by default
             } else {
-                let val = index_i64_from_obj(_py, value_bits, "value must be an integer");
+                let val = index_i64_from_obj(_py, value_bits);
                 if exception_pending(_py) {
                     return MoltObject::none().bits();
                 }

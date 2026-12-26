@@ -428,8 +428,6 @@ def set_asyncgen_hooks(
 
 
 def intern(s: object) -> str:
-    if not isinstance(s, str):
-        raise TypeError(f"intern() argument 1 must be str, not {type(s).__name__}")
     return _MOLT_SYS_INTERN(s)
 
 

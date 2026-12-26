@@ -979,16 +979,6 @@ pub(crate) fn molt_contextvars_token_exit_attached_body(
         none()
     })
 }
-fn repr(py: &PyToken<'_>, value: u64) -> Option<String> {
-    let bits = crate::molt_repr_from_obj_attached_body(py, value);
-    if exception_pending(py) {
-        return None;
-    }
-    let out = crate::object::ops_format::string_obj_to_owned(obj_from_bits(bits));
-    dec_ref_bits(py, bits);
-    out
-}
-
 pub(crate) fn molt_contextvars_var_repr_attached_body(_py: &crate::PyToken<'_>, bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         if checked(py, bits, ObjectShapeId::ContextVar, "ContextVar").is_none() {
@@ -998,11 +988,11 @@ pub(crate) fn molt_contextvars_var_repr_attached_body(_py: &crate::PyToken<'_>, 
             let v = &*variable_ptr(bits);
             (v.name, v.default_bits())
         };
-        let Some(name) = repr(py, name_bits) else {
+        let Some(name) = crate::object::ops_convert::repr_text(py, name_bits) else {
             return none();
         };
         let default = if let Some(default_bits) = default_bits {
-            let Some(s) = repr(py, default_bits) else {
+            let Some(s) = crate::object::ops_convert::repr_text(py, default_bits) else {
                 return none();
             };
             format!(" default={s}")
@@ -1032,7 +1022,7 @@ pub(crate) fn molt_contextvars_token_repr_attached_body(
             (t.flags.used(), t.variable)
         };
         let used = if used { "used " } else { "" };
-        let Some(var) = repr(py, variable) else {
+        let Some(var) = crate::object::ops_convert::repr_text(py, variable) else {
             return none();
         };
         text(

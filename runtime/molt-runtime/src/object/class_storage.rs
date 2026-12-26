@@ -7,6 +7,8 @@
 use super::ClassScalarStorage;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::class_type_name;
 use crate::{MoltObject, PyToken, dec_ref_bits, inc_ref_bits};
 use molt_codegen_abi::{
     CLASS_STATE_ABSTRACT, CLASS_STATE_HAS_SUBCLASS, class_builtin_exception_code,
@@ -917,7 +919,7 @@ pub(crate) unsafe fn refuse_unsafe_new(py: &PyToken<'_>, declaring: u64, class: 
         let Ok(maker) = native_new_base(py, class) else {
             return true;
         };
-        let base = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let base = class_type_name(py, TypeNameForm::TpName, declaring);
         let name = unsafe_new_name(py, class);
         let maker = unsafe_new_name(py, maker);
         crate::raise_exception::<u64>(
@@ -934,7 +936,7 @@ unsafe fn unsafe_new_name(py: &PyToken<'_>, class: *mut u8) -> String {
     if unsafe { class_declares(class, ClassDeclaration::StructSequence) } {
         crate::builtins::structseq::native_name(py, bits)
     } else {
-        crate::builtins::classes::class_tp_name_text(py, bits)
+        class_type_name(py, TypeNameForm::TpName, bits)
     }
 }
 

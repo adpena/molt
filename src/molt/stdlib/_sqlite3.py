@@ -276,7 +276,7 @@ class Row:
                 if name.lower() == lk:
                     return self._data[idx]
             raise IndexError(f"No item with that key: {key!r}")
-        raise IndexError(f"Row indices must be integers or strings, not {type(key).__name__}")
+        raise IndexError("Index must be int or string")
 
     def keys(self) -> list:
         return list(self._columns)

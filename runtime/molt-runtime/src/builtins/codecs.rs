@@ -1,8 +1,10 @@
 //! The conversion functions of the `_codecs` module (Modules/_codecsmodule.c).
 //! Every one returns `(object, length consumed)`.
 
+use crate::TypeNameForm;
 use crate::builtins::codec_registry::{name_argument, text_object};
 use crate::builtins::exceptions::ExceptionValue;
+use crate::builtins::type_names::object_type_name;
 use crate::object::buffer_exports::ScopedBuffer;
 use crate::object::ops_encoding::{
     EncodeError, EncodingKind, Endian, encode_text_kind, encode_utf7, native_endian,
@@ -88,7 +90,7 @@ pub(super) fn buffer<'a, 'py>(
     object: u64,
 ) -> Result<ScopedBuffer<'a, 'py>, Pending> {
     ScopedBuffer::simple(py, object).map_err(|error| {
-        let found = crate::object::ops::protocol_type_name(py, object, 100);
+        let found = object_type_name(py, TypeNameForm::TpName100, object);
         error.raise(
             py,
             &format!("a bytes-like object is required, not '{found}'"),

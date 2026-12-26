@@ -1,3 +1,5 @@
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 #[cfg(test)]
 pub(crate) use builtin_collections::molt_sum_builtin_attached_body;
 // Call dispatch, builtin wrappers, and type constructor builtins.
@@ -857,14 +859,14 @@ pub(crate) fn molt_call_func_dispatch_attached_body(
         if trace_call_dispatch_enabled() {
             eprintln!(
                 "[molt dispatch] call_func_dispatch callable_type={} nargs={} code_id={code_id}",
-                crate::type_name(_py, obj_from_bits(func_bits)),
+                object_type_name(_py, TypeNameForm::TpName, func_bits),
                 raw_args.len(),
             );
             if trace_call_dispatch_args_enabled() {
                 for (idx, &bits) in raw_args.iter().enumerate() {
                     eprintln!(
                         "  [molt dispatch arg] idx={idx} type={} bits=0x{bits:x}",
-                        crate::type_name(_py, obj_from_bits(bits)),
+                        object_type_name(_py, TypeNameForm::TpName, bits),
                     );
                 }
             }
@@ -1682,7 +1684,7 @@ pub(crate) fn molt_format_builtin_attached_body(
         let Some(spec_ptr) = spec_obj.as_ptr() else {
             let msg = format!(
                 "format() argument 2 must be str, not {}",
-                type_name(_py, spec_obj)
+                object_type_name(_py, TypeNameForm::BadArgument, spec_obj.bits())
             );
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -1690,7 +1692,7 @@ pub(crate) fn molt_format_builtin_attached_body(
             if object_type_id(spec_ptr) != TYPE_ID_STRING {
                 let msg = format!(
                     "format() argument 2 must be str, not {}",
-                    type_name(_py, spec_obj)
+                    object_type_name(_py, TypeNameForm::BadArgument, spec_obj.bits())
                 );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -1715,7 +1717,7 @@ pub(crate) fn molt_format_builtin_attached_body(
         if unsafe { string_len(spec_ptr) } == 0 {
             return molt_str_from_obj_attached_body(_py, val_bits);
         }
-        let type_label = type_name(_py, obj);
+        let type_label = object_type_name(_py, TypeNameForm::TpName200, obj.bits());
         let msg = format!("unsupported format string passed to {type_label}.__format__");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -1832,7 +1834,7 @@ pub(crate) fn molt_abs_builtin_attached_body(_py: &crate::PyToken<'_>, val_bits:
             dec_ref_bits(_py, method);
             return result;
         }
-        let type_name = crate::object::ops::protocol_type_name(_py, val_bits, 200);
+        let type_name = object_type_name(_py, TypeNameForm::TpName200, val_bits);
         let msg = format!("bad operand type for abs(): '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -1949,8 +1951,8 @@ pub(crate) fn molt_divmod_builtin_attached_body(
             Err(()) => return MoltObject::none().bits(),
             Ok(None) => {}
         }
-        let left = crate::object::ops::protocol_type_name(_py, a_bits, 100);
-        let right = crate::object::ops::protocol_type_name(_py, b_bits, 100);
+        let left = object_type_name(_py, TypeNameForm::TpName100, a_bits);
+        let right = object_type_name(_py, TypeNameForm::TpName100, b_bits);
         let msg = format!("unsupported operand type(s) for divmod(): '{left}' and '{right}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -2041,7 +2043,7 @@ fn object_getstate_default(_py: &crate::PyToken<'_>, _self_bits: u64, required: 
             crate::BuiltinExc::TypeError,
             &format!(
                 "cannot pickle '{}' object",
-                crate::type_name(_py, obj_from_bits(_self_bits))
+                object_type_name(_py, TypeNameForm::TpName200, _self_bits)
             ),
         );
     }
@@ -2166,7 +2168,7 @@ pub(crate) fn molt_object_format_method_attached_body(
         if unsafe { string_len(spec_ptr) } == 0 {
             return molt_str_from_obj_attached_body(_py, self_bits);
         }
-        let type_label = type_name(_py, obj_from_bits(self_bits));
+        let type_label = object_type_name(_py, TypeNameForm::TpName200, self_bits);
         let msg = format!("unsupported format string passed to {type_label}.__format__");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -2208,38 +2210,23 @@ pub(crate) fn molt_int_bool_method_attached_body(_py: &crate::PyToken<'_>, self_
     crate::object::ops_arith::native_slots::int_bool_slot(_py.attached_context(), self_bits)
 }
 
-/// `int.__ceil__`, `__floor__` and `__trunc__` return the exact int value, as
-/// CPython's `int_int` does: a bool or int-subclass receiver yields a plain int.
-fn int_exact_value_method(py: &crate::PyToken<'_>, self_bits: u64, method: NameId) -> u64 {
-    if let Some(value) = crate::builtins::numbers::exact_integer_from_storage(py, self_bits) {
-        return value;
-    }
-    let type_label = crate::object::ops::protocol_type_name(py, self_bits, 100);
-    raise_exception::<_>(
-        py,
-        BuiltinExc::TypeError,
-        &format!(
-            "descriptor '{}' requires a 'int' object but received '{type_label}'",
-            method.as_str()
-        ),
-    )
-}
-
+// `int.__ceil__`, `__floor__` and `__trunc__` return the exact int, as CPython's
+// `int_int` does: a bool or int-subclass receiver yields a plain int.
 pub(crate) fn molt_int_ceil_method_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        int_exact_value_method(py, self_bits, NameId::DunderCeil)
+        crate::object::ops_convert::int_receiver_bits(py, self_bits)
     })
 }
 
 pub(crate) fn molt_int_floor_method_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        int_exact_value_method(py, self_bits, NameId::DunderFloor)
+        crate::object::ops_convert::int_receiver_bits(py, self_bits)
     })
 }
 
 pub(crate) fn molt_int_trunc_method_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        int_exact_value_method(py, self_bits, NameId::DunderTrunc)
+        crate::object::ops_convert::int_receiver_bits(py, self_bits)
     })
 }
 
@@ -2376,7 +2363,7 @@ pub(crate) fn object_getattribute(
                 return {
                     let _ = attr_error_with_obj(
                         _py,
-                        type_name(_py, obj_from_bits(obj_bits)),
+                        object_type_name(_py, TypeNameForm::TpName100, obj_bits),
                         &attr_name,
                         obj_bits,
                     );
@@ -2422,8 +2409,9 @@ pub(crate) fn object_getattribute(
                 }
 
                 if type_id == TYPE_ID_TYPE {
-                    let class_name = crate::builtins::classes::class_tp_name_text(
+                    let class_name = class_type_name(
                         _py,
+                        TypeNameForm::TpName100,
                         MoltObject::from_ptr(obj_ptr).bits(),
                     );
                     let msg = format!("type object '{class_name}' has no attribute '{attr_name}'");
@@ -2440,7 +2428,11 @@ pub(crate) fn object_getattribute(
                 return {
                     let _ = attr_error_with_obj(
                         _py,
-                        type_name(_py, MoltObject::from_ptr(obj_ptr)),
+                        object_type_name(
+                            _py,
+                            TypeNameForm::TpName100,
+                            MoltObject::from_ptr(obj_ptr).bits(),
+                        ),
                         &attr_name,
                         MoltObject::from_ptr(obj_ptr).bits(),
                     );
@@ -2449,7 +2441,12 @@ pub(crate) fn object_getattribute(
             }
             let obj = obj_from_bits(obj_bits);
             {
-                let _ = attr_error_with_obj(_py, type_name(_py, obj), &attr_name, obj_bits);
+                let _ = attr_error_with_obj(
+                    _py,
+                    object_type_name(_py, TypeNameForm::TpName100, obj.bits()),
+                    &attr_name,
+                    obj_bits,
+                );
                 Err(())
             }
         }
@@ -2486,15 +2483,21 @@ pub(crate) fn molt_type_getattribute_attached_body(
                     Err(()) => return MoltObject::none().bits(),
                     Ok(None) => {}
                 }
-                let class_name = crate::builtins::classes::class_tp_name_text(
+                let class_name = class_type_name(
                     _py,
+                    TypeNameForm::TpName100,
                     MoltObject::from_ptr(obj_ptr).bits(),
                 );
                 let msg = format!("type object '{class_name}' has no attribute '{attr_name}'");
                 return attr_error_with_message(_py, &msg);
             }
             let obj = obj_from_bits(obj_bits);
-            attr_error_with_obj(_py, type_name(_py, obj), &attr_name, obj_bits)
+            attr_error_with_obj(
+                _py,
+                object_type_name(_py, TypeNameForm::TpName100, obj.bits()),
+                &attr_name,
+                obj_bits,
+            )
         }
     })
 }
@@ -2641,7 +2644,7 @@ pub(crate) fn molt_print_builtin_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "{label} must be None or a string, not {}",
-                        type_name(_py, obj)
+                        object_type_name(_py, TypeNameForm::TpName200, obj.bits())
                     ),
                 );
             }

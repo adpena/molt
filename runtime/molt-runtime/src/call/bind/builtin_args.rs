@@ -3,9 +3,11 @@ use super::frame_binding::function_binding_meta;
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
 use crate::builtins::native_arguments::{
     KeywordOnlyCall, NamedBinding, NativeKeywords, bind_keyword_only, bind_named, bind_named_slots,
 };
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::call::type_policy::{ObjectConstructorCall, object_constructor_refusal};
 use crate::dict_update_apply;
 use crate::object::ops_format::with_string_bytes;
@@ -229,7 +231,7 @@ pub(super) unsafe fn builtin_call_binding(
                                 format!("<type_id={self_type_id}>")
                             }
                         } else {
-                            type_name(_py, obj_from_bits(self_bits)).to_string()
+                            object_type_name(_py, TypeNameForm::TpName, self_bits)
                         };
                         eprintln!(
                             "molt bind: {} self={} meta={} pos_len={} kw_len={}",
@@ -325,125 +327,92 @@ pub(super) unsafe fn builtin_call_binding(
         }
         if matches_builtin!(molt_set_union_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(_py, args, _storage, "union", "set", TYPE_ID_SET)
+                bind_builtin_set_multi(_py, args, _storage, "union", "set")
             }));
         }
         if matches_builtin!(molt_frozenset_union_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(_py, args, _storage, "union", "frozenset", TYPE_ID_FROZENSET)
+                bind_builtin_set_multi(_py, args, _storage, "union", "frozenset")
             }));
         }
         if matches_builtin!(molt_set_intersection_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(_py, args, _storage, "intersection", "set", TYPE_ID_SET)
+                bind_builtin_set_multi(_py, args, _storage, "intersection", "set")
             }));
         }
         if matches_builtin!(molt_frozenset_intersection_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(
-                    _py,
-                    args,
-                    _storage,
-                    "intersection",
-                    "frozenset",
-                    TYPE_ID_FROZENSET,
-                )
+                bind_builtin_set_multi(_py, args, _storage, "intersection", "frozenset")
             }));
         }
         if matches_builtin!(molt_set_difference_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(_py, args, _storage, "difference", "set", TYPE_ID_SET)
+                bind_builtin_set_multi(_py, args, _storage, "difference", "set")
             }));
         }
         if matches_builtin!(molt_frozenset_difference_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(
-                    _py,
-                    args,
-                    _storage,
-                    "difference",
-                    "frozenset",
-                    TYPE_ID_FROZENSET,
-                )
+                bind_builtin_set_multi(_py, args, _storage, "difference", "frozenset")
             }));
         }
         if matches_builtin!(molt_set_update_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(_py, args, _storage, "update", "set", TYPE_ID_SET)
+                bind_builtin_set_multi(_py, args, _storage, "update", "set")
             }));
         }
         if matches_builtin!(molt_set_intersection_update_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(
-                    _py,
-                    args,
-                    _storage,
-                    "intersection_update",
-                    "set",
-                    TYPE_ID_SET,
-                )
+                bind_builtin_set_multi(_py, args, _storage, "intersection_update", "set")
             }));
         }
         if matches_builtin!(molt_set_difference_update_multi) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_multi(_py, args, _storage, "difference_update", "set", TYPE_ID_SET)
+                bind_builtin_set_multi(_py, args, _storage, "difference_update", "set")
             }));
         }
         if matches_builtin!(molt_set_symmetric_difference) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(_py, args, "symmetric_difference", "set", TYPE_ID_SET)
+                bind_builtin_set_single(_py, args, "symmetric_difference", "set")
             }));
         }
         if matches_builtin!(molt_frozenset_symmetric_difference) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(
-                    _py,
-                    args,
-                    "symmetric_difference",
-                    "frozenset",
-                    TYPE_ID_FROZENSET,
-                )
+                bind_builtin_set_single(_py, args, "symmetric_difference", "frozenset")
             }));
         }
         if matches_builtin!(molt_set_symmetric_difference_update) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(
-                    _py,
-                    args,
-                    "symmetric_difference_update",
-                    "set",
-                    TYPE_ID_SET,
-                )
+                bind_builtin_set_single(_py, args, "symmetric_difference_update", "set")
             }));
         }
         if matches_builtin!(molt_set_isdisjoint) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(_py, args, "isdisjoint", "set", TYPE_ID_SET)
+                bind_builtin_set_single(_py, args, "isdisjoint", "set")
             }));
         }
         if matches_builtin!(molt_frozenset_isdisjoint) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(_py, args, "isdisjoint", "frozenset", TYPE_ID_FROZENSET)
+                bind_builtin_set_single(_py, args, "isdisjoint", "frozenset")
             }));
         }
         if matches_builtin!(molt_set_issubset) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(_py, args, "issubset", "set", TYPE_ID_SET)
+                bind_builtin_set_single(_py, args, "issubset", "set")
             }));
         }
         if matches_builtin!(molt_frozenset_issubset) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(_py, args, "issubset", "frozenset", TYPE_ID_FROZENSET)
+                bind_builtin_set_single(_py, args, "issubset", "frozenset")
             }));
         }
         if matches_builtin!(molt_set_issuperset) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(_py, args, "issuperset", "set", TYPE_ID_SET)
+                bind_builtin_set_single(_py, args, "issuperset", "set")
             }));
         }
         if matches_builtin!(molt_frozenset_issuperset) {
             return Some(BuiltinCallBinding::Arguments(|_py, _, args, _storage| {
-                bind_builtin_set_single(_py, args, "issuperset", "frozenset", TYPE_ID_FROZENSET)
+                bind_builtin_set_single(_py, args, "issuperset", "frozenset")
             }));
         }
         if matches_builtin!(molt_bytes_maketrans) {
@@ -491,12 +460,23 @@ unsafe fn bind_builtin_class_hook(
         );
     }
     if args.pos.len() != 1 || !args.kw_names.is_empty() {
-        let name = class_name_for_error(receiver);
-        return raise_exception(
+        use crate::builtins::functions::native_callable::owner_qualname_bytes;
+        let mut message = unsafe { owner_qualname_bytes(py, receiver) }.ok()?;
+        message.extend_from_slice(b".__init_subclass__() takes no ");
+        message.extend_from_slice(
+            if args.kw_names.is_empty() {
+                format!("arguments ({} given)", args.pos.len().saturating_sub(1)).into_bytes()
+            } else {
+                b"keyword arguments".to_vec()
+            }
+            .as_slice(),
+        );
+        crate::builtins::exceptions::raise_exception_bytes::<()>(
             py,
             BuiltinExc::TypeError,
-            &format!("{name}.__init_subclass__() takes no arguments"),
+            &message,
         );
+        return None;
     }
     Some(vec![receiver])
 }
@@ -623,7 +603,7 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
 
         // Diagnostic: log what function failed to bind
         if runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_BIND) {
-            let func_name = crate::type_name(_py, molt_obj_model::MoltObject::from_bits(func_bits));
+            let func_name = object_type_name(_py, TypeNameForm::TpName, func_bits);
             eprintln!(
                 "[bind] missing required arguments: func={} pos_given={} missing={}",
                 func_name,
@@ -645,9 +625,9 @@ fn bind_builtin_exception_args(_py: &PyToken<'_>, args: &CallArgumentView<'_>) -
             .as_ptr()
             .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TYPE)
         {
-            class_name_for_error(args.pos[0])
+            class_type_name(_py, TypeNameForm::TpName200, args.pos[0])
         } else {
-            type_name(_py, head).into_owned()
+            object_type_name(_py, TypeNameForm::TpName200, head.bits())
         };
         let msg = format!("{class_name}() takes no keyword arguments");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -1256,92 +1236,54 @@ unsafe fn bind_builtin_list_index_range(
     Some(out)
 }
 
-unsafe fn bind_builtin_set_multi<'guard>(
+/// The arguments of a set method. The call admitted the receiver.
+fn bind_builtin_set_multi<'guard>(
     _py: &'guard PyToken<'guard>,
     args: &CallArgumentView<'_>,
     storage: &mut BuiltinArgumentStorage<'guard>,
     method: &str,
     owner_name: &str,
-    owner_type_id: u32,
 ) -> Option<Vec<u64>> {
-    unsafe {
-        if args.pos.is_empty() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "missing required argument 'self'",
-            );
-        }
-        let self_obj = obj_from_bits(args.pos[0]);
-        let mut is_owner = false;
-        if let Some(self_ptr) = self_obj.as_ptr() {
-            is_owner = object_type_id(self_ptr) == owner_type_id;
-        }
-        if !is_owner {
-            let msg = format!(
-                "descriptor '{method}' for '{owner_name}' objects doesn't apply to a '{}' object",
-                type_name(_py, self_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        if !args.kw_names.is_empty() {
-            let msg = format!(
-                "{}.{method}() takes no keyword arguments",
-                type_name(_py, self_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        let tuple_ptr = alloc_tuple(_py, &args.pos[1..]);
-        let tuple_bits = storage.own(_py, tuple_ptr)?;
-        Some(vec![args.pos[0], tuple_bits])
+    if args.pos.is_empty() {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "missing required argument 'self'",
+        );
     }
+    if !args.kw_names.is_empty() {
+        let msg = format!("{owner_name}.{method}() takes no keyword arguments");
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+    }
+    let tuple_ptr = alloc_tuple(_py, &args.pos[1..]);
+    let tuple_bits = storage.own(_py, tuple_ptr)?;
+    Some(vec![args.pos[0], tuple_bits])
 }
 
-unsafe fn bind_builtin_set_single(
+fn bind_builtin_set_single(
     _py: &PyToken<'_>,
     args: &CallArgumentView<'_>,
     method: &str,
     owner_name: &str,
-    owner_type_id: u32,
 ) -> Option<Vec<u64>> {
-    unsafe {
-        if args.pos.is_empty() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "missing required argument 'self'",
-            );
-        }
-        let self_obj = obj_from_bits(args.pos[0]);
-        let mut is_owner = false;
-        if let Some(self_ptr) = self_obj.as_ptr() {
-            is_owner = object_type_id(self_ptr) == owner_type_id;
-        }
-        if !is_owner {
-            let msg = format!(
-                "descriptor '{method}' for '{owner_name}' objects doesn't apply to a '{}' object",
-                type_name(_py, self_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        if !args.kw_names.is_empty() {
-            let msg = format!(
-                "{}.{method}() takes no keyword arguments",
-                type_name(_py, self_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        let positional = args.pos.len().saturating_sub(1);
-        if positional != 1 {
-            let msg = format!(
-                "{}.{method}() takes exactly one argument ({} given)",
-                type_name(_py, self_obj),
-                positional
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-        Some(vec![args.pos[0], args.pos[1]])
+    if args.pos.is_empty() {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "missing required argument 'self'",
+        );
     }
+    if !args.kw_names.is_empty() {
+        let msg = format!("{owner_name}.{method}() takes no keyword arguments");
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+    }
+    let positional = args.pos.len().saturating_sub(1);
+    if positional != 1 {
+        let msg =
+            format!("{owner_name}.{method}() takes exactly one argument ({positional} given)");
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+    }
+    Some(vec![args.pos[0], args.pos[1]])
 }
 
 unsafe fn bind_builtin_string_format<'guard>(

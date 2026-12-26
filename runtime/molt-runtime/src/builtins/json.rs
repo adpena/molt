@@ -1,4 +1,6 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::resource::TempArena;
 use crate::*;
 #[cfg(feature = "stdlib_serialization")]
@@ -556,7 +558,10 @@ pub(crate) fn molt_json_parse_scalar_obj_attached_body(
         };
         unsafe {
             if object_type_id(ptr) != TYPE_ID_STRING {
-                let msg = format!("json.parse expects str, got {}", type_name(_py, obj));
+                let msg = format!(
+                    "json.parse expects str, got {}",
+                    object_type_name(_py, TypeNameForm::TpName, obj.bits())
+                );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
             let len = string_len(ptr);
@@ -588,7 +593,10 @@ pub(crate) fn molt_msgpack_parse_scalar_obj_attached_body(
         unsafe {
             let type_id = object_type_id(ptr);
             if type_id != TYPE_ID_BYTES && type_id != TYPE_ID_BYTEARRAY {
-                let msg = format!("msgpack.parse expects bytes, got {}", type_name(_py, obj));
+                let msg = format!(
+                    "msgpack.parse expects bytes, got {}",
+                    object_type_name(_py, TypeNameForm::TpName, obj.bits())
+                );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
             let len = bytes_len(ptr);
@@ -634,7 +642,10 @@ pub(crate) fn molt_cbor_parse_scalar_obj_attached_body(
         unsafe {
             let type_id = object_type_id(ptr);
             if type_id != TYPE_ID_BYTES && type_id != TYPE_ID_BYTEARRAY {
-                let msg = format!("cbor.parse expects bytes, got {}", type_name(_py, obj));
+                let msg = format!(
+                    "cbor.parse expects bytes, got {}",
+                    object_type_name(_py, TypeNameForm::TpName, obj.bits())
+                );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
             let len = bytes_len(ptr);

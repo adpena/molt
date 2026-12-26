@@ -1,5 +1,7 @@
 // === FILE: runtime/molt-runtime/src/builtins/array_mod.rs ===
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 //
 // Typed array module intrinsics (CPython `array` module semantics).
 //
@@ -785,8 +787,8 @@ pub(crate) fn array_buffer_owner_bits(_py: &PyToken<'_>, bits: u64) -> Result<Op
 
 fn repeat_count_from_bits(_py: &PyToken<'_>, count_bits: u64) -> Option<i64> {
     let err = format!(
-        "can't multiply array by non-int of type '{}'",
-        crate::class_name_for_error(crate::type_of_bits(_py, count_bits))
+        "can't multiply sequence by non-int of type '{}'",
+        object_type_name(_py, TypeNameForm::TpName200, count_bits)
     );
     index_i64_with_overflow(
         _py,
@@ -801,11 +803,12 @@ fn array_subscript_index_from_bits(_py: &PyToken<'_>, index_bits: u64) -> Option
 }
 
 fn array_index_arg_from_bits(_py: &PyToken<'_>, index_bits: u64) -> Option<i64> {
-    let err = format!(
-        "'{}' object cannot be interpreted as an integer",
-        crate::class_name_for_error(crate::type_of_bits(_py, index_bits))
-    );
-    index_i64_with_overflow(_py, index_bits, &err, None)
+    index_i64_with_overflow(
+        _py,
+        index_bits,
+        crate::builtins::numbers::not_an_integer(_py, index_bits),
+        None,
+    )
 }
 
 /// A `u` item is a single code point that fits the target wchar_t.
@@ -900,38 +903,42 @@ fn elem_to_bits(py: &PyToken<'_>, elem: ArrayElem) -> Option<u64> {
     (!obj_from_bits(bits).is_none()).then_some(bits)
 }
 
-fn typecode_from_obj(
-    _py: &PyToken<'_>,
-    typecode_bits: u64,
-    argument_one: bool,
-) -> Result<Typecode, u64> {
-    let Some(s) = string_obj_to_owned(obj_from_bits(typecode_bits)) else {
-        let msg = if argument_one {
-            "array() argument 1 must be a unicode character, not int"
-        } else {
-            "typecode must be str"
-        };
-        return Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, msg));
+/// The first argument of `array()`: one character until 3.14, a str from 3.15.
+fn typecode_from_obj(py: &PyToken<'_>, typecode_bits: u64) -> Result<Typecode, u64> {
+    let from = |minor| crate::object::ops_sys::runtime_target_at_least(py, 3, minor);
+    let refuse = |expected: &str, given: &str| {
+        let message = format!("array() argument 1 must be {expected}, not {given}");
+        raise_exception::<u64>(py, BuiltinExc::TypeError, &message)
     };
-    let mut chars = s.chars();
-    let ch = match chars.next() {
-        Some(c) if chars.next().is_none() => c,
-        _ => {
-            let msg = if argument_one {
-                "array() argument 1 must be a unicode character, not str"
-            } else {
-                "typecode must be a single character"
-            };
-            return Err(raise_exception::<u64>(_py, BuiltinExc::ValueError, msg));
-        }
+    let expected = if from(15) {
+        "str"
+    } else {
+        "a unicode character"
     };
-    Typecode::from_char(ch).ok_or_else(|| {
-        let msg = if argument_one {
-            "bad typecode (must be b, B, u, h, H, i, I, l, L, q, Q, f or d)"
+    let name = || object_type_name(py, TypeNameForm::BadArgument, typecode_bits);
+    let Some(text) = string_obj_to_owned(obj_from_bits(typecode_bits)) else {
+        return Err(refuse(expected, &name()));
+    };
+    let mut characters = text.chars();
+    let one = characters.next().filter(|_| characters.next().is_none());
+    if one.is_none() && !from(15) {
+        let given = if from(14) {
+            format!("a string of length {}", text.chars().count())
         } else {
-            "bad typecode"
+            name()
         };
-        raise_exception::<u64>(_py, BuiltinExc::ValueError, msg)
+        return Err(refuse(expected, &given));
+    }
+    one.and_then(Typecode::from_char).ok_or_else(|| {
+        let codes = if from(15) {
+            "b, B, u, w, h, H, i, I, l, L, q, Q, e, f, d, Zf or Zd"
+        } else if from(13) {
+            "b, B, u, w, h, H, i, I, l, L, q, Q, f or d"
+        } else {
+            "b, B, u, h, H, i, I, l, L, q, Q, f or d"
+        };
+        let message = format!("bad typecode (must be {codes})");
+        raise_exception::<u64>(py, BuiltinExc::ValueError, &message)
     })
 }
 
@@ -941,51 +948,11 @@ fn typecode_from_obj(
 
 pub(crate) fn molt_array_new_attached_body(_py: &crate::PyToken<'_>, typecode_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let tc = match typecode_from_obj(_py, typecode_bits, true) {
+        let tc = match typecode_from_obj(_py, typecode_bits) {
             Ok(tc) => tc,
             Err(exc) => return exc,
         };
         array_bits(_py, ArrayHandle::new(tc))
-    })
-}
-
-pub(crate) fn molt_array_from_list_attached_body(
-    _py: &crate::PyToken<'_>,
-    typecode_bits: u64,
-    items_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let tc = match typecode_from_obj(py, typecode_bits, false) {
-            Ok(tc) => tc,
-            Err(error) => return error,
-        };
-        let mut handle = ArrayHandle::new(tc);
-        let Some(list_ptr) = obj_from_bits(items_bits).as_ptr() else {
-            return array_bits(py, handle);
-        };
-        let result: Result<(), ArrayStorageError> = unsafe {
-            crate::object::seq_access::with_borrowed(list_ptr, |seq| {
-                for &bits in seq {
-                    let elem = storage_elem(tc, bits)?;
-                    let mut encoded = [0; 8];
-                    let size = handle
-                        .encode_elem_into(elem, &mut encoded)
-                        .map_err(|message| {
-                            ArrayStorageError::exception(crate::BuiltinExc::OverflowError, message)
-                        })?;
-                    handle
-                        .data
-                        .try_reserve(size)
-                        .map_err(|_| ArrayStorageError::Allocation)?;
-                    handle.data.extend_from_slice(&encoded[..size]);
-                }
-                Ok(())
-            })
-        };
-        if let Err(error) = result {
-            return error.raise(py);
-        }
-        array_bits(py, handle)
     })
 }
 
@@ -1255,7 +1222,7 @@ pub(crate) fn molt_array_setitem_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "can only assign array (not \"{}\") to array slice",
-                        crate::class_name_for_error(crate::type_of_bits(py, value_bits)),
+                        object_type_name(py, TypeNameForm::TpName200, value_bits),
                     ),
                 );
             };

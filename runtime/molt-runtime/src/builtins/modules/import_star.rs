@@ -1,5 +1,7 @@
 //! CPython IMPORT_STAR uses indexed reads, not the iterator protocol.
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 
 pub(super) fn import_star(py: &PyToken<'_>, source: u64, destination: u64) -> u64 {
@@ -132,15 +134,14 @@ pub(super) fn import_star(py: &PyToken<'_>, source: u64, destination: u64) -> u6
                     return none;
                 }
                 let Some(module_name) = string_obj_to_owned(obj_from_bits(module_name_bits)) else {
-                    let name_kind =
-                        crate::object::ops::protocol_type_name(py, module_name_bits, 200);
+                    let name_kind = object_type_name(py, TypeNameForm::TpName100, module_name_bits);
                     return raise_exception::<_>(
                         py,
                         BuiltinExc::TypeError,
                         &format!("module __name__ must be a string, not {name_kind}"),
                     );
                 };
-                let kind = crate::object::ops::protocol_type_name(py, name, 200);
+                let kind = object_type_name(py, TypeNameForm::TpName100, name);
                 let location = if skip_private { "Key" } else { "Item" };
                 let attribute = if skip_private { "__dict__" } else { "__all__" };
                 return raise_exception::<_>(

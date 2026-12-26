@@ -7,8 +7,10 @@ use super::{
     ClassSemanticPolicy, RuntimeClassLayout, RuntimeClassMethodSpec as Method,
     configure_runtime_class_methods, init_cached_runtime_class_configured, types_state,
 };
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
 use crate::builtins::native_arguments::{NativeArguments, bind_named};
+use crate::builtins::type_names::object_type_name;
 use crate::object::ObjectShapeId;
 use crate::object::class_storage::ClassSlotPolicy;
 use crate::object::layout::native_descriptor_operation;
@@ -174,7 +176,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
             return none;
         };
         if !is_string(*name) {
-            let given = crate::object::ops::argument_type_name(py, *name);
+            let given = object_type_name(py, TypeNameForm::BadArgument, *name);
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -188,7 +190,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
                 BuiltinExc::TypeError,
                 &format!(
                     "sentinel() argument 'repr' must be str or None, not {}",
-                    type_name(py, obj_from_bits(representation))
+                    object_type_name(py, TypeNameForm::TpName50, representation)
                 ),
             );
         }

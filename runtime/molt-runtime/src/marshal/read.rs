@@ -1,5 +1,6 @@
 use super::*;
 use crate::builtins::compatibility_error::CompatibilityError;
+use crate::builtins::type_names::object_type_name;
 use molt_codegen_abi::MARSHAL_REFERENCE_LIMIT;
 use std::collections::HashSet;
 
@@ -63,14 +64,17 @@ impl<'input> Source<'input> {
                 let number = crate::builtins::numbers::index_bigint_from_obj(
                     py,
                     result.bits(),
-                    &format!(
-                        "'{}' object cannot be interpreted as an integer",
-                        type_name(py, obj_from_bits(result.bits()))
-                    ),
+                    crate::builtins::numbers::not_an_integer(py, result.bits()),
                 )
                 .ok_or(())?;
                 let Some(read) = number.to_isize() else {
-                    return bad(py, "cannot fit 'int' into an index-sized integer");
+                    return bad(
+                        py,
+                        &format!(
+                            "cannot fit '{}' into an index-sized integer",
+                            object_type_name(py, TypeNameForm::TpName200, result.bits())
+                        ),
+                    );
                 };
                 if read != count as isize {
                     if read > count as isize {

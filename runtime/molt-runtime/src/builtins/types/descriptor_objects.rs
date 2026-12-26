@@ -1,6 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::{ClassEdgeOwnership, object_init_class_edge_unpublished};
 
 #[derive(Clone, Copy)]
@@ -48,9 +50,10 @@ fn super_receiver_class(_py: &PyToken<'_>, type_bits: u64, obj_bits: u64) -> Opt
     // receiver's class again; diagnostics below observe that later boundary.
     dec_ref_bits(_py, claimed_class);
     let message = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
-        let owner = crate::builtins::classes::class_tp_name_text(_py, type_bits);
-        let received = crate::builtins::classes::class_tp_name_text(
+        let owner = class_type_name(_py, TypeNameForm::TpName200, type_bits);
+        let received = class_type_name(
             _py,
+            TypeNameForm::TpName200,
             if obj_is_type {
                 obj_bits
             } else {
@@ -99,7 +102,7 @@ impl<'a, 'py> SuperFields<'a, 'py> {
             .as_ptr()
             .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
         {
-            let got = type_name(py, type_obj);
+            let got = object_type_name(py, TypeNameForm::TpName200, type_obj.bits());
             let (exception, message) = match mode {
                 SuperConstructionMode::Explicit => (
                     BuiltinExc::TypeError,
@@ -303,7 +306,7 @@ pub(crate) extern "C" fn super_init(__context: u64, args: u64, kwargs: u64) -> u
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '__init__' requires a 'super' object but received a '{}'",
-                    type_name(py, obj_from_bits(receiver))
+                    object_type_name(py, TypeNameForm::TpName100, receiver)
                 ),
             );
         };

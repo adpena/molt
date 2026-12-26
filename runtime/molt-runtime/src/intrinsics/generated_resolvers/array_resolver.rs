@@ -9,7 +9,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_array_declare_buffer" => Some(crate::molt_array_declare_buffer as *const ()),
         "molt_array_delitem" => Some(crate::molt_array_delitem as *const ()),
         "molt_array_extend" => Some(crate::molt_array_extend as *const ()),
-        "molt_array_from_list" => Some(crate::molt_array_from_list as *const ()),
         "molt_array_frombytes" => Some(crate::molt_array_frombytes as *const ()),
         "molt_array_getitem" => Some(crate::molt_array_getitem as *const ()),
         "molt_array_index" => Some(crate::molt_array_index as *const ()),

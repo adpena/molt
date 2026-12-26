@@ -5,7 +5,9 @@
 //! never re-enters the generic operator from its builtin descriptor.
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::numbers::{compare_bigint_float, int_subclass_value_bits_raw};
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::ops::as_float_extended;
 use num_bigint::BigInt;
 
@@ -123,8 +125,8 @@ impl BuiltinComparison {
                 &format!(
                     "descriptor '{}' requires a '{}' object but received a '{}'",
                     rich_compare_name_id(op).as_str(),
-                    crate::builtins::classes::class_tp_name_text(py, self.owner(py)),
-                    type_name(py, left),
+                    class_type_name(py, TypeNameForm::TpName100, self.owner(py)),
+                    object_type_name(py, TypeNameForm::TpName100, left.bits()),
                 ),
             );
             return CompareValueOutcome::Error;
@@ -139,8 +141,8 @@ impl BuiltinComparison {
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '__contains__' requires a '{}' object but received a '{}'",
-                    crate::builtins::classes::class_tp_name_text(py, self.owner(py)),
-                    type_name(py, obj_from_bits(view)),
+                    class_type_name(py, TypeNameForm::TpName100, self.owner(py)),
+                    object_type_name(py, TypeNameForm::TpName100, view),
                 ),
             );
         }

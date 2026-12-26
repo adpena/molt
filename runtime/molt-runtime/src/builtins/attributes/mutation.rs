@@ -1,9 +1,10 @@
 use super::*;
+use crate::TypeNameForm;
 use crate::builtins::attr::{
     DescriptorMutation, DescriptorMutationOutcome, class_inferred_field_offset, descriptor_call1,
     descriptor_call2, descriptor_mutate, release_dynamic_attr_name,
 };
-use crate::builtins::classes::class_tp_name_text;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::class_layout::is_real_subtype;
 use crate::{BuiltinExc, NameId};
 use molt_cpython_abi::hooks::AttributeMutation;
@@ -398,7 +399,11 @@ pub(crate) unsafe fn replace_function_code(
                 BuiltinExc::AttributeError,
                 &format!(
                     "'{}' object has no attribute '__code__'",
-                    type_name(py, MoltObject::from_ptr(obj_ptr)),
+                    object_type_name(
+                        py,
+                        TypeNameForm::TpName100,
+                        MoltObject::from_ptr(obj_ptr).bits()
+                    ),
                 ),
             );
             return Err(());
@@ -801,7 +806,7 @@ unsafe fn set_attr_ptr_with_name(
                 // CPython: setting an attribute on an immutable builtin type
                 // raises `cannot set '<attr>' attribute of immutable type
                 // '<type>'` (version-stable across 3.12/3.13/3.14).
-                let class_label = class_tp_name_text(_py, class_bits);
+                let class_label = class_type_name(_py, TypeNameForm::TpName, class_bits);
                 let msg =
                     format!("cannot set '{attr_name}' attribute of immutable type '{class_label}'");
                 raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
@@ -872,7 +877,11 @@ unsafe fn set_attr_ptr_with_name(
             }
             attr_error(
                 _py,
-                type_name(_py, MoltObject::from_ptr(obj_ptr)),
+                object_type_name(
+                    _py,
+                    TypeNameForm::TpName100,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                ),
                 attr_name,
             );
             return Err(());
@@ -883,7 +892,11 @@ unsafe fn set_attr_ptr_with_name(
             if !crate::object::field_storage::class_allows_dictionary(_py, obj_ptr) {
                 attr_error_with_obj(
                     _py,
-                    type_name(_py, MoltObject::from_ptr(obj_ptr)),
+                    object_type_name(
+                        _py,
+                        TypeNameForm::TpName100,
+                        MoltObject::from_ptr(obj_ptr).bits(),
+                    ),
                     attr_name,
                     MoltObject::from_ptr(obj_ptr).bits(),
                 );
@@ -984,7 +997,11 @@ unsafe fn set_attr_ptr_with_name(
         }
         setattr_no_attr_error_with_obj(
             _py,
-            type_name(_py, MoltObject::from_ptr(obj_ptr)),
+            object_type_name(
+                _py,
+                TypeNameForm::TpName100,
+                MoltObject::from_ptr(obj_ptr).bits(),
+            ),
             attr_name,
             MoltObject::from_ptr(obj_ptr).bits(),
         );
@@ -1060,9 +1077,18 @@ unsafe fn module_delattr_namespace(
         // reports the type, and records `name` and `obj` from 3.13.
         let module = MoltObject::from_ptr(obj_ptr);
         if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
-            attr_error_with_obj(_py, type_name(_py, module), attr_name, module.bits());
+            attr_error_with_obj(
+                _py,
+                object_type_name(_py, TypeNameForm::TpName100, module.bits()),
+                attr_name,
+                module.bits(),
+            );
         } else {
-            attr_error(_py, type_name(_py, module), attr_name);
+            attr_error(
+                _py,
+                object_type_name(_py, TypeNameForm::TpName100, module.bits()),
+                attr_name,
+            );
         }
         Err(())
     }
@@ -1142,7 +1168,7 @@ unsafe fn del_attr_ptr_with_access(
                 // CPython routes `del <builtin_type>.<attr>` through the same
                 // immutable-type guard as set, yielding `cannot set '<attr>'
                 // attribute of immutable type '<type>'` (version-stable).
-                let class_label = class_tp_name_text(_py, class_bits);
+                let class_label = class_type_name(_py, TypeNameForm::TpName, class_bits);
                 let msg =
                     format!("cannot set '{attr_name}' attribute of immutable type '{class_label}'");
                 raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
@@ -1187,11 +1213,16 @@ unsafe fn del_attr_ptr_with_access(
                 return Ok(());
             }
             if access == AttributeMutation::Generic {
-                attr_error(_py, class_tp_name_text(_py, metaclass_bits), attr_name);
+                attr_error(
+                    _py,
+                    class_type_name(_py, TypeNameForm::TpName100, metaclass_bits),
+                    attr_name,
+                );
                 return Err(());
             }
-            let class_name = crate::builtins::classes::class_tp_name_text(
+            let class_name = class_type_name(
                 _py,
+                TypeNameForm::TpName50,
                 MoltObject::from_ptr(obj_ptr).bits(),
             );
             let msg = format!("type object '{class_name}' has no attribute '{attr_name}'");
@@ -1225,7 +1256,11 @@ unsafe fn del_attr_ptr_with_access(
             }
             attr_error(
                 _py,
-                type_name(_py, MoltObject::from_ptr(obj_ptr)),
+                object_type_name(
+                    _py,
+                    TypeNameForm::TpName100,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                ),
                 attr_name,
             );
             return Err(());
@@ -1236,7 +1271,11 @@ unsafe fn del_attr_ptr_with_access(
             if !crate::object::field_storage::class_allows_dictionary(_py, obj_ptr) {
                 attr_error_with_obj(
                     _py,
-                    type_name(_py, MoltObject::from_ptr(obj_ptr)),
+                    object_type_name(
+                        _py,
+                        TypeNameForm::TpName100,
+                        MoltObject::from_ptr(obj_ptr).bits(),
+                    ),
                     attr_name,
                     MoltObject::from_ptr(obj_ptr).bits(),
                 );
@@ -1297,7 +1336,11 @@ unsafe fn del_attr_ptr_with_access(
         // version-gated "no __dict__ for setting new attributes" clause (3.13+).
         setattr_no_attr_error_with_obj(
             _py,
-            type_name(_py, MoltObject::from_ptr(obj_ptr)),
+            object_type_name(
+                _py,
+                TypeNameForm::TpName100,
+                MoltObject::from_ptr(obj_ptr).bits(),
+            ),
             attr_name,
             MoltObject::from_ptr(obj_ptr).bits(),
         );
@@ -1390,7 +1433,7 @@ pub(crate) unsafe fn object_setattr_raw(
             // `__slots__` instance (no `__dict__`) rejecting a non-slot attribute
             // via the `setattr()` builtin path: version-gated no-`__dict__` SET
             // message (3.13+), matching `molt_set_attr_generic`.
-            let type_label = class_tp_name_text(_py, class_bits);
+            let type_label = class_type_name(_py, TypeNameForm::TpName100, class_bits);
             setattr_no_attr_error_with_obj(
                 _py,
                 type_label,
@@ -1429,7 +1472,11 @@ unsafe fn object_delattr_raw(
         {
             attr_error_with_obj(
                 _py,
-                class_tp_name_text(_py, type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits())),
+                object_type_name(
+                    _py,
+                    TypeNameForm::TpName100,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                ),
                 attr_name,
                 obj_bits,
             );
@@ -1439,7 +1486,11 @@ unsafe fn object_delattr_raw(
         if payload < std::mem::size_of::<u64>() {
             attr_error_with_obj(
                 _py,
-                class_tp_name_text(_py, type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits())),
+                object_type_name(
+                    _py,
+                    TypeNameForm::TpName100,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                ),
                 attr_name,
                 obj_bits,
             );
@@ -1476,7 +1527,11 @@ unsafe fn object_delattr_raw(
             && let Some(offset) = class_inferred_field_offset(_py, class_ptr, attr_bits)?
         {
             if !crate::object::accessors::object_field_delete_ptr_raw(_py, obj_ptr, offset)? {
-                attr_error(_py, class_tp_name_text(_py, class_bits), attr_name);
+                attr_error(
+                    _py,
+                    class_type_name(_py, TypeNameForm::TpName100, class_bits),
+                    attr_name,
+                );
                 return Err(());
             }
             return Ok(());
@@ -1499,7 +1554,7 @@ unsafe fn object_delattr_raw(
         if slots_only {
             setattr_no_attr_error_with_obj(
                 _py,
-                class_tp_name_text(_py, class_bits),
+                class_type_name(_py, TypeNameForm::TpName100, class_bits),
                 attr_name,
                 obj_bits,
             );
@@ -1510,12 +1565,16 @@ unsafe fn object_delattr_raw(
         if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
             attr_error_with_obj(
                 _py,
-                class_tp_name_text(_py, class_bits),
+                class_type_name(_py, TypeNameForm::TpName100, class_bits),
                 attr_name,
                 obj_bits,
             );
         } else {
-            attr_error(_py, class_tp_name_text(_py, class_bits), attr_name);
+            attr_error(
+                _py,
+                class_type_name(_py, TypeNameForm::TpName100, class_bits),
+                attr_name,
+            );
         }
         Err(())
     }
@@ -1803,7 +1862,7 @@ pub(crate) fn mutate_attr_name(
         let Some(object_ptr) = maybe_ptr_from_bits(object) else {
             setattr_no_attr_error_with_obj(
                 py,
-                type_name(py, obj_from_bits(object)),
+                object_type_name(py, TypeNameForm::TpName100, object),
                 &attribute,
                 object,
             );
@@ -1965,7 +2024,7 @@ fn explicit_mutation_admitted(
             BuiltinExc::TypeError,
             &format!(
                 "can't apply this {operation} to {} object",
-                class_tp_name_text(py, class),
+                class_type_name(py, TypeNameForm::TpName, class),
             ),
         );
         false
@@ -2031,7 +2090,7 @@ pub(crate) fn explicit_type_mutate_attr_name(object: u64, name: u64, value: Opti
             BuiltinExc::TypeError,
             &format!(
                 "descriptor '{operation}' requires a 'type' object but received a '{}'",
-                type_name(py, obj_from_bits(object)),
+                object_type_name(py, TypeNameForm::TpName100, object),
             ),
         )
     })

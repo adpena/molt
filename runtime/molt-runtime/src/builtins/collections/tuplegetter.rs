@@ -1,7 +1,9 @@
 //! collections._tuplegetter owns a nullable doc reference and a signed ordinal.
 //! Its instance is a data descriptor; its type's __doc__ is a member descriptor.
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::NativeCallableKind;
 use crate::builtins::native_arguments::NativeArguments;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::{
     AttributeCallbacks, ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, NativeDescriptorFlavor,
     NativeDescriptorSelector, RuntimeClassLayout, RuntimeClassMethodSpec, RuntimeMethodSignature,
@@ -241,7 +243,7 @@ pub(crate) extern "C" fn tuplegetter_get(context: u64, args: u64, kwargs: u64) -
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor for index '{index}' for tuple subclasses doesn't apply to '{}' object",
-                    crate::object::ops::type_name(py, obj_from_bits(instance))
+                    object_type_name(py, TypeNameForm::TpName, instance)
                 ),
             );
         };

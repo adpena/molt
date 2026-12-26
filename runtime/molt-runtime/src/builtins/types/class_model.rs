@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::runtime_flags::{self, RuntimeFlag};
 
 use super::*;
@@ -70,7 +72,7 @@ pub(crate) unsafe fn class_finalize_namespace_metadata(
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
     {
-        let type_label = type_name(_py, qualname_obj);
+        let type_label = object_type_name(_py, TypeNameForm::TpName, qualname_obj.bits());
         if qualname_owned {
             dec_ref_bits(_py, qualname_bits);
         }
@@ -689,8 +691,8 @@ pub(crate) fn molt_isinstance_attached_body(
         if trace_isinstance_enabled() {
             eprintln!(
                 "molt isinstance val_type={} class_type={} result={}",
-                crate::type_name(_py, obj_from_bits(val_bits)),
-                crate::type_name(_py, obj_from_bits(class_bits)),
+                object_type_name(_py, TypeNameForm::TpName, val_bits),
+                object_type_name(_py, TypeNameForm::TpName, class_bits),
                 result
             );
         }
@@ -910,7 +912,7 @@ unsafe fn reject_abstract_object_new(py: &PyToken<'_>, class: *mut u8) -> bool {
             BuiltinExc::TypeError,
             &format!(
                 "Can't instantiate abstract class {} without an implementation for abstract method{plural} '{joined}'",
-                class_name_for_error(class_bits),
+                class_type_name(py, TypeNameForm::TpName, class_bits),
             ),
         );
         true
@@ -1108,8 +1110,8 @@ pub(crate) unsafe fn object_set_class(
                 BuiltinExc::TypeError,
                 &format!(
                     "__class__ assignment: '{}' object layout differs from '{}'",
-                    crate::builtins::classes::class_tp_name_text(_py, class_bits),
-                    crate::builtins::classes::class_tp_name_text(_py, current_class_bits),
+                    class_type_name(_py, TypeNameForm::TpName, class_bits),
+                    class_type_name(_py, TypeNameForm::TpName, current_class_bits),
                 ),
             );
             return Err(());

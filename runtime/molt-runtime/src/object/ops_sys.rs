@@ -2,12 +2,14 @@
 // Split from ops.rs for compilation-unit size reduction.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::audit::{AuditArgs, audit_capability_decision};
 use crate::builtins::exceptions::{ExceptionValue, with_saved_raised_exception};
 use crate::builtins::numbers::{
     EmptySignedBytes, INT_BYTES_NEGATIVE_UNSIGNED, INT_BYTES_OK, bigint_from_bytes,
-    index_integral_payload_bits, integral_payload_to_bytes,
+    integral_payload_to_bytes,
 };
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops::{dict_read_backing_bits, range_components_bigint, range_len_bigint};
 use crate::object::ops_string::utf8_codepoint_count_cached;
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -307,27 +309,10 @@ pub(crate) fn molt_ord_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
                 }
             }
         }
-        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
+        let type_name = object_type_name(_py, TypeNameForm::TpName200, val);
         let msg = format!("ord() expected string of length 1, but {type_name} found");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
-}
-
-pub(crate) fn gc_int_arg(_py: &PyToken<'_>, bits: u64, label: &str) -> Result<i64, u64> {
-    if let Some(value) = to_i64(obj_from_bits(bits)) {
-        return Ok(value);
-    }
-    if let Some(big_ptr) = bigint_ptr_from_bits(bits) {
-        let big = unsafe { bigint_ref(big_ptr) };
-        let Some(value) = big.to_i64() else {
-            let msg = format!("{label} value out of range");
-            return Err(raise_exception::<_>(_py, BuiltinExc::OverflowError, &msg));
-        };
-        return Ok(value);
-    }
-    let type_name = crate::object::ops::protocol_type_name(_py, bits, 200);
-    let msg = format!("'{type_name}' object cannot be interpreted as an integer");
-    Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg))
 }
 
 pub(crate) fn trace_sys_version() -> bool {
@@ -1004,7 +989,7 @@ pub(crate) fn coerce_length_result(
                 BuiltinExc::OverflowError,
                 &format!(
                     "cannot fit '{}' into an index-sized integer",
-                    crate::object::ops::protocol_type_name(py, result.bits(), 200)
+                    object_type_name(py, TypeNameForm::TpName200, result.bits())
                 ),
             )
         });
@@ -1037,7 +1022,7 @@ pub(crate) fn coerce_length_result(
             BuiltinExc::OverflowError,
             &format!(
                 "cannot fit '{}' into an index-sized integer",
-                crate::object::ops::protocol_type_name(py, index.bits(), 200)
+                object_type_name(py, TypeNameForm::TpName200, index.bits())
             ),
         )
     })
@@ -1057,7 +1042,7 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
         if trace_len_enabled() {
             eprintln!(
                 "molt_len arg_type={} bits=0x{:x} pending={}",
-                type_name(_py, obj),
+                object_type_name(_py, TypeNameForm::TpName, obj.bits()),
                 val,
                 exception_pending(_py),
             );
@@ -1185,7 +1170,7 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
                 }
             }
         }
-        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
+        let type_name = object_type_name(_py, TypeNameForm::TpName200, val);
         let msg = format!("object of type '{type_name}' has no len()");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -1402,10 +1387,11 @@ pub(crate) fn molt_pending_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 
 pub(crate) fn molt_gc_collect_attached_body(_py: &crate::PyToken<'_>, generation_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let generation = match gc_int_arg(_py, generation_bits, "generation") {
-            Ok(value) => value,
-            Err(bits) => return bits,
+        let Some(generation) = crate::builtins::numbers::index_c_int_from_obj(_py, generation_bits)
+        else {
+            return MoltObject::none().bits();
         };
+        let generation = i64::from(generation);
         if !(0..molt_codegen_abi::GC_GENERATIONS as i64).contains(&generation) {
             return raise_exception::<_>(_py, BuiltinExc::ValueError, "invalid generation");
         }
@@ -1461,18 +1447,18 @@ pub(crate) fn molt_gc_set_threshold_attached_body(
     th2_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let th0 = match gc_int_arg(_py, th0_bits, "threshold0") {
-            Ok(value) => value,
-            Err(bits) => return bits,
+        let Some(th0) = crate::builtins::numbers::index_c_int_from_obj(_py, th0_bits) else {
+            return MoltObject::none().bits();
         };
-        let th1 = match gc_int_arg(_py, th1_bits, "threshold1") {
-            Ok(value) => value,
-            Err(bits) => return bits,
+        let th0 = i64::from(th0);
+        let Some(th1) = crate::builtins::numbers::index_c_int_from_obj(_py, th1_bits) else {
+            return MoltObject::none().bits();
         };
-        let th2 = match gc_int_arg(_py, th2_bits, "threshold2") {
-            Ok(value) => value,
-            Err(bits) => return bits,
+        let th1 = i64::from(th1);
+        let Some(th2) = crate::builtins::numbers::index_c_int_from_obj(_py, th2_bits) else {
+            return MoltObject::none().bits();
         };
+        let th2 = i64::from(th2);
         crate::runtime_state(_py).gc.set_thresholds([th0, th1, th2]);
         MoltObject::none().bits()
     })
@@ -1498,10 +1484,10 @@ pub(crate) fn molt_gc_get_threshold_attached_body(_py: &crate::PyToken<'_>) -> u
 
 pub(crate) fn molt_gc_set_debug_attached_body(_py: &crate::PyToken<'_>, flags_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let flags = match gc_int_arg(_py, flags_bits, "flags") {
-            Ok(value) => value,
-            Err(bits) => return bits,
+        let Some(flags) = crate::builtins::numbers::index_c_int_from_obj(_py, flags_bits) else {
+            return MoltObject::none().bits();
         };
+        let flags = i64::from(flags);
         crate::runtime_state(_py).gc.set_debug_flags(flags);
         MoltObject::none().bits()
     })
@@ -1587,10 +1573,11 @@ pub(crate) fn molt_gc_get_objects_attached_body(
         let generation = if obj_from_bits(generation_bits).is_none() {
             None
         } else {
-            let value = match gc_int_arg(_py, generation_bits, "generation") {
-                Ok(value) => value,
-                Err(bits) => return bits,
+            let Some(value) = crate::builtins::numbers::index_c_int_from_obj(_py, generation_bits)
+            else {
+                return MoltObject::none().bits();
             };
+            let value = i64::from(value);
             if !(0..molt_codegen_abi::GC_GENERATIONS as i64).contains(&value) {
                 return raise_exception::<_>(
                     _py,
@@ -2452,16 +2439,9 @@ pub(crate) fn molt_time_strftime_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let fmt_obj = obj_from_bits(fmt_bits);
-        if fmt_obj.is_none() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "strftime() format must be str",
-            );
-        }
         let Some(fmt) = string_obj_to_owned(fmt_obj) else {
-            let type_name = crate::object::ops::argument_type_name(_py, fmt_bits);
-            let msg = format!("strftime() format must be str, not {type_name}");
+            let type_name = object_type_name(_py, TypeNameForm::BadArgument, fmt_bits);
+            let msg = format!("strftime() argument 1 must be str, not {type_name}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
         if fmt.as_bytes().contains(&0) {
@@ -3062,25 +3042,15 @@ pub(crate) fn molt_int_to_bytes_attached_body(
     signed_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(payload) = index_integral_payload_bits(int_bits) else {
-            let type_name = crate::object::ops::protocol_type_name(_py, int_bits, 100);
-            let msg = format!(
-                "descriptor 'to_bytes' requires a 'int' object but received '{}'",
-                type_name
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(receiver) = crate::object::ops_convert::int_receiver(_py, int_bits) else {
+            return MoltObject::none().bits();
         };
-        let length =
-            if let Some(length) = crate::builtins::numbers::index_i64_integral_bits(length_bits) {
-                length
-            } else {
-                let length_type = crate::object::ops::protocol_type_name(_py, length_bits, 200);
-                let length_msg = format!(
-                    "'{}' object cannot be interpreted as an integer",
-                    length_type
-                );
-                index_i64_from_obj(_py, length_bits, &length_msg)
-            };
+        let payload = receiver.bits();
+        let length = index_i64_from_obj(
+            _py,
+            length_bits,
+            crate::builtins::numbers::not_an_integer(_py, length_bits),
+        );
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }

@@ -6,11 +6,13 @@
 //! `unicode_encode_call_errorhandler`). The eight built-in handlers are
 //! `Handler`. Every other name comes from the codec registry and runs Python.
 
+use crate::TypeNameForm;
 use crate::builtins::exceptions::{
     ExceptionValue, FieldFault, exception_field_is_missing, exception_typed_field_raw_bits,
     record_exception_owned, refuse_unicode_field, take_pending_kind, unicode_decode_error,
     unicode_encode_error, update_unicode_error,
 };
+use crate::builtins::type_names::object_type_name;
 use crate::object::buffer_exports::ScopedBuffer;
 use crate::object::ops_encoding::{
     CodecRuntimeClass, DecodeErrorSpan, DecodeFailure, DecodeTextError, EncodeError, EncodingKind,
@@ -1452,7 +1454,7 @@ impl Encoder for Mapping<'_, '_> {
             return Ok(true);
         }
         let Some(value) = crate::builtins::numbers::bounded_integral_bits(item.bits()) else {
-            let name = crate::type_name(self.py, object);
+            let name = object_type_name(self.py, TypeNameForm::TpName400, object.bits());
             return self.refuse(&format!(
                 "character mapping must return integer, bytes or None, not {name:.400}"
             ));

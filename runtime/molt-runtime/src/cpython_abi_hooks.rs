@@ -4,6 +4,8 @@
 //! whether called from within Molt's execution frame or from a bare C extension.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 mod contextvars;
 mod extension_init;
 #[cfg(test)]
@@ -1715,7 +1717,7 @@ unsafe extern "C" fn hook_object_get_attr(
                     .unwrap_or_else(|| "<attr>".to_owned());
                 crate::builtins::attr::attr_error_with_obj(
                     py,
-                    crate::type_name(py, MoltObject::from_bits(obj_bits)),
+                    object_type_name(py, TypeNameForm::TpName100, obj_bits),
                     &name,
                     obj_bits,
                 );
@@ -7937,8 +7939,22 @@ mod tests {
             .expect("TypeError singleton must be bound")
             .bits();
         with_gil(|_py| {
-            assert_eq!(crate::class_name_for_error(index_handle), "IndexError");
-            assert_eq!(crate::class_name_for_error(type_error_handle), "TypeError");
+            assert_eq!(
+                crate::builtins::type_names::class_type_name(
+                    _py,
+                    crate::TypeNameForm::TpName,
+                    index_handle
+                ),
+                "IndexError"
+            );
+            assert_eq!(
+                crate::builtins::type_names::class_type_name(
+                    _py,
+                    crate::TypeNameForm::TpName,
+                    type_error_handle
+                ),
+                "TypeError"
+            );
         });
         unsafe {
             molt_cpython_abi::api::errors::PyErr_Clear();
@@ -7966,9 +7982,11 @@ mod tests {
                         .map(|exc_ptr| {
                             format!(
                                 "{}: {}",
-                                crate::class_name_for_error(unsafe {
-                                    crate::object_class_bits(exc_ptr)
-                                }),
+                                crate::builtins::type_names::class_type_name(
+                                    _py,
+                                    crate::TypeNameForm::TpName,
+                                    unsafe { crate::object_class_bits(exc_ptr) }
+                                ),
                                 crate::format_exception_message(_py, exc_ptr)
                             )
                         })

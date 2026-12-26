@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops_sys::{HintFrame, traceback_format_exception_only_line};
 use molt_obj_model::exception_layout::{OSErrorArguments, OSErrorThird, UnicodeErrorArguments};
 
@@ -366,12 +368,7 @@ fn unicode_error_position_arg(_py: &PyToken<'_>, bits: u64) -> Result<u64, ()> {
     {
         return Ok(bits);
     }
-    let message = crate::builtins::numbers::LazyMessage(|| {
-        format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, value)
-        )
-    });
+    let message = crate::builtins::numbers::not_an_integer(_py, bits);
     let value = crate::builtins::numbers::index_bigint_from_obj(_py, bits, message).ok_or(())?;
     let Some(value) = value.to_isize() else {
         let _ = raise_exception::<u64>(
@@ -427,7 +424,7 @@ pub(super) fn unicode_error_fields_from_args(
         {
             let msg = format!(
                 "argument 1 must be str, not {}",
-                type_name(_py, obj_from_bits(encoding_bits))
+                object_type_name(_py, TypeNameForm::BadArgument, encoding_bits)
             );
             let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -438,7 +435,7 @@ pub(super) fn unicode_error_fields_from_args(
             let object_idx = kind.object_index() + 1;
             let msg = format!(
                 "argument {object_idx} must be str, not {}",
-                type_name(_py, obj_from_bits(object_bits))
+                object_type_name(_py, TypeNameForm::BadArgument, object_bits)
             );
             let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -461,7 +458,7 @@ pub(super) fn unicode_error_fields_from_args(
             let arg_index = kind.positional_count();
             return refuse(format!(
                 "argument {arg_index} must be str, not {}",
-                type_name(_py, obj_from_bits(reason_bits))
+                object_type_name(_py, TypeNameForm::BadArgument, reason_bits)
             ));
         }
         let mut owned_object = false;
@@ -469,7 +466,7 @@ pub(super) fn unicode_error_fields_from_args(
             let not_bytes = || {
                 format!(
                     "a bytes-like object is required, not '{}'",
-                    type_name(_py, obj_from_bits(object_bits))
+                    object_type_name(_py, TypeNameForm::TpName100, object_bits)
                 )
             };
             let Some(object_ptr) = obj_from_bits(object_bits).as_ptr() else {

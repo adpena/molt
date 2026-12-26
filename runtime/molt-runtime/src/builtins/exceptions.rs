@@ -1,7 +1,9 @@
 use crate::PyToken;
 use crate::RuntimeName;
+use crate::TypeNameForm;
 use crate::builtins::frames::{frame_stack_top_info, traceback_payload_is_lazy};
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::builtins::type_names::{class_type_name, object_type_name};
 #[cfg(target_arch = "wasm32")]
 use crate::libc_compat as libc;
 use crate::object::aux_header::{replace_task_raised_exception, task_raised_exception};
@@ -16,15 +18,14 @@ use crate::{
     PtrSlot, RuntimeState, TYPE_ID_DICT, TYPE_ID_EXCEPTION, TYPE_ID_LIST, TYPE_ID_STRING,
     TYPE_ID_TUPLE, TYPE_ID_TYPE, alloc_bytes, alloc_class_obj, alloc_list, alloc_string,
     alloc_tuple, builtin_classes, builtin_func_bits, bytes_like_slice, call_callable1,
-    class_break_cycles, class_dict_bits, class_name_bits, class_name_for_error, code_filename_bits,
-    code_name_bits, current_task_key, current_task_ptr, current_token_id, dec_ref_bits,
-    dict_get_in_place, dict_set_in_place, dynamic_attr_name_bits, format_obj, header_from_obj_ptr,
-    inc_ref_bits, index_bigint_from_obj, init_atomic_bits, int_bits_from_i64, is_truthy,
-    isinstance_bits, issubclass_bits, lookup_attribute, maybe_ptr_from_bits,
-    molt_class_set_base_attached_body, molt_dec_ref_attached_body,
-    molt_repr_from_obj_attached_body, molt_str_from_obj_attached_body, obj_from_bits,
-    object_class_bits, object_type_id, runtime_state, string_obj_to_owned, to_i64,
-    token_is_cancelled, tuple_from_iter_bits, type_name, type_of_bits,
+    class_break_cycles, class_dict_bits, class_name_bits, code_filename_bits, code_name_bits,
+    current_task_key, current_task_ptr, current_token_id, dec_ref_bits, dict_get_in_place,
+    dict_set_in_place, dynamic_attr_name_bits, format_obj, header_from_obj_ptr, inc_ref_bits,
+    index_bigint_from_obj, init_atomic_bits, int_bits_from_i64, is_truthy, isinstance_bits,
+    issubclass_bits, lookup_attribute, maybe_ptr_from_bits, molt_class_set_base_attached_body,
+    molt_dec_ref_attached_body, molt_repr_from_obj_attached_body, molt_str_from_obj_attached_body,
+    obj_from_bits, object_class_bits, object_type_id, runtime_state, string_obj_to_owned, to_i64,
+    token_is_cancelled, tuple_from_iter_bits, type_of_bits,
 };
 use molt_obj_model::{
     BuiltinExceptionSpec, ExceptionBaseSpec, ExceptionFieldStorage, ExceptionLayoutKind,
@@ -744,7 +745,7 @@ pub(crate) fn raise_not_iterable<T: ExceptionSentinel>(_py: &PyToken<'_>, bits: 
     } else {
         format!(
             "'{}' object is not iterable",
-            crate::object::ops::protocol_type_name(_py, bits, 200)
+            object_type_name(_py, TypeNameForm::TpName200, bits)
         )
     };
     raise_exception::<T>(_py, BuiltinExc::TypeError, &msg)
@@ -1297,17 +1298,6 @@ fn typed_py_ssize_raw_from_bits(
     field: ExceptionTypedField,
     value_bits: u64,
 ) -> Result<u64, &'static str> {
-    let type_error = if matches!(
-        field,
-        ExceptionTypedField::UnicodeStart | ExceptionTypedField::UnicodeEnd
-    ) {
-        "an integer is required".to_string()
-    } else {
-        format!(
-            "'{}' object cannot be interpreted as an integer",
-            crate::object::ops::protocol_type_name(_py, value_bits, 200)
-        )
-    };
     let value = if matches!(
         field,
         ExceptionTypedField::UnicodeStart | ExceptionTypedField::UnicodeEnd
@@ -1322,9 +1312,13 @@ fn typed_py_ssize_raw_from_bits(
         integer
             .then(|| crate::builtins::numbers::to_bigint(obj_from_bits(value_bits)))
             .flatten()
-            .or_else(|| raise_exception(_py, BuiltinExc::TypeError, &type_error))
+            .or_else(|| raise_exception(_py, BuiltinExc::TypeError, "an integer is required"))
     } else {
-        index_bigint_from_obj(_py, value_bits, &type_error)
+        index_bigint_from_obj(
+            _py,
+            value_bits,
+            crate::builtins::numbers::not_an_integer(_py, value_bits),
+        )
     };
     let Some(value) = value else {
         return Err("typed exception integer conversion failed");
@@ -1340,7 +1334,7 @@ fn typed_py_ssize_raw_from_bits(
                 "Python int too large to convert to C ssize_t",
             );
         } else {
-            let value_type = crate::object::ops::protocol_type_name(_py, value_bits, 200);
+            let value_type = object_type_name(_py, TypeNameForm::TpName200, value_bits);
             let _ = raise_exception::<u64>(
                 _py,
                 BuiltinExc::ValueError,
@@ -2537,7 +2531,7 @@ pub(crate) fn exception_context_set(_py: &PyToken<'_>, bits: u64) {
         let kind = obj_from_bits(bits)
             .as_ptr()
             .map(exception_diagnostic_name)
-            .unwrap_or_else(|| type_name(_py, obj_from_bits(bits)).into_owned());
+            .unwrap_or_else(|| object_type_name(_py, TypeNameForm::TpName, bits));
         eprintln!("molt exc context_set kind={} bits=0x{:x}", kind, bits);
     }
     let mut old_bits = None;
@@ -4777,8 +4771,8 @@ pub(crate) fn molt_exception_init_owned_attached_body(
             {
                 return MoltObject::none().bits();
             }
-            let owner_name = class_name_for_error(owner_bits);
-            let received = crate::object::ops::protocol_type_name(py, self_bits, 100);
+            let owner_name = class_type_name(py, TypeNameForm::TpName100, owner_bits);
+            let received = object_type_name(py, TypeNameForm::TpName100, self_bits);
             let message = format!(
                 "descriptor '__init__' requires a '{owner_name}' object but received a '{received}'"
             );
@@ -4933,10 +4927,10 @@ pub(crate) fn molt_exception_add_note_attached_body(
         });
         if !is_string {
             let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
-                let given = crate::object::ops::argument_type_name(_py, note_bits);
+                let given = object_type_name(_py, TypeNameForm::BadArgument, note_bits);
                 format!("add_note() argument must be str, not {given}")
             } else {
-                let note_type = type_name(_py, note_obj);
+                let note_type = object_type_name(_py, TypeNameForm::TpName, note_obj.bits());
                 format!("note must be a str, not '{note_type}'")
             };
             return raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);

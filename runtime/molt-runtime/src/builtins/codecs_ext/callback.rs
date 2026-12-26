@@ -1,9 +1,11 @@
 //! Python/codecs.c callbacks consume the current exception fields, including
 //! mutations made after construction. No registry lock survives the lookup.
+use crate::TypeNameForm;
 use crate::builtins::exceptions::{
     FieldFault, exception_field_is_missing, exception_is_instance, exception_typed_field_raw_bits,
     refuse_unicode_field, unicode_error_kind_for_class,
 };
+use crate::builtins::type_names::{full_name_from, object_type_name};
 use crate::object::ops_encoding::SurrogateEncoding;
 use crate::object::text_codec::{Handler, Replacement};
 use crate::*;
@@ -39,7 +41,11 @@ pub(super) fn apply(py: &PyToken<'_>, bits: u64, handler: Handler) -> u64 {
         );
     }
     let wrong_type = || {
-        let name = type_name(py, exc);
+        let name = object_type_name(
+            py,
+            full_name_from(py, 14, TypeNameForm::TpName200),
+            exc.bits(),
+        );
         raise_exception::<u64>(
             py,
             BuiltinExc::TypeError,

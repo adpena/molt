@@ -1767,7 +1767,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "8927b322264b4df2"
+fingerprint = "e24cafd75528ecc2"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -2423,12 +2423,6 @@ name = "array_new"
 type = 2
 runtime_name = "molt_array_new"
 callable_arity = 1
-
-[[import]]
-name = "array_from_list"
-type = 3
-runtime_name = "molt_array_from_list"
-callable_arity = 2
 
 [[import]]
 name = "array_append"
@@ -10707,7 +10701,6 @@ boundary_entries = [
   "__molt_math_bigint_ptr_from_bits",
   "__molt_math_bigint_ref",
   "__molt_math_bytes_like_slice",
-  "__molt_math_class_name_for_error",
   "__molt_math_fill_os_random",
   "__molt_math_list_len",
   "__molt_math_maybe_ptr_from_bits",

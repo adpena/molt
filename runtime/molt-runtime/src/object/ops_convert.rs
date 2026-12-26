@@ -2,6 +2,8 @@
 // Split from ops.rs for compilation-unit size reduction.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::const_data_cache::{
     ConstDataLiteralKind, const_data_literal_insert, const_data_literal_lookup,
 };
@@ -154,6 +156,17 @@ fn ascii_escape(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// The text of `repr(value)`, or `None` with the error of the call pending.
+pub(crate) fn repr_text(py: &PyToken<'_>, value: u64) -> Option<String> {
+    let text = molt_repr_from_obj_attached_body(py, value);
+    if exception_pending(py) {
+        return None;
+    }
+    let text =
+        unsafe { molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), text) };
+    string_obj_to_owned(obj_from_bits(text.bits()))
 }
 
 pub(crate) fn molt_ascii_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bits: u64) -> u64 {
@@ -553,7 +566,7 @@ pub(crate) fn molt_float_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bi
         }
         let msg = format!(
             "float() argument must be a string or a real number, not '{}'",
-            crate::object::ops::protocol_type_name(_py, val_bits, 200)
+            object_type_name(_py, TypeNameForm::TpName200, val_bits)
         );
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -631,51 +644,41 @@ pub(crate) fn molt_float_new_attached_body(
     })
 }
 
-fn float_value_bits_or_descriptor_error(
-    _py: &PyToken<'_>,
-    self_bits: u64,
-    method: NameId,
-) -> Option<u64> {
-    let obj = obj_from_bits(self_bits);
-    if as_float_extended(obj).is_some() {
-        return Some(self_bits);
+/// The value of the receiver of a float method, managed or native.
+pub(in crate::object) fn float_receiver(py: &PyToken<'_>, self_bits: u64) -> Option<f64> {
+    match crate::builtins::numbers::float_storage_value(py, self_bits) {
+        Ok(Some(value)) => Some(value),
+        Ok(None) => receiver_without_storage(py),
+        Err(()) => None,
     }
-    let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
-    let msg = format!(
-        "descriptor '{}' for 'float' objects doesn't apply to a '{type_label}' object",
-        method.as_str()
-    );
-    let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
+}
+
+/// The call admits a receiver by its class before a method body runs. A body
+/// that finds no storage of that class is a broken call of the runtime, so it
+/// raises no TypeError of the program.
+fn receiver_without_storage<T>(py: &PyToken<'_>) -> Option<T> {
+    if !exception_pending(py) {
+        let message = "bad argument to internal function";
+        raise_exception::<()>(py, BuiltinExc::SystemError, message);
+    }
     None
 }
 
-pub(in crate::object) fn float_value_or_descriptor_error(
-    _py: &PyToken<'_>,
-    self_bits: u64,
-    method: NameId,
-) -> Option<f64> {
-    let bits = float_value_bits_or_descriptor_error(_py, self_bits, method)?;
-    as_float_extended(obj_from_bits(bits))
-}
-
 pub(crate) fn molt_float_float_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(bits) = float_value_bits_or_descriptor_error(_py, self_bits, NameId::DunderFloat)
-        else {
-            return MoltObject::none().bits();
-        };
-        if crate::builtins::numbers::is_exact_float(_py, self_bits) {
-            inc_ref_bits(_py, bits);
-            bits
-        } else {
-            float_result_bits(_py, as_float_extended(obj_from_bits(bits)).unwrap())
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if crate::builtins::numbers::is_exact_float(py, self_bits) {
+            inc_ref_bits(py, self_bits);
+            return self_bits;
         }
+        float_receiver(py, self_bits).map_or(MoltObject::none().bits(), |value| {
+            float_result_bits(py, value)
+        })
     })
 }
 
 pub(crate) fn molt_float_conjugate_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::Conjugate) else {
+        let Some(value) = float_receiver(_py, self_bits) else {
             return MoltObject::none().bits();
         };
         float_result_bits(_py, value)
@@ -684,7 +687,7 @@ pub(crate) fn molt_float_conjugate_attached_body(_py: &crate::PyToken<'_>, self_
 
 pub(crate) fn molt_float_is_integer_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::IsInteger) else {
+        let Some(value) = float_receiver(_py, self_bits) else {
             return MoltObject::none().bits();
         };
         let out = value.is_finite() && value.fract() == 0.0;
@@ -697,8 +700,7 @@ pub(crate) fn molt_float_as_integer_ratio_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::AsIntegerRatio)
-        else {
+        let Some(value) = float_receiver(_py, self_bits) else {
             return MoltObject::none().bits();
         };
         if value.is_nan() {
@@ -770,7 +772,7 @@ pub(crate) fn molt_float_as_integer_ratio_attached_body(
 
 pub(crate) fn molt_float_hex_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::Hex) else {
+        let Some(value) = float_receiver(_py, self_bits) else {
             return MoltObject::none().bits();
         };
         let text = format_hex_float(value);
@@ -1006,15 +1008,6 @@ impl ComplexArguments {
     }
 }
 
-/// `%T`: the type's fully qualified name, as 3.14+ complex() errors print it.
-fn complex_argument_type_name(py: &PyToken<'_>, bits: u64) -> String {
-    String::from_utf8_lossy(&crate::builtins::classes::class_fully_qualified_name(
-        py,
-        type_of_bits(py, bits),
-    ))
-    .into_owned()
-}
-
 pub(crate) fn molt_complex_from_obj_attached_body(
     _py: &crate::PyToken<'_>,
     val_bits: u64,
@@ -1137,17 +1130,17 @@ pub(crate) fn molt_complex_from_obj_attached_body(
             let message = if lone {
                 format!(
                     "complex() argument must be a string or a number, not {}",
-                    complex_argument_type_name(py, real_bits)
+                    object_type_name(py, TypeNameForm::FullName, real_bits)
                 )
             } else if named {
                 format!(
                     "complex() argument 'real' must be a real number, not {}",
-                    complex_argument_type_name(py, real_bits)
+                    object_type_name(py, TypeNameForm::FullName, real_bits)
                 )
             } else {
                 format!(
                     "complex() first argument must be a string or a number, not '{}'",
-                    crate::object::ops::protocol_type_name(py, real_bits, 200)
+                    object_type_name(py, TypeNameForm::TpName200, real_bits)
                 )
             };
             return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
@@ -1161,12 +1154,12 @@ pub(crate) fn molt_complex_from_obj_attached_body(
             let message = if named {
                 format!(
                     "complex() argument 'imag' must be a real number, not {}",
-                    complex_argument_type_name(py, imag_bits)
+                    object_type_name(py, TypeNameForm::FullName, imag_bits)
                 )
             } else {
                 format!(
                     "complex() second argument must be a number, not '{}'",
-                    crate::object::ops::protocol_type_name(py, imag_bits, 200)
+                    object_type_name(py, TypeNameForm::TpName200, imag_bits)
                 )
             };
             return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
@@ -1184,7 +1177,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
                     py,
                     format!(
                         "complex() argument 'real' must be a real number, not {}",
-                        complex_argument_type_name(py, val_bits)
+                        object_type_name(py, TypeNameForm::FullName, val_bits)
                     ),
                 )
             {
@@ -1196,7 +1189,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
                     py,
                     format!(
                         "complex() argument 'imag' must be a real number, not {}",
-                        complex_argument_type_name(py, imag_bits)
+                        object_type_name(py, TypeNameForm::FullName, imag_bits)
                     ),
                 )
             {
@@ -1273,7 +1266,7 @@ pub(crate) fn molt_complex_from_number_attached_body(
                 {
                     let msg = format!(
                         "must be real number, not {}",
-                        type_name(_py, obj_from_bits(val_bits))
+                        object_type_name(_py, TypeNameForm::TpName50, val_bits)
                     );
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
@@ -1375,44 +1368,19 @@ pub(crate) fn molt_int_new_attached_body(
 }
 
 pub(crate) fn molt_int_int_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if let Some(value) = crate::builtins::numbers::exact_integer_from_storage(_py, self_bits) {
-            return value;
-        }
-        let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
-        let msg = format!(
-            "descriptor '__int__' requires a 'int' object but received '{}'",
-            type_label
-        );
-        raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
-    })
+    crate::with_attached_entry_nopanic!(_py, py, { int_receiver_bits(py, self_bits) })
 }
 
 pub(crate) fn molt_int_index_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if let Some(value) = crate::builtins::numbers::exact_integer_from_storage(_py, self_bits) {
-            return value;
-        }
-        let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
-        let msg = format!(
-            "descriptor '__index__' requires a 'int' object but received '{}'",
-            type_label
-        );
-        raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
-    })
+    crate::with_attached_entry_nopanic!(_py, py, { int_receiver_bits(py, self_bits) })
 }
 
 pub(crate) fn molt_int_bit_length_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let obj = obj_from_bits(self_bits);
-        let Some(value) = to_bigint(obj) else {
-            let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
-            let msg = format!(
-                "descriptor 'bit_length' requires a 'int' object but received '{}'",
-                type_label
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(receiver) = int_receiver(_py, self_bits) else {
+            return MoltObject::none().bits();
         };
+        let value = to_bigint(obj_from_bits(receiver.bits())).expect("exact integer receiver");
         let (_sign, bytes) = value.to_bytes_be();
         if bytes.is_empty() {
             return MoltObject::from_int(0).bits();
@@ -1424,42 +1392,31 @@ pub(crate) fn molt_int_bit_length_attached_body(_py: &crate::PyToken<'_>, self_b
     })
 }
 
-pub(in crate::object) fn int_method_value_bits_or_error(
-    _py: &PyToken<'_>,
+/// The exact int behind the receiver of an int method, managed or native.
+pub(in crate::object) fn int_receiver<'a>(
+    py: &'a PyToken<'_>,
     self_bits: u64,
-    method: NameId,
-) -> Option<u64> {
-    let obj = obj_from_bits(self_bits);
-    if obj.is_int() {
-        return Some(self_bits);
-    }
-    if obj.is_bool() {
-        return Some(
-            MoltObject::from_int(if obj.as_bool().unwrap_or(false) { 1 } else { 0 }).bits(),
-        );
-    }
-    if bigint_ptr_from_bits(self_bits).is_some() {
-        return Some(self_bits);
-    }
-    if let Some(bits) = int_subclass_value_bits_raw(self_bits) {
-        return Some(bits);
-    }
-    let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
-    let msg = format!(
-        "descriptor '{}' requires a 'int' object but received '{}'",
-        method.as_str(),
-        type_label
-    );
-    let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
-    None
+) -> Option<molt_runtime_core::OwnedRuntimeValue<'a>> {
+    let Some(value) = crate::builtins::numbers::exact_integer_from_storage(py, self_bits) else {
+        return receiver_without_storage(py);
+    };
+    Some(unsafe { molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), value) })
+}
+
+/// [`int_receiver`] as the result of a method that returns the int itself.
+pub(in crate::object) fn int_receiver_bits(py: &PyToken<'_>, self_bits: u64) -> u64 {
+    int_receiver(py, self_bits).map_or(
+        MoltObject::none().bits(),
+        molt_runtime_core::OwnedRuntimeValue::into_bits,
+    )
 }
 
 pub(crate) fn molt_int_bit_count_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value_bits) = int_method_value_bits_or_error(_py, self_bits, NameId::BitCount)
-        else {
+        let Some(receiver) = int_receiver(_py, self_bits) else {
             return MoltObject::none().bits();
         };
+        let value_bits = receiver.bits();
         let value_obj = obj_from_bits(value_bits);
         if let Some(i) = to_i64(value_obj) {
             let count = i.unsigned_abs().count_ones() as i64;
@@ -1484,12 +1441,11 @@ pub(crate) fn molt_int_as_integer_ratio_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(num_bits) = int_method_value_bits_or_error(_py, self_bits, NameId::AsIntegerRatio)
-        else {
+        let Some(receiver) = int_receiver(_py, self_bits) else {
             return MoltObject::none().bits();
         };
         let one_bits = MoltObject::from_int(1).bits();
-        let tuple_ptr = alloc_tuple(_py, &[num_bits, one_bits]);
+        let tuple_ptr = alloc_tuple(_py, &[receiver.bits(), one_bits]);
         if tuple_ptr.is_null() {
             return MoltObject::none().bits();
         }
@@ -1498,25 +1454,11 @@ pub(crate) fn molt_int_as_integer_ratio_attached_body(
 }
 
 pub(crate) fn molt_int_conjugate_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(out_bits) = int_method_value_bits_or_error(_py, self_bits, NameId::Conjugate)
-        else {
-            return MoltObject::none().bits();
-        };
-        if obj_from_bits(out_bits).as_ptr().is_some() {
-            inc_ref_bits(_py, out_bits);
-        }
-        out_bits
-    })
+    crate::with_attached_entry_nopanic!(_py, py, { int_receiver_bits(py, self_bits) })
 }
 
-pub(crate) fn molt_int_is_integer_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if int_method_value_bits_or_error(_py, self_bits, NameId::IsInteger).is_none() {
-            return MoltObject::none().bits();
-        }
-        MoltObject::from_bool(true).bits()
-    })
+pub(crate) fn molt_int_is_integer_attached_body(_py: &crate::PyToken<'_>, _self_bits: u64) -> u64 {
+    MoltObject::from_bool(true).bits()
 }
 
 pub(crate) fn molt_int_from_str_of_obj_attached_body(
@@ -1618,7 +1560,7 @@ pub(crate) fn molt_int_from_obj_attached_body(
             BuiltinExc::TypeError,
             &format!(
                 "int() argument must be a string, a bytes-like object or a real number, not '{}'",
-                crate::object::ops::protocol_type_name(_py, val_bits, 200)
+                object_type_name(_py, TypeNameForm::TpName200, val_bits)
             ),
         )
     })

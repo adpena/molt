@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::StreamLifecycle;
 use molt_runtime_core::OwnedRuntimeValue;
 
@@ -454,7 +456,7 @@ fn initialize_string(
     } else if let Some(text) = string_obj_to_owned(obj_from_bits(initial)) {
         text
     } else {
-        let found = crate::object::ops::protocol_type_name(py, initial, 200);
+        let found = object_type_name(py, TypeNameForm::TpName200, initial);
         let message = format!("initial_value must be str or None, not {found}");
         return Err(raise_exception(py, BuiltinExc::TypeError, &message));
     };
@@ -498,7 +500,7 @@ fn stringio_newline(py: &PyToken<'_>, bits: u64) -> Result<Option<String>, u64> 
         return Ok(None);
     }
     let Some(text) = string_obj_to_owned(obj_from_bits(bits)) else {
-        let found = crate::object::ops::protocol_type_name(py, bits, 200);
+        let found = object_type_name(py, TypeNameForm::TpName200, bits);
         let message = format!("newline must be str or None, not {found}");
         return Err(raise_exception(py, BuiltinExc::TypeError, &message));
     };

@@ -2,7 +2,9 @@
 //! Native members use the ordinary descriptor lookup lane.
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::NativeCallableSpec;
+use crate::builtins::type_names::class_type_name;
 use crate::builtins::types::{
     NativeDescriptorFlavor, NativeDescriptorSelector, NativeDescriptorSpec, alloc_native_descriptor,
 };
@@ -782,7 +784,7 @@ pub(crate) fn molt_wrapper_member_get_attached_body(
                     BuiltinExc::AttributeError,
                     &format!(
                         "'{}' object has no attribute '{}'",
-                        class_name_for_error(object_class_bits(object)),
+                        class_type_name(py, TypeNameForm::TpName100, object_class_bits(object)),
                         string_obj_to_owned(obj_from_bits(name)).unwrap_or_default(),
                     ),
                 ),
@@ -882,7 +884,11 @@ unsafe fn mutate_member(
                                 BuiltinExc::AttributeError,
                                 &format!(
                                     "'{}' object has no attribute '{}'",
-                                    class_name_for_error(object_class_bits(object)),
+                                    class_type_name(
+                                        py,
+                                        TypeNameForm::TpName100,
+                                        object_class_bits(object)
+                                    ),
                                     string_obj_to_owned(obj_from_bits(name)).unwrap_or_default()
                                 ),
                             );

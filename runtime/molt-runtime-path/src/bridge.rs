@@ -418,14 +418,6 @@ unsafe extern "C" {
     ) -> u64;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_fspath_bits")]
     fn __molt_path_fspath_bits(__molt_context: u64, bits: u64) -> u64;
-
-    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_type_name")]
-    fn __molt_path_type_name(
-        __molt_context: u64,
-        bits: u64,
-        out_ptr: *mut *const u8,
-        out_len: *mut usize,
-    ) -> i32;
 }
 
 pub fn path_from_bits(py: &CoreGilToken, bits: u64) -> Result<std::path::PathBuf, u64> {
@@ -465,25 +457,6 @@ pub fn path_result(_py: &CoreGilToken, value: &std::path::Path, bytes: bool) -> 
 
 pub fn fspath_bits(_py: &PyToken, bits: u64) -> u64 {
     unsafe { __molt_path_fspath_bits(_py.attached_context(), bits) }
-}
-
-pub fn type_name(_py: &CoreGilToken, obj: MoltObject) -> String {
-    let mut out_ptr: *const u8 = std::ptr::null();
-    let mut out_len: usize = 0;
-    let ok = unsafe {
-        __molt_path_type_name(
-            _py.attached_context(),
-            obj.bits(),
-            &mut out_ptr,
-            &mut out_len,
-        )
-    };
-    if ok != 0 && !out_ptr.is_null() && out_len > 0 {
-        let boxed = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-        String::from_utf8_lossy(&boxed).into_owned()
-    } else {
-        "<unknown>".to_string()
-    }
 }
 
 unsafe extern "C" {

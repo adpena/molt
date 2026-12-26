@@ -4,7 +4,7 @@
 // compatibility obligations; they do not provide property facts.
 
 use crate::bridge::{
-    alloc_string, inc_ref_bits, int_bits_from_i64, raise_exception, string_obj_to_owned,
+    alloc_string, inc_ref_bits, int_bits_from_i64, raise_exception, string_obj_to_owned, type_name,
 };
 use molt_obj_model::MoltObject;
 use molt_runtime_core::obj_from_bits;
@@ -16,25 +16,69 @@ fn target_unicode(py: &PyToken) -> &'static molt_obj_model::unicode::UnicodeData
         .expect("unsupported target Python Unicode facts")
 }
 
-fn code_point_from_bits(py: &CoreGilToken, bits: u64) -> Result<u32, u64> {
+/// The one character of an argument. `argument` is "argument" for a function
+/// of one argument and "argument 1" for one with a default.
+fn character_argument(
+    py: &CoreGilToken,
+    bits: u64,
+    function: &str,
+    argument: &str,
+) -> Result<u32, u64> {
+    let refuse = |colon: &str, given: &str| {
+        let message =
+            format!("{function}(){colon} {argument} must be a unicode character, not {given}");
+        raise_exception::<u64>(py, BuiltinExc::TypeError, &message)
+    };
+    let name = || type_name(py, TypeNameForm::BadArgument, bits);
     let Some(bytes) = (unsafe { molt_runtime_core::rt_string_as_bytes(py, bits) }) else {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::TypeError,
-            "argument must be str",
-        ));
+        return Err(refuse("", &name()));
     };
     let mut codes = molt_obj_model::text_storage::code_points(bytes);
-    codes
-        .next()
-        .filter(|_| codes.next().is_none())
-        .ok_or_else(|| {
-            raise_exception::<u64>(
-                py,
-                BuiltinExc::TypeError,
-                "need a single Unicode character as parameter",
-            )
+    if let Some(code) = codes.next()
+        && codes.next().is_none()
+    {
+        return Ok(code);
+    }
+    if rt_target_at_least(py, 3, 14) {
+        let length = molt_obj_model::text_storage::code_points(bytes).count();
+        Err(refuse(":", &format!("a string of length {length}")))
+    } else {
+        Err(refuse("", &name()))
+    }
+}
+
+/// The two str arguments of `normalize` and `is_normalized`.
+fn normalization_arguments(
+    py: &CoreGilToken,
+    function: &str,
+    arguments: [u64; 2],
+) -> Result<[String; 2], u64> {
+    let text = |index: usize| {
+        let bits = arguments[index];
+        string_obj_to_owned(obj_from_bits(bits)).ok_or_else(|| {
+            let given = type_name(py, TypeNameForm::BadArgument, bits);
+            let message = format!(
+                "{function}() argument {} must be str, not {given}",
+                index + 1
+            );
+            raise_exception::<u64>(py, BuiltinExc::TypeError, &message)
         })
+    };
+    Ok([text(0)?, text(1)?])
+}
+
+/// `text` in the normal form `form`. The empty text has every form.
+fn normalized(py: &CoreGilToken, form: &str, text: &str) -> Result<String, u64> {
+    match form {
+        _ if text.is_empty() => Ok(String::new()),
+        // The compatibility forms use the canonical ones; see the module note.
+        "NFC" | "NFKC" => Ok(nfc_normalize(text)),
+        "NFD" | "NFKD" => Ok(nfd_normalize(text)),
+        _ => {
+            let message = "invalid normalization form";
+            Err(raise_exception::<u64>(py, BuiltinExc::ValueError, message))
+        }
+    }
 }
 
 fn canonical_decompose(ch: char) -> Option<Vec<char>> {
@@ -214,29 +258,6 @@ fn try_recompose(base: char, comb: char) -> Option<char> {
 // Single-char argument extraction
 // ---------------------------------------------------------------------------
 
-fn char_from_bits(_py: &CoreGilToken, bits: u64) -> Result<char, u64> {
-    let obj = obj_from_bits(bits);
-    let Some(s) = string_obj_to_owned(obj) else {
-        return Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            "argument must be str",
-        ));
-    };
-    let mut chars = s.chars();
-    let ch = match chars.next() {
-        Some(c) if chars.next().is_none() => c,
-        _ => {
-            return Err(raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "need a single Unicode character as parameter",
-            ));
-        }
-    };
-    Ok(ch)
-}
-
 fn alloc_str(_py: &CoreGilToken, s: &str) -> u64 {
     let ptr = alloc_string(_py, s.as_bytes());
     if ptr.is_null() {
@@ -256,27 +277,14 @@ pub fn molt_unicodedata_name_attached_body(
     default_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let ch = match char_from_bits(_py, ch_bits) {
+        let ch = match character_argument(_py, ch_bits, "name", "argument 1") {
             Ok(c) => c,
             Err(exc) => return exc,
         };
-        if let Some(name) = unicode_names2::name(ch) {
+        if let Some(name) = char::from_u32(ch).and_then(unicode_names2::name) {
             let name_string = format!("{name}");
             return alloc_str(_py, &name_string);
         }
-        // Use default if provided.
-        let def_obj = obj_from_bits(default_bits);
-        if def_obj.is_none() {
-            return raise_exception::<u64>(
-                _py,
-                BuiltinExc::ValueError,
-                &format!("no such name: {ch:?}"),
-            );
-        }
-        if let Some(s) = string_obj_to_owned(def_obj) {
-            return alloc_str(_py, &s);
-        }
-        // default is not None and not a string — return it directly.
         inc_ref_bits(_py, default_bits);
         default_bits
     })
@@ -288,8 +296,13 @@ pub fn molt_unicodedata_lookup_attached_body(
     name_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let Some(s) = string_obj_to_owned(obj_from_bits(name_bits)) else {
-            return raise_exception::<u64>(_py, BuiltinExc::TypeError, "argument must be str");
+        // CPython takes a str or bytes-like name.
+        let bytes = unsafe { molt_runtime_core::rt_bytes_as_slice(_py, name_bits) }
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        let Some(s) = string_obj_to_owned(obj_from_bits(name_bits)).or(bytes) else {
+            let given = type_name(_py, TypeNameForm::TpName100, name_bits);
+            let message = format!("a bytes-like object is required, not '{given}'");
+            return raise_exception::<u64>(_py, BuiltinExc::TypeError, &message);
         };
         if let Some(ch) = unicode_names2::character(&s) {
             let encoded = ch.to_string();
@@ -308,7 +321,7 @@ pub fn molt_unicodedata_category_attached_body(
     ch_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let code = match code_point_from_bits(_py, ch_bits) {
+        let code = match character_argument(_py, ch_bits, "category", "argument") {
             Ok(code) => code,
             Err(error) => return error,
         };
@@ -322,7 +335,7 @@ pub fn molt_unicodedata_bidirectional_attached_body(
     ch_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let code = match code_point_from_bits(_py, ch_bits) {
+        let code = match character_argument(_py, ch_bits, "bidirectional", "argument") {
             Ok(code) => code,
             Err(error) => return error,
         };
@@ -336,7 +349,7 @@ pub fn molt_unicodedata_combining_attached_body(
     ch_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let code = match code_point_from_bits(_py, ch_bits) {
+        let code = match character_argument(_py, ch_bits, "combining", "argument") {
             Ok(code) => code,
             Err(error) => return error,
         };
@@ -350,7 +363,7 @@ pub fn molt_unicodedata_mirrored_attached_body(
     ch_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let code = match code_point_from_bits(_py, ch_bits) {
+        let code = match character_argument(_py, ch_bits, "mirrored", "argument") {
             Ok(code) => code,
             Err(error) => return error,
         };
@@ -364,11 +377,11 @@ pub fn molt_unicodedata_decomposition_attached_body(
     ch_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let ch = match char_from_bits(_py, ch_bits) {
+        let ch = match character_argument(_py, ch_bits, "decomposition", "argument") {
             Ok(c) => c,
             Err(exc) => return exc,
         };
-        if let Some(parts) = canonical_decompose(ch) {
+        if let Some(parts) = char::from_u32(ch).and_then(canonical_decompose) {
             let hex_parts: Vec<String> =
                 parts.iter().map(|c| format!("{:04X}", *c as u32)).collect();
             let result = hex_parts.join(" ");
@@ -385,25 +398,14 @@ pub fn molt_unicodedata_normalize_attached_body(
     text_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let Some(form) = string_obj_to_owned(obj_from_bits(form_bits)) else {
-            return raise_exception::<u64>(_py, BuiltinExc::TypeError, "form must be str");
+        let arguments = [form_bits, text_bits];
+        let [form, text] = match normalization_arguments(_py, "normalize", arguments) {
+            Ok(arguments) => arguments,
+            Err(error) => return error,
         };
-        let Some(text) = string_obj_to_owned(obj_from_bits(text_bits)) else {
-            return raise_exception::<u64>(_py, BuiltinExc::TypeError, "text must be str");
-        };
-        let normalized = match form.as_str() {
-            "NFC" => nfc_normalize(&text),
-            "NFD" => nfd_normalize(&text),
-            // NFKC/NFKD: compatibility decomposition is a superset; approximate with NFC/NFD.
-            "NFKC" => nfc_normalize(&text),
-            "NFKD" => nfd_normalize(&text),
-            _ => {
-                return raise_exception::<u64>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    &format!("invalid normalization form {form}"),
-                );
-            }
+        let normalized = match normalized(_py, &form, &text) {
+            Ok(normalized) => normalized,
+            Err(error) => return error,
         };
         alloc_str(_py, &normalized)
     })
@@ -415,26 +417,16 @@ pub fn molt_unicodedata_is_normalized_attached_body(
     text_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let Some(form) = string_obj_to_owned(obj_from_bits(form_bits)) else {
-            return raise_exception::<u64>(_py, BuiltinExc::TypeError, "form must be str");
+        let arguments = [form_bits, text_bits];
+        let [form, text] = match normalization_arguments(_py, "is_normalized", arguments) {
+            Ok(arguments) => arguments,
+            Err(error) => return error,
         };
-        let Some(text) = string_obj_to_owned(obj_from_bits(text_bits)) else {
-            return raise_exception::<u64>(_py, BuiltinExc::TypeError, "text must be str");
+        let normalized = match normalized(_py, &form, &text) {
+            Ok(normalized) => normalized,
+            Err(error) => return error,
         };
-        let already = match form.as_str() {
-            "NFC" => nfc_normalize(&text) == text,
-            "NFD" => nfd_normalize(&text) == text,
-            "NFKC" => nfc_normalize(&text) == text,
-            "NFKD" => nfd_normalize(&text) == text,
-            _ => {
-                return raise_exception::<u64>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    &format!("invalid normalization form {form}"),
-                );
-            }
-        };
-        MoltObject::from_bool(already).bits()
+        MoltObject::from_bool(normalized == text).bits()
     })
 }
 
@@ -444,15 +436,12 @@ pub fn molt_unicodedata_numeric_attached_body(
     default_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let code = match code_point_from_bits(_py, ch_bits) {
+        let code = match character_argument(_py, ch_bits, "numeric", "argument 1") {
             Ok(code) => code,
             Err(error) => return error,
         };
         if let Some(value) = target_unicode(_py).numeric(code) {
             return MoltObject::from_float(value).bits();
-        }
-        if obj_from_bits(default_bits).is_none() {
-            return raise_exception::<u64>(_py, BuiltinExc::ValueError, "not a numeric character");
         }
         inc_ref_bits(_py, default_bits);
         default_bits
@@ -465,15 +454,12 @@ pub fn molt_unicodedata_decimal_attached_body(
     default_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let code = match code_point_from_bits(_py, ch_bits) {
+        let code = match character_argument(_py, ch_bits, "decimal", "argument 1") {
             Ok(code) => code,
             Err(error) => return error,
         };
         if let Some(value) = target_unicode(_py).decimal(code) {
             return int_bits_from_i64(_py, i64::from(value));
-        }
-        if obj_from_bits(default_bits).is_none() {
-            return raise_exception::<u64>(_py, BuiltinExc::ValueError, "not a decimal character");
         }
         inc_ref_bits(_py, default_bits);
         default_bits
@@ -486,15 +472,12 @@ pub fn molt_unicodedata_digit_attached_body(
     default_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let code = match code_point_from_bits(_py, ch_bits) {
+        let code = match character_argument(_py, ch_bits, "digit", "argument 1") {
             Ok(code) => code,
             Err(error) => return error,
         };
         if let Some(value) = target_unicode(_py).digit(code) {
             return int_bits_from_i64(_py, i64::from(value));
-        }
-        if obj_from_bits(default_bits).is_none() {
-            return raise_exception::<u64>(_py, BuiltinExc::ValueError, "not a digit character");
         }
         inc_ref_bits(_py, default_bits);
         default_bits
@@ -505,7 +488,13 @@ pub fn molt_unicodedata_east_asian_width_attached_body(
     _py: &molt_runtime_core::PyToken,
     ch_bits: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, crate::bridge::east_asian_width(_py, ch_bits))
+    molt_runtime_core::with_attached_entry!(_py, _py, {
+        let code = match character_argument(_py, ch_bits, "east_asian_width", "argument") {
+            Ok(code) => code,
+            Err(error) => return error,
+        };
+        alloc_str(_py, target_unicode(_py).east_asian_width(code))
+    })
 }
 
 pub fn molt_unicodedata_unidata_version_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {

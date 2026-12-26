@@ -1,11 +1,13 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::builtins::attr::lookup_special_method;
 use crate::builtins::exceptions::{
     exception_layout_kind_for_class, exception_typed_fields_replace_internal,
     record_memory_error_without_allocation,
 };
 use crate::builtins::native_arguments::{KeywordOnlyCall, NativeKeywords, bind_keyword_only};
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::call::type_policy::{
     InitArgPolicy, callable_matches_runtime_symbol, resolved_callable_identity,
     resolved_constructor_init_policy,
@@ -87,7 +89,11 @@ pub(crate) unsafe fn consume_init_result(_py: &PyToken<'_>, init_result_bits: u6
     let invalid_type = if call_failed || obj_from_bits(init_result_bits).is_none() {
         None
     } else {
-        Some(type_name(_py, obj_from_bits(init_result_bits)).into_owned())
+        Some(object_type_name(
+            _py,
+            TypeNameForm::TpName200,
+            init_result_bits,
+        ))
     };
     crate::call::discard_owned_call_result(_py, init_result_bits);
     if call_failed {
@@ -146,7 +152,7 @@ pub(crate) fn reject_builtin_exception_keywords(
     if kw_names.is_empty() {
         return false;
     }
-    let class_name = class_name_for_error(class_bits);
+    let class_name = class_type_name(_py, TypeNameForm::TpName200, class_bits);
     let msg = format!("{class_name}() takes no keyword arguments");
     let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
     true
@@ -467,7 +473,10 @@ pub(crate) unsafe fn construct_regular_class(
                     return raise_exception::<_>(
                         py,
                         BuiltinExc::TypeError,
-                        &format!("{}() takes no arguments", class_name_for_error(class_bits)),
+                        &format!(
+                            "{}() takes no arguments",
+                            class_type_name(py, TypeNameForm::TpName200, class_bits)
+                        ),
                     );
                 }
                 alloc_instance_for_default_object_new(py, class)
@@ -564,7 +573,10 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
                 return raise_exception::<_>(
                     py,
                     BuiltinExc::TypeError,
-                    &format!("{}() takes no arguments", class_name_for_error(actual_bits)),
+                    &format!(
+                        "{}() takes no arguments",
+                        class_type_name(py, TypeNameForm::TpName200, actual_bits)
+                    ),
                 );
             }
             InitArgPolicy::RejectConstructorArgs | InitArgPolicy::SkipObjectInit => {
@@ -612,7 +624,7 @@ pub(crate) fn raise_not_callable(_py: &PyToken<'_>, obj: MoltObject) -> u64 {
         eprintln!(
             "molt not_callable bits=0x{:x} type={} ptr={} none={} bool={:?} int={:?} float={:?}",
             obj.bits(),
-            type_name(_py, obj),
+            object_type_name(_py, TypeNameForm::TpName, obj.bits()),
             obj.as_ptr().is_some(),
             obj.is_none(),
             obj.as_bool(),
@@ -620,7 +632,10 @@ pub(crate) fn raise_not_callable(_py: &PyToken<'_>, obj: MoltObject) -> u64 {
             obj.as_float(),
         );
     }
-    let msg = format!("'{}' object is not callable", type_name(_py, obj));
+    let msg = format!(
+        "'{}' object is not callable",
+        object_type_name(_py, TypeNameForm::TpName200, obj.bits())
+    );
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
 

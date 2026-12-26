@@ -297,17 +297,17 @@ pub extern "C" fn __molt_http_to_f64(bits: u64, out: *mut f64) -> i32 {
 pub extern "C" fn __molt_http_index_bigint_from_obj(
     __molt_context: u64,
     obj_bits: u64,
-    err_ptr: *const u8,
-    err_len: usize,
     out_sign: *mut i32,
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> i32 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let err =
-            unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(err_ptr, err_len)) };
-        match crate::builtins::numbers::index_bigint_from_obj(_py, obj_bits, err) {
+        match crate::builtins::numbers::index_bigint_from_obj(
+            _py,
+            obj_bits,
+            crate::builtins::numbers::not_an_integer(_py, obj_bits),
+        ) {
             Some(value) => {
                 let (sign, bytes) = value.to_bytes_be();
                 let sign_i32 = match sign {
@@ -1228,7 +1228,11 @@ mod request_serialization_tests {
                                 "exception rendering unexpectedly raised"
                             );
                             assert_eq!(
-                                crate::type_name(py, obj_from_bits(error.bits())).as_ref(),
+                                crate::builtins::type_names::object_type_name(
+                                    py,
+                                    crate::TypeNameForm::TpName,
+                                    error.bits()
+                                ),
                                 expected.0
                             );
                             assert_eq!(
@@ -1423,7 +1427,11 @@ mod request_serialization_tests {
                     "exception rendering unexpectedly raised"
                 );
                 assert_eq!(
-                    crate::type_name(py, obj_from_bits(error.bits())).as_ref(),
+                    crate::builtins::type_names::object_type_name(
+                        py,
+                        crate::TypeNameForm::TpName,
+                        error.bits()
+                    ),
                     "PermissionError"
                 );
                 assert_eq!(

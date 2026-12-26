@@ -8,6 +8,8 @@ use super::*;
 use crate::BuiltinExc;
 use crate::ClassEdgeOwnership;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::layout::function_call_abi;
 use crate::object::object_init_class_edge_unpublished;
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -893,7 +895,7 @@ pub(crate) unsafe fn function_type_new_from_args(_py: &PyToken<'_>, args: &[u64]
                 BuiltinExc::TypeError,
                 &format!(
                     "function() argument 'code' must be code, not {}",
-                    type_name(_py, obj_from_bits(args[0])),
+                    object_type_name(_py, TypeNameForm::BadArgument, args[0]),
                 ),
             );
         };
@@ -925,7 +927,7 @@ pub(crate) unsafe fn function_type_new_from_args(_py: &PyToken<'_>, args: &[u64]
                 BuiltinExc::TypeError,
                 &format!(
                     "function() argument 'globals' must be dict, not {}",
-                    type_name(_py, obj_from_bits(args[1])),
+                    object_type_name(_py, TypeNameForm::BadArgument, args[1]),
                 ),
             );
         };
@@ -1049,7 +1051,7 @@ pub(crate) unsafe fn function_type_new_from_args(_py: &PyToken<'_>, args: &[u64]
                 return raise_exception::<_>(_py, BuiltinExc::ValueError, &msg);
             }
             if let Some(invalid_bits) = closure.first_non_cell {
-                let found = type_name(_py, obj_from_bits(invalid_bits));
+                let found = object_type_name(_py, TypeNameForm::TpName, invalid_bits);
                 let msg = format!("arg 5 (closure) expected cell, found {found}");
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -1855,13 +1857,11 @@ pub(crate) fn molt_code_replace_attached_body(
             let Some(value) = *value else { continue };
             match spec.value {
                 CodeReplaceValue::Int => {
-                    let error = format!(
-                        "'{}' object cannot be interpreted as an integer",
-                        type_name(py, obj_from_bits(value))
-                    );
-                    let Some(number) =
-                        crate::builtins::numbers::index_bigint_from_obj(py, value, &error)
-                    else {
+                    let Some(number) = crate::builtins::numbers::index_bigint_from_obj(
+                        py,
+                        value,
+                        crate::builtins::numbers::not_an_integer(py, value),
+                    ) else {
                         return MoltObject::none().bits();
                     };
                     let Some(number) = number.to_i32() else {
@@ -1884,7 +1884,7 @@ pub(crate) fn molt_code_replace_attached_body(
                         if exception_pending(py) {
                             return MoltObject::none().bits();
                         }
-                        let got = crate::object::ops::argument_type_name(py, value);
+                        let got = object_type_name(py, TypeNameForm::BadArgument, value);
                         return raise_exception::<_>(
                             py,
                             BuiltinExc::TypeError,
@@ -2127,7 +2127,7 @@ pub(crate) fn bound_method_new(
             let self_obj = obj_from_bits(self_bits);
             let self_label = self_obj
                 .as_ptr()
-                .map(|_| type_name(_py, self_obj).into_owned())
+                .map(|_| object_type_name(_py, TypeNameForm::TpName, self_obj.bits()))
                 .unwrap_or_else(|| format!("immediate:{:#x}", self_bits));
             let self_type_id = self_obj
                 .as_ptr()
@@ -2158,10 +2158,10 @@ pub(crate) fn bound_method_new(
         }
         if !is_callable_impl(_py, func_bits) {
             if debug_bound {
-                let type_label = type_name(_py, func_obj).into_owned();
+                let type_label = object_type_name(_py, TypeNameForm::TpName, func_obj.bits());
                 let self_label = obj_from_bits(self_bits)
                     .as_ptr()
-                    .map(|_| type_name(_py, obj_from_bits(self_bits)).into_owned())
+                    .map(|_| object_type_name(_py, TypeNameForm::TpName, self_bits))
                     .unwrap_or_else(|| format!("immediate:{:#x}", self_bits));
                 eprintln!(
                     "molt_bound_method_new: expected callable got type_id={} type={} self={}",

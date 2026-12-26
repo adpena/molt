@@ -1,5 +1,7 @@
 use crate::RuntimeName;
+use crate::TypeNameForm;
 use crate::builtins::functions::CallableIdentity;
+use crate::builtins::type_names::class_type_name;
 use crate::object::class_storage::ClassConstructor;
 use crate::{
     PyToken, TYPE_ID_BOUND_METHOD, TYPE_ID_FUNCTION, bound_method_func_bits,
@@ -68,7 +70,7 @@ pub(crate) unsafe fn object_constructor_refusal(
             }
             None => (false, false),
         };
-        let name = || crate::class_name_for_error(class_bits);
+        let name = || class_type_name(py, TypeNameForm::TpName200, class_bits);
         Ok(match call {
             ObjectConstructorCall::New if !object_new => Some(
                 "object.__new__() takes exactly one argument (the type to instantiate)".to_string(),

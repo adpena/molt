@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 
 /// The Python facade owns reload discovery/reentry; this is only _exec.
 pub(crate) fn molt_importlib_reload_attached_body(
@@ -232,7 +234,7 @@ fn imp_require_str(py: &PyToken<'_>, function: &str, index: usize, bits: u64) ->
     if is_str {
         return Ok(());
     }
-    let given = crate::object::ops::argument_type_name(py, bits);
+    let given = object_type_name(py, TypeNameForm::BadArgument, bits);
     Err(raise_exception::<_>(
         py,
         BuiltinExc::TypeError,

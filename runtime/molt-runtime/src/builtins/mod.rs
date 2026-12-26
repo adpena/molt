@@ -89,6 +89,7 @@ pub(crate) mod sys_ext;
 #[cfg(feature = "stdlib_fs_extra")]
 pub(crate) mod tempfile_mod;
 pub(crate) mod threading_helpers;
+pub(crate) mod type_names;
 pub(crate) mod type_ops;
 pub(crate) mod types;
 pub(crate) mod warnings_ext;

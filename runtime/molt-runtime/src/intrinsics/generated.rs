@@ -172,14 +172,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_array_extend),
     },
     IntrinsicSpec {
-        name: "molt_array_from_list",
-        symbol: "molt_array_from_list",
-        arity: 2,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_array_from_list),
-    },
-    IntrinsicSpec {
         name: "molt_array_frombytes",
         symbol: "molt_array_frombytes",
         arity: 2,
@@ -16684,14 +16676,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_spawn_shared),
     },
     IntrinsicSpec {
-        name: "molt_thread_stack_size_get",
-        symbol: "molt_thread_stack_size_get",
-        arity: 0,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_thread_stack_size_get),
-    },
-    IntrinsicSpec {
         name: "molt_thread_stack_size_set",
         symbol: "molt_thread_stack_size_set",
         arity: 1,
@@ -18781,4 +18765,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x113a5d3802735a06;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xe4db846b59f68e63;

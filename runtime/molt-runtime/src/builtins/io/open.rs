@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 use molt_runtime_core::OwnedRuntimeValue;
 #[cfg(not(windows))]
@@ -161,7 +163,7 @@ fn parse_file_mode(handle: &mut MoltFileHandle, mode: &str) -> Result<Access, St
 /// The `mode` argument of `callable`, as Argument Clinic converts it.
 fn mode_argument(py: &PyToken<'_>, bits: u64, callable: &str) -> Result<String, u64> {
     let Some(mode) = string_obj_to_owned(obj_from_bits(bits)) else {
-        let found = crate::object::ops::argument_type_name(py, bits);
+        let found = object_type_name(py, TypeNameForm::BadArgument, bits);
         let message = format!("{callable}() argument 'mode' must be str, not {found}");
         return Err(raise_exception(py, BuiltinExc::TypeError, &message));
     };
@@ -186,7 +188,7 @@ pub(super) fn optional_text_argument(
     if let Some(text) = string_obj_to_owned(obj) {
         return Some(text);
     }
-    let type_name = crate::object::ops::argument_type_name(py, bits);
+    let type_name = object_type_name(py, TypeNameForm::TpName50, bits);
     let msg = format!("{callable}() argument '{name}' must be str or None, not {type_name}");
     raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
 }
@@ -1364,7 +1366,7 @@ pub(crate) fn molt_io_open_code_attached_body(py: &crate::PyToken<'_>, path: u64
             .as_ptr()
             .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
         if !is_str {
-            let found = crate::object::ops::argument_type_name(py, path);
+            let found = object_type_name(py, TypeNameForm::BadArgument, path);
             let message = format!("open_code() argument 'path' must be str, not {found}");
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }

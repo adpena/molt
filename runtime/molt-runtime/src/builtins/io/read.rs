@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 
 /// Convert a size before its method reads the stream: the conversion can run
 /// Python, and CPython reports a bad size before a closed stream. The inner
@@ -898,7 +900,7 @@ pub(crate) fn molt_file_readlines_attached_body(
             let hint = if hint_obj.is_none() {
                 None
             } else if crate::builtins::numbers::index_integral_payload_bits(hint_bits).is_none() {
-                let found = crate::object::ops::protocol_type_name(_py, hint_bits, usize::MAX);
+                let found = object_type_name(_py, TypeNameForm::TpName, hint_bits);
                 let message = format!("integer argument expected, got '{found}'");
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
             } else {
@@ -1143,7 +1145,7 @@ pub(super) fn writable_buffer_argument<'a, 'py>(
             crate::object::foreign::retire_native_reference(|| {
                 unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
             });
-            let found = crate::object::ops::argument_type_name(py, bits);
+            let found = object_type_name(py, TypeNameForm::BadArgument, bits);
             let message =
                 format!("{name}() {argument} must be read-write bytes-like object, not {found}");
             Err(raise_exception::<u64>(py, BuiltinExc::TypeError, &message))

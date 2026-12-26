@@ -42,6 +42,7 @@
 use super::lifecycle::{begin_initialization, enter, open_source, replace_underlying};
 use super::*;
 use crate::BuiltinExc;
+use crate::builtins::type_names::object_type_name;
 use crate::object::{BufferedOperation, StreamBacking, StreamLifecycle};
 use molt_runtime_core::OwnedRuntimeValue;
 use num_traits::ToPrimitive;
@@ -768,22 +769,24 @@ pub(super) fn require_whence(py: &PyToken<'_>, whence: i32) -> Result<(), u64> {
     ))
 }
 
-pub(super) fn off_t(py: &PyToken<'_>, value: u64) -> Option<i64> {
-    if let Some(value) = crate::builtins::numbers::index_i64_integral_bits(value) {
+pub(super) fn off_t(py: &PyToken<'_>, bits: u64) -> Option<i64> {
+    use crate::builtins::numbers::{
+        index_bigint_from_obj, index_i64_integral_bits, not_an_integer,
+    };
+    if let Some(value) = index_i64_integral_bits(bits) {
         return Some(value);
     }
-    let message = format!(
-        "'{}' object cannot be interpreted as an integer",
-        crate::type_name(py, obj_from_bits(value))
-    );
-    let value = crate::builtins::numbers::index_bigint_from_obj(py, value, &message)?;
+    let value = index_bigint_from_obj(py, bits, not_an_integer(py, bits))?;
     match value.to_i64() {
         Some(value) => Some(value),
         None => {
             raise_exception::<u64>(
                 py,
                 BuiltinExc::ValueError,
-                "cannot fit 'int' into an offset-sized integer",
+                &format!(
+                    "cannot fit '{}' into an offset-sized integer",
+                    object_type_name(py, TypeNameForm::TpName200, bits)
+                ),
             );
             None
         }

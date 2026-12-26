@@ -55,7 +55,7 @@ fn memoryview_context_uses_public_hooks_and_releases_once() {
         assert!(crate::exception_pending(py));
         let error = crate::molt_exception_last_attached_body(py);
         assert_eq!(
-            crate::type_name(py, crate::obj_from_bits(error)),
+            crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, error),
             "ValueError"
         );
         crate::dec_ref_bits(py, error);

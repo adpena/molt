@@ -5,8 +5,10 @@
 //! subclasses keep ordinary Python method lookup and construction semantics.
 
 use super::*;
+use crate::TypeNameForm;
 use crate::builtins::attr::clear_attribute_error_if_pending;
 use crate::builtins::native_arguments::{NamedBinding, NativeArguments, NativeKeywords};
+use crate::builtins::type_names::object_type_name;
 use crate::object::layout::{
     WrapperKind, class_qualname_bits, classmethod_func_bits, classmethod_replace_func_bits,
     property_doc_bits, property_getter_doc, property_name_bits, property_replace_del_bits,
@@ -88,7 +90,7 @@ fn wrapper_receiver(
         "descriptor '{}' requires a '{}' object but received a '{}'",
         method,
         kind.name(),
-        type_name(py, obj_from_bits(bits)),
+        object_type_name(py, TypeNameForm::TpName100, bits),
     );
     raise_exception::<Option<*mut u8>>(py, BuiltinExc::TypeError, &message)
 }

@@ -1926,11 +1926,11 @@ pub(crate) fn molt_getframe_attached_body(_py: &crate::PyToken<'_>, depth_bits: 
         let depth = if let Some(value) = index_i64_integral_bits(depth_bits) {
             value.to_i32()
         } else {
-            let type_error = format!(
-                "'{}' object cannot be interpreted as an integer",
-                crate::type_name(_py, obj_from_bits(depth_bits))
-            );
-            let Some(value) = index_bigint_from_obj(_py, depth_bits, &type_error) else {
+            let Some(value) = index_bigint_from_obj(
+                _py,
+                depth_bits,
+                crate::builtins::numbers::not_an_integer(_py, depth_bits),
+            ) else {
                 return MoltObject::none().bits();
             };
             value.to_i32()

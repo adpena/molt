@@ -1,8 +1,10 @@
 //! CPython's match protocols. A miss returns None without an exception.
 //! Results already fetched remain owned across later user callbacks.
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::builtins::{
-    attr::lookup_attribute, attributes::get_attr_name, classes::class_name_for_error,
-    exceptions::ExceptionValue, type_ops::isinstance_runtime,
+    attr::lookup_attribute, attributes::get_attr_name, exceptions::ExceptionValue,
+    type_ops::isinstance_runtime,
 };
 use crate::object::{
     class_storage::class_pattern_flags,
@@ -67,7 +69,7 @@ fn unique(py: &PyToken<'_>, seen: u64, key: u64, attribute_of: Option<u64>) -> b
                         BuiltinExc::TypeError,
                         &format!(
                             "{}() got multiple sub-patterns for attribute {name}",
-                            class_name_for_error(class)
+                            class_type_name(py, TypeNameForm::TpName, class)
                         ),
                     );
                 } else {
@@ -179,8 +181,8 @@ pub(crate) fn molt_match_class_attached_body(
                             BuiltinExc::TypeError,
                             &format!(
                                 "{}.__match_args__ must be a tuple (got {})",
-                                class_name_for_error(class),
-                                crate::type_name(py, obj_from_bits(bits))
+                                class_type_name(py, TypeNameForm::TpName, class),
+                                object_type_name(py, TypeNameForm::TpName, bits)
                             ),
                         );
                     }
@@ -202,7 +204,7 @@ pub(crate) fn molt_match_class_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "{}() accepts {allowed} positional sub-pattern{plural} ({count} given)",
-                        class_name_for_error(class)
+                        class_type_name(py, TypeNameForm::TpName, class)
                     ),
                 );
             }
@@ -214,7 +216,7 @@ pub(crate) fn molt_match_class_attached_body(
                             BuiltinExc::TypeError,
                             &format!(
                                 "__match_args__ elements must be strings (got {})",
-                                crate::type_name(py, obj_from_bits(name))
+                                object_type_name(py, TypeNameForm::TpName, name)
                             ),
                         );
                     }

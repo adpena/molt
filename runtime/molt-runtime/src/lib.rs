@@ -512,6 +512,7 @@ pub use molt_gpu_runtime::{
 };
 #[allow(unused_imports)]
 pub(crate) use molt_obj_model::MoltObject;
+pub(crate) use molt_obj_model::TypeNameForm;
 /// The typed exception identity; runtime raises name a kind, never a spelling.
 pub(crate) use molt_obj_model::{BuiltinExc, ExcKind, ModuleExc};
 pub use {
@@ -632,7 +633,7 @@ pub use crate::builtins::class_builder::{molt_build_class_builtin, molt_class_bu
 pub(crate) use crate::builtins::classes::{
     BuiltinClasses, builtin_classes, builtin_classes_if_initialized,
     builtin_classes_retire_identities, builtin_classes_shutdown, builtin_type_bits,
-    class_name_for_error, is_builtin_class_bits, molt_builtin_class_lookup,
+    is_builtin_class_bits, molt_builtin_class_lookup,
 };
 pub use crate::builtins::codec_registry::*;
 pub use crate::builtins::codecs::*;
@@ -827,7 +828,7 @@ pub(crate) use crate::object::ops::{
     dict_update_set_via_store, dict_values_method, format_obj, format_obj_str,
     frozenset_from_iter_bits, hash_slice_bits, is_truthy, list_from_iter_bits, set_add_in_place,
     set_clear_in_place, set_del_in_place, set_find_entry, tuple_from_isize_slice,
-    tuple_from_iter_bits, type_name,
+    tuple_from_iter_bits,
 };
 pub use crate::object::ops_arith::*;
 pub use crate::object::ops_builtins::*;

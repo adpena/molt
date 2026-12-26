@@ -1,6 +1,8 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use molt_obj_model::MoltObject;
 #[cfg(test)]
 pub(crate) use mutation::{
@@ -356,7 +358,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                 eprintln!(
                     "MOLT_TRACE_ATTR_LOOKUP depth={} type={} owner=0x{:x} attr={}",
                     trace_guard.depth(),
-                    type_name(_py, obj_from_bits(obj_bits)),
+                    object_type_name(_py, TypeNameForm::TpName, obj_bits),
                     obj_bits,
                     attr_name,
                 );
@@ -1245,8 +1247,9 @@ pub(crate) unsafe fn raise_attribute_miss(
                 crate::builtins::modules::raise_module_attribute_miss(py, obj_ptr, name_bits);
             }
             TYPE_ID_TYPE => {
-                let class_name = crate::builtins::classes::class_tp_name_text(
+                let class_name = class_type_name(
                     py,
+                    TypeNameForm::TpName100,
                     MoltObject::from_ptr(obj_ptr).bits(),
                 );
                 let message = format!("type object '{class_name}' has no attribute '{attr_name}'");
@@ -1256,7 +1259,11 @@ pub(crate) unsafe fn raise_attribute_miss(
             _ => {
                 attr_error_with_obj(
                     py,
-                    type_name(py, MoltObject::from_ptr(obj_ptr)),
+                    object_type_name(
+                        py,
+                        TypeNameForm::TpName100,
+                        MoltObject::from_ptr(obj_ptr).bits(),
+                    ),
                     attr_name,
                     obj_bits,
                 );
@@ -1318,7 +1325,11 @@ pub(crate) unsafe fn molt_get_attr_object_attached_body(
                 Err(()) => return MoltObject::none().bits(),
                 Ok(None) => {}
             }
-            attr_error(_py, type_name(_py, obj), attr_name)
+            attr_error(
+                _py,
+                object_type_name(_py, TypeNameForm::TpName100, obj.bits()),
+                attr_name,
+            )
         })
     }
 }
@@ -1549,7 +1560,7 @@ pub(crate) fn get_attr_name_with_mode(
             } else {
                 attr_error_with_obj(
                     _py,
-                    type_name(_py, obj_from_bits(obj_bits)),
+                    object_type_name(_py, TypeNameForm::TpName, obj_bits),
                     &attr_name,
                     obj_bits,
                 );

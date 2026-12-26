@@ -487,7 +487,7 @@ fn timedelta_accum(
             BuiltinExc::TypeError,
             &format!(
                 "unsupported type for timedelta {tag} component: {}",
-                type_name(py, obj)
+                type_name(py, TypeNameForm::TpName, bits)
             ),
         ));
     };

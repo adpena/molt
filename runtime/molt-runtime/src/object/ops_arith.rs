@@ -3,6 +3,8 @@
 #![allow(clippy::items_after_test_module)]
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
 use molt_obj_model::MoltObject;
@@ -348,7 +350,7 @@ fn sequence_concat(py: &PyToken<'_>, left: u64, right: u64, inplace: bool) -> u6
                 return result;
             }
         }
-        let name = type_name(py, obj_from_bits(left));
+        let name = object_type_name(py, TypeNameForm::TpName200, left);
         raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -633,7 +635,7 @@ pub(crate) fn sequence_repeat_count(py: &PyToken<'_>, bits: u64) -> Option<i64> 
         };
     }
     let message = crate::builtins::numbers::LazyMessage(|| {
-        let name = type_name(py, obj_from_bits(bits));
+        let name = object_type_name(py, TypeNameForm::TpName200, bits);
         format!("can't multiply sequence by non-int of type '{name}'")
     });
     let value = index_bigint_from_obj(py, bits, message)?;
@@ -1813,9 +1815,9 @@ pub(crate) fn number_power(a: u64, b: u64, modulus: u64, inplace: bool) -> u64 {
                 } else {
                     let message = format!(
                         "unsupported operand type(s) for {symbol}: '{}', '{}', '{}'",
-                        type_name(py, obj_from_bits(a)),
-                        type_name(py, obj_from_bits(b)),
-                        type_name(py, obj_from_bits(modulus))
+                        object_type_name(py, TypeNameForm::TpName100, a),
+                        object_type_name(py, TypeNameForm::TpName100, b),
+                        object_type_name(py, TypeNameForm::TpName100, modulus)
                     );
                     raise_exception(py, BuiltinExc::TypeError, &message)
                 }
@@ -2099,8 +2101,8 @@ pub(super) fn binary_type_error(
 ) -> u64 {
     let msg = format!(
         "unsupported operand type(s) for {op}: '{}' and '{}'",
-        type_name(_py, lhs),
-        type_name(_py, rhs)
+        object_type_name(_py, TypeNameForm::TpName100, lhs.bits()),
+        object_type_name(_py, TypeNameForm::TpName100, rhs.bits())
     );
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
@@ -2415,7 +2417,10 @@ pub(crate) fn molt_invert_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u
                 }
             }
         }
-        let msg = format!("bad operand type for unary ~: '{}'", type_name(_py, obj));
+        let msg = format!(
+            "bad operand type for unary ~: '{}'",
+            object_type_name(_py, TypeNameForm::TpName200, obj.bits())
+        );
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
 }
@@ -2463,7 +2468,7 @@ pub(crate) fn molt_neg_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, -value.re, -value.im);
         }
-        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
+        let type_name = object_type_name(_py, TypeNameForm::TpName200, val);
         let msg = format!("bad operand type for unary -: '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -2488,7 +2493,7 @@ pub(crate) fn molt_pos_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, value.re, value.im);
         }
-        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
+        let type_name = object_type_name(_py, TypeNameForm::TpName200, val);
         let msg = format!("bad operand type for unary +: '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })

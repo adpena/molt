@@ -183,7 +183,7 @@ fn bytes_conversion(
         let name = percent_qualified_type_name(py, value);
         return percent_raise_bytes(py, BuiltinExc::TypeError, &[&label.prefix(py), base, &name]);
     }
-    let name = percent_type_name(py, obj_from_bits(value));
+    let name = object_type_name(py, TypeNameForm::TpName100, value);
     percent_raise_bytes(
         py,
         BuiltinExc::TypeError,

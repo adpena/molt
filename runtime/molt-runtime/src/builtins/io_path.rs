@@ -4,6 +4,8 @@
 //! `molt_glob*` and `molt_os_*` extern functions.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use molt_codegen_abi::StatField;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -1279,7 +1281,7 @@ pub(crate) fn molt_glob_translate_attached_body(
                     "cannot use a string pattern on a bytes-like object",
                 );
             }
-            let type_name = crate::object::ops::protocol_type_name(_py, pathname_bits, 200);
+            let type_name = object_type_name(_py, TypeNameForm::TpName200, pathname_bits);
             let msg = format!("expected string or bytes-like object, got '{type_name}'");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -2407,11 +2409,10 @@ pub(crate) fn molt_os_unlink_at_attached_body(
 
 pub(crate) fn molt_os_close_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = crate::object::ops::protocol_type_name(_py, fd_bits, 200);
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "close");
         }
@@ -2619,11 +2620,10 @@ pub(crate) fn molt_os_pipe_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 
 pub(crate) fn molt_os_dup_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = crate::object::ops::protocol_type_name(_py, fd_bits, 200);
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "dup");
         }
@@ -2648,11 +2648,10 @@ pub(crate) fn molt_os_dup_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) 
 
 pub(crate) fn molt_os_get_inheritable_attached_body(_py: &crate::PyToken<'_>, fd_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = crate::object::ops::protocol_type_name(_py, fd_bits, 200);
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "get_inheritable");
         }
@@ -2711,11 +2710,10 @@ pub(crate) fn molt_os_set_inheritable_attached_body(
     inheritable_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(fd) = to_i64(obj_from_bits(fd_bits)) else {
-            let type_name = crate::object::ops::protocol_type_name(_py, fd_bits, 200);
-            let msg = format!("an integer is required (got {type_name})");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let Some(fd) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits) else {
+            return MoltObject::none().bits();
         };
+        let fd = i64::from(fd);
         if fd < 0 {
             return raise_os_error_errno::<u64>(_py, libc::EBADF as i64, "set_inheritable");
         }

@@ -2,7 +2,9 @@
 //! molt-runtime-platform::userdb; this boundary owns admission and Python values.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::audit::AuditArgs;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 
 // Provider absence is independent of capability denial and of import resolution.
@@ -29,7 +31,6 @@ mod native {
     use super::*;
     use crate::builtins::io_path_utils::{filesystem_decode, os_string_from_text};
     use crate::builtins::numbers::{index_from_object, int_bits_from_i64, integer_storage_bigint};
-    use crate::object::ops::protocol_type_name;
     use crate::object::ops_format::{FormatError, FormatOutput, FormatWriter};
     use molt_runtime_core::OwnedRuntimeValue;
     use molt_runtime_platform::userdb::{self, Passwd};
@@ -90,7 +91,7 @@ mod native {
                 BuiltinExc::TypeError,
                 &format!(
                     "uid should be integer, not {}",
-                    protocol_type_name(py, bits, 200)
+                    object_type_name(py, TypeNameForm::ShortName200, bits)
                 ),
             );
             return None;
@@ -139,7 +140,7 @@ mod native {
                         obj_from_bits(bits),
                     )
                 } else {
-                    crate::object::ops::argument_type_name(py, bits).into_bytes()
+                    object_type_name(py, TypeNameForm::BadArgument, bits).into_bytes()
                 };
                 if exception_pending(py) {
                     return Err(FormatError::Pending);

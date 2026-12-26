@@ -3,10 +3,12 @@
 //!
 //! No lock is held while Python runs.
 
+use crate::TypeNameForm;
 use crate::builtins::exceptions::ExceptionValue;
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::module_table::{ModuleExecutionGuard, ModuleKey, ModuleLockFailure};
 use crate::builtins::modules::{ModuleImportOutcome, module_import_attempt};
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops_encoding::{EncodingKind, normalize_encoding};
 use crate::object::text_codec::{Handler, Pending};
 use crate::*;
@@ -619,7 +621,7 @@ pub(crate) fn encode_text(
         }
         return Ok(MoltObject::from_ptr(ptr).bits());
     }
-    let found = type_name(py, object);
+    let found = object_type_name(py, TypeNameForm::TpName400, object.bits());
     failed(
         py,
         BuiltinExc::TypeError,
@@ -650,7 +652,7 @@ pub(crate) fn decode_text(
     {
         return Ok(value.into_bits());
     }
-    let found = type_name(py, object);
+    let found = object_type_name(py, TypeNameForm::TpName400, object.bits());
     failed(
         py,
         BuiltinExc::TypeError,

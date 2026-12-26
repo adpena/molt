@@ -161,9 +161,14 @@ unsafe fn set_native_namespace_metadata(
 ) -> c_int {
     unsafe {
         if matches!(field, Field::Doc | Field::Module) && value.is_null() {
+            let text = if crate::hooks::target_python_version().at_least(3, 15) {
+                c"cannot delete '%s' attribute of type '%s'"
+            } else {
+                c"cannot delete '%s' attribute of immutable type '%s'"
+            };
             errors::PyErr_Format(
                 (&raw mut crate::abi_types::PyExc_TypeError).cast(),
-                c"cannot delete '%s' attribute of immutable type '%s'".as_ptr(),
+                text.as_ptr(),
                 field.name_id().as_c_str().as_ptr(),
                 (*tp).tp_name,
             );
@@ -466,7 +471,7 @@ unsafe fn native_type_namespace_mutation(
             errors::PyErr_Clear();
             errors::PyErr_Format(
                 (&raw mut crate::abi_types::PyExc_AttributeError).cast(),
-                c"type object '%s' has no attribute %R".as_ptr(),
+                c"type object '%.50s' has no attribute '%U'".as_ptr(),
                 (*tp).tp_name,
                 name,
             );

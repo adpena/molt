@@ -6,12 +6,14 @@ use super::buffered::{Capability, call, owned, require, trap_eintr};
 use super::*;
 use crate::BuiltinExc;
 use crate::NameId;
+use crate::TypeNameForm;
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::{
     NativeCallableKind as Kind, NativeCallableSpec as Spec,
 };
 use crate::builtins::methods::{builtin_func_bits, builtin_func_bits_with_defaults_tuple};
 use crate::builtins::numbers::{index_c_int_from_obj, optional_index_ssize_from_obj};
+use crate::builtins::type_names::object_type_name;
 use molt_runtime_core::OwnedRuntimeValue;
 
 /// The names `_IOBase`, `_BufferedIOBase` and `_TextIOBase` declare here.
@@ -217,7 +219,7 @@ entry!(text_base_write, py, (_stream, text), {
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
     if !is_str {
-        let found = crate::object::ops::argument_type_name(py, text);
+        let found = object_type_name(py, TypeNameForm::BadArgument, text);
         let message = format!("write() argument 1 must be str, not {found}");
         return raise_exception(py, BuiltinExc::TypeError, &message);
     }
@@ -309,7 +311,7 @@ fn chunk<'a>(py: &PyToken<'_>, value: &'a OwnedRuntimeValue<'_>, method: &str) -
         .as_ptr()
         .filter(|&pointer| unsafe { object_type_id(pointer) == TYPE_ID_BYTES })
     else {
-        let found = crate::object::ops::protocol_type_name(py, value.bits(), 200);
+        let found = object_type_name(py, TypeNameForm::TpName200, value.bits());
         let message = format!("{method}() should have returned a bytes object, not '{found}'");
         let _ = raise_exception::<u64>(py, BuiltinExc::OSError, &message);
         return None;

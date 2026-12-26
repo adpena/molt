@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use std::cmp::Ordering;
 use std::mem;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -938,7 +940,7 @@ pub(crate) fn optional_index_ssize_from_obj(
     if obj_from_bits(bits).is_none() {
         return Some(default);
     }
-    let type_name = || crate::object::ops::protocol_type_name(py, bits, 200);
+    let type_name = || object_type_name(py, TypeNameForm::TpName200, bits);
     let error =
         LazyMessage(|| format!("argument should be integer or None, not '{}'", type_name()));
     let value = bounded_index_from_obj(py, bits, error)?
@@ -966,7 +968,7 @@ pub(crate) fn index_i64_with_overflow(
         Some(msg) => msg.to_string(),
         None => format!(
             "cannot fit '{}' into an index-sized integer",
-            crate::object::ops::protocol_type_name(_py, obj_bits, 200)
+            object_type_name(_py, TypeNameForm::TpName200, obj_bits)
         ),
     };
     raise_exception::<Option<i64>>(_py, BuiltinExc::IndexError, &msg)
@@ -976,7 +978,7 @@ fn sequence_index_type_error(_py: &PyToken<'_>, key_bits: u64, container_tp: &st
     format!(
         "{} indices must be integers or slices, not {}",
         container_tp,
-        crate::type_name(_py, obj_from_bits(key_bits)),
+        object_type_name(_py, TypeNameForm::TpName200, key_bits),
     )
 }
 
@@ -995,7 +997,7 @@ pub(crate) fn string_index_i64(py: &PyToken<'_>, index_bits: u64) -> Option<i64>
         LazyMessage(|| {
             format!(
                 "string indices must be integers, not '{}'",
-                crate::type_name(py, obj_from_bits(index_bits))
+                object_type_name(py, TypeNameForm::TpName200, index_bits)
             )
         }),
     )
@@ -1350,14 +1352,8 @@ pub(crate) fn index_from_object(py: &PyToken<'_>, bits: u64) -> u64 {
         return result;
     }
     if !exception_pending(py) {
-        raise_exception::<()>(
-            py,
-            BuiltinExc::TypeError,
-            &format!(
-                "'{}' object cannot be interpreted as an integer",
-                crate::type_name(py, obj_from_bits(bits))
-            ),
-        );
+        not_an_integer(py, bits)
+            .with_text(|text| raise_exception::<()>(py, BuiltinExc::TypeError, text));
     }
     MoltObject::none().bits()
 }
@@ -1416,7 +1412,7 @@ pub(crate) fn not_an_integer<'a>(
     LazyMessage(move || {
         format!(
             "'{}' object cannot be interpreted as an integer",
-            crate::object::ops::protocol_type_name(py, bits, 200)
+            object_type_name(py, TypeNameForm::TpName200, bits)
         )
     })
 }
@@ -1550,7 +1546,7 @@ pub(crate) fn int_from_number_protocol(py: &PyToken<'_>, bits: u64) -> Option<u6
             BuiltinExc::TypeError,
             &format!(
                 "__trunc__ returned non-Integral (type {})",
-                crate::object::ops::protocol_type_name(py, result, 200)
+                object_type_name(py, TypeNameForm::TpName200, result)
             ),
         );
     }
@@ -1815,7 +1811,7 @@ pub(crate) fn float_as_double(py: &PyToken<'_>, bits: u64) -> Option<f64> {
             BuiltinExc::TypeError,
             &format!(
                 "must be real number, not {}",
-                crate::object::ops::argument_type_name(py, bits)
+                object_type_name(py, TypeNameForm::TpName50, bits)
             ),
         );
     }

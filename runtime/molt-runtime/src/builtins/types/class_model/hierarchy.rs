@@ -1,6 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::class_layout::{BestBase, NativeLayout};
 use crate::object::seq_access::snapshot;
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -111,8 +113,10 @@ pub(crate) fn prepare_class_base_layout(
                     return Err(());
                 }
                 if (*native).tp_flags & molt_cpython_abi::abi_types::Py_TPFLAGS_BASETYPE == 0 {
-                    let name =
-                        molt_cpython_abi::api::typeobj::type_name_with_precision(native, 100);
+                    let name = molt_cpython_abi::api::typeobj::type_name(
+                        native,
+                        crate::TypeNameForm::TpName100,
+                    );
                     raise_exception::<()>(
                         _py,
                         BuiltinExc::TypeError,
@@ -139,7 +143,7 @@ pub(crate) fn prepare_class_base_layout(
                     )
                 })
             {
-                let name = crate::builtins::classes::class_tp_name_text(_py, base);
+                let name = class_type_name(_py, TypeNameForm::TpName, base);
                 raise_exception::<()>(
                     _py,
                     BuiltinExc::TypeError,
@@ -259,7 +263,7 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
     let mut seen = HashSet::new();
     for base in &bases_vec {
         if !seen.insert(*base) {
-            let name = class_name_for_error(*base);
+            let name = class_type_name(_py, TypeNameForm::TpName, *base);
             let msg = format!("duplicate base class {name}");
             raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -437,7 +441,7 @@ pub(crate) unsafe fn class_apply_descriptor_names(_py: &PyToken<'_>, class_ptr: 
                 Err(()) => return false,
             };
             if trace_set_name {
-                let class_name = class_name_for_error(class_bits);
+                let class_name = class_type_name(_py, TypeNameForm::TpName, class_bits);
                 let key = string_obj_to_owned(obj_from_bits(name_bits))
                     .unwrap_or_else(|| "<non-str>".to_string());
                 let value_type_id = obj_from_bits(value_bits)
@@ -448,7 +452,7 @@ pub(crate) unsafe fn class_apply_descriptor_names(_py: &PyToken<'_>, class_ptr: 
                     .as_ptr()
                     .map(|ptr| object_type_id(ptr))
                     .unwrap_or(0);
-                let set_name_type = type_name(_py, obj_from_bits(set_name));
+                let set_name_type = object_type_name(_py, TypeNameForm::TpName, set_name);
                 eprintln!(
                     "molt set_name: class={} key={} val_type_id={} set_name_type_id={} set_name_type={}",
                     class_name, key, value_type_id, set_name_type_id, set_name_type,
@@ -475,9 +479,8 @@ fn class_set_name_error_note(_py: &PyToken<'_>, class_bits: u64, name_bits: u64,
             return None;
         }
         let repr = string_obj_to_owned(obj_from_bits(repr.bits()))?;
-        let limited = |name: &str| name.chars().take(100).collect::<String>();
-        let descriptor = limited(&type_name(_py, obj_from_bits(value_bits)));
-        let class = limited(&class_name_for_error(class_bits));
+        let descriptor = object_type_name(_py, TypeNameForm::TpName100, value_bits);
+        let class = class_type_name(_py, TypeNameForm::TpName100, class_bits);
         Some(
             format!("Error calling __set_name__ on '{descriptor}' instance {repr} in '{class}'")
                 .into_bytes(),

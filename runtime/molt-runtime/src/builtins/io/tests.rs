@@ -73,7 +73,10 @@ fn metadata_mount(backend: std::sync::Arc<MetadataBackend>) -> crate::vfs::VfsSt
 
 fn assert_metadata_error(py: &crate::PyToken<'_>, class: &str, errno: i32) {
     let error = crate::molt_exception_last_attached_body(py);
-    assert_eq!(crate::type_name(py, obj_from_bits(error)), class);
+    assert_eq!(
+        crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, error),
+        class
+    );
     dec_ref_bits(py, error);
     assert_eq!(io_error_errno(py), i64::from(errno));
 }
@@ -205,7 +208,11 @@ fn vfs_metadata_admission_and_call_budget() {
                                         crate::molt_get_attr_name_attached_body(py, result, key);
                                     assert!(!crate::exception_pending(py));
                                     assert_eq!(
-                                        crate::type_name(py, obj_from_bits(value)),
+                                        crate::builtins::type_names::object_type_name(
+                                            py,
+                                            crate::TypeNameForm::TpName,
+                                            value
+                                        ),
                                         expected_type
                                     );
                                     dec_ref_bits(py, value);
@@ -643,7 +650,8 @@ fn io_error(py: &crate::PyToken<'_>) -> (String, String) {
     assert!(crate::exception_pending(py));
     let error = crate::molt_exception_last_attached_body(py);
     crate::molt_exception_clear_attached_body(py);
-    let kind = crate::type_name(py, obj_from_bits(error)).to_string();
+    let kind =
+        crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, error);
     let message = crate::builtins::exceptions::molt_exception_message_attached_body(py, error);
     let text = crate::string_obj_to_owned(obj_from_bits(message)).unwrap();
     dec_ref_bits(py, message);

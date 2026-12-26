@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::StreamLifecycle;
 use num_traits::ToPrimitive;
 
@@ -227,7 +229,7 @@ impl Reconfigure {
             }
             *slot = string_obj_to_owned(obj_from_bits(bits));
             if slot.is_none() {
-                let kind = crate::object::ops::protocol_type_name(py, bits, usize::MAX);
+                let kind = object_type_name(py, TypeNameForm::TpName, bits);
                 let message =
                     format!("reconfigure() argument '{name}' must be str or None, not {kind}");
                 return raise_exception(py, BuiltinExc::TypeError, &message);
@@ -1454,7 +1456,7 @@ pub(crate) fn molt_file_next_attached_body(_py: &crate::PyToken<'_>, handle_bits
         {
             let message = format!(
                 "readline() should have returned a bytes object, not '{}'",
-                crate::object::ops::protocol_type_name(_py, line_bits, 200)
+                object_type_name(_py, TypeNameForm::TpName200, line_bits)
             );
             dec_ref_bits(_py, line_bits);
             return raise_exception(_py, BuiltinExc::OSError, &message);

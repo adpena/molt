@@ -9,8 +9,10 @@ use super::text::{newline_kinds, newlines_value, translate_universal_newlines};
 use super::*;
 use crate::BuiltinExc;
 use crate::NameId;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::native_descriptors::publish_getter;
 use crate::builtins::types::{
     ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, RuntimeClassLayout,
@@ -594,7 +596,7 @@ pub(crate) extern "C" fn newline_decoder_decode(context: u64, args: u64, kwargs:
                 BuiltinExc::TypeError,
                 &format!(
                     "decoder should return a string result, not '{}'",
-                    crate::object::ops::protocol_type_name(py, output.bits(), 200)
+                    object_type_name(py, TypeNameForm::TpName200, output.bits())
                 ),
             );
         };

@@ -22,7 +22,9 @@ use crate::abi_types::{
     PyTraceBack_Type, PyTuple_Type, PyType_Type, PyTypeObject, PyUnicodeErrorObject,
 };
 use molt_lang_obj_model::address_hash::RegistryAddressHash;
-use molt_lang_obj_model::{ExceptionLayoutKind, MAX_EXCEPTION_TYPED_FIELDS, MoltObject};
+use molt_lang_obj_model::{
+    ExceptionLayoutKind, MAX_EXCEPTION_TYPED_FIELDS, MoltObject, TypeNameForm,
+};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
@@ -2442,7 +2444,7 @@ pub unsafe fn molt_foreign_type_setattr(
             molt_codegen_abi::NameId::DunderDelattr
         };
         let name =
-            unsafe { crate::api::typeobj::object_type_name_with_precision(receiver, usize::MAX) };
+            unsafe { crate::api::typeobj::object_type_name(receiver, TypeNameForm::TpName100) };
         let message = std::ffi::CString::new(format!(
             "descriptor '{operation}' requires a 'type' object but received a '{name}'"
         ))

@@ -166,7 +166,8 @@ mod tests {
         assert!(exception_pending(py));
         let error = crate::molt_exception_last_attached_body(py);
         crate::molt_exception_clear_attached_body(py);
-        let kind = crate::type_name(py, obj_from_bits(error)).to_string();
+        let kind =
+            crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, error);
         let message = crate::builtins::exceptions::molt_exception_message_attached_body(py, error);
         let text = string_obj_to_owned(obj_from_bits(message)).unwrap();
         dec_ref_bits(py, message);

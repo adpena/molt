@@ -2,6 +2,8 @@
 //! Ordinary Python attributes live in the handle's instance dictionary; native
 //! getsets remain data descriptors even when that dictionary contains their name.
 use super::*;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
@@ -544,7 +546,7 @@ pub(crate) fn molt_io_member_get_attached_body(
                 .unwrap_or_default();
             crate::builtins::attr::attr_error_with_obj(
                 py,
-                type_name(py, obj_from_bits(instance)),
+                object_type_name(py, TypeNameForm::TpName100, instance),
                 &name,
                 instance,
             )

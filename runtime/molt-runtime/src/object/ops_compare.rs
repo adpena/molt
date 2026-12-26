@@ -2,6 +2,8 @@
 // Split from ops.rs for compilation-unit size reduction.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_obj_model::MoltObject;
 use molt_scalar::comparison::RichCompareOp;
@@ -21,8 +23,8 @@ pub(crate) fn compare_type_error(
     let msg = format!(
         "'{}' not supported between instances of '{}' and '{}'",
         op,
-        type_name(_py, lhs),
-        type_name(_py, rhs),
+        object_type_name(_py, TypeNameForm::TpName100, lhs.bits()),
+        object_type_name(_py, TypeNameForm::TpName100, rhs.bits()),
     );
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
@@ -305,7 +307,7 @@ impl SequenceComparison {
                     "descriptor '{}' requires a '{}' object but received a '{}'",
                     rich_compare_name_id(op).as_str(),
                     expected,
-                    type_name(py, obj_from_bits(left)),
+                    object_type_name(py, TypeNameForm::TpName100, left),
                 ),
             );
         };
@@ -504,7 +506,7 @@ fn compare_cell_value(
 fn cell_compare_method(_py: &PyToken<'_>, lhs_bits: u64, rhs_bits: u64, op: RichCompareOp) -> u64 {
     let lhs = obj_from_bits(lhs_bits);
     if crate::object::cells::cell_ptr_from_bits(lhs_bits).is_none() {
-        let received = type_name(_py, lhs);
+        let received = object_type_name(_py, TypeNameForm::TpName100, lhs.bits());
         return raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
@@ -534,7 +536,7 @@ fn method_compare(py: &PyToken<'_>, left: u64, right: u64, op: RichCompareOp) ->
             &format!(
                 "descriptor '{}' requires a 'method' object but received a '{}'",
                 rich_compare_name_id(op).as_str(),
-                type_name(py, obj_from_bits(left)),
+                object_type_name(py, TypeNameForm::TpName100, left),
             ),
         );
     };

@@ -383,22 +383,6 @@ pub extern "C" fn __molt_path_path_result(
     }
 }
 
-#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_type_name"))]
-pub extern "C" fn __molt_path_type_name(
-    __molt_context: u64,
-    bits: u64,
-    out_ptr: *mut *const u8,
-    out_len: *mut usize,
-) -> i32 {
-    {
-        let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let obj = obj_from_bits(bits);
-        let name = crate::object::ops::type_name(_py, obj);
-        let bytes = name.into_owned().into_bytes().into_boxed_slice();
-        unsafe { crate::resource::bridge_buffer::export_u8_box(bytes, out_ptr, out_len) }
-    }
-}
-
 /// Return the canonical owned Python path, preserving str/bytes identity.
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_fspath_bits"))]
 pub extern "C" fn __molt_path_fspath_bits(__molt_context: u64, bits: u64) -> u64 {

@@ -833,7 +833,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_thread_current_ident": ("molt_thread_current_ident", 0),
     "molt_thread_current_native_id": ("molt_thread_current_native_id", 0),
     "molt_thread_drop": ("molt_thread_drop", 1),
-    "molt_thread_stack_size_get": ("molt_thread_stack_size_get", 0),
     "molt_thread_stack_size_set": ("molt_thread_stack_size_set", 1),
     "molt_thread_registry_set_main": ("molt_thread_registry_set_main", 2),
     "molt_thread_registry_register": ("molt_thread_registry_register", 3),
@@ -1496,7 +1495,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_array_declare_buffer": ("molt_array_declare_buffer", 1),
     "molt_array_delitem": ("molt_array_delitem", 2),
     "molt_array_extend": ("molt_array_extend", 2),
-    "molt_array_from_list": ("molt_array_from_list", 2),
     "molt_array_frombytes": ("molt_array_frombytes", 2),
     "molt_array_getitem": ("molt_array_getitem", 2),
     "molt_array_index": ("molt_array_index", 2),
@@ -2439,7 +2437,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "template_reduce": ("string.templatelib",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x786b10637ca51f3c
-INTRINSIC_MANIFEST_FINGERPRINT = 0x113a5d3802735a06
+INTRINSIC_MANIFEST_FINGERPRINT = 0xe4db846b59f68e63
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

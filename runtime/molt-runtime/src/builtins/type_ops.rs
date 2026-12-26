@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::attr::lookup_special_method;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::HEADER_FLAG_COROUTINE;
 use crate::*;
 
@@ -14,7 +16,7 @@ pub(crate) fn native_subtype(
     receiver: Option<u64>,
 ) -> Option<(u64, *mut u8)> {
     let Some(class) = receiver else {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -25,19 +27,19 @@ pub(crate) fn native_subtype(
         .as_ptr()
         .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
     else {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             &format!(
                 "{label}.__new__(X): X is not a type object ({})",
-                type_name(py, obj_from_bits(class)),
+                object_type_name(py, TypeNameForm::TpName, class),
             ),
         );
     };
     if !unsafe { crate::object::class_layout::is_real_subtype(py, class, declaring) } {
-        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
-        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        let label = class_type_name(py, TypeNameForm::TpName, declaring);
+        let name = class_type_name(py, TypeNameForm::TpName, class);
         return raise_exception(
             py,
             BuiltinExc::TypeError,

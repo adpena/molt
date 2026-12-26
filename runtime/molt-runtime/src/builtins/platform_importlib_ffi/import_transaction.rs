@@ -1,6 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::exceptions::ExceptionValue;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 
 pub(super) fn importlib_relative_level(name: &str) -> usize {
@@ -29,7 +31,7 @@ pub(super) fn importlib_resolve_name_arg(_py: &PyToken<'_>, name_bits: u64) -> R
             BuiltinExc::AttributeError,
             &format!(
                 "'{}' object has no attribute 'startswith'",
-                type_name(_py, name_obj)
+                object_type_name(_py, TypeNameForm::TpName100, name_obj.bits())
             ),
         ));
     };
@@ -99,7 +101,7 @@ pub(crate) fn molt_importlib_resolve_name_attached_body(
                 BuiltinExc::AttributeError,
                 &format!(
                     "'{}' object has no attribute 'rsplit'",
-                    type_name(_py, package_obj)
+                    object_type_name(_py, TypeNameForm::TpName100, package_obj.bits())
                 ),
             );
         };
@@ -953,12 +955,18 @@ fn importlib_transaction_fromlist_trace_display(_py: &PyToken<'_>, fromlist_bits
         return if obj.is_none() {
             "None".to_string()
         } else {
-            format!("<{} bits=0x{fromlist_bits:x}>", type_name(_py, obj))
+            format!(
+                "<{} bits=0x{fromlist_bits:x}>",
+                object_type_name(_py, TypeNameForm::TpName, obj.bits())
+            )
         };
     };
     let type_id = unsafe { object_type_id(ptr) };
     if type_id != TYPE_ID_TUPLE && type_id != TYPE_ID_LIST {
-        return format!("<{} bits=0x{fromlist_bits:x}>", type_name(_py, obj));
+        return format!(
+            "<{} bits=0x{fromlist_bits:x}>",
+            object_type_name(_py, TypeNameForm::TpName, obj.bits())
+        );
     }
 
     let item_count = unsafe { crate::object::seq_access::locked_len(ptr) };
@@ -974,7 +982,7 @@ fn importlib_transaction_fromlist_trace_display(_py: &PyToken<'_>, fromlist_bits
         } else {
             items.push(format!(
                 "<{} bits=0x{item_bits:x}>",
-                type_name(_py, item_obj)
+                object_type_name(_py, TypeNameForm::TpName, item_obj.bits())
             ));
         }
     }
@@ -1113,7 +1121,7 @@ pub(super) fn importlib_transaction_string_items(
         let item_bits = item.bits();
         let item_obj = obj_from_bits(item_bits);
         let Some(text) = string_obj_to_owned(item_obj) else {
-            let item_type = crate::object::ops::protocol_type_name(_py, item_bits, 200);
+            let item_type = object_type_name(_py, TypeNameForm::ShortName, item_bits);
             let message = match &context {
                 ImportlibTransactionStringItemsContext::FromList => {
                     format!("Item in ``from list'' must be str, not {item_type}")
@@ -1602,7 +1610,7 @@ fn declare_lazy_import(
                 BuiltinExc::TypeError,
                 &format!(
                     "Item in ``from list'' must be str, not {}",
-                    crate::type_name(py, obj_from_bits(invalid))
+                    object_type_name(py, TypeNameForm::ShortName, invalid)
                 ),
             ));
         }
@@ -1653,7 +1661,7 @@ pub(crate) fn molt_importlib_lazy_import_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "expect dict for globals, got {}",
-                        crate::type_name(py, obj_from_bits(globals.bits()))
+                        object_type_name(py, TypeNameForm::FullName, globals.bits())
                     ),
                 )
             })?;

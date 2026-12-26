@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 
 /// CPython's two call instructions, fixed by the compiler at each call site.
@@ -1401,7 +1403,7 @@ pub(crate) unsafe fn molt_callargs_push_pos_attached_body(
                     builder_bits,
                     builder_ptr as usize,
                     args_ptr as usize,
-                    type_name(_py, obj_from_bits(val)),
+                    object_type_name(_py, TypeNameForm::TpName, val),
                     val,
                 );
             }
@@ -1413,7 +1415,7 @@ pub(crate) unsafe fn molt_callargs_push_pos_attached_body(
                     builder_ptr as usize,
                     args_ptr as usize,
                     args.pos.len(),
-                    type_name(_py, obj_from_bits(val)),
+                    object_type_name(_py, TypeNameForm::TpName, val),
                     val,
                 );
             }
@@ -1538,7 +1540,7 @@ pub(crate) unsafe fn molt_callargs_expand_star_attached_body(
                     builder_ptr as usize,
                     args_ptr as usize,
                     len,
-                    type_name(_py, obj_from_bits(iterable_bits)),
+                    object_type_name(_py, TypeNameForm::TpName, iterable_bits),
                     iterable_bits,
                 );
             }

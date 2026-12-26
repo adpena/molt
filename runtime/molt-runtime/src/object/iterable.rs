@@ -2,6 +2,8 @@
 //! transfer share the unboxed iterator protocol used by compiled loops.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::class_type_name;
 use crate::*;
 
 #[derive(Clone, Copy)]
@@ -141,7 +143,7 @@ impl<'a, 'py> OwnedIterator<'a, 'py> {
         {
             crate::clear_exception(py);
             let class = type_of_bits(py, iterable);
-            let name = crate::builtins::classes::class_c_message_name(py, class);
+            let name = class_type_name(py, TypeNameForm::TpName200, class);
             let wanted = if search == IterationSearch::Contains
                 && crate::object::ops_sys::runtime_target_at_least(py, 3, 14)
             {

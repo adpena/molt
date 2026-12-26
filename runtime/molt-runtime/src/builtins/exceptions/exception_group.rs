@@ -8,6 +8,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use molt_cpython_abi::hooks::{ExceptionGroupAdmission, ExceptionGroupRequest};
 use molt_cpython_abi::{
     abi_types as cabi,
@@ -288,7 +290,7 @@ fn exception_group_admit<'a, 'py>(
     }
     let (message, exceptions) = (args[0], args[1]);
     if !issubclass_bits(type_of_bits(py, message), builtin_classes(py).str) {
-        let label = crate::object::ops::argument_type_name(py, message);
+        let label = object_type_name(py, TypeNameForm::BadArgument, message);
         let message = format!("BaseExceptionGroup.__new__() argument 1 must be str, not {label}");
         return fail(py, BuiltinExc::TypeError, &message);
     }
@@ -849,7 +851,7 @@ fn exception_group_receiver(
     }
     let message = format!(
         "descriptor '{method}' for 'BaseExceptionGroup' objects doesn't apply to a '{}' object",
-        type_name(py, obj_from_bits(receiver))
+        object_type_name(py, TypeNameForm::TpName100, receiver)
     );
     fail(py, BuiltinExc::TypeError, &message)
 }

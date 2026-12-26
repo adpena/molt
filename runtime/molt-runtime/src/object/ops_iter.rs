@@ -5,6 +5,8 @@
 //! unused entries.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::iterable::{IterationExhaustion, SpecialIterationKind, SpecialIterationStep};
 use crate::object::memoryview::memoryview_prepare_iter;
 use crate::object::molt_vec::MoltVec;
@@ -385,7 +387,7 @@ pub(crate) fn molt_next_builtin_attached_body(
             Ok(SpecialIterationStep::Missing) => {
                 let msg = format!(
                     "'{}' object is not an iterator",
-                    type_name(_py, obj_from_bits(iter_bits))
+                    object_type_name(_py, TypeNameForm::TpName200, iter_bits)
                 );
                 raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
             }
@@ -643,7 +645,7 @@ pub(crate) extern "C" fn builtin_reversed_slot(__context: u64, seq_bits: u64) ->
 }
 
 fn raise_not_reversible(py: &PyToken<'_>, value: u64) -> u64 {
-    let name = type_name(py, obj_from_bits(value));
+    let name = object_type_name(py, TypeNameForm::TpName200, value);
     let msg = format!("'{name}' object is not reversible");
     raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
 }
@@ -910,7 +912,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                 "[molt iter arg] frame={} line={} type={} bits=0x{:x}",
                 frame_name,
                 frame_line,
-                type_name(_py, obj_from_bits(iter_bits)),
+                object_type_name(_py, TypeNameForm::TpName, iter_bits),
                 iter_bits
             );
         }
@@ -1105,7 +1107,7 @@ pub(super) fn iter_checked(_py: &PyToken<'_>, iter_bits: u64) -> u64 {
             let iter_obj = obj_from_bits(iter_bits);
             eprintln!(
                 "molt_iter_checked: non-iterable type={} bits=0x{:x}",
-                type_name(_py, iter_obj),
+                object_type_name(_py, TypeNameForm::TpName, iter_obj.bits()),
                 iter_bits
             );
         }
@@ -1181,8 +1183,8 @@ pub(crate) fn molt_aiter_attached_body(_py: &crate::PyToken<'_>, obj_bits: u64) 
                 Err(()) => return MoltObject::none().bits(),
             }) else {
                 let msg = format!(
-                    "'{}' object is not async iterable",
-                    type_name(_py, obj_from_bits(obj_bits))
+                    "'{}' object is not an async iterable",
+                    object_type_name(_py, TypeNameForm::TpName200, obj_bits)
                 );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             };
@@ -1206,10 +1208,18 @@ pub(crate) fn molt_aiter_attached_body(_py: &crate::PyToken<'_>, obj_bits: u64) 
                 }
             };
             if !valid {
-                let msg = format!(
-                    "aiter() returned not an async iterator of type '{}'",
-                    type_name(_py, obj_from_bits(iterator))
-                );
+                let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+                    format!(
+                        "{}.__aiter__() must return an async iterator, not {}",
+                        object_type_name(_py, TypeNameForm::FullName, obj_bits),
+                        object_type_name(_py, TypeNameForm::FullName, iterator)
+                    )
+                } else {
+                    format!(
+                        "aiter() returned not an async iterator of type '{}'",
+                        object_type_name(_py, TypeNameForm::TpName100, iterator)
+                    )
+                };
                 dec_ref_bits(_py, iterator);
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -2875,9 +2885,7 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                     Ok(SpecialIterationStep::Missing) => {
                         let message = format!(
                             "'{}' object is not subscriptable",
-                            crate::builtins::classes::c_message_name(
-                                type_name(py, obj_from_bits(target_bits)).as_bytes()
-                            )
+                            object_type_name(py, TypeNameForm::TpName200, target_bits)
                         );
                         raise_exception::<()>(py, BuiltinExc::TypeError, &message);
                         Err(())
@@ -2940,7 +2948,7 @@ unsafe fn pair_from_step(py: &PyToken<'_>, iter_bits: u64, step: IterationResult
             Ok(SpecialIterationStep::Missing) => {
                 let msg = format!(
                     "'{}' object is not an iterator",
-                    type_name(py, obj_from_bits(iter_bits))
+                    object_type_name(py, TypeNameForm::TpName200, iter_bits)
                 );
                 raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
             }
@@ -3289,7 +3297,7 @@ pub(crate) fn molt_anext_attached_body(_py: &crate::PyToken<'_>, obj_bits: u64) 
             }) else {
                 let msg = format!(
                     "'{}' object is not an async iterator",
-                    type_name(_py, obj_from_bits(obj_bits))
+                    object_type_name(_py, TypeNameForm::TpName200, obj_bits)
                 );
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             };

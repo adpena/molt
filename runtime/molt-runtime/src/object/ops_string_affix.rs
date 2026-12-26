@@ -1,6 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::numbers::{index_c_int_from_obj, index_ssize_from_obj};
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops_format::string_storage;
 use crate::object::ops_sys::runtime_target_minor;
 use molt_obj_model::text_storage;
@@ -303,7 +305,7 @@ unsafe fn fill_argument<'a>(py: &PyToken<'_>, fill_bits: u64) -> Option<&'a [u8]
         Some(_) => "The fill character must be exactly one character long".to_owned(),
         None => format!(
             "The fill character must be a unicode character, not {}",
-            crate::object::ops::protocol_type_name(py, fill_bits, 100)
+            object_type_name(py, TypeNameForm::TpName100, fill_bits)
         ),
     };
     raise_exception(py, BuiltinExc::TypeError, &message)

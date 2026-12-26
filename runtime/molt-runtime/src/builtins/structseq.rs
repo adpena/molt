@@ -7,6 +7,7 @@
 use crate::BuiltinExc;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 use crate::builtins::native_arguments::NativeArguments;
+use crate::builtins::type_names::class_type_name;
 use crate::object::class_storage::{
     ClassDeclaration, ClassReferenceSlot, ClassSemanticPolicy, ClassSlotPolicy,
 };
@@ -167,16 +168,8 @@ pub(crate) fn native_name(_py: &PyToken<'_>, class: u64) -> String {
     .expect("native type names are validated UTF-8")
 }
 
-// CPython's %.500s diagnostics share the C-API's versioned native-name rule.
-fn diagnostic_name(_py: &PyToken<'_>, class: u64) -> String {
-    unsafe {
-        let name =
-            crate::object::layout::class_native_name_bits(obj_from_bits(class).as_ptr().unwrap());
-        crate::object::ops_format::with_string_bytes(obj_from_bits(name), |bytes| {
-            molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(bytes, 500)
-        })
-        .unwrap()
-    }
+fn diagnostic_name(py: &PyToken<'_>, class: u64) -> String {
+    class_type_name(py, TypeNameForm::TpName500, class)
 }
 
 fn owned<'a>(py: &'a PyToken<'_>, bits: u64) -> OwnedRuntimeValue<'a> {

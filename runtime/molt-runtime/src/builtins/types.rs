@@ -15,11 +15,11 @@ use crate::{
     alloc_instance_for_class, alloc_list, alloc_property_obj, alloc_string, alloc_super_obj,
     alloc_tuple, builtin_classes, builtin_type_bits, call_callable0, call_callable1,
     call_callable2, class_bases_bits, class_bases_vec, class_bump_layout_version, class_dict_bits,
-    class_layout_version_bits, class_mro_vec, class_name_for_error, class_set_qualname_bits,
-    clear_exception, dec_ref_bits, dict_del_in_place, dict_get_in_place, dict_set_in_place,
-    dict_update_apply, dynamic_attr_name_bits, exception_pending, generic_alias_origin_bits,
-    inc_ref_bits, init_atomic_bits, instance_dict_bits, is_truthy, isinstance_runtime,
-    issubclass_bits, issubclass_runtime, missing_bits, molt_contains_attached_body,
+    class_layout_version_bits, class_mro_vec, class_set_qualname_bits, clear_exception,
+    dec_ref_bits, dict_del_in_place, dict_get_in_place, dict_set_in_place, dict_update_apply,
+    dynamic_attr_name_bits, exception_pending, generic_alias_origin_bits, inc_ref_bits,
+    init_atomic_bits, instance_dict_bits, is_truthy, isinstance_runtime, issubclass_bits,
+    issubclass_runtime, missing_bits, molt_contains_attached_body,
     molt_dict_from_obj_attached_body, molt_dict_get_attached_body, molt_eq_attached_body,
     molt_getattr_builtin_attached_body, molt_hash_builtin_attached_body, molt_index_attached_body,
     molt_iter_attached_body, molt_len_attached_body, molt_repr_from_obj_attached_body,
@@ -27,7 +27,7 @@ use crate::{
     molt_str_from_obj_attached_body, molt_string_isidentifier_attached_body, obj_from_bits,
     object_class_bits, object_type_id, property_del_bits, property_get_bits, property_set_bits,
     raise_exception, raise_not_iterable, runtime_state, string_obj_to_owned, to_i64,
-    tuple_from_iter_bits, type_name, type_of_bits,
+    tuple_from_iter_bits, type_of_bits,
 };
 
 pub(crate) mod class_construction;

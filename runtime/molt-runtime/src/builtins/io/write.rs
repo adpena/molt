@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::StreamLifecycle;
 use molt_stdlib_text::codec_registry::{EncodingKind, normalize_encoding};
 use std::borrow::Cow;
@@ -50,10 +52,10 @@ pub(super) fn mark_base_closed(py: &PyToken<'_>, object: u64) {
 fn refuse_text_argument(py: &PyToken<'_>, stream: *mut u8, data: u64) -> u64 {
     let string = unsafe { StreamClass::of_stream(py, stream) } == Some(StreamClass::StringIO);
     let message = if string {
-        let found = crate::object::ops::protocol_type_name(py, data, usize::MAX);
+        let found = object_type_name(py, TypeNameForm::TpName, data);
         format!("string argument expected, got '{found}'")
     } else {
-        let found = crate::object::ops::argument_type_name(py, data);
+        let found = object_type_name(py, TypeNameForm::BadArgument, data);
         format!("write() argument must be str, not {found}")
     };
     raise_exception(py, BuiltinExc::TypeError, &message)

@@ -22,6 +22,8 @@ pub mod python_version;
 pub mod python_version_generated;
 pub use molt_text_storage as text_storage;
 pub mod timsort;
+pub mod type_name_form;
+pub use type_name_form::TypeNameForm;
 pub mod unicode;
 pub mod unicode_escape;
 

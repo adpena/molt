@@ -8,6 +8,8 @@ use super::frame_binding::{DIRECT_ARGV_MAX, call_owned_function, function_requir
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::layout::function_mutation_version;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{dynamic_attr_name_bits, molt_super_new_attached_body};
@@ -1417,7 +1419,7 @@ pub(super) unsafe fn call_with_dispatch_cache<'a, 'py>(
 
         profile_hit_unchecked(&CALL_BIND_IC_MISS_COUNT);
         if trace_call_bind_ic_enabled() {
-            let call_type = type_name(_py, obj_from_bits(call_bits));
+            let call_type = object_type_name(_py, TypeNameForm::TpName, call_bits);
             eprintln!(
                 "[molt call_bind_ic] miss site={} callee_type={} pos_len={} kw_len={}",
                 site,

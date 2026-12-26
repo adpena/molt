@@ -2,6 +2,8 @@
 //! Managed values retain their existing Vec owner; native values use the ABI's
 //! PyListObject owner. A borrowed call receiver keeps either storage alive.
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::foreign::NativeObjectOwner;
 use crate::*;
 use molt_cpython_abi::abi_types::{PyList_Type, PyObject};
@@ -51,7 +53,7 @@ impl<'a, 'py> ListStorage<'a, 'py> {
                 &format!(
                     "descriptor '{}' requires a 'list' object but received a '{}'",
                     method.as_str(),
-                    type_name(py, obj_from_bits(bits))
+                    object_type_name(py, TypeNameForm::TpName100, bits)
                 ),
             )
         })

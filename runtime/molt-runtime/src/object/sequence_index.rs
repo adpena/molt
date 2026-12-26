@@ -1,7 +1,8 @@
 //! Indexed sequence reads shared by IMPORT_STAR and the boxed C-API.
 //! Mapping subscription and iterator exhaustion have different contracts.
 use crate::BuiltinExc;
-use crate::builtins::classes::class_c_message_name;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::class_storage::class_native_protocols;
 use crate::object::foreign::NativeObjectOwner;
 use crate::*;
@@ -57,7 +58,7 @@ impl<'py> SequenceIndexReader<'py> {
                 && let Some(protocols) = native_protocols(py, class_ptr)
             {
                 if !protocols.contains(NativeProtocolSlot::SequenceItem) {
-                    let name = class_c_message_name(py, class);
+                    let name = class_type_name(py, TypeNameForm::TpName200, class);
                     let message = if protocols.contains(NativeProtocolSlot::MappingSubscript) {
                         format!("{name} is not a sequence")
                     } else {
@@ -157,7 +158,7 @@ fn builtin_sequence_length(
     protocols: NativeProtocolMask,
 ) -> Option<i64> {
     if !protocols.contains(NativeProtocolSlot::SequenceLength) {
-        let name = class_c_message_name(py, class);
+        let name = class_type_name(py, TypeNameForm::TpName200, class);
         let message = if protocols.contains(NativeProtocolSlot::MappingLength) {
             format!("{name} is not a sequence")
         } else {
@@ -334,7 +335,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
             Ok(present) => present,
             Err(()) => return MoltObject::none().bits(),
         };
-        let name = crate::object::ops::protocol_type_name(py, receiver, 200);
+        let name = object_type_name(py, TypeNameForm::TpName200, receiver);
         let message = if mapping {
             format!("{name} is not a sequence")
         } else {
@@ -394,7 +395,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
                 Err(()) => return MoltObject::none().bits(),
             };
             let Some(method) = method else {
-                let name = crate::object::ops::protocol_type_name(py, receiver, 200);
+                let name = object_type_name(py, TypeNameForm::TpName200, receiver);
                 return raise_exception::<_>(
                     py,
                     BuiltinExc::TypeError,

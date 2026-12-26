@@ -7,6 +7,8 @@
 use super::class_storage::{ClassDeclaration, class_declares};
 use super::layout::{ClassSlotDeclaration, class_slot_declaration};
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::object::ops_compare::string_storage_equal;
 use crate::*;
 use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
@@ -160,7 +162,7 @@ impl<'guard> SlotAdmission<'guard> {
             if let Some(names) = names {
                 if !managed_variable && !names.is_empty() && self.inherited.variable_sized {
                     let base = self.base.expect("variable layout has a base");
-                    let name = class_name_for_error(base.direct);
+                    let name = class_type_name(py, TypeNameForm::TpName, base.direct);
                     raise_exception::<()>(
                         py,
                         BuiltinExc::TypeError,
@@ -178,7 +180,7 @@ impl<'guard> SlotAdmission<'guard> {
                             BuiltinExc::TypeError,
                             &format!(
                                 "__slots__ items must be strings, not '{}'",
-                                type_name(py, obj_from_bits(name)),
+                                object_type_name(py, TypeNameForm::TpName200, name),
                             ),
                         );
                         return Err(());
@@ -252,7 +254,7 @@ impl<'guard> SlotAdmission<'guard> {
         if unsafe { is_real_subtype(py, base.direct, builtin_classes(py).tuple) } {
             return Ok(());
         }
-        let name = class_name_for_error(base.direct);
+        let name = class_type_name(py, TypeNameForm::TpName, base.direct);
         raise_exception::<()>(
             py,
             BuiltinExc::TypeError,
