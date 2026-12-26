@@ -588,6 +588,13 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
     let state = types_state(_py);
     let methods = [
         RuntimeClassMethodSpec::with_signature(
+            crate::NameId::DunderNew,
+            NativeCallableKind::Constructor,
+            fn_ref!(simplenamespace_new),
+            2,
+            RuntimeMethodSignature::new(NO_RUNTIME_ARGUMENT_NAMES, true, true),
+        ),
+        RuntimeClassMethodSpec::with_signature(
             crate::NameId::DunderInit,
             NativeCallableKind::WrapperDescriptor,
             fn_ref!(molt_types_simplenamespace_init),
@@ -616,9 +623,9 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
     ];
     let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(_py));
     let method_count = if (target.major, target.minor) >= (3, 13) {
-        4
+        methods.len()
     } else {
-        3
+        methods.len() - 1
     };
     init_cached_runtime_class(
         _py,
@@ -1322,6 +1329,30 @@ pub(crate) fn molt_types_cell_contents_delete_attached_body(
         };
         unsafe { crate::object::cells::cell_replace_value(_py, ptr, missing_bits(_py)) };
         MoltObject::none().bits()
+    })
+}
+
+/// CPython's `namespace_new`: it reads the class only. `__init__` answers for
+/// the other arguments.
+pub(crate) extern "C" fn simplenamespace_new(__context: u64, args: u64, kwargs: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        let label = crate::NameId::SimpleNamespace.as_str();
+        let Some(call) =
+            crate::builtins::native_arguments::NativeArguments::read(py, label, args, kwargs)
+        else {
+            return MoltObject::none().bits();
+        };
+        let owner = simplenamespace_class(py);
+        if owner == 0 {
+            return MoltObject::none().bits();
+        }
+        let Some(class) = call.new_receiver(py, owner) else {
+            return MoltObject::none().bits();
+        };
+        let class = obj_from_bits(class).as_ptr().expect("admitted class");
+        unsafe { alloc_instance_for_class(py, class) }
     })
 }
 

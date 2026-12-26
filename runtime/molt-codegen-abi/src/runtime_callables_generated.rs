@@ -3297,6 +3297,7 @@ pub enum RuntimeCallable {
     set_rxor_slot = 0xFFFFFFC008F84BAF,
     set_sub_slot = 0xFFFFFF01C1130B79,
     set_xor_slot = 0xFFFFFF31180CDF91,
+    simplenamespace_new = 0xFFFFFF4F5E9DD8F8,
     slice_richcompare_eq = 0xFFFFFF33DF058B8B,
     slice_richcompare_ge = 0xFFFFFFA6D02C6638,
     slice_richcompare_gt = 0xFFFFFFE9BB0BDD8D,
@@ -6723,6 +6724,7 @@ const _: () = {
     assert!(RuntimeCallable::set_rxor_slot.key() == runtime_callable_key("set_rxor_slot"));
     assert!(RuntimeCallable::set_sub_slot.key() == runtime_callable_key("set_sub_slot"));
     assert!(RuntimeCallable::set_xor_slot.key() == runtime_callable_key("set_xor_slot"));
+    assert!(RuntimeCallable::simplenamespace_new.key() == runtime_callable_key("simplenamespace_new"));
     assert!(RuntimeCallable::slice_richcompare_eq.key() == runtime_callable_key("slice_richcompare_eq"));
     assert!(RuntimeCallable::slice_richcompare_ge.key() == runtime_callable_key("slice_richcompare_ge"));
     assert!(RuntimeCallable::slice_richcompare_gt.key() == runtime_callable_key("slice_richcompare_gt"));

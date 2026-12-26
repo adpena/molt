@@ -13718,6 +13718,10 @@ name = "formatter_parse_next"
 path = "crate::builtins::string_ext::formatter_parse_next"
 
 [[runtime_callable]]
+name = "simplenamespace_new"
+path = "crate::builtins::types::concrete_types::simplenamespace_new"
+
+[[runtime_callable]]
 name = "mappingproxy_copy"
 path = "crate::builtins::types::concrete_types::mappingproxy_copy"
 
