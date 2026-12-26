@@ -321,6 +321,8 @@ class _ModuleSourceCatalog:
     source_body_publications: dict[str, SourceBodyPublication] = field(
         default_factory=dict
     )
+    # Why Rust left a module, or bodies of it, to the Python lowering.
+    rust_refusals: dict[str, str] = field(default_factory=dict)
     body_sources: Mapping[str, SyntaxFactsSource] = field(default_factory=dict)
 
     def binding_namespace_view(
