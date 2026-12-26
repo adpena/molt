@@ -1507,6 +1507,7 @@ StructSequence = 24
 DisallowInstantiation = 25
 AbstractSyntaxNode = 26
 NativeState = 27
+UntrackedInstances = 28
 
 [type_parameter_kinds]
 # What a PEP 695 declaration makes. Operand 0 of `molt_type_parameter`.
@@ -1759,7 +1760,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "4ec3a9e4179d305e"
+fingerprint = "94fb6423840cd4ed"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

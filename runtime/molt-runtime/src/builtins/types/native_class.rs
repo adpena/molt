@@ -9,6 +9,7 @@ use super::{
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
 use crate::builtins::methods::builtin_variadic_func_bits;
+use crate::object::class_storage::{ClassDeclaration, class_declare};
 use crate::object::ops_sys::runtime_target_minor;
 use crate::*;
 use molt_runtime_core::ProtectedRuntimeValue as Owned;
@@ -17,12 +18,14 @@ use molt_runtime_core::ProtectedRuntimeValue as Owned;
 #[derive(Clone, Copy)]
 pub(crate) enum Entry {
     Field(Field),
-    Method(NameId, Kind, RuntimeCallableRef, u64),
+    Method(NameId, Kind, RuntimeCallableRef, u64, Option<&'static str>),
     /// A callable that reads its own argument tuple and keywords.
     Variadic(NameId, Kind, RuntimeCallableRef),
     Text(NameId, &'static str),
     Names(NameId, &'static [NameId]),
     Unhashable,
+    /// The instances hold no reference, so CPython does not track them.
+    Untracked,
 }
 
 /// A `PyMemberDef` or a `PyGetSetDef`. Its getter reads `operation`.
@@ -50,10 +53,10 @@ pub(crate) const fn row<C>(since: i64, classes: &'static [C], entry: Entry) -> R
     }
 }
 pub(crate) const fn slot(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Entry {
-    Entry::Method(name, Kind::WrapperDescriptor, callable, arity)
+    Entry::Method(name, Kind::WrapperDescriptor, callable, arity, None)
 }
 pub(crate) const fn method(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Entry {
-    Entry::Method(name, Kind::MethodDescriptor, callable, arity)
+    Entry::Method(name, Kind::MethodDescriptor, callable, arity, None)
 }
 
 /// Fill the namespace of `class` from the table of its family.
@@ -87,11 +90,11 @@ impl Entry {
                 field.doc,
                 field.callbacks,
             ),
-            Self::Method(name, kind, callable, arity) => configure_runtime_class_methods(
+            Self::Method(name, kind, callable, arity, doc) => configure_runtime_class_methods(
                 py,
                 owner,
                 dict,
-                &[RuntimeClassMethodSpec::fixed(name, kind, callable, arity)],
+                &[RuntimeClassMethodSpec::fixed(name, kind, callable, arity).with_doc(doc)],
             ),
             Self::Variadic(name, kind, callable) => {
                 let spec = if kind == Kind::Constructor {
@@ -110,6 +113,11 @@ impl Entry {
             Self::Unhashable => unsafe {
                 dict_set_in_place(py, dict, NameId::DunderHash.bits(py), none())
             },
+            Self::Untracked => {
+                let class = obj_from_bits(owner).as_ptr().expect("a new class");
+                unsafe { class_declare(class, ClassDeclaration::UntrackedInstances) };
+                true
+            }
         }
     }
 }

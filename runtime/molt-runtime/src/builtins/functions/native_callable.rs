@@ -253,6 +253,7 @@ pub(crate) struct NativeCallableSpec<'a> {
     pub(crate) name: Option<NativeCallableName<'a>>,
     pub(crate) self_bits: Option<u64>,
     pub(crate) cache: Option<&'a AtomicU64>,
+    pub(crate) doc: Option<&'a str>,
     pub(crate) text_signature: Option<&'a str>,
     pub(crate) fixed_convention: Option<molt_cpython_abi::api::cfunction::CFunctionConvention>,
     pub(crate) identity: Option<crate::intrinsics::public_objects_generated::PublicObjectIdentity>,
@@ -273,6 +274,7 @@ impl<'a> NativeCallableSpec<'a> {
             name: None,
             self_bits: None,
             cache: None,
+            doc: None,
             text_signature: None,
             fixed_convention: None,
             identity: None,
@@ -290,6 +292,7 @@ impl<'a> NativeCallableSpec<'a> {
             name: Some(NativeCallableName::Known(name)),
             self_bits: None,
             cache: None,
+            doc: None,
             text_signature: None,
             fixed_convention: None,
             identity: None,
@@ -303,6 +306,7 @@ impl<'a> NativeCallableSpec<'a> {
             name: Some(NativeCallableName::Known(crate::NameId::DunderNew)),
             self_bits: Some(owner),
             cache: None,
+            doc: None,
             text_signature: None,
             fixed_convention: None,
             identity: None,
@@ -466,17 +470,19 @@ pub(crate) unsafe fn configure_native_callable(
         } else {
             None
         };
-        let signature = if let Some(signature) = spec.text_signature {
-            let Some(bits) = dynamic_attr_name_bits(py, signature.as_bytes()) else {
-                return false;
-            };
-            Some((
-                bits,
-                crate::PtrDropGuard::preserving(py, ptr_from_bits(bits)),
-            ))
-        } else {
-            None
-        };
+        let mut texts = [None, None];
+        for (text, value) in texts.iter_mut().zip([spec.text_signature, spec.doc]) {
+            if let Some(value) = value {
+                let Some(bits) = dynamic_attr_name_bits(py, value.as_bytes()) else {
+                    return false;
+                };
+                *text = Some((
+                    bits,
+                    crate::PtrDropGuard::preserving(py, ptr_from_bits(bits)),
+                ));
+            }
+        }
+        let [signature, doc] = texts;
 
         // Python functions store __text_signature__ in their ordinary dict.
         // Native roles own it in the typed tail. Probe before mutation, retaining
@@ -633,6 +639,7 @@ pub(crate) unsafe fn configure_native_callable(
             (Field::Name, name.as_ref().map(|(bits, _)| *bits)),
             (Field::QualName, qualified.as_ref().map(|(bits, _)| *bits)),
             (Field::Module, module.as_ref().map(|(bits, _)| *bits)),
+            (Field::Doc, doc.as_ref().map(|(bits, _)| *bits)),
             (Field::TextSignature, text_signature),
             (Field::SelfValue, spec.self_bits),
             (Field::BindKind, fixed_kind),

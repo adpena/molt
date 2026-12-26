@@ -428,6 +428,7 @@ pub(crate) struct RuntimeClassMethodSpec<'a> {
     arity: u64,
     signature: Option<RuntimeMethodSignature<'a>>,
     owner_context: bool,
+    doc: Option<&'static str>,
 }
 
 impl<'a> RuntimeClassMethodSpec<'a> {
@@ -444,6 +445,7 @@ impl<'a> RuntimeClassMethodSpec<'a> {
             arity,
             signature: None,
             owner_context: false,
+            doc: None,
         }
     }
 
@@ -461,7 +463,12 @@ impl<'a> RuntimeClassMethodSpec<'a> {
             arity,
             signature: Some(signature),
             owner_context: false,
+            doc: None,
         }
+    }
+    pub(crate) const fn with_doc(mut self, doc: Option<&'static str>) -> Self {
+        self.doc = doc;
+        self
     }
     /// Retain the declaring class as the native entry's hidden first argument.
     /// Public receivers still pass through ordinary constructor admission.
@@ -494,6 +501,10 @@ pub(crate) fn configure_runtime_class_methods(
             NativeCallableSpec::constructor(class_bits)
         } else {
             NativeCallableSpec::declared(method.kind, class_bits, method.name)
+        };
+        let spec = NativeCallableSpec {
+            doc: method.doc,
+            ..spec
         };
         let bits = if let Some(signature) = method.signature {
             crate::builtins::methods::builtin_func_bits_with_signature(

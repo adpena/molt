@@ -3857,9 +3857,7 @@ unsafe extern "C" fn hook_type_metadata(
                 let mut flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
                     .cpython_flags()
                     | crate::object::class_storage::class_pattern_flags(class);
-                if crate::object::class_instance_shape_id(class)
-                    == crate::object::ObjectShapeId::TypesSentinel
-                {
+                if crate::object::class_storage::class_instances_are_tracked(class) {
                     flags |= molt_cpython_abi::abi_types::Py_TPFLAGS_HAVE_GC;
                 }
                 crate::MoltObject::from_int(flags as i64).bits()
@@ -5329,6 +5327,7 @@ unsafe extern "C" fn hook_register_c_function(
                 ),
                 self_bits: None,
                 cache: None,
+                doc: None,
                 text_signature: None,
                 fixed_convention: None,
                 identity: None,

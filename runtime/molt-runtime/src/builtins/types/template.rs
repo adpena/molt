@@ -121,6 +121,15 @@ const fn member(
         },
     })
 }
+const fn generic(doc: &'static str) -> Entry {
+    Entry::Method(
+        NameId::DunderClassGetitem,
+        Kind::ClassMethodDescriptor,
+        fn_ref!(molt_generic_alias_new),
+        2,
+        Some(doc),
+    )
+}
 /// The parameters of `Interpolation`, which are its fields too.
 const PARAMETERS: [NameId; 4] = [
     NameId::Value,
@@ -146,10 +155,12 @@ const SURFACE: &[Row<Class>] = &[
     row(14, ITERATOR, slot(NameId::DunderNext, fn_ref!(template_iterator_next), 1)),
     row(14, TEMPLATE, slot(NameId::DunderAdd, fn_ref!(template_add), 2)),
     row(14, TEMPLATE, method(NameId::DunderReduce, fn_ref!(template_reduce), 1)),
-    row(14, INTERPOLATION, method(NameId::DunderReduce, fn_ref!(interpolation_reduce), 1)),
-    row(14, VALUES, Entry::Method(
-        NameId::DunderClassGetitem, Kind::ClassMethodDescriptor, fn_ref!(molt_generic_alias_new), 2,
+    row(14, INTERPOLATION, Entry::Method(
+        NameId::DunderReduce, Kind::MethodDescriptor, fn_ref!(interpolation_reduce), 1,
+        Some("__reduce__() -> (cls, state)"),
     )),
+    row(14, TEMPLATE, generic("Template supports [] for generic usage")),
+    row(14, INTERPOLATION, generic("Interpolations are generic over the types of their values")),
     row(14, INTERPOLATION, Entry::Names(NameId::DunderMatchArgs, &PARAMETERS)),
     row(14, TEMPLATE, member(NameId::Strings, Stored, Member::Strings, "Strings")),
     row(14, TEMPLATE, member(NameId::Interpolations, Stored, Member::Interpolations, "Interpolations")),

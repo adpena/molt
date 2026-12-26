@@ -281,6 +281,16 @@ impl ClassSemanticPolicy {
     }
 }
 
+/// CPython gives `Py_TPFLAGS_HAVE_GC` to each native type whose instances hold
+/// references. A native class declares the shape of its state, and its family
+/// declares the type whose state holds none.
+pub(crate) unsafe fn class_instances_are_tracked(class: *mut u8) -> bool {
+    unsafe {
+        super::class_declares_instance_shape(class)
+            && !class_declares(class, ClassDeclaration::UntrackedInstances)
+    }
+}
+
 pub(crate) unsafe fn class_is_heap_type(class: *mut u8) -> bool {
     unsafe {
         crate::object_type_id(class) == crate::TYPE_ID_TYPE

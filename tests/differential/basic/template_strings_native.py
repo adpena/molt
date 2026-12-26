@@ -36,10 +36,12 @@ class Text(str):
 
 # The types.
 for cls in (Template, Interpolation, Iterator):
-    print(cls, cls.__bases__, cls.__doc__, cls.__flags__ >> 10 & 1)
+    print(cls, cls.__bases__, cls.__doc__, cls.__flags__ >> 10 & 1, cls.__flags__ >> 14 & 1)
     print({name: type(vars(cls)[name]).__name__ for name in sorted(vars(cls))})
 print([vars(Template)[name].__doc__ for name in ("strings", "interpolations", "values")])
 print([vars(Interpolation)[name].__doc__ for name in Interpolation.__match_args__])
+print([vars(cls)[name].__doc__ for cls in (Template, Interpolation) for name in ("__reduce__", "__class_getitem__")])
+print(Template.__class_getitem__.__doc__, t"".__reduce__.__doc__, Template.__reduce__.__name__)
 show("subclass", lambda: type("S", (Template,), {}))
 show("subclass", lambda: type("S", (Interpolation,), {}))
 show("generic", lambda: (Template[int], Interpolation[int, str]))

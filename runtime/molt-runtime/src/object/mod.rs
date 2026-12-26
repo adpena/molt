@@ -1268,6 +1268,12 @@ pub(crate) unsafe fn class_instance_shape_id(class_ptr: *mut u8) -> ObjectShapeI
     ObjectShapeId::from_u16(policy.instance_shape()).expect("corrupt class instance-shape policy")
 }
 
+/// Whether the class declared its own instance shape, `Plain` included.
+pub(crate) unsafe fn class_declares_instance_shape(class_ptr: *mut u8) -> bool {
+    unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() }
+        .contains(ClassLayoutPolicyFlag::InstanceShapeExplicit)
+}
+
 /// Install the immutable instance shape before class publication.
 pub(crate) unsafe fn class_set_instance_shape_id(class_ptr: *mut u8, shape: ObjectShapeId) -> bool {
     if class_ptr.is_null() || unsafe { object_type_id(class_ptr) } != TYPE_ID_TYPE {

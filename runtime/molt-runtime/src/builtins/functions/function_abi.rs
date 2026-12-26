@@ -2406,6 +2406,7 @@ mod function_type_execution_kind_tests {
                             owner: Some(classes.object),
                             self_bits: Some(classes.object),
                             cache: None,
+                            doc: None,
                             text_signature: Some("($self, /)"),
                             fixed_convention: None,
                             identity: None,

@@ -250,6 +250,7 @@ const SURFACE: &[Row<Class>] = &[
         &[TypeVar, ParamSpec, Class::Alias],
         slot(NameId::DunderRor, fn_ref!(typing_ror), 2),
     ),
+    row(12, &[Class::NoDefault], Entry::Untracked),
     // The parameters.
     row(12, &[TypeVar], computed(Member::Bound)),
     row(12, &[ParamSpec], stored(Member::Bound)),
@@ -370,6 +371,7 @@ const SURFACE: &[Row<Class>] = &[
             Kind::ClassMethodDescriptor,
             fn_ref!(typing_generic_getitem),
             2,
+            None,
         ),
     ),
 ];
