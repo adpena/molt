@@ -292,12 +292,16 @@ def _run_backend_pipeline(
             )
         if output_layout.is_wasm:
             try:
+                state = prepared_frontend_pipeline_bundle.integration_state
                 app_export_contract = build_app_export_contract(
                     entry_module=resolved_build_entry.entry_module,
+                    namespace=state.module_namespace_facts.get(
+                        resolved_build_entry.entry_module
+                    ),
                     ir=ir,
                     function_metadata={
                         symbol: {"app_callable_bindings": row["app_callable_bindings"]}
-                        for symbol, row in prepared_frontend_pipeline_bundle.integration_state.function_metadata.items()
+                        for symbol, row in state.function_metadata.items()
                         if "app_callable_bindings" in row
                     },
                     registry_digest=prepared_backend_ir.module_registry.digest,

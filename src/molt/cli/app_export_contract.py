@@ -23,6 +23,7 @@ from molt._wasm_abi_generated import (
 from molt.exact_json import string_keyed_object
 
 if TYPE_CHECKING:
+    from molt.cli.closed_world_bindings import ModuleNamespaceFacts
     from molt.frontend.module_publication import FunctionAssemblyMetadata
 
 
@@ -107,6 +108,7 @@ def _frontend_resolved_bindings(
     *,
     entry_module: str,
     function_metadata: Mapping[str, FunctionAssemblyMetadata],
+    namespace: ModuleNamespaceFacts | None,
 ) -> list[AppCallableBinding]:
     raw_functions = ir.get("functions")
     if not isinstance(raw_functions, Sequence) or isinstance(
@@ -146,25 +148,24 @@ def _frontend_resolved_bindings(
     if not isinstance(raw_bindings, list):
         raise ValueError("frontend app callable bindings must be a list")
     bindings = _validated_binding_rows(raw_bindings, entry_module=entry_module)
-    names = [binding["name"] for binding in bindings]
-    if names != sorted(names):
-        raise ValueError("frontend app callable bindings must be sorted by name")
-    _require_adopting_export_entries(entries, bindings)
-    return bindings
-
-
-def _require_adopting_export_entries(
-    entries: Mapping[str, Mapping[str, object]], bindings: Sequence[AppCallableBinding]
-) -> None:
-    """Check each exported entry's declared custody against the call ABI.
-
-    The call ABI publishes transferred parameters. FunctionIR declares that
-    fact per entry: every parameter ``transferred``, and no declaration for a
-    zero-parameter entry. An exported entry that borrowed any parameter would
-    have every host release a reference twice, so the contract refuses it.
-    """
-
+    # These effects can replace bindings without a named store. A host
+    # entry has no live dictionary lookup with which to guard a direct call.
+    if namespace is not None and (
+        namespace.initializer_star_import
+        or (premise := namespace.premise) is None
+        or premise.namespace_reflected
+        or premise.code_rebinding
+        or premise.frame_locals_writer is not None
+    ):
+        namespace = None
+    previous = ""
     for binding in bindings:
+        name = binding["name"]
+        if name <= previous:
+            raise ValueError("frontend app callable bindings must be sorted by name")
+        previous = name
+        # Check original custody even if a writer prevents host publication.
+        # A borrowed parameter under the transferred ABI would be released twice.
         symbol = binding["symbol"]
         if binding["disposition"] != "export" or symbol is None:
             continue
@@ -182,6 +183,10 @@ def _require_adopting_export_entries(
                 f"app export entry {symbol!r} must adopt every parameter under "
                 f"molt.wasm.app-call schema {APP_EXPORT_CALL_ABI_SCHEMA}"
             )
+        if namespace is None or namespace.stable_reason(name) is not None:
+            binding["disposition"] = "excluded"
+            binding["reason"] = "dynamic-module-binding-requires-module-dispatch"
+    return bindings
 
 
 def _validated_binding_rows(
@@ -287,6 +292,7 @@ def build_app_export_contract(
     ir: Mapping[str, object],
     function_metadata: Mapping[str, FunctionAssemblyMetadata],
     registry_digest: str,
+    namespace: ModuleNamespaceFacts | None,
 ) -> dict[str, object]:
     if not entry_module:
         raise ValueError("app export contract requires an entry module")
@@ -298,7 +304,10 @@ def build_app_export_contract(
         )
 
     entries = _frontend_resolved_bindings(
-        ir, entry_module=entry_module, function_metadata=function_metadata
+        ir,
+        entry_module=entry_module,
+        function_metadata=function_metadata,
+        namespace=namespace,
     )
 
     payload: dict[str, object] = {
