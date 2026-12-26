@@ -1812,7 +1812,7 @@ pub(crate) fn number_power(a: u64, b: u64, modulus: u64, inplace: bool) -> u64 {
                     binary_type_error(py, obj_from_bits(a), obj_from_bits(b), symbol)
                 } else {
                     let message = format!(
-                        "unsupported operand type(s) for pow(): '{}', '{}', '{}'",
+                        "unsupported operand type(s) for {symbol}: '{}', '{}', '{}'",
                         type_name(py, obj_from_bits(a)),
                         type_name(py, obj_from_bits(b)),
                         type_name(py, obj_from_bits(modulus))
