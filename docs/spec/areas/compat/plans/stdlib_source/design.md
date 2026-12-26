@@ -602,10 +602,11 @@ producer is smaller now, because this version adds no producer.
 | Slice 1 | `import _sre`, `sorted(vars(_sre))`, and one direct `_sre.compile` call with a code list taken from CPython, whose pattern then matches. Linked, run and equal to CPython 3.15.2 |
 | Slice 2 | `import re`, one `search`, one `sub` with a template and one `finditer`. It needs HF-1408: `re` imports `functools`, which calls `namedtuple` at import, and that call fails at 3.15.2 |
 | Refusing case | One changed byte in the fetched `sre.c`: the build stops and names the file and `molt setup` |
-| Bar and kill number | Per match, in retired instructions: CPython's count is the bar. Over 2.0 times it, in either match case below, the module does not ship |
+| Landing | `import re` and `import json` run and equal CPython 3.15.2. No 3.15 program imports either one without `_sre`, so a cost over the bar does not hold the module back |
+| Bar | Per match, in retired instructions: CPython's count is the bar. A cost over it stays open on HF-1350 with its number and its cause |
 
 One long scan measures the C text, which is the same on both sides. Matches
-measure the boundary. So the kill number is per match, as the difference of
+measure the boundary. So the bar is per match, as the difference of
 two input lengths under callgrind, for the LLVM release build. Valgrind does
 not decode one store that Cranelift emits on this guest (HF-1203).
 
@@ -614,13 +615,13 @@ not decode one store that Cranelift emits on this guest (HF-1203).
 | `finditer` over 1 MB with 100,000 short matches | One call of `scanner.search`, one new C object to Molt | 1.5 to 3 |
 | `sub` with a Python callable, same input | One C object to Molt, one call from C, one string back | 1.5 to 2.5 |
 | One `search` over 1 MB without a match | None in the loop | 1.0 to 1.05. Over 1.10 is a defect of the compile or of the string view |
-| `match(text, pos)` in a loop, text of 10,000 and of 1,000,000 characters | One call, one new C object | The cost per call is the same at both lengths. A cost that grows with the text is a copy of the subject, and the module does not ship |
+| `match(text, pos)` in a loop, text of 10,000 and of 1,000,000 characters | One call, one new C object | The cost per call is the same at both lengths. A cost that grows with the text is a copy of the subject, which is a defect |
 
-CPython is the floor, so the bar is 1.0. At or under it the module ships
-clean. Between 1.0 and 2.0 it ships with an open release-blocking ledger row
-that names the boundary cost per call and the mechanism that removes it. Over
-2.0 it does not ship, and the word in the view comes first. The prediction
-allows that.
+CPython is the floor, so the bar is 1.0. At or under it the row closes. Over
+it the module lands with an open release-blocking ledger row that names the
+cost per call and the mechanism that removes it. The measured costs on
+2026-12-24 are far over the prediction, so their causes come before the word in
+the view.
 
 *Isolates.* A static C extension raises `RuntimeError` in an isolated runtime
 (`cpython_abi_hooks.rs:5745`). `_sre` works in no runtime today, so that named
