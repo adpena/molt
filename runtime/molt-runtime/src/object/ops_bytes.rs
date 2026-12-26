@@ -666,7 +666,7 @@ pub(crate) fn molt_bytearray_take_bytes_attached_body(
             }
             let taken = MoltObject::from_ptr(taken).bits();
             if bytearray_mutate(_py, bytearray_ptr, size - count, |elems| {
-                elems.drain(..count);
+                elems.replace_range(0..count, &[]);
             })
             .is_none()
             {
