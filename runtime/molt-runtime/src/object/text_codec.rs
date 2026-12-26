@@ -360,7 +360,7 @@ impl<'a, 'py> Registered<'a, 'py> {
                 .filter(|&ptr| unsafe { crate::object_type_id(ptr) == crate::TYPE_ID_BYTES })
                 .and_then(|ptr| unsafe { crate::bytes_like_slice(ptr) });
             let Some(replaced) = replaced else {
-                let fault = after.map_or(FieldFault::NotSet, |_| FieldFault::NotBytes);
+                let fault = after.map_or(FieldFault::Unset, |_| FieldFault::BytesRequired);
                 refuse_unicode_field(py, "object", fault);
                 return Err(Pending);
             };

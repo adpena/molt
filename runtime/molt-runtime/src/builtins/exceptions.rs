@@ -717,25 +717,25 @@ pub(crate) fn raise_unicode_encode_error<T: ExceptionSentinel>(
 /// Why a consumer refuses a field of a UnicodeError.
 #[derive(Clone, Copy)]
 pub(crate) enum FieldFault {
-    NotSet,
-    NotBytes,
-    NotText,
+    Unset,
+    BytesRequired,
+    TextRequired,
 }
 
 /// `check_unicode_error_attribute` (Objects/exceptions.c), reworded in 3.14.
 pub(crate) fn refuse_unicode_field(py: &PyToken<'_>, name: &str, fault: FieldFault) -> u64 {
     let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
     let message = match (modern, fault) {
-        (true, FieldFault::NotSet) => format!("UnicodeError '{name}' attribute is not set"),
-        (true, FieldFault::NotBytes) => {
+        (true, FieldFault::Unset) => format!("UnicodeError '{name}' attribute is not set"),
+        (true, FieldFault::BytesRequired) => {
             format!("UnicodeError '{name}' attribute must be a bytes")
         }
-        (true, FieldFault::NotText) => {
+        (true, FieldFault::TextRequired) => {
             format!("UnicodeError '{name}' attribute must be a string")
         }
-        (false, FieldFault::NotSet) => format!("{name} attribute not set"),
-        (false, FieldFault::NotBytes) => format!("{name} attribute must be bytes"),
-        (false, FieldFault::NotText) => format!("{name} attribute must be unicode"),
+        (false, FieldFault::Unset) => format!("{name} attribute not set"),
+        (false, FieldFault::BytesRequired) => format!("{name} attribute must be bytes"),
+        (false, FieldFault::TextRequired) => format!("{name} attribute must be unicode"),
     };
     raise_exception(py, BuiltinExc::TypeError, &message)
 }

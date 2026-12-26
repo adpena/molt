@@ -69,15 +69,15 @@ pub(super) fn apply(py: &PyToken<'_>, bits: u64, handler: Handler) -> u64 {
     };
     let Some(object) = field(Field::UnicodeObject).filter(|b| !exception_field_is_missing(*b))
     else {
-        return refuse_unicode_field(py, "object", FieldFault::NotSet);
+        return refuse_unicode_field(py, "object", FieldFault::Unset);
     };
     let encoding = if handler == Handler::Surrogatepass {
         let name = field(Field::UnicodeEncoding).filter(|bits| !exception_field_is_missing(*bits));
         let Some(name) = name else {
-            return refuse_unicode_field(py, "encoding", FieldFault::NotSet);
+            return refuse_unicode_field(py, "encoding", FieldFault::Unset);
         };
         let Some(name) = string_obj_to_owned(obj_from_bits(name)) else {
-            return refuse_unicode_field(py, "encoding", FieldFault::NotText);
+            return refuse_unicode_field(py, "encoding", FieldFault::TextRequired);
         };
         SurrogateEncoding::parse(&name)
     } else {
@@ -87,7 +87,7 @@ pub(super) fn apply(py: &PyToken<'_>, bits: u64, handler: Handler) -> u64 {
         let input = match crate::object::buffer_exports::ScopedBuffer::simple(py, object) {
             Ok(input) => input,
             Err(_) if exception_pending(py) => return MoltObject::none().bits(),
-            Err(_) => return refuse_unicode_field(py, "object", FieldFault::NotBytes),
+            Err(_) => return refuse_unicode_field(py, "object", FieldFault::BytesRequired),
         };
         let input = input.as_slice();
         let (start, end) = span.adjusted(input.len());
@@ -106,7 +106,7 @@ pub(super) fn apply(py: &PyToken<'_>, bits: u64, handler: Handler) -> u64 {
                     .map(|replacement| (replacement, end))
             })
         }) else {
-            return refuse_unicode_field(py, "object", FieldFault::NotText);
+            return refuse_unicode_field(py, "object", FieldFault::TextRequired);
         };
         result
     };

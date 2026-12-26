@@ -100,7 +100,7 @@ pub(super) fn buffer<'a, 'py>(
 /// A buffer, or the UTF-8 form of a string that has one.
 enum TextOrBuffer<'a, 'py> {
     Text(Vec<u8>),
-    Buffer(ScopedBuffer<'a, 'py>),
+    Buffer(Box<ScopedBuffer<'a, 'py>>),
 }
 
 impl Held for TextOrBuffer<'_, '_> {
@@ -127,7 +127,7 @@ fn text_or_buffer<'a, 'py>(
             error.raise::<()>(py, object);
             Err(Pending)
         }
-        None => buffer(py, object).map(TextOrBuffer::Buffer),
+        None => buffer(py, object).map(|buffer| TextOrBuffer::Buffer(Box::new(buffer))),
     }
 }
 
@@ -366,7 +366,7 @@ pub(super) fn decode_object(
     let input = if kind == EncodingKind::UnicodeEscape {
         text_or_buffer(py, object)?
     } else {
-        TextOrBuffer::Buffer(buffer(py, object)?)
+        TextOrBuffer::Buffer(Box::new(buffer(py, object)?))
     };
     let text = decode_bytes(py, kind, errors, &input)?;
     text_object(py, &text).map(ExceptionValue::into_bits)
