@@ -2674,6 +2674,45 @@ f(getattr)()",
     /// The fixture name of a text, whose caller passes its globals.
     const TEXT: &str = "<string>";
 
+    /// A library module binds a public name to a runtime entry. The program
+    /// needs the modules of that entry when it can call it.
+    #[test]
+    fn a_called_library_entry_brings_the_modules_it_imports() {
+        use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
+        let provider = concat!(
+            "from _intrinsics import require_intrinsic as _require\n",
+            "lookup = _require('molt_codecs_lookup')\n",
+            "register = _require('molt_codecs_register')\n",
+        );
+        let client = concat!(
+            "from native import *\n",
+            "def getencoder(name): return lookup(name).encode\n",
+        );
+        let reaches = |text: &str| {
+            closed_demands(&[("app", text), ("native", provider), ("client", client)])
+                .runtime_calls
+                .contains(&RuntimeCallable::molt_codecs_lookup)
+        };
+        assert!(
+            RuntimeCallable::molt_codecs_lookup
+                .runtime_roots()
+                .contains(&RuntimeRoot::EncodingsUtf8)
+        );
+        for (text, expected) in [
+            ("import native\nnative.lookup('utf-8')", true),
+            ("import client\nclient.lookup('utf-8')", true),
+            ("from client import lookup as find\nfind('utf-8')", true),
+            ("import client\nclient.getencoder('utf-8')", true),
+            ("import client\nprint(*map(client.lookup, ['ascii']))", true),
+            ("import client\ngetattr(client, input())('ascii')", true),
+            ("import client", false),
+            ("import client\nclient.lookup", false),
+            ("import client\nclient.register(len)", false),
+        ] {
+            assert_eq!(reaches(text), expected, "{text}");
+        }
+    }
+
     /// A native import object runs a pinned module only in a program that such
     /// an object reaches.
     #[test]

@@ -1568,28 +1568,18 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_bom_utf16_be",
-        arity: 0,
+        symbol: "molt_codecs_ascii_decode",
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_bom_utf16_le",
-        arity: 0,
+        symbol: "molt_codecs_ascii_encode",
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_bom_utf32_be",
-        arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_codecs_bom_utf32_le",
-        arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_codecs_bom_utf8",
-        arity: 0,
+        symbol: "molt_codecs_backslashreplace_errors",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -1609,51 +1599,41 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_codecs_decode",
-        arity: 4,
+        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_codecs_encode",
-        arity: 4,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_decoder_decode",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_decoder_drop",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_decoder_new",
+        symbol: "molt_codecs_escape_decode",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_decoder_reset",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_encoder_drop",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_encoder_encode",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_encoder_new",
+        symbol: "molt_codecs_escape_encode",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_incremental_encoder_reset",
+        symbol: "molt_codecs_ignore_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_latin_1_decode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_latin_1_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_lookup",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -1663,12 +1643,12 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_lookup_name",
+        symbol: "molt_codecs_make_identity_dict",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_make_identity_dict",
+        symbol: "molt_codecs_namereplace_errors",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -1678,28 +1658,73 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_raw_unicode_escape_decode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_raw_unicode_escape_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_readbuffer_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_register",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_register_error",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_stream_reader_drop",
+        symbol: "molt_codecs_replace_errors",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_stream_reader_new",
+        symbol: "molt_codecs_strict_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_surrogateescape_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_surrogatepass_errors",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_unicode_escape_decode",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_stream_reader_read",
+        symbol: "molt_codecs_unicode_escape_encode",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_codecs_stream_reader_readline",
+        symbol: "molt_codecs_unregister",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_unregister_error",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_be_decode",
+        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -1708,7 +1733,22 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_decode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_utf_16_encode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_ex_decode",
+        arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_le_decode",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -1718,12 +1758,32 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_be_decode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_utf_32_be_encode",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_decode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_utf_32_encode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_ex_decode",
+        arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_le_decode",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -1733,13 +1793,28 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_7_decode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_utf_7_encode",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_8_decode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_utf_8_encode",
         arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_xmlcharrefreplace_errors",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -15875,25 +15950,17 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_code_slots_init__molt_context_b975588d9db84349",
         },
-        "molt_codecs_bom_utf16_be" => RuntimeExecutionAbi {
+        "molt_codecs_ascii_decode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_bom_utf16_be__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_ascii_decode__molt_context_b975588d9db84349",
         },
-        "molt_codecs_bom_utf16_le" => RuntimeExecutionAbi {
+        "molt_codecs_ascii_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_bom_utf16_le__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_ascii_encode__molt_context_b975588d9db84349",
         },
-        "molt_codecs_bom_utf32_be" => RuntimeExecutionAbi {
+        "molt_codecs_backslashreplace_errors" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_bom_utf32_be__molt_context_b975588d9db84349",
-        },
-        "molt_codecs_bom_utf32_le" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_bom_utf32_le__molt_context_b975588d9db84349",
-        },
-        "molt_codecs_bom_utf8" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_bom_utf8__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_backslashreplace_errors__molt_context_b975588d9db84349",
         },
         "molt_codecs_charmap_build" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -15915,105 +15982,173 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_encode__molt_context_b975588d9db84349",
         },
-        "molt_codecs_incremental_decoder_decode" => RuntimeExecutionAbi {
+        "molt_codecs_escape_decode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_decoder_decode__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_escape_decode__molt_context_b975588d9db84349",
         },
-        "molt_codecs_incremental_decoder_drop" => RuntimeExecutionAbi {
+        "molt_codecs_escape_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_decoder_drop__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_escape_encode__molt_context_b975588d9db84349",
         },
-        "molt_codecs_incremental_decoder_new" => RuntimeExecutionAbi {
+        "molt_codecs_ignore_errors" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_decoder_new__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_ignore_errors__molt_context_b975588d9db84349",
         },
-        "molt_codecs_incremental_decoder_reset" => RuntimeExecutionAbi {
+        "molt_codecs_latin_1_decode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_decoder_reset__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_latin_1_decode__molt_context_b975588d9db84349",
         },
-        "molt_codecs_incremental_encoder_drop" => RuntimeExecutionAbi {
+        "molt_codecs_latin_1_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_encoder_drop__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_latin_1_encode__molt_context_b975588d9db84349",
         },
-        "molt_codecs_incremental_encoder_encode" => RuntimeExecutionAbi {
+        "molt_codecs_lookup" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_encoder_encode__molt_context_b975588d9db84349",
-        },
-        "molt_codecs_incremental_encoder_new" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_encoder_new__molt_context_b975588d9db84349",
-        },
-        "molt_codecs_incremental_encoder_reset" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_incremental_encoder_reset__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_lookup__molt_context_b975588d9db84349",
         },
         "molt_codecs_lookup_error" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_lookup_error__molt_context_b975588d9db84349",
         },
-        "molt_codecs_lookup_name" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_lookup_name__molt_context_b975588d9db84349",
-        },
         "molt_codecs_make_identity_dict" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_make_identity_dict__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_namereplace_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_namereplace_errors__molt_context_b975588d9db84349",
         },
         "molt_codecs_normalize_encoding" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_normalize_encoding__molt_context_b975588d9db84349",
         },
+        "molt_codecs_raw_unicode_escape_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_raw_unicode_escape_decode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_raw_unicode_escape_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_raw_unicode_escape_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_readbuffer_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_readbuffer_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_register" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_register__molt_context_b975588d9db84349",
+        },
         "molt_codecs_register_error" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_register_error__molt_context_b975588d9db84349",
         },
-        "molt_codecs_stream_reader_drop" => RuntimeExecutionAbi {
+        "molt_codecs_replace_errors" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_stream_reader_drop__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_replace_errors__molt_context_b975588d9db84349",
         },
-        "molt_codecs_stream_reader_new" => RuntimeExecutionAbi {
+        "molt_codecs_strict_errors" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_stream_reader_new__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_strict_errors__molt_context_b975588d9db84349",
         },
-        "molt_codecs_stream_reader_read" => RuntimeExecutionAbi {
+        "molt_codecs_surrogateescape_errors" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_stream_reader_read__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_surrogateescape_errors__molt_context_b975588d9db84349",
         },
-        "molt_codecs_stream_reader_readline" => RuntimeExecutionAbi {
+        "molt_codecs_surrogatepass_errors" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_codecs_stream_reader_readline__molt_context_b975588d9db84349",
+            physical_symbol: "molt_codecs_surrogatepass_errors__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_unicode_escape_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_unicode_escape_decode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_unicode_escape_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_unicode_escape_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_unregister" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_unregister__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_unregister_error" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_unregister_error__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_utf_16_be_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_be_decode__molt_context_b975588d9db84349",
         },
         "molt_codecs_utf_16_be_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_16_be_encode__molt_context_b975588d9db84349",
         },
+        "molt_codecs_utf_16_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_decode__molt_context_b975588d9db84349",
+        },
         "molt_codecs_utf_16_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_16_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_utf_16_ex_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_ex_decode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_utf_16_le_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_le_decode__molt_context_b975588d9db84349",
         },
         "molt_codecs_utf_16_le_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_16_le_encode__molt_context_b975588d9db84349",
         },
+        "molt_codecs_utf_32_be_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_be_decode__molt_context_b975588d9db84349",
+        },
         "molt_codecs_utf_32_be_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_32_be_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_utf_32_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_decode__molt_context_b975588d9db84349",
         },
         "molt_codecs_utf_32_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_32_encode__molt_context_b975588d9db84349",
         },
+        "molt_codecs_utf_32_ex_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_ex_decode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_utf_32_le_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_le_decode__molt_context_b975588d9db84349",
+        },
         "molt_codecs_utf_32_le_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_32_le_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_utf_7_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_7_decode__molt_context_b975588d9db84349",
         },
         "molt_codecs_utf_7_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_7_encode__molt_context_b975588d9db84349",
         },
+        "molt_codecs_utf_8_decode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_8_decode__molt_context_b975588d9db84349",
+        },
         "molt_codecs_utf_8_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_utf_8_encode__molt_context_b975588d9db84349",
+        },
+        "molt_codecs_xmlcharrefreplace_errors" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_xmlcharrefreplace_errors__molt_context_b975588d9db84349",
         },
         "molt_codeop_compile" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

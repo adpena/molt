@@ -103,6 +103,7 @@ pub(crate) mod refcount_opt;
 pub(crate) mod seq_access;
 pub(crate) mod sequence_index;
 pub mod string_intern;
+pub(crate) mod text_codec;
 pub(crate) mod tuple_storage;
 pub(crate) mod type_ids;
 pub(crate) mod utf8_cache;

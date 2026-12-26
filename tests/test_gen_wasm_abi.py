@@ -1987,9 +1987,9 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         assert imports[name]["callable_arity"] == arity
     assert imports["runtime_active_runtime"]["callable_arity"] == 0
     assert imports["codecs_decode"]["runtime_name"] == "molt_codecs_decode"
-    assert imports["codecs_decode"]["callable_arity"] == 4
+    assert imports["codecs_decode"]["callable_arity"] == 3
     assert imports["codecs_encode"]["runtime_name"] == "molt_codecs_encode"
-    assert imports["codecs_encode"]["callable_arity"] == 4
+    assert imports["codecs_encode"]["callable_arity"] == 3
     assert imports["cbor_parse_scalar_obj"]["runtime_name"] == (
         "molt_cbor_parse_scalar_obj"
     )
@@ -2763,8 +2763,8 @@ def test_wasm_abi_manifest_owns_python_runtime_import_signatures() -> None:
 
     assert signature("function_set_builtin") == (("i64",), ("i64",))
     assert signature("string_from_bytes") == (("i32", "i64", "i32"), ("i32",))
-    assert signature("codecs_decode") == (("i64", "i64", "i64", "i64"), ("i64",))
-    assert signature("codecs_encode") == (("i64", "i64", "i64", "i64"), ("i64",))
+    assert signature("codecs_decode") == (("i64", "i64", "i64"), ("i64",))
+    assert signature("codecs_encode") == (("i64", "i64", "i64"), ("i64",))
 
     rendered_py = gen.render_py(data)
     assert "WASM_IMPORT_SIGNATURES" in rendered_py

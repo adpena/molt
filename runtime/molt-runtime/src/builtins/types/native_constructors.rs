@@ -132,24 +132,22 @@ fn codec_arguments(
             .as_ptr()
             .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
         else {
-            let given = obj_from_bits(bits);
-            let given = match naming {
-                CodecArgumentNaming::Clinic if given.is_none() => "None".into(),
-                CodecArgumentNaming::Clinic => type_name(py, given),
-                CodecArgumentNaming::TypeName => {
-                    String::from_utf8_lossy(&crate::builtins::classes::class_fully_qualified_name(
-                        py,
-                        type_of_bits(py, bits),
-                    ))
-                    .into_owned()
-                    .into()
+            let label = format!("{label}() argument '{name}'");
+            match naming {
+                CodecArgumentNaming::Clinic => {
+                    crate::object::ops_string::bad_argument(py, &label, "str", bits);
                 }
-            };
-            raise_exception::<()>(
-                py,
-                BuiltinExc::TypeError,
-                &format!("{label}() argument '{name}' must be str, not {given}"),
-            );
+                CodecArgumentNaming::TypeName => {
+                    let class = type_of_bits(py, bits);
+                    let given = crate::builtins::classes::class_fully_qualified_name(py, class);
+                    let given = String::from_utf8_lossy(&given);
+                    raise_exception::<()>(
+                        py,
+                        BuiltinExc::TypeError,
+                        &format!("{label} must be str, not {given}"),
+                    );
+                }
+            }
             return false;
         };
         let value = unsafe { std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)) };
@@ -598,43 +596,15 @@ fn decode_string(py: &PyToken<'_>, value: u64, encoding: Option<u64>, errors: Op
             return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
         }
     };
-    let len = match buffer.contiguous_len() {
-        Ok(len) => len,
-        Err(
-            crate::object::buffer_exports::BufferAccessError::Pending
-            | crate::object::buffer_exports::BufferAccessError::Preparation,
-        ) => {
-            return MoltObject::none().bits();
-        }
-        Err(_) => {
-            return raise_exception::<_>(
-                py,
-                BuiltinExc::BufferError,
-                "underlying buffer is not C-contiguous",
-            );
-        }
-    };
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(buffer.view().data, len) }
-    };
-    let copied = pointer_bits(alloc_bytes(py, bytes));
-    drop(buffer);
-    if exception_pending(py) {
-        dec_ref_bits(py, copied);
-        return MoltObject::none().bits();
-    }
     // The decoder applies its own defaults only to an absent argument.
     let missing = missing_bits(py);
-    let out = molt_bytes_decode_attached_body(
+    crate::object::ops_bytes::decode_held(
         py,
-        copied,
+        value,
+        &buffer,
         encoding.unwrap_or(missing),
         errors.unwrap_or(missing),
-    );
-    dec_ref_bits(py, copied);
-    out
+    )
 }
 
 pub(crate) extern "C" fn list_init(__context: u64, args: u64, kwargs: u64) -> u64 {

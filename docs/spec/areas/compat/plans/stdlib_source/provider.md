@@ -244,6 +244,15 @@ that exact leaf with `--include-module encodings.cp1252` or the equivalent
 project configuration. Importing the parent package grants no additional
 dynamic import roots.
 
+The runtime owns `_codecs`: `builtins/codec_registry.rs` holds the search
+functions, the codec cache and the error handlers of one runtime, and
+`object/text_codec.rs` holds one scanner for each codec. `str.encode`,
+`bytes.decode` and every `_codecs` function use them. The module has each name
+of CPython's method table for the target version. The six Windows names
+(`mbcs_`, `oem_` and `code_page_` encode and decode) are open: they need the
+Win32 code-page conversions. A text file resolves only the built-in error
+handlers, because a registered one would run Python while the file is held.
+
 The two public character-map callables belong to the runtime `_codecs`
 module instance. Upstream Python binds those functions on its `Codec` class
 with CPython's nonbinding builtin behavior. The shared Rust operations resolve

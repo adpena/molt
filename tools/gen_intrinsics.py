@@ -1295,6 +1295,11 @@ def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
     )
     entries = ", ".join(f"Self::{symbol}" for symbol in _pinned_entries().values())
     lines.append(f"pub const PINNED_ENTRIES: &'static [Self] = &[{entries}];\n")
+    rooted = ", ".join(f"Self::{symbol}" for symbol in declarations)
+    lines.append(
+        "/// The entries that declare a runtime root.\n"
+        f"pub const ROOTED: &'static [Self] = &[{rooted}];\n"
+    )
     lines.append(
         "pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {\nmatch self {\n"
     )
