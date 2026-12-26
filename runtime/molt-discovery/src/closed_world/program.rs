@@ -94,6 +94,14 @@ pub struct ClassStatementPlan<'a> {
     pub static_attributes: &'a [Box<str>],
 }
 
+/// The code object that evaluates a statement's type parameters (PEP 695).
+pub struct TypeParameterPlan<'a> {
+    /// Its name encloses the source spelling, which is never mangled.
+    pub binding: &'a str,
+    pub first_line: u32,
+    pub code: CodeNameLayout<'a>,
+}
+
 /// One function definition's publication inputs. The executable body may
 /// come from a different lowering tier but must belong to this exact owner.
 pub struct CallableDefinitionPlan<'a> {
@@ -723,6 +731,50 @@ impl ProgramSource {
                 .static_attributes
                 .get(&owner)
                 .map_or(&[], Vec::as_slice),
+        })
+    }
+
+    /// The statements that have type parameters, in source order.
+    pub fn type_parameter_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.code_metadata
+            .type_parameters
+            .iter()
+            .map(|scope| scope.owner)
+    }
+
+    /// The scope around a generic class, function or alias.
+    pub fn type_parameter_scope(&self, owner: NodeId) -> Option<TypeParameterPlan<'_>> {
+        let (binding, decorators) = match self.tree.node(owner) {
+            Node::ClassDef {
+                name,
+                decorator_list,
+                ..
+            }
+            | Node::FunctionDef {
+                name,
+                decorator_list,
+                ..
+            } => (name, decorator_list.as_slice()),
+            Node::TypeAlias { name, .. } => match self.tree.node(*name) {
+                Node::Name { id, .. } => (id, &[][..]),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let rows = &self.code_metadata.type_parameters;
+        let index = rows
+            .binary_search_by_key(&owner.index(), |scope| scope.owner.index())
+            .ok()?;
+        let scope = &rows[index];
+        Some(TypeParameterPlan {
+            binding,
+            first_line: self.definition_first_line(self.tree.position(owner)?.line, decorators),
+            code: self.scopes().type_parameter_layout(
+                &self.tree,
+                owner,
+                &scope.freevars,
+                &scope.cellvars,
+            )?,
         })
     }
 

@@ -137,9 +137,15 @@ pub fn function_annotations(tree: &Tree, function: NodeId) -> Vec<NodeId> {
     else {
         return Vec::new();
     };
-    let mut out: Vec<NodeId> = posonlyargs
-        .iter()
-        .chain(args)
+    // CPython 3.15 is the first to evaluate the positional-only ones first.
+    let positional = if tree.target.minor() >= 15 {
+        [posonlyargs, args]
+    } else {
+        [args, posonlyargs]
+    };
+    let mut out: Vec<NodeId> = positional
+        .into_iter()
+        .flatten()
         .chain(vararg.iter())
         .chain(kwonlyargs)
         .chain(kwarg.iter())

@@ -113,10 +113,10 @@ impl Declaration<'_> {
         let name = own_ptr(py, alloc_string(py, self.name))?;
         let qualname = own_ptr(py, alloc_string(py, self.qualname))?;
         let varnames = self.varnames.allocate(py)?;
-        let scope = if self.module_scope {
-            CodeScopeKind::Module
-        } else {
-            CodeScopeKind::ClassBody
+        let scope = match (self.module_scope, self.type_parameters) {
+            (true, _) => CodeScopeKind::Module,
+            (false, true) => CodeScopeKind::TypeParameters,
+            (false, false) => CodeScopeKind::ClassBody,
         };
         let code = self.allocate_code(py, name.bits(), varnames.bits(), locations, scope)?;
         let ptr = obj_from_bits(code.bits()).as_ptr().expect("owned code");
@@ -345,9 +345,7 @@ pub(super) fn namespace_code(
         let ptr = obj_from_bits(published.bits())
             .as_ptr()
             .expect("published namespace code");
-        if unsafe { crate::object::layout::code_scope_kind(ptr) }
-            == crate::object::layout::CodeScopeKind::ClassBody
-        {
+        if unsafe { crate::object::layout::code_scope_kind(ptr) }.is_inline() {
             return published.into_bits();
         }
     }

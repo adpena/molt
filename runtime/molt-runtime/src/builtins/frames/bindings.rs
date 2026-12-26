@@ -66,7 +66,7 @@ use super::records;
 use crate::builtins::exceptions::raise_key_error_with_key;
 use crate::object::HEADER_FLAG_IMMORTAL;
 use crate::object::cells::{cell_detach_value, cell_ptr_from_bits, cell_value_bits};
-use crate::object::code_layout::{CodeNameId, code_slots};
+use crate::object::code_layout::{CodeNameId, CodeSlotRole, code_slots, project_code_slots};
 use crate::object::layout::{CO_OPTIMIZED, code_flags};
 use crate::{
     MoltHeader, PyToken, TYPE_ID_DICT, TYPE_ID_FRAME_BINDINGS, alloc_dict_with_pairs, alloc_object,
@@ -361,6 +361,72 @@ impl ObserveError {
             Self::Allocation => crate::record_memory_error_without_allocation(py),
         }
     }
+}
+
+/// Bind each home of the optimized frame `record` to its slot's value in the tuple `values_bits`. A cell or free slot takes the
+/// cell itself, and a local that compiled code keeps in a cell does too. The
+/// missing sentinel leaves its slot unbound. A record that the arena linked
+/// without homes binds nothing.
+pub(super) fn bind_slots(
+    py: &PyToken<'_>,
+    record: records::FrameRecord,
+    values_bits: u64,
+) -> Result<(), &'static str> {
+    let homes = record.bindings().writable_home_count();
+    if homes == 0 {
+        return Ok(());
+    }
+    let code = obj_from_bits(record.code_bits())
+        .as_ptr()
+        .ok_or("a frame's bindings require a code object")?;
+    let mut roles = vec![CodeSlotRole::Local; homes];
+    let slots = unsafe {
+        project_code_slots(py, code, |slot, role| {
+            if let Some(entry) = roles.get_mut(slot) {
+                *entry = role;
+            }
+        })
+    }?;
+    let base = record.base() as *mut FrameBindingHome;
+    let mut displaced = Vec::with_capacity(homes);
+    let bound = obj_from_bits(values_bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_TUPLE)
+        .and_then(|ptr| unsafe {
+            crate::object::seq_access::with_immutable_tuple_slice(ptr, |values| {
+                if values.len() != homes || slots.names.len() != homes {
+                    return Err("a frame's values disagree with its code slots");
+                }
+                for (slot, (&value, role)) in values.iter().zip(&roles).enumerate() {
+                    let next = match (role, cell_ptr_from_bits(value).is_some()) {
+                        _ if is_missing_bits(py, value) => FrameBindingHome::UNBOUND,
+                        (CodeSlotRole::Local, false) => {
+                            FrameBindingHome::new(FrameHomeKind::Plain, value)
+                        }
+                        (CodeSlotRole::Local, true) => {
+                            FrameBindingHome::new(FrameHomeKind::PrivateCell, value)
+                        }
+                        (_, true) => FrameBindingHome::new(FrameHomeKind::Cell, value),
+                        (_, false) => return Err("a cell slot requires a cell"),
+                    };
+                    if next.holds_reference() {
+                        inc_ref_bits(py, value);
+                    }
+                    let previous = base.add(slot).replace(next);
+                    if previous.holds_reference() {
+                        displaced.push(previous.bits);
+                    }
+                }
+                Ok(())
+            })
+        })
+        .ok_or("a frame's values are not a tuple")
+        .flatten();
+    // A release can run code that observes the frame, so it comes last.
+    for bits in displaced {
+        dec_ref_bits(py, bits);
+    }
+    bound
 }
 
 fn code_slot_count(py: &PyToken<'_>, code_bits: u64) -> Result<usize, ObserveError> {

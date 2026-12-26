@@ -7386,6 +7386,7 @@ macro_rules! define_code_word_kinds {
             Function = 0,
             Module = 1,
             ClassBody = 2,
+            TypeParameters = 3,
         }
         impl CodeScopeKind {
             pub(crate) const fn decode(word: u64) -> Option<Self> {
@@ -7393,6 +7394,7 @@ macro_rules! define_code_word_kinds {
                     0 => Some(Self::Function),
                     1 => Some(Self::Module),
                     2 => Some(Self::ClassBody),
+                    3 => Some(Self::TypeParameters),
                     _ => None,
                 }
             }
@@ -7442,6 +7444,7 @@ pub const CODE_WORD_KINDS_ABI: u64 = crate::fingerprint_words([
     2,
     0,
     1,
+    3,
     1,
     2,
     0,
@@ -7813,12 +7816,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x94fb6423840cd4ed;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8927b322264b4df2;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_94fb6423840cd4ed_", $mode)
+        concat!("molt_generated_object_abi_8927b322264b4df2_", $mode)
     };
 }

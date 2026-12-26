@@ -841,6 +841,8 @@ struct Emitter<'t> {
     rebound_cells: Vec<(BindingId, DeclaredCell, ReboundCell)>,
     evaluating_type: bool,
     type_names: Vec<module_initializer::TypeBinding>,
+    /// The frame of the type parameter scope that is being emitted.
+    type_slots: Option<module_initializer::TypeSlots>,
     stateful: Option<module_initializer::StatefulFrame>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     // Only the ordinary declaration owner can bind constructor and field sites.
@@ -925,6 +927,7 @@ impl<'t> Emitter<'t> {
             rebound_cells: Vec::new(),
             evaluating_type: false,
             type_names: Vec::new(),
+            type_slots: None,
             stateful: None,
             callable_scope: None,
             diagnose_class_facts: false,
@@ -2986,7 +2989,13 @@ impl<'t> Emitter<'t> {
             && storage == Storage::Fast
             && let Some(param) = self.type_names.iter().rev().find(|p| p.key == key)
         {
-            return Ok(Operand::owned(param.value.clone()));
+            // A callee can write the scope's locals through its frame.
+            let cell = param.cell.clone();
+            return Ok(Operand::owned(self.runtime_call(
+                RuntimeFn::CellGet,
+                [cell],
+                pos,
+            )));
         }
         let slot = match operation {
             NameOperation::FromDictOrGlobals | NameOperation::FromDictOrDeref => {
@@ -3299,6 +3308,8 @@ impl<'t> Emitter<'t> {
     // Build a flat prefix before the first expansion. A large display
     // starts empty so that user hashing and iteration run at the same point
     // as CPython's starunpack_helper_impl.
+    /// `trailing` is a cell whose value ends the sequence. It is read after
+    /// the last element.
     fn sequence_display(
         &mut self,
         kind: OpKind,
@@ -3318,7 +3329,9 @@ impl<'t> Emitter<'t> {
             operands.push(self.captured_expression(elt)?.name);
         }
         if prefix == elts.len() {
-            operands.extend(trailing);
+            if let Some(cell) = trailing {
+                operands.push(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
+            }
             return Ok(self.collection(kind, operands, pos));
         }
         let (collection, add, extend) = if kind == OpKind::SetNew {
@@ -3343,7 +3356,8 @@ impl<'t> Emitter<'t> {
             let item = self.captured_expression(value)?;
             self.emit_effect(kind, [collection.name.clone(), item.name], pos);
         }
-        if let Some(item) = trailing {
+        if let Some(cell) = trailing {
+            let item = self.runtime_call(RuntimeFn::CellGet, [cell], pos);
             self.emit_effect(add, [collection.name.clone(), item], pos);
         }
         if kind == OpKind::TupleNew {

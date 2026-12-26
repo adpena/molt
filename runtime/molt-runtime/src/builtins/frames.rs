@@ -746,18 +746,23 @@ pub(crate) fn frame_stack_active_namespaces() -> Option<(u64, u64)> {
     records::top().map(records::FrameRecord::namespaces)
 }
 
+/// The scope that `code_bits` runs, when it is a code object.
+pub(crate) fn code_scope(code_bits: u64) -> Option<crate::object::layout::CodeScopeKind> {
+    obj_from_bits(code_bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_CODE)
+        .map(|ptr| unsafe { crate::object::layout::code_scope_kind(ptr) })
+}
+
 impl FrameEntry {
     pub(crate) fn is_class_body(self) -> bool {
         Self::code_is_class_body(self.code_bits)
     }
 
     fn code_is_class_body(code_bits: u64) -> bool {
-        obj_from_bits(code_bits).as_ptr().is_some_and(|ptr| unsafe {
-            object_type_id(ptr) == TYPE_ID_CODE
-                && crate::object::layout::code_scope_kind(ptr)
-                    == crate::object::layout::CodeScopeKind::ClassBody
-        })
+        code_scope(code_bits) == Some(crate::object::layout::CodeScopeKind::ClassBody)
     }
+
     pub(crate) fn source_position(self) -> Option<locations::CodeLocation> {
         let code = obj_from_bits(self.code_bits).as_ptr()?;
         if unsafe { object_type_id(code) } != TYPE_ID_CODE {
@@ -1075,13 +1080,30 @@ pub(crate) fn molt_frame_locals_set_attached_body(_py: &crate::PyToken<'_>, dict
     })
 }
 
-/// The class namespace is already prepared. Preserve its identity, including
+/// Publish the bindings of the inline frame that was just entered.
+///
+/// A class namespace is already prepared. Preserve its identity, including
 /// custom mappings; module __builtins__ initialization has no place here.
+/// A type parameter scope passes one value for each code slot instead, and
+/// the missing sentinel for a slot that is unbound.
 pub(crate) fn molt_frame_class_locals_set_attached_body(
     _py: &crate::PyToken<'_>,
     mapping_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
+        if let Some(record) = records::top()
+            && code_scope(record.code_bits())
+                == Some(crate::object::layout::CodeScopeKind::TypeParameters)
+        {
+            if bindings::bind_slots(py, record, mapping_bits).is_err() {
+                return raise_exception::<_>(
+                    py,
+                    BuiltinExc::SystemError,
+                    "type parameter values disagree with their code slots",
+                );
+            }
+            return MoltObject::none().bits();
+        }
         let class_frame = frame_stack_top_entry()
             .is_some_and(|entry| entry.is_class_body() && !entry.bindings.has_python_bindings());
         if !class_frame || obj_from_bits(mapping_bits).as_ptr().is_none() {
@@ -1111,8 +1133,8 @@ pub(crate) fn molt_class_body_builtins_attached_body(
     })
 }
 
-/// Inline class regions retain the enclosing function's homes. Their source
-/// sites belong to the class frame, never the enclosing homes' location word.
+/// Inline regions retain the enclosing function's homes. Their source sites
+/// belong to the region's own frame, never the enclosing homes' location word.
 pub(crate) fn molt_class_frame_set_location_attached_body(
     _py: &crate::PyToken<'_>,
     index_bits: u64,
@@ -1124,11 +1146,11 @@ pub(crate) fn molt_class_frame_set_location_attached_body(
             return raise_exception::<_>(
                 py,
                 BuiltinExc::SystemError,
-                "invalid class location index",
+                "invalid inline frame location index",
             );
         };
         frame_stack_top_entry()
-            .expect("executing class frame")
+            .expect("executing inline frame")
             .bindings
             .set_location(LocationId::from_word(index));
         MoltObject::none().bits()

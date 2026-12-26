@@ -204,6 +204,15 @@ impl Entry {
         })
     }
 
+    /// The arguments of a type parameter scope, and then each parameter
+    /// that no nested scope captures.
+    pub(crate) fn type_parameter_locals(&self) -> impl Iterator<Item = &str> {
+        self.symbols.iter().filter_map(|(name, flags)| {
+            (flags & (DEF_PARAM | DEF_TYPE_PARAM) != 0 && self.scope(name) == Some(Scope::Local))
+                .then_some(name.as_ref())
+        })
+    }
+
     fn iteration_targets(&self) -> impl Iterator<Item = &str> {
         self.declarations
             .bound
@@ -328,6 +337,8 @@ pub struct TypeEvaluator {
     pub variables: Vec<Box<str>>,
     pub cellvars: Vec<Box<str>>,
 }
+pub const DEFAULTS: &str = ".defaults";
+pub const KEYWORD_DEFAULTS: &str = ".kwdefaults";
 pub const GENERIC_BASE: &str = ".generic_base";
 pub const TYPE_TUPLE: &str = ".type_params";
 pub const TYPE_FORMAT: &str = ".format";
@@ -359,12 +370,20 @@ impl ModuleImports {
     }
 }
 
+/// The closure of the scope that evaluates one statement's type parameters.
+pub(crate) struct TypeParameterClosure {
+    pub owner: NodeId,
+    pub freevars: Vec<LocalSymbol>,
+    pub cellvars: Vec<Box<str>>,
+}
+
 /// Scope data consumed by code-object and class publication.
 #[derive(Default)]
 pub(crate) struct CodeMetadata {
     pub suspended_methods: BTreeSet<NodeId>,
     pub classes: HashMap<NodeId, ClassCells>,
     pub evaluators: Vec<(NodeId, TypeEvaluator)>,
+    pub type_parameters: Vec<TypeParameterClosure>,
     pub freevars: HashMap<NodeId, Vec<LocalSymbol>>,
     pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
     pub functions: Arc<HashMap<NodeId, CallableDeclaration>>,
@@ -550,6 +569,17 @@ impl SymbolTable {
         }
     }
 
+    /// The scope that evaluates the type parameters of this definition or
+    /// alias, and what CPython compiles beside them (PEP 695).
+    pub fn type_parameter_block(&self, node: NodeId) -> Option<usize> {
+        let statement = self
+            .definitions
+            .get(&node)
+            .or_else(|| self.writes.aliases.get(&node))?;
+        let block = self.entry(*statement).parent?;
+        (self.entry(block).block == Block::TypeParameters).then_some(block)
+    }
+
     fn site(&self, node: NodeId) -> Option<&(usize, LocalSymbol, Evaluation)> {
         self.writes.sites.get(node.index())?.as_ref()
     }
@@ -711,16 +741,7 @@ impl SymbolTable {
             .collect()
     }
 
-    pub(crate) fn capture_layout(
-        &self,
-        node: NodeId,
-        freevars: &[LocalSymbol],
-    ) -> Option<Vec<(BindingId, Storage<usize>)>> {
-        let &block = self.definitions.get(&node)?;
-        self.capture_ids(block, freevars)
-    }
-
-    fn capture_ids(
+    pub(crate) fn capture_ids(
         &self,
         block: usize,
         freevars: &[LocalSymbol],
@@ -959,6 +980,19 @@ impl SymbolTable {
                 metadata.cellvars.insert(node, cells);
             }
         }
+        for &owner in self.definitions.keys().chain(self.writes.aliases.keys()) {
+            if let Some(block) = self.type_parameter_block(owner) {
+                let (cellvars, free) = self.entries[block].closure_names();
+                metadata.type_parameters.push(TypeParameterClosure {
+                    owner,
+                    freevars: self.free_symbols(&free),
+                    cellvars,
+                });
+            }
+        }
+        metadata
+            .type_parameters
+            .sort_unstable_by_key(|scope| scope.owner.index());
         // Inlining does not give the evaluator a new symbol when a target
         // already names a global or a free variable. Reserve its distinct
         // local home from the writing scope, in comprehension order.
@@ -1539,9 +1573,9 @@ impl<'a> Builder<'a> {
             TypeParameterOwner::Function { keyword_defaults } => {
                 // CPython's parser supplies a positional-default sequence
                 // even when it is empty.
-                self.add_def(".defaults", DEF_PARAM, line)?;
+                self.add_def(DEFAULTS, DEF_PARAM, line)?;
                 if keyword_defaults {
-                    self.add_def(".kwdefaults", DEF_PARAM, line)?;
+                    self.add_def(KEYWORD_DEFAULTS, DEF_PARAM, line)?;
                 }
             }
             TypeParameterOwner::Class => {

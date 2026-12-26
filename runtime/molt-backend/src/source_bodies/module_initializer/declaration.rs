@@ -301,6 +301,7 @@ impl Emitter<'_> {
             varkw: shape.var_keyword,
             future_annotations: source.future_annotations(),
             module_scope: false,
+            type_parameters: false,
             method: source.target().minor() >= 14 && self.class_namespace.is_some(),
             has_docstring: source.target().minor() >= 14 && doc.is_some(),
             name: plan.name,
@@ -381,6 +382,7 @@ impl Emitter<'_> {
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
         // Defaults execute in the defining activation, in source order.
         // The signature only records which arguments can consume defaults.
+        let has_defaults = !defaults.is_empty();
         let defaults = if defaults.is_empty() {
             none.clone()
         } else if let Some(site) = plan.arguments
@@ -401,47 +403,99 @@ impl Emitter<'_> {
                 keywords.push(self.expression(value)?.name);
             }
         }
+        let has_keyword_defaults = !keywords.is_empty();
         let keyword_defaults = if keywords.is_empty() {
             none.clone()
         } else {
             self.emit_value(OpKind::DictNew, keywords, Some(location))
         };
 
-        let type_params = self.type_parameters(plan.parameters, location)?;
-        // The order is the child's co_freevars, irrespective of the
-        // order in which the enclosing activation produced those cells.
-        let mut captures = Vec::with_capacity(layout.freevars.len());
-        for &(key, storage) in &layout.captures {
-            let cell = if let Some(parameter) = type_params.iter().find(|param| param.key == key) {
-                Some(parameter.cell.clone())
-            } else {
-                use molt_discovery::closed_world::scope::Storage;
-                match storage {
-                    Storage::Cell(_) | Storage::TypeParameterCell(_) => {
-                        self.capture_cell(key, Some(location))
-                    }
-                    Storage::UnresolvedOwner => return Err(BodyRefusal::UnresolvedOwner),
-                    Storage::ClassNamespace | Storage::Fast | Storage::Global => {
-                        return Err(BodyRefusal::BindingStorage);
+        let passed: Vec<String> = [
+            (has_defaults, &defaults),
+            (has_keyword_defaults, &keyword_defaults),
+        ]
+        .into_iter()
+        .filter_map(|(present, value)| present.then(|| value.clone()))
+        .collect();
+        let task_layout = task.as_ref();
+        let (mut function, closure) =
+            self.in_type_scope(id, plan.parameters, &passed, location, |emit, scope| {
+                let type_params = &scope.parameters;
+                // The order is the child's co_freevars, irrespective of the
+                // order in which the enclosing activation produced those cells.
+                let mut captures = Vec::with_capacity(layout.freevars.len());
+                for &(key, storage) in &layout.captures {
+                    let cell = if let Some(parameter) =
+                        type_params.iter().find(|param| param.key == key)
+                    {
+                        Some(parameter.cell.clone())
+                    } else {
+                        use molt_discovery::closed_world::scope::Storage;
+                        match storage {
+                            Storage::Cell(_) | Storage::TypeParameterCell(_) => {
+                                emit.capture_cell(key, Some(location))
+                            }
+                            Storage::UnresolvedOwner => return Err(BodyRefusal::UnresolvedOwner),
+                            Storage::ClassNamespace | Storage::Fast | Storage::Global => {
+                                return Err(BodyRefusal::BindingStorage);
+                            }
+                        }
+                    };
+                    captures.push(cell.ok_or(BodyRefusal::MissingCell)?);
+                }
+                let context = emit
+                    .namespace
+                    .take()
+                    .ok_or(BodyRefusal::MissingActivation)?;
+                let published = emit.publish_source_callable(
+                    publication,
+                    line_table,
+                    [defaults, keyword_defaults],
+                    captures,
+                    task_layout,
+                    context.declarations,
+                );
+                emit.namespace = Some(context);
+                let (function, closure) = published?;
+                if !annotations.is_empty() {
+                    if source.target().minor() >= 14 {
+                        let evaluator = emit.deferred_type(
+                            plan.owner,
+                            type_params,
+                            Some(Annotations {
+                                qualname: Some(qualname),
+                                items: AnnotationItems::Signature(&annotations),
+                            }),
+                        )?;
+                        emit.set_attribute(
+                            &function,
+                            molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+                            evaluator,
+                        );
+                    } else {
+                        let metadata =
+                            emit.annotation_mapping(&annotations, Some(location), type_params)?;
+                        emit.set_attribute(
+                            &function,
+                            molt_codegen_abi::NameId::DunderAnnotations.as_str(),
+                            metadata.name,
+                        );
                     }
                 }
-            };
-            captures.push(cell.ok_or(BodyRefusal::MissingCell)?);
-        }
-        let context = self
-            .namespace
-            .take()
-            .ok_or(BodyRefusal::MissingActivation)?;
-        let published = self.publish_source_callable(
-            publication,
-            line_table,
-            [defaults, keyword_defaults],
-            captures,
-            task.as_ref(),
-            context.declarations,
-        );
-        self.namespace = Some(context);
-        let (mut function, closure) = published?;
+                if !type_params.is_empty() {
+                    let values = type_params
+                        .iter()
+                        .map(|p| p.value.clone())
+                        .collect::<Vec<_>>();
+                    let tuple = emit.emit_value(OpKind::TupleNew, values, Some(location));
+                    emit.set_attribute(
+                        &function,
+                        molt_discovery::catalog_generated::TYPE_PARAMETERS,
+                        tuple,
+                    );
+                }
+                Ok((function, closure))
+            })?;
         self.namespace
             .as_mut()
             .expect("restored namespace")
@@ -471,40 +525,6 @@ impl Emitter<'_> {
             allocation.cold_mut().task_kind = Some(task.kind_name().into());
             allocation.args = Some(words);
             return Ok(Some(self.value(allocation, Some(location)).name));
-        }
-        if !annotations.is_empty() {
-            if source.target().minor() >= 14 {
-                let evaluator = self.deferred_type(
-                    plan.owner,
-                    &type_params,
-                    Some(Annotations {
-                        qualname: Some(qualname),
-                        items: AnnotationItems::Signature(&annotations),
-                    }),
-                )?;
-                self.set_attribute(
-                    &function,
-                    molt_codegen_abi::NameId::DunderAnnotate.as_str(),
-                    evaluator,
-                );
-            } else {
-                let metadata =
-                    self.annotation_mapping(&annotations, Some(location), &type_params)?;
-                self.set_attribute(
-                    &function,
-                    molt_codegen_abi::NameId::DunderAnnotations.as_str(),
-                    metadata.name,
-                );
-            }
-        }
-        if !type_params.is_empty() {
-            let values = type_params.into_iter().map(|p| p.value).collect::<Vec<_>>();
-            let tuple = self.emit_value(OpKind::TupleNew, values, Some(location));
-            self.set_attribute(
-                &function,
-                molt_discovery::catalog_generated::TYPE_PARAMETERS,
-                tuple,
-            );
         }
         for (decorator, position) in decorators.into_iter().rev() {
             function = self.emit_value(OpKind::CallFunc, [decorator, function], position);
@@ -735,7 +755,7 @@ impl Emitter<'_> {
         Ok((function, closure))
     }
 
-    fn type_qualname(&self, name: &str) -> Lowered<String> {
+    pub(super) fn type_qualname(&self, name: &str) -> Lowered<String> {
         let (owner, local) = if let Some(class) = &self.class_namespace {
             (class.scope, false)
         } else if let Some((_, owner)) = self.callable_scope {
@@ -767,16 +787,18 @@ impl Emitter<'_> {
         let Node::Name { id: binding, .. } = self.tree.node(target) else {
             return Err(BodyRefusal::BindingStorage);
         };
-        let params = self.type_parameters(parameters, position)?;
-        let evaluator = self.type_value(value, &params)?;
-        let args = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
-        let tuple = self.emit_value(OpKind::TupleNew, args, pos);
-        let name = self.string(
-            self.tree
-                .definition_name(site)
-                .ok_or(BodyRefusal::QualifiedName)?,
-        );
-        let alias = self.runtime_call(RuntimeFn::TypeAlias, [name, tuple, evaluator], pos);
+        let name = self
+            .tree
+            .definition_name(site)
+            .ok_or(BodyRefusal::QualifiedName)?;
+        let alias = self.in_type_scope(site, parameters, &[], position, |emit, scope| {
+            let params = &scope.parameters;
+            let evaluator = emit.type_value(value, params)?;
+            let args = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
+            let tuple = emit.emit_value(OpKind::TupleNew, args, pos);
+            let name = emit.string(name);
+            Ok(emit.runtime_call(RuntimeFn::TypeAlias, [name, tuple, evaluator], pos))
+        })?;
         self.store_declaration(target, binding, alias, position)
     }
 
@@ -1025,6 +1047,7 @@ impl Emitter<'_> {
             varkw: false,
             future_annotations: source.future_annotations(),
             module_scope: false,
+            type_parameters: false,
             method: false,
             has_docstring: false,
             name: &info.name,

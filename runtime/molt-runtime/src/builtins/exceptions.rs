@@ -2881,12 +2881,12 @@ pub(crate) fn molt_exception_frame_origin_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let owns_activation = expected_homes != 0
-            // Inline class regions have their own Python frames while
-            // borrowing the enclosing compiled activation's SSA homes. Only
+            // Inline regions have their own Python frames while borrowing
+            // the enclosing compiled activation's SSA homes. Only
             // that typed chain may connect a cold Origin to the top frame; an
             // intervening function/runtime frame still refuses it.
             && crate::builtins::frames::records::innermost_first()
-                .find(|record| record.base() as u64 == expected_homes || !record.is_class_body())
+                .find(|record| record.base() as u64 == expected_homes || !record.is_inline_region())
                 .is_some_and(|record| record.base() as u64 == expected_homes);
         if owns_activation && exception_pending(py) {
             let selected = ExceptionValue::adopt(py, exception_last_pending_bits(py));

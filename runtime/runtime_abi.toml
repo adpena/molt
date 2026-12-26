@@ -1739,7 +1739,7 @@ owned = [
 ]
 lexical = ["freevars", "cellvars"]
 signature = ["arg_names", "posonly", "kwonly", "vararg", "varkw"]
-scope_kinds = ["function", "module", "class_body"]
+scope_kinds = ["function", "module", "class_body", "type_parameters"]
 
 [c_heap_header]
 # Source-recompiled extension objects have a separate count and kind domain.
@@ -1760,7 +1760,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "94fb6423840cd4ed"
+fingerprint = "8927b322264b4df2"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -3313,7 +3313,7 @@ fields = [
   { name = "positional", kind = "u32" },
   { name = "keyword_only", kind = "u32" },
   { name = "execution", kind = "execution_kind" },
-  { name = "flags", kind = "flags", bits = { vararg = 0, varkw = 1, future_annotations = 2, module_scope = 3, method = 4, has_docstring = 5 } },
+  { name = "flags", kind = "flags", bits = { vararg = 0, varkw = 1, future_annotations = 2, module_scope = 3, method = 4, has_docstring = 5, type_parameters = 6 }, rust_front = ["type_parameters"] },
   { name = "name", kind = "string" },
   { name = "qualname", kind = "string" },
   { name = "filename", kind = "string" },

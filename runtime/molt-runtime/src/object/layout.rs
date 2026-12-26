@@ -1329,6 +1329,17 @@ pub(crate) unsafe fn code_is_module(ptr: *mut u8) -> bool {
     unsafe { code_scope_kind(ptr) == CodeScopeKind::Module }
 }
 
+impl CodeScopeKind {
+    /// Whether compiled code runs this scope inside the activation of its
+    /// enclosing scope, under a frame of its own.
+    pub(crate) const fn is_inline(self) -> bool {
+        match self {
+            Self::ClassBody | Self::TypeParameters => true,
+            Self::Function | Self::Module => false,
+        }
+    }
+}
+
 pub(crate) unsafe fn code_scope_kind(ptr: *mut u8) -> CodeScopeKind {
     let word = unsafe { *CodePayloadSlot::Scope.address(ptr) };
     CodeScopeKind::decode(word).expect("invalid code scope kind")
@@ -1759,10 +1770,9 @@ pub(crate) unsafe fn code_flags(ptr: *mut u8) -> u64 {
         if let Some(artifact) = super::code_auxiliary::inspection(ptr) {
             return u64::from(artifact.flags as u32);
         }
-        let mut flags = if code_scope_kind(ptr) != CodeScopeKind::Function {
-            0
-        } else {
-            CO_OPTIMIZED | CO_NEWLOCALS
+        let mut flags = match code_scope_kind(ptr) {
+            CodeScopeKind::Function | CodeScopeKind::TypeParameters => CO_OPTIMIZED | CO_NEWLOCALS,
+            CodeScopeKind::Module | CodeScopeKind::ClassBody => 0,
         };
         flags |= match code_execution_kind(ptr) {
             CodeExecutionKind::Direct => 0,

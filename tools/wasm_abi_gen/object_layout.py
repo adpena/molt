@@ -5462,7 +5462,7 @@ def _render_code_word_kinds(data: dict) -> list[str]:
     adopts = data["function_payload"]["adopting_custody_bit"]
     execution = data["compiled_declaration"]["execution_kinds"]
     if (
-        set(scope) != {"function", "module", "class_body"}
+        set(scope) != {"function", "module", "class_body", "type_parameters"}
         or len(scope) != len(set(scope))
         or set(call) != {"positional", "lexical_closure_first", "opaque_context_first"}
         or len(call) != len(set(call))

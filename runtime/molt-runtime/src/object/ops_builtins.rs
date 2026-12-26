@@ -275,6 +275,8 @@ pub(crate) fn molt_frame_record_exit_attached_body(_py: &crate::PyToken<'_>, bas
     })
 }
 
+/// Link the frame of a class body or type parameter scope that compiled code
+/// runs inside its enclosing activation.
 pub(crate) fn molt_class_frame_enter_attached_body(
     _py: &crate::PyToken<'_>,
     code_bits: u64,
@@ -282,17 +284,13 @@ pub(crate) fn molt_class_frame_enter_attached_body(
     builtins_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(_code) = obj_from_bits(code_bits).as_ptr().filter(|ptr| unsafe {
-            object_type_id(*ptr) == TYPE_ID_CODE
-                && crate::object::layout::code_scope_kind(*ptr)
-                    == crate::object::layout::CodeScopeKind::ClassBody
-        }) else {
+        if !crate::builtins::frames::code_scope(code_bits).is_some_and(|scope| scope.is_inline()) {
             return raise_exception::<_>(
                 py,
                 BuiltinExc::SystemError,
-                "class entry requires class body code",
+                "inline frame entry requires class body or type parameter code",
             );
-        };
+        }
         let plan = crate::builtins::frames::compiled_slot_for_code(code_bits)
             .and_then(|slot| {
                 runtime_state(py)
@@ -305,10 +303,9 @@ pub(crate) fn molt_class_frame_enter_attached_body(
             return raise_exception::<_>(
                 py,
                 BuiltinExc::SystemError,
-                "class body code has no published frame plan",
+                "inline scope code has no published frame plan",
             );
         };
-        debug_assert!(!plan.optimized);
         let entered = crate::builtins::frames::frame_stack_enter(
             py,
             OwnedFrameNamespace::retain(py, [globals_bits, builtins_bits, code_bits]),
@@ -321,21 +318,21 @@ pub(crate) fn molt_class_frame_enter_attached_body(
     })
 }
 
-/// Leave the class body of `code_bits`. Its compiled cleanup runs on every
-/// exit of the class statement, including a failed entry that linked no frame:
-/// the executing frame is this class body's exactly when its entry linked one,
-/// because a class body never runs directly inside itself.
+/// Leave the class body or type parameter scope of `code_bits`. Its compiled
+/// cleanup runs on every exit of the statement, including a failed entry that
+/// linked no frame: the executing frame is this scope's exactly when its entry
+/// linked one, because an inline scope never runs directly inside itself.
 pub(crate) fn molt_class_frame_exit_attached_body(_py: &crate::PyToken<'_>, code_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let entered = crate::builtins::frames::records::top()
-            .is_some_and(|record| record.code_bits() == code_bits && record.is_class_body());
+            .is_some_and(|record| record.code_bits() == code_bits && record.is_inline_region());
         if !entered {
             return MoltObject::none().bits();
         }
         frame_stack_pop(py);
         if exception_pending(py) {
-            // Propagation out of the class body is a call-site Origin in its
-            // caller, just as a real class-body function returning an error.
+            // Propagation out of the scope is a call-site Origin in its
+            // caller, just as a real function returning an error.
             let homes =
                 crate::builtins::frames::records::top().map_or(0, |record| record.base() as u64);
             crate::builtins::exceptions::molt_exception_frame_origin_attached_body(py, homes);

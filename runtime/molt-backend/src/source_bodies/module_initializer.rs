@@ -28,6 +28,7 @@ mod class;
 mod constants;
 mod declaration;
 pub(super) use class::NamespaceDeclarations;
+pub(super) use class::TypeSlots;
 pub use constants::emit_tuple_constants;
 pub(super) use declaration::TypeBinding;
 mod imports;
@@ -489,6 +490,7 @@ pub fn lower_module_initializer(
         varkw: false,
         future_annotations: source.future_annotations(),
         module_scope: true,
+        type_parameters: false,
         method: false,
         has_docstring: false,
         name: "<module>",
