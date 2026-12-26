@@ -75,7 +75,7 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV")
 
 # Bump when the extracted facts change shape or meaning; cached facts of an
 # older scanner are never reused.
-SCANNER_VERSION = 10
+SCANNER_VERSION = 12
 CACHE_SCHEMA = f"molt.test-dependency-facts.v{SCANNER_VERSION}"
 _DYNAMIC_FIXTURE = "<dynamic-fixture>"
 GENERATOR_MANIFEST = "tools/generator_manifest.toml"
@@ -214,7 +214,9 @@ class ObservedTestInputs:
         if self.targets is not None and test not in self.targets:
             return (test,) if retain_unknown else ()
         inventory = _read_observation(self.directory, test)
-        nodes = None if inventory is None else inventory.get("nodes")
+        if inventory is None:
+            return (test,) if retain_unknown else ()
+        nodes = inventory.get("nodes")
         if (
             not isinstance(nodes, list)
             or not nodes
@@ -289,6 +291,7 @@ class ObservedTestInputs:
         shared_changes = changes(inventory.get("snapshot"))
         shared_complete = (
             shared is not None
+            and isinstance(collection, dict)
             and collection.get("complete") is True
             and (
                 self.current_inputs is None
@@ -375,7 +378,7 @@ class TestInputRecorder:
         self._profile_callback = self._thread_enter
         self._started = weakref.WeakKeyDictionary()
         self._epoch = object()
-        self._thread_start = None
+        self._thread_start = threading.Thread.start
         self._start_wrapper = None
         sys.addaudithook(self._audit)
 
@@ -485,12 +488,13 @@ class TestInputRecorder:
         if self._previous_thread_profile is not None:
             self.complete = False
             return
-        self._thread_start = threading.Thread.start
+        original = self._thread_start = threading.Thread.start
+        observer = self
 
-        def start_thread(thread, *args, **kwargs):
-            if threading.get_ident() in self.threads:
-                self._started[thread] = self._epoch
-            return self._thread_start(thread, *args, **kwargs)
+        def start_thread(self: threading.Thread) -> None:
+            if threading.get_ident() in observer.threads:
+                observer._started[self] = observer._epoch
+            original(self)
 
         self._start_wrapper = start_thread
         threading.Thread.start = start_thread
@@ -697,6 +701,12 @@ def _up(folded: _Folded, levels: int) -> _Folded | None:
     return None
 
 
+def _callee_name(func: ast.expr) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else ""
+
+
 def _fold_path(
     node: ast.AST, env: Mapping[str, ast.expr], seen: frozenset[str] = frozenset()
 ) -> _Folded | None:
@@ -743,13 +753,7 @@ def _fold_path(
         return (UNKNOWN, directory) if directory else None
     if isinstance(node, ast.Call):
         func = node.func
-        name = (
-            func.id
-            if isinstance(func, ast.Name)
-            else func.attr
-            if isinstance(func, ast.Attribute)
-            else ""
-        )
+        name = _callee_name(func)
         if name in _PASSTHROUGH:
             target = (
                 node.args[0]
@@ -788,26 +792,24 @@ def _is_type_checking(test: ast.expr) -> bool:
     )
 
 
-def _fixture_decorator(decorator: ast.expr) -> tuple[bool, str | None] | None:
+def _fixture_decorator(
+    decorator: ast.expr, names: set[str]
+) -> tuple[bool, str | None] | None:
     """``(autouse, name)`` when ``decorator`` declares a pytest fixture."""
     call = decorator if isinstance(decorator, ast.Call) else None
     target = call.func if call is not None else decorator
-    name = (
-        target.attr
-        if isinstance(target, ast.Attribute)
-        else target.id
-        if isinstance(target, ast.Name)
-        else ""
-    )
-    if name != "fixture":
+    if _callee_name(target) not in names:
         return None
     autouse = False
     alias = None
     for keyword in call.keywords if call is not None else ():
-        if keyword.arg == "autouse" and isinstance(keyword.value, ast.Constant):
-            autouse = bool(keyword.value.value)
-        if keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
-            alias = str(keyword.value.value)
+        match keyword.arg, keyword.value:
+            case "autouse", ast.Constant(value=value):
+                autouse = bool(value)
+            case "name", ast.Constant(value=str(label)):
+                alias = label
+            case ((None | "autouse" | "name"), _):
+                return True, None  # Unknown visibility must not hide a producer.
     return autouse, alias
 
 
@@ -826,9 +828,16 @@ class _FactCollector(ast.NodeVisitor):
         return self.scopes.setdefault(self._scope, _empty_scope())
 
     def visit_Module(self, node: ast.Module) -> None:
+        fixture_names = {"fixture"}
         for statement in node.body:
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.functions.add(statement.name)
+            elif isinstance(statement, ast.ImportFrom):
+                fixture_names.update(
+                    a.asname
+                    for a in statement.names
+                    if a.name == "fixture" and a.asname
+                )
             elif (
                 isinstance(statement, ast.Assign)
                 and len(statement.targets) == 1
@@ -841,11 +850,14 @@ class _FactCollector(ast.NodeVisitor):
                 and statement.value is not None
             ):
                 self._define(statement.target.id, statement.value)
+        for name, value in self.env.items():
+            if _callee_name(value) in fixture_names:
+                fixture_names.add(name)
         for statement in node.body:
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self._scope = statement.name
                 for decorator in statement.decorator_list:
-                    declared = _fixture_decorator(decorator)
+                    declared = _fixture_decorator(decorator, fixture_names)
                     if declared is not None:
                         autouse, alias = declared
                         self.fixtures[alias or statement.name] = {
@@ -927,21 +939,10 @@ class _FactCollector(ast.NodeVisitor):
             ]
         )
 
-    def _arguments(self, node: ast.arguments) -> None:
+    def visit_arguments(self, node: ast.arguments) -> None:
         names = self._current()["names"]
         for argument in (*node.posonlyargs, *node.args, *node.kwonlyargs):
             names.append(argument.arg)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._arguments(node.args)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._arguments(node.args)
-        self.generic_visit(node)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self._arguments(node.args)
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
@@ -1004,13 +1005,7 @@ class _FactCollector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
-        name = (
-            func.id
-            if isinstance(func, ast.Name)
-            else func.attr
-            if isinstance(func, ast.Attribute)
-            else ""
-        )
+        name = _callee_name(func)
         if (
             name in _IMPORT_CALLS
             and node.args
@@ -1018,6 +1013,13 @@ class _FactCollector(ast.NodeVisitor):
             and isinstance(node.args[0].value, str)
         ):
             self._current()["imports"].append([0, node.args[0].value, [], [""]])
+        if (
+            name == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value in ("getfixturevalue", "usefixtures")
+        ):
+            self._current()["names"].append(_DYNAMIC_FIXTURE)
         if name in {"getfixturevalue", "usefixtures"}:
             names = self._current()["names"]
             if node.keywords or not node.args:
@@ -1067,7 +1069,7 @@ def scan_source(content: bytes) -> dict:
         return {"scopes": {}, "fixtures": {}, "error": f"{type(exc).__name__}: {exc}"}
     collector = _FactCollector()
     collector.visit(tree)
-    scopes = {
+    scopes: dict[str, _Scope] = {
         name: {key: sorted(set(map(_freeze, values))) for key, values in scope.items()}
         for name, scope in collector.scopes.items()
     }
@@ -1145,7 +1147,7 @@ def _module_bindings(tree: ast.Module) -> tuple[set[str], bool]:
     return bound, dynamic
 
 
-def _freeze(value: object) -> object:
+def _freeze(value: str | list) -> str | tuple:
     if isinstance(value, list):
         return (value[0], value[1], tuple(value[2]), tuple(value[3]))
     return value
@@ -1563,18 +1565,29 @@ class _Resolver:
                     return name
         return None
 
-    def module_targets(self, name: str) -> set[str]:
+    def module_targets(self, name: str, *, init_only: bool = False) -> set[str]:
         """The nodes importing ``name`` executes.
 
-        The module runs whole, since its importer may call any of its
-        functions; each parent package runs only its module-level code.
+        Whole imports and re-exports can call any function. Resolved member
+        imports and parent packages run only the initializer here.
         """
         parts = name.split(".")
         found = set()
         for index in range(1, len(parts) + 1):
             path = self.modules.get(".".join(parts[:index]))
-            if path is not None:
-                found.add(path if index == len(parts) else init_node(path))
+            if path is None:
+                continue
+            if init_only or index != len(parts):
+                found.add(init_node(path))
+                continue
+            found.add(path)
+            # Harness paths are otherwise inert. Only whole-module access
+            # exposes all their scopes, never a path literal.
+            if path.endswith("/conftest.py"):
+                found.add(init_node(path))
+                found.update(
+                    function_node(path, n) for n in self.functions.get(path, ())
+                )
         return found
 
     def absolute(self, path: str, level: int, module: str) -> str:
@@ -1623,6 +1636,12 @@ class _Resolver:
             bases = record.get("bases", {})
             if name in bases or name in self.functions.get(path, ()):
                 targets.add(function_node(path, name))
+            if path.endswith("/conftest.py") and (
+                name not in self.functions.get(path, ()) or record.get("dynamic", True)
+            ):
+                # An imported constant can name an indirect fixture. Keep its
+                # whole source distinct from just running the module's init.
+                targets.add(path)
             for base in bases.get(name, ()):
                 alias, dot, member = base.rpartition(".")
                 if not dot:
@@ -1650,10 +1669,7 @@ class _Resolver:
             return None
         bindings = set(record.get("bindings", ()))
         aliases = self.module_aliases(source)
-        targets = {
-            init_node(target) if target == source else target
-            for target in self.module_targets(module)
-        }
+        targets = self.module_targets(module, init_only=True)
         for attr in attrs:
             if attr not in bindings:
                 return None
@@ -1689,19 +1705,14 @@ class _Resolver:
                 # code (which defines its classes and constants) and only the
                 # named top-level functions the importer may call.
                 aliases = self.module_aliases(source)
-                resolved.update(
-                    init_node(target) if target == source else target
-                    for target in self.module_targets(module)
-                )
+                resolved.update(self.module_targets(module, init_only=True))
                 resolved.update(self.definition_targets(source, names))
                 for member in names:
                     # A module the source re-exports runs whole for its reader.
                     if member in aliases and f"{module}.{member}" not in self.modules:
                         resolved.update(self.module_targets(aliases[member]))
-            elif not names:
-                resolved.update(whole(module, bound[0] if bound else ""))
             else:
-                resolved.update(self.module_targets(module))
+                resolved.update(whole(module, bound[0] if bound and not names else ""))
             for member, name in zip(names, bound):
                 if f"{module}.{member}" in self.modules:
                     resolved.update(whole(f"{module}.{member}", name))
@@ -2242,155 +2253,104 @@ class DependencyGraph:
         return frozenset(files)
 
 
-def _conftest_scopes(
-    requested: set[str], chain: tuple[str, ...], facts: Mapping[str, Mapping]
-) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """(setup scopes, requested-fixture scopes) of each conftest in ``chain``.
-
-    Setup scopes run for every test below the conftest: module-level code,
-    hooks and autouse fixtures. A fixture the test names, a fixture those
-    request and the module functions their bodies reference run only for it.
-    """
-    setup: dict[str, set[str]] = {}
-    used: dict[str, set[str]] = {conftest: set() for conftest in chain}
-    for conftest in chain:
-        record = facts[conftest]
-        chosen = {""} | {
-            name for name in record.get("scopes", {}) if name.startswith("pytest_")
-        }
-        chosen |= {
-            fixture["scope"]
-            for fixture in record.get("fixtures", {}).values()
-            if fixture["autouse"]
-        }
-        setup[conftest] = chosen
-    requested = set(requested)
-    dynamic_expanded = False
-    while True:
-        grown = False
-        if _DYNAMIC_FIXTURE in requested:
-            requested.discard(_DYNAMIC_FIXTURE)
-            requested.update(
-                name
-                for conftest in chain
-                for name in facts[conftest].get("fixtures", {})
-            )
-            dynamic_expanded = True
-            grown = True
-        for conftest in chain:
-            record = facts[conftest]
-            scopes = record.get("scopes", {})
-            for name in requested:
-                fixture = record.get("fixtures", {}).get(name)
-                if fixture is not None and fixture["scope"] not in (
-                    setup[conftest] | used[conftest]
-                ):
-                    used[conftest].add(fixture["scope"])
-                    grown = True
-            for bucket in (setup[conftest], used[conftest]):
-                for scope_name in list(bucket):
-                    scope = scopes.get(scope_name, {})
-                    for reference in scope.get("refs", ()):
-                        if reference in scopes and reference not in bucket:
-                            bucket.add(reference)
-                            grown = True
-                    new_names = set(scope.get("names", ())) - requested
-                    if dynamic_expanded:
-                        new_names.discard(_DYNAMIC_FIXTURE)
-                    if new_names:
-                        requested |= new_names
-                        grown = True
-        if not grown:
-            return setup, used
-
-
 def _test_inputs(
     resolver: _Resolver,
     test: str,
     nodes: Mapping[str, Dependencies],
     chain: tuple[str, ...],
     facts: Mapping[str, Mapping],
-    fixtures: Mapping[str, Mapping[str, Dependencies]],
     plugins: tuple[str, ...],
     defaults: tuple[str, ...],
     configuration: frozenset[str],
 ) -> TestInputs:
-    # The test module and the tests/ helpers it executes form its own side.
-    side: set[str] = set()
-    pending = [test]
-    while pending:
-        node = pending.pop()
-        if node in side:
-            continue
-        side.add(node)
+    """Close fixture requests and helper imports together, keeping setup separate."""
+    roots = {test, *nodes[test].execs}
+    setup_roots = {n for plugin in plugins for n in resolver.module_targets(plugin)}
+    files, directories = set(configuration), set[str]()
+    pending = [(test, False)]
+    available: dict[str, list[str]] = {}
+    requested = set(defaults)
+    exposed: set[str] = set()
+
+    def expose(source: str) -> None:
+        if source in exposed:
+            return
+        exposed.add(source)
+        record = facts.get(source, {})
+        if record.get("error"):
+            requested.add(_DYNAMIC_FIXTURE)
+        for scope in record.get("scopes", {}).values():
+            requested.update(scope["names"], scope["labels"])
+
+    for plugin_node in setup_roots:
+        expose(node_path(plugin_node))
+    for path in chain:
+        record = facts[path]
+        pending.append((init_node(path), True))
         pending.extend(
-            target
-            for target in nodes.get(node, _EMPTY_DEPENDENCIES).execs
-            if target.startswith("tests/")
-            and PurePosixPath(target).name != "conftest.py"
+            (function_node(path, n), True)
+            for n in record.get("scopes", {})
+            if n.startswith("pytest_")
         )
-    # A directly imported module's reads are the test's inputs: close each
-    # imported node over its own module's init and the functions it calls.
-    readers: set[str] = set()
-    files: set[str] = set()
-    directories: set[str] = set()
-    pending = list(side) + [
-        target for node in side for target in nodes.get(node, _EMPTY_DEPENDENCIES).execs
-    ]
+        for name, fixture in record.get("fixtures", {}).items():
+            target = function_node(path, fixture["scope"])
+            if fixture["autouse"]:
+                pending.append((target, True))
+            else:
+                available.setdefault(name, []).append(target)
+
+    visited: set[tuple[str, bool]] = set()
     while pending:
-        node = pending.pop()
-        if node in readers:
-            continue
-        readers.add(node)
-        source = node_path(node)
-        reads = nodes.get(node, _EMPTY_DEPENDENCIES)
-        pending.extend(target for target in reads.execs if node_path(target) == source)
-        files.update(reads.files)
-        directories.update(reads.directories)
-    fixture_sources = {node_path(path) for path in side}
-    fixture_sources.update(
-        node_path(path)
-        for plugin in plugins
-        for path in resolver.module_targets(plugin)
-    )
-    requested = {
-        name
-        for path in fixture_sources
-        for scope in facts.get(path, {}).get("scopes", {}).values()
-        for key in ("names", "labels")
-        for name in scope.get(key, ())
-    }
-    requested.update(defaults)
-    if any(facts.get(source, {}).get("error") for source in fixture_sources):
-        requested.add(_DYNAMIC_FIXTURE)
-    setup, used = _conftest_scopes(requested, chain, facts)
-    roots = {test}
-    setup_roots: set[str] = set()
-    for conftest in chain:
-        scopes = fixtures[conftest]
-        roots.update(
-            function_node(conftest, name)
-            for name in setup[conftest] | used[conftest]
-            if name
+        while pending:
+            node, setup = edge = pending.pop()
+            if edge in visited:
+                continue
+            visited.add(edge)
+            source = node_path(node)
+            reads = nodes.get(node, _EMPTY_DEPENDENCIES)
+            if source in chain:
+                if node == source:
+                    if facts[source].get("error"):
+                        requested.add(_DYNAMIC_FIXTURE)
+                    continue  # A path literal alone does not load the fixtures.
+                name = node.partition("::")[2]
+                setup = setup or not name
+                if name:
+                    roots.add(node)
+                # Module constants naming opt-in fixtures aren't requests.
+                scope = facts[source].get("scopes", {}).get(name, {})
+                requested.update(scope.get("names", ()))
+                (setup_roots if setup else roots).update(reads.execs)
+            elif source.startswith("tests/"):
+                expose(source)
+            if not setup:
+                files.update(reads.files)
+                directories.update(reads.directories)
+            # Cross modules through helpers. A directly imported product module
+            # contributes only its own reads, never its transitive dependencies.
+            for target in reads.execs:
+                if target in chain and init_node(target) in reads.execs:
+                    # Imported constants expose module labels, never the
+                    # parameters of every unrelated fixture in the harness.
+                    requested.update(
+                        facts[target]["scopes"].get("", {}).get("labels", ())
+                    )
+                if (
+                    source in chain
+                    or source.startswith("tests/")
+                    or node_path(target) == source
+                ):
+                    pending.append((target, setup))
+        names = (
+            available.keys() & requested
+            if _DYNAMIC_FIXTURE not in requested
+            else tuple(available)
         )
-        # Setup paths name isolation roots. Only executed sources bind every test.
-        for name in setup[conftest]:
-            setup_roots |= scopes.get(name, _EMPTY_DEPENDENCIES).execs
-        for name in used[conftest]:
-            inputs = scopes.get(name, _EMPTY_DEPENDENCIES)
-            roots |= inputs.execs
-            files |= inputs.files
-            directories |= inputs.directories
-    # pytest reads its configuration (addopts, plugins, markers, import
-    # mode) for every test it runs.
-    files |= configuration
-    for plugin in plugins:
-        setup_roots.update(resolver.module_targets(plugin))
+        pending.extend((node, False) for name in names for node in available.pop(name))
     # The test module itself runs as a member of its packages.
     name = resolver.module_name(test)
     if name is not None:
         roots.update(resolver.module_targets(name))
-    roots.update(nodes[test].execs)
     return TestInputs(
         frozenset(roots),
         frozenset(files),
@@ -2413,22 +2373,9 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
     }
     resolver = _Resolver.build(tree.blobs, functions, facts)
     nodes: dict[str, Dependencies] = {}
-    fixtures: dict[str, dict[str, Dependencies]] = {}
     for path in python:
         scopes = facts[path].get("scopes", {})
-        if PurePosixPath(path).name == "conftest.py":
-            # Resolve each fixture once. Each test selects its own scopes.
-            fixtures[path] = {
-                name: _scope_dependencies(
-                    resolver,
-                    path,
-                    scope,
-                    scopes.values() if not name else (scope,),
-                )
-                for name, scope in scopes.items()
-            }
-            nodes[path] = _EMPTY_DEPENDENCIES
-            continue
+        harness = PurePosixPath(path).name == "conftest.py"
         execs, files, directories = {init_node(path)}, set(), set()
         for name, scope in scopes.items():
             # Module-level names are used in every scope of the file. The
@@ -2437,23 +2384,30 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
             reached = _scope_dependencies(
                 resolver, path, scope, scopes.values() if not name else (scope,)
             )
-            whole = _scope_dependencies(resolver, path, scope) if not name else reached
-            execs.update(whole.execs)
-            files.update(whole.files)
-            directories.update(whole.directories)
+            if not harness:
+                whole = (
+                    _scope_dependencies(resolver, path, scope) if not name else reached
+                )
+                execs.update(whole.execs)
+                files.update(whole.files)
+                directories.update(whole.directories)
             calls = {
                 function_node(path, reference)
                 for reference in scope.get("refs", ())
                 if reference in scopes and reference != name
             }
             node = function_node(path, name) if name else init_node(path)
-            if name:
+            if name and not harness:
                 calls.add(init_node(path))
             nodes[node] = Dependencies(
                 reached.execs | calls, reached.files, reached.directories
             )
-        nodes[path] = Dependencies(
-            frozenset(execs), frozenset(files), frozenset(directories)
+        nodes[path] = (
+            _EMPTY_DEPENDENCIES
+            if harness
+            else Dependencies(
+                frozenset(execs), frozenset(files), frozenset(directories)
+            )
         )
     configuration = tree.read(
         path
@@ -2491,7 +2445,6 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
             nodes,
             chain,
             facts,
-            fixtures,
             (*plugins, OBSERVED_PLUGIN) if test in observed_targets else plugins,
             defaults,
             pytest_configuration,
@@ -2920,7 +2873,9 @@ def load_graph(
         if commit is not None
         else RepositoryTree.from_worktree(root)
     )
-    return build_graph(tree, cache=cache() if callable(cache) else cache)
+    return build_graph(
+        tree, cache=cache if cache is None or isinstance(cache, Path) else cache()
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
