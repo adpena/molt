@@ -70,7 +70,8 @@ attempt("lists", lambda: _ast.Module())
 name = _ast.Name("x")
 call = _ast.Call(name)
 function = _ast.FunctionDef("f", _ast.arguments())
-print(vars(name).keys(), vars(call).keys(), vars(function).keys(), function.returns)
+# CPython adds the absent fields in the order of a set of strings.
+print(sorted(vars(name)), sorted(vars(call)), sorted(vars(function)), function.returns)
 if sys.version_info >= (3, 13):
     print(name.ctx is _ast.Name("y").ctx, type(name.ctx))
     print(call.args, call.keywords, call.args is _ast.Call(name).args, function.type_params)
