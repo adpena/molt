@@ -3586,7 +3586,7 @@ The last limit has this basis: this stage must not become the largest cost of a 
 | Slice | Needs | Ends when |
 | --- | --- | --- |
 | **1. Delete the dead intrinsics.** See "What goes" | Nothing | The ten with no producer are gone |
-| **2. A literal text over the globals of a module, with locals of its own** | Nothing | `exec("def f(): return g", globals(), ns)` equals CPython on the four versions, native and WASM |
+| **2. A literal text over the globals of a module, with locals of its own** | Nothing | The programs of that section equal CPython on the four versions, native and WASM |
 | **3. The judge experiment** on the 50 Lib classes | `lane/native-typing-ast-3`, a provider of `_sre` (HF-1350), items 2 to 4 of the judge in the test host, the farm | The table above has a row |
 | **4. Class statements that are library-only,** and `make_dataclass` and `namedtuple` of known arguments | 2 and 3; item 5; the native statements | A data class of the Lib equals CPython on each version |
 | **5. Stand-ins, the machine, the target and the reports.** The evaluator of HF-1408 (`evaluated_text.rs`, 1,190 lines) leaves in the same landing | 4 | A data class of a program equals CPython on each version. HF-1479 closes |
@@ -3595,6 +3595,29 @@ The last limit has this basis: this stage must not become the largest cost of a 
 Code objects from `compile` are HF-1546, after slice 5.
 
 **The start cost stays.** The program still runs all of `_process_class` for each class: 100.5, 97.9, 99.5 and 75.8 µs on 3.12 to 3.15 of CPython. Molt's cost is not measured. No design removes it today: the sheet for a heap that the build makes was refused and shelved on 2026-12-23 (`discovery_value_flow.md`, "Sound build-time initialization").
+
+### Slice 2: a literal text over a module's globals
+
+**The producer exists, and only the runtime refuses.** `ProgramTexts::extend` (`closed_world/program_texts.rs`) takes each literal text of a module, `lower_text` compiles it, and the table holds it. The arguments play no part there. Then `find_text` (`text_calls.rs`) raises `ModuleNamespace` or `SeparateLocals`. Both refusals go.
+
+**The clients.** No file of the pinned Lib (634 parsed), `bench/`, `examples/`, `tools/` or `src/` has such a call with a literal. Seven differential programs have nine: four with locals of their own and five with no arguments. The library's own calls compute the text: `dataclasses.py` (both refusals), `hashlib.py:291` on 3.15 (own locals) and `turtle.py:4080` (a module's globals). So this slice makes the mapping that slice 4 needs, and few programs gain from it alone.
+
+**The mapping,** as CPython has it on all four versions:
+
+- A name at the top of the text is read in the locals, then the globals, then the builtins. A store and `del` go to the locals. A `global` name goes to the globals. The locals can be any mapping, and only `KeyError` means "absent".
+- A function, a class body and a generator in the text read the globals and the builtins only. An inlined list comprehension reads as the top does.
+- With no arguments the globals are those of the calling frame, and the locals are what `locals()` gives there. So a store in a function does not change its variable, and a store in a class body makes an attribute.
+- `locals()` in the text is the mapping itself. The functions of the text have the module as `__globals__`.
+
+**One body serves every call.** The emitter already reads a class body through `NamespaceGet` and then the globals. The top of a text uses the same lowering, with the locals in the place of the class namespace. The runtime passes them as it passes the globals. No second body exists for "locals equal globals".
+
+**The fact that the solver needs: which module a text writes.** The site publishes its globals as `Fresh` (a dict display), `Module(M)` (no argument, or `globals()` in `M`) or `Unknown`. The text publishes the names that it can store there: the `global` names, and all top names when the locals are or may be the globals. For `Module(M)` each is a foreign write of that name in `M`. For `Unknown` it is a foreign write of that name in every module. The same row says that the text reads `M` by name, so no store of `M` is dead. **This must land with the runtime change.** Without it a text changes a global that the solver holds as constant, and the program is wrong.
+
+**Files.** `text_calls.rs`; `source_bodies/module_initializer/text.rs` and `class.rs`; `closed_world/program_texts.rs` and `transfer/` (the site's globals and the write rows); `owner_scans/program/filesystem/text_bodies.rs`; the text of HF-1408 above. Nothing under `src/molt/frontend`.
+
+**Test programs.** `eval_locals_scope`, `exec_locals_mapping`, `exec_locals_shadowing`, `exec_class_body_locals`, `exec_class_scope` and `exec_in_function_locals` in `tests/differential/basic` are expected failures today. They lose that mark. `exec_eval_compile_capability_errors` keeps it, because it also prints a code object of `compile`. One new program covers what they do not: `exec("def f(): return g", globals(), ns)`; a `global` store that a compiled function of the module then reads; the same store through `m.__dict__` and through a dict that the build does not know; a mapping with `__missing__` and one that raises `ValueError`; `len` in the locals; a comprehension beside a generator.
+
+**Kill lines.** One lost namespace premise in a program with no such call. More than 0 bytes in hello. A second lookup on a hit costs more than 5 % of the 1,450 ns that `eval` of a literal costs today.
 
 ### The text of a class at its site
 
