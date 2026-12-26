@@ -475,6 +475,32 @@ impl crate::RuntimeCallable {
         Self::molt_importlib_bootstrap_external_function,
         Self::molt_importlib_bootstrap_function,
     ];
+    /// The entries that declare a runtime root.
+    pub const ROOTED: &'static [Self] = &[
+        Self::molt_await_iterator_poll,
+        Self::molt_codecs_lookup,
+        Self::molt_copyreg_reduce_ex,
+        Self::molt_email_utils_parsedate_to_datetime,
+        Self::molt_gpu_tensor__tensor_scatter_rows,
+        Self::molt_gpu_tensor__tensor_take_rows,
+        Self::molt_gpu_tensor__zeros,
+        Self::molt_http_client_connection_getresponse,
+        Self::molt_importlib_bootstrap_external_function,
+        Self::molt_importlib_bootstrap_function,
+        Self::molt_importlib_file_path_hook,
+        Self::molt_importlib_import_transaction,
+        Self::molt_importlib_path_finder_find_spec,
+        Self::molt_importlib_path_finder_get_spec,
+        Self::molt_importlib_path_finder_invalidate_caches,
+        Self::molt_importlib_zip_path_hook,
+        Self::molt_object_reduce,
+        Self::molt_object_reduce_ex,
+        Self::molt_runpy_run_module,
+        Self::molt_select_devpoll,
+        Self::molt_select_epoll,
+        Self::molt_select_poll,
+        Self::molt_urllib_request_open,
+    ];
     pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {
         match self {
             Self::molt_await_iterator_poll => &[RuntimeRoot::AsyncioFutures],
