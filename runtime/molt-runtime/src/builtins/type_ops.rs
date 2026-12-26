@@ -718,6 +718,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
                         TYPE_ID_DICT_VALUES_VIEW => builtins.dict_valueiterator,
                         TYPE_ID_DICT_ITEMS_VIEW => builtins.dict_itemiterator,
                         TYPE_ID_SET | TYPE_ID_FROZENSET => builtins.set_iterator,
+                        TYPE_ID_GENERIC_ALIAS => builtins.generic_alias_iterator,
                         TYPE_ID_RANGE => {
                             let start_bits = range_start_bits(target_ptr);
                             let stop_bits = range_stop_bits(target_ptr);

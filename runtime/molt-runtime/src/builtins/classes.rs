@@ -114,6 +114,7 @@ pub(crate) struct BuiltinClasses {
     pub(crate) dict_reverseitemiterator: u64,
     pub(crate) list_iterator: u64,
     pub(crate) list_reverseiterator: u64,
+    pub(crate) generic_alias_iterator: u64,
     pub(crate) range_iterator: u64,
     pub(crate) longrange_iterator: u64,
     pub(crate) set_iterator: u64,
@@ -236,6 +237,7 @@ impl BuiltinClasses {
             self.dict_reverseitemiterator,
             self.list_iterator,
             self.list_reverseiterator,
+            self.generic_alias_iterator,
             self.range_iterator,
             self.longrange_iterator,
             self.set_iterator,
@@ -497,6 +499,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let dict_reverseitemiterator = make_builtin_class(_py, "dict_reverseitemiterator");
     let list_iterator = make_builtin_class(_py, "list_iterator");
     let list_reverseiterator = make_builtin_class(_py, "list_reverseiterator");
+    let generic_alias_iterator = make_builtin_class(_py, "generic_alias_iterator");
     let range_iterator = make_builtin_class(_py, "range_iterator");
     let longrange_iterator = make_builtin_class(_py, "longrange_iterator");
     let set_iterator = make_builtin_class(_py, "set_iterator");
@@ -591,6 +594,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_reverseitemiterator,
         list_iterator,
         list_reverseiterator,
+        generic_alias_iterator,
         range_iterator,
         longrange_iterator,
         set_iterator,
@@ -856,6 +860,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_reverseitemiterator,
         list_iterator,
         list_reverseiterator,
+        generic_alias_iterator,
         range_iterator,
         longrange_iterator,
         set_iterator,
@@ -975,6 +980,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let _ = molt_class_set_base_attached_body(_py, dict_reverseitemiterator, object);
     let _ = molt_class_set_base_attached_body(_py, list_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, list_reverseiterator, object);
+    let _ = molt_class_set_base_attached_body(_py, generic_alias_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, range_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, longrange_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, set_iterator, object);
@@ -1324,6 +1330,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_reverseitemiterator,
         list_iterator,
         list_reverseiterator,
+        generic_alias_iterator,
         range_iterator,
         longrange_iterator,
         set_iterator,
@@ -1883,6 +1890,7 @@ builtin_class_names! {
         "dict_reverseitemiterator" => dict_reverseitemiterator,
         "list_iterator" => list_iterator,
         "list_reverseiterator" => list_reverseiterator,
+        "generic_alias_iterator" => generic_alias_iterator,
         "range_iterator" => range_iterator,
         "longrange_iterator" => longrange_iterator,
         "set_iterator" => set_iterator,

@@ -425,6 +425,11 @@ pub(crate) unsafe fn generic_alias_args_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<GenericAliasPayload>()).args }
 }
 
+/// Whether the alias is the starred form, `*list[int]`.
+pub(crate) unsafe fn generic_alias_is_unpacked(ptr: *mut u8) -> bool {
+    unsafe { (*ptr.cast::<GenericAliasPayload>()).unpacked == MoltObject::from_bool(true).bits() }
+}
+
 pub(crate) unsafe fn union_type_args_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<UnionPayload>()).args }
 }

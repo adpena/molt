@@ -594,6 +594,9 @@ fn format_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
         let none_type_as_none = super::ops_sys::runtime_target_at_least(_py, 3, 14);
         let render_arg = |arg_bits: u64| format_typing_argument(_py, arg_bits, none_type_as_none);
         let mut out = FormatBuffer::new();
+        if super::layout::generic_alias_is_unpacked(ptr) {
+            out.push('*');
+        }
         out.push_output(_py, render_arg(origin_bits));
         if exception_pending(_py) {
             return out.into();

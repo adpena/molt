@@ -236,7 +236,7 @@ kinds = [
 ]
 
 [type_expression_storage]
-generic_alias = ["origin", "args"]
+generic_alias = ["origin", "args", "unpacked"]
 union_type = ["args", "hashable", "unhashable"]
 
 [context_trie_storage]
@@ -11577,6 +11577,14 @@ path = "crate::molt_lazy_import_resolve"
 [[runtime_callable]]
 name = "generic_alias_subclasscheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_subclasscheck"
+
+[[runtime_callable]]
+name = "generic_alias_reduce"
+path = "crate::builtins::types::descriptor_objects::generic_alias_reduce"
+
+[[runtime_callable]]
+name = "generic_alias_iterator_reduce"
+path = "crate::object::ops_iter::generic_alias_iterator_reduce"
 
 [[runtime_callable]]
 name = "hash_iterator_length_hint"

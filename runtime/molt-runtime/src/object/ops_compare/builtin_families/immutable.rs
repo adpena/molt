@@ -1,4 +1,5 @@
 use super::*;
+use crate::object::layout::generic_alias_is_unpacked;
 use crate::object::ops::{range_components_bigint, range_len_bigint};
 use molt_scalar::comparison::{SequenceCompareContext, SequenceKind, compare_sequences};
 
@@ -123,6 +124,9 @@ pub(super) fn generic_alias(
     unsafe {
         let left = left.as_ptr().unwrap();
         let right = right.as_ptr().unwrap();
+        if generic_alias_is_unpacked(left) != generic_alias_is_unpacked(right) {
+            return equality(Ok(false), op);
+        }
         match element_equal(
             py,
             generic_alias_origin_bits(left),

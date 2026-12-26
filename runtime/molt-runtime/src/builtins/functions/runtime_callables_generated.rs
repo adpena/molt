@@ -453,6 +453,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_replace;
     pub(crate) use crate::builtins::types::concrete_types::molt_types_simplenamespace_repr;
     pub(crate) use crate::builtins::types::descriptor_objects::generic_alias_instancecheck;
+    pub(crate) use crate::builtins::types::descriptor_objects::generic_alias_reduce;
     pub(crate) use crate::builtins::types::descriptor_objects::generic_alias_subclasscheck;
     pub(crate) use crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_attr_delete;
     pub(crate) use crate::builtins::types::dynamic_class_attr::molt_types_dynamic_class_attr_deleter;
@@ -1189,6 +1190,7 @@ pub(crate) mod targets {
     pub(crate) use crate::object::ops_iter::builtin_iter_slot;
     pub(crate) use crate::object::ops_iter::builtin_next_slot;
     pub(crate) use crate::object::ops_iter::builtin_reversed_slot;
+    pub(crate) use crate::object::ops_iter::generic_alias_iterator_reduce;
     pub(crate) use crate::object::ops_iter::hash_iterator_length_hint;
     pub(crate) use crate::object::ops_iter::list_iterator_length_hint;
     pub(crate) use crate::object::ops_list::list_contains_slot;

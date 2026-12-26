@@ -1784,11 +1784,23 @@ fn specialize(py: &PyToken<'_>, receiver: u64, key: u64) -> Option<u64> {
         super::union_type::checked(py, &args)
     } else {
         let origin = get(py, receiver, NameId::DunderOrigin)?;
-        Some(super::molt_generic_alias_new_attached_body(
+        let alias = owned(
             py,
-            origin.bits(),
-            replacements.bits(),
-        ))
+            super::molt_generic_alias_new_attached_body(py, origin.bits(), replacements.bits()),
+        )?;
+        let starred = |bits| {
+            obj_from_bits(bits)
+                .as_ptr()
+                .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_GENERIC_ALIAS })
+        };
+        match (starred(receiver), starred(alias.bits())) {
+            (Some(from), Some(plain))
+                if unsafe { crate::object::layout::generic_alias_is_unpacked(from) } =>
+            {
+                allocated(unsafe { crate::object::builders::alloc_unpacked_alias(py, plain) })
+            }
+            _ => Some(alias.into_bits()),
+        }
     }
 }
 pub(crate) extern "C" fn typing_specialize(context: u64, receiver: u64, key: u64) -> u64 {

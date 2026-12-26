@@ -907,7 +907,7 @@ def render_rust_type_expression_storage(data: dict) -> str:
     layout = data["type_expression_storage"]
     alias = layout["generic_alias"]
     union = layout["union_type"]
-    if alias != ["origin", "args"] or union != [
+    if alias != ["origin", "args", "unpacked"] or union != [
         "args",
         "hashable",
         "unhashable",

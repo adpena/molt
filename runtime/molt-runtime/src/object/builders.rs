@@ -2146,6 +2146,22 @@ pub(crate) fn alloc_slice_obj(
 }
 
 pub(crate) fn alloc_generic_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits: u64) -> *mut u8 {
+    alloc_alias(_py, origin_bits, args_bits, false)
+}
+
+/// The starred form of `alias`, `*list[int]`: an exact `types.GenericAlias`
+/// also for an alias of a subclass.
+pub(crate) unsafe fn alloc_unpacked_alias(py: &PyToken<'_>, alias: *mut u8) -> *mut u8 {
+    let [origin, args] = unsafe {
+        [
+            super::layout::generic_alias_origin_bits(alias),
+            super::layout::generic_alias_args_bits(alias),
+        ]
+    };
+    alloc_alias(py, origin, args, true)
+}
+
+fn alloc_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits: u64, unpacked: bool) -> *mut u8 {
     use molt_codegen_abi::{GenericAliasPayload, TypeParametersCache};
 
     let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<GenericAliasPayload>();
@@ -2163,6 +2179,7 @@ pub(crate) fn alloc_generic_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits
             .write(GenericAliasPayload {
                 origin: origin_bits,
                 args: args_bits,
+                unpacked: MoltObject::from_bool(unpacked).bits(),
                 parameters: TypeParametersCache::empty(),
             });
         inc_ref_bits(_py, origin_bits);

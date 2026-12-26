@@ -307,6 +307,7 @@ native_method_families! {
     dict_reversevalueiterator => super::specialized::dict_reversevalueiterator_method_bits, super::specialized::publish_dict_reversevalueiterator_methods;
     dict_reverseitemiterator => super::specialized::dict_reverseitemiterator_method_bits, super::specialized::publish_dict_reverseitemiterator_methods;
     set_iterator => super::specialized::set_iterator_method_bits, super::specialized::publish_set_iterator_methods;
+    generic_alias_iterator => super::specialized::generic_alias_iterator_method_bits, super::specialized::publish_generic_alias_iterator_methods;
   }
   ordinary {
     union_type => super::specialized::union_method_bits, super::specialized::publish_union_methods;

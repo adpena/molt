@@ -281,6 +281,14 @@ crate::builtins::methods::native_method_table!(generic_alias_method_bits, publis
             py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderHash).with_text_signature("($self, /)"),
             fn_ref!(type_expression_hash), 1,
         )),
+    crate::NameId::DunderIter => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderIter).with_text_signature("($self, /)"),
+        fn_ref!(builtin_iter_slot), 1,
+    )),
+    crate::NameId::DunderReduce => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderReduce),
+        fn_ref!(generic_alias_reduce), 1,
+    )),
     crate::NameId::DunderMroEntries => Some(builtin_func_bits(
         py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderMroEntries),
         fn_ref!(molt_generic_alias_mro_entries), 2,
@@ -506,6 +514,12 @@ crate::builtins::methods::native_method_table!(set_iterator_method_bits, publish
     crate::NameId::DunderLengthHint => Some(builtin_func_bits(py,
         NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).set_iterator, crate::NameId::DunderLengthHint),
         fn_ref!(hash_iterator_length_hint), 1)),
+});
+
+crate::builtins::methods::native_method_table!(generic_alias_iterator_method_bits, publish_generic_alias_iterator_methods, py, name, [], {}, {
+    crate::NameId::DunderReduce => Some(builtin_func_bits(py,
+        NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias_iterator, crate::NameId::DunderReduce),
+        fn_ref!(generic_alias_iterator_reduce), 1)),
 });
 
 crate::builtins::methods::native_method_table!(list_iterator_method_bits, publish_list_iterator_methods, py, name, [], {}, {
