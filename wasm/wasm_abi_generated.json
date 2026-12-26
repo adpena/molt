@@ -6336,26 +6336,6 @@
       "context": "Attached",
       "physical_symbol": "molt_ctypes_sizeof__molt_context_b975588d9db84349"
     },
-    "molt_dataclasses_asdict": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_asdict__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_astuple": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_astuple__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_eq": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_eq__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_fields": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_fields__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_hash_fn": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_hash_fn__molt_context_b975588d9db84349"
-    },
     "molt_dataclasses_init": {
       "context": "Attached",
       "physical_symbol": "molt_dataclasses_init__molt_context_b975588d9db84349"
@@ -6367,26 +6347,6 @@
     "molt_dataclasses_init_trampoline": {
       "context": "Attached",
       "physical_symbol": "molt_dataclasses_init_trampoline__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_is_dataclass": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_is_dataclass__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_make_dataclass": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_make_dataclass__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_replace": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_replace__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_repr": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_repr__molt_context_b975588d9db84349"
-    },
-    "molt_dataclasses_set_field_metadata": {
-      "context": "Attached",
-      "physical_symbol": "molt_dataclasses_set_field_metadata__molt_context_b975588d9db84349"
     },
     "molt_dataclasses_set_init_template": {
       "context": "Attached",
@@ -19215,19 +19175,9 @@
     "ctypes_default_value": "molt_ctypes_default_value__molt_context_b975588d9db84349",
     "ctypes_require_ffi": "molt_ctypes_require_ffi__molt_context_b975588d9db84349",
     "ctypes_sizeof": "molt_ctypes_sizeof__molt_context_b975588d9db84349",
-    "dataclasses_asdict": "molt_dataclasses_asdict__molt_context_b975588d9db84349",
-    "dataclasses_astuple": "molt_dataclasses_astuple__molt_context_b975588d9db84349",
-    "dataclasses_eq": "molt_dataclasses_eq__molt_context_b975588d9db84349",
-    "dataclasses_fields": "molt_dataclasses_fields__molt_context_b975588d9db84349",
-    "dataclasses_hash_fn": "molt_dataclasses_hash_fn__molt_context_b975588d9db84349",
     "dataclasses_init": "molt_dataclasses_init__molt_context_b975588d9db84349",
     "dataclasses_init_globals": "molt_dataclasses_init_globals__molt_context_b975588d9db84349",
     "dataclasses_init_trampoline": "molt_dataclasses_init_trampoline__molt_context_b975588d9db84349",
-    "dataclasses_is_dataclass": "molt_dataclasses_is_dataclass__molt_context_b975588d9db84349",
-    "dataclasses_make_dataclass": "molt_dataclasses_make_dataclass__molt_context_b975588d9db84349",
-    "dataclasses_replace": "molt_dataclasses_replace__molt_context_b975588d9db84349",
-    "dataclasses_repr": "molt_dataclasses_repr__molt_context_b975588d9db84349",
-    "dataclasses_set_field_metadata": "molt_dataclasses_set_field_metadata__molt_context_b975588d9db84349",
     "dataclasses_set_init_template": "molt_dataclasses_set_init_template__molt_context_b975588d9db84349",
     "date_fromisocalendar": "molt_date_fromisocalendar__molt_context_b975588d9db84349",
     "datetime_as_int": "molt_datetime_as_int__molt_context_b975588d9db84349",
@@ -21979,19 +21929,9 @@
     "molt_ctypes_default_value__molt_context_b975588d9db84349": "molt_ctypes_default_value__molt_context_b975588d9db84349",
     "molt_ctypes_require_ffi__molt_context_b975588d9db84349": "molt_ctypes_require_ffi__molt_context_b975588d9db84349",
     "molt_ctypes_sizeof__molt_context_b975588d9db84349": "molt_ctypes_sizeof__molt_context_b975588d9db84349",
-    "molt_dataclasses_asdict__molt_context_b975588d9db84349": "molt_dataclasses_asdict__molt_context_b975588d9db84349",
-    "molt_dataclasses_astuple__molt_context_b975588d9db84349": "molt_dataclasses_astuple__molt_context_b975588d9db84349",
-    "molt_dataclasses_eq__molt_context_b975588d9db84349": "molt_dataclasses_eq__molt_context_b975588d9db84349",
-    "molt_dataclasses_fields__molt_context_b975588d9db84349": "molt_dataclasses_fields__molt_context_b975588d9db84349",
-    "molt_dataclasses_hash_fn__molt_context_b975588d9db84349": "molt_dataclasses_hash_fn__molt_context_b975588d9db84349",
     "molt_dataclasses_init__molt_context_b975588d9db84349": "molt_dataclasses_init__molt_context_b975588d9db84349",
     "molt_dataclasses_init_globals__molt_context_b975588d9db84349": "molt_dataclasses_init_globals__molt_context_b975588d9db84349",
     "molt_dataclasses_init_trampoline__molt_context_b975588d9db84349": "molt_dataclasses_init_trampoline__molt_context_b975588d9db84349",
-    "molt_dataclasses_is_dataclass__molt_context_b975588d9db84349": "molt_dataclasses_is_dataclass__molt_context_b975588d9db84349",
-    "molt_dataclasses_make_dataclass__molt_context_b975588d9db84349": "molt_dataclasses_make_dataclass__molt_context_b975588d9db84349",
-    "molt_dataclasses_replace__molt_context_b975588d9db84349": "molt_dataclasses_replace__molt_context_b975588d9db84349",
-    "molt_dataclasses_repr__molt_context_b975588d9db84349": "molt_dataclasses_repr__molt_context_b975588d9db84349",
-    "molt_dataclasses_set_field_metadata__molt_context_b975588d9db84349": "molt_dataclasses_set_field_metadata__molt_context_b975588d9db84349",
     "molt_dataclasses_set_init_template__molt_context_b975588d9db84349": "molt_dataclasses_set_init_template__molt_context_b975588d9db84349",
     "molt_date_fromisocalendar__molt_context_b975588d9db84349": "molt_date_fromisocalendar__molt_context_b975588d9db84349",
     "molt_datetime_as_int__molt_context_b975588d9db84349": "molt_datetime_as_int__molt_context_b975588d9db84349",

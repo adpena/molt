@@ -137,20 +137,11 @@ implemented in the runtime**, which is why attrs/click/jinja2/werkzeug import an
 
 ### A.3 dataclasses: controlled codegen without `exec` (the shim template)
 
-CPython's `dataclasses` literally `exec()`s a generated `__init__` source string.
-molt cannot (`exec` is excluded). Instead `src/molt/stdlib/dataclasses.py`:
-
-- Walks `cls.__annotations__` and synthesizes `__init__`/`__repr__`/`__eq__`/
-  `__hash__`/order dunders **structurally**, installing them via `setattr`
-  (module docstring `:1`–`:11`; `_molt_apply_dataclass` `:541`).
-- For `slots=True` and for `make_dataclass`, rebuilds the class via
-  `types.new_class(name, bases, {}, _exec_body)` where `_exec_body(ns)` populates
-  the namespace from a snapshot dict (`:510`–`:515`, `:883`). This routes through
-  the **real metaclass** and the runtime's class-creation path (A.2) rather than
-  a string `exec`.
-- Backed by intrinsics for the heavy operations:
-  `molt_dataclasses_make_dataclass`, `_fields`, `_asdict`, `_replace`, `_eq`,
-  `_hash_fn`, `_field_flags`, `_post_init` (`:22`–`:43`).
+**Retired by 6997c9ea0d.** Molt had its own `dataclasses.py`, which built the
+methods from the fields with runtime intrinsics. The pinned library replaces it, and
+the intrinsics that no code calls are deleted. The build compiles the text that the
+library makes: `docs/design/rust_compiler_pipeline.md`, "A class that the library
+completes" (HF-1479). The rest of this section records the old shape.
 
 **This is the canonical "compatible-via-typed-shim" pattern**: a library feature
 that *requires* a dynamism feature molt forbids (here, `exec`-codegen) is made

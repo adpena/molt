@@ -999,19 +999,9 @@ pub enum RuntimeCallable {
     molt_ctypes_default_value = 0xFFFFFF4AF73AB3A7,
     molt_ctypes_require_ffi = 0xFFFFFF026950E905,
     molt_ctypes_sizeof = 0xFFFFFF5BA8C628D6,
-    molt_dataclasses_asdict = 0xFFFFFF94D5D5A8F0,
-    molt_dataclasses_astuple = 0xFFFFFFCC9B15E186,
-    molt_dataclasses_eq = 0xFFFFFFEC44B61AF3,
-    molt_dataclasses_fields = 0xFFFFFF970DC7D2B4,
-    molt_dataclasses_hash_fn = 0xFFFFFFCFA04F583D,
     molt_dataclasses_init = 0xFFFFFFFA949944A9,
     molt_dataclasses_init_globals = 0xFFFFFFB72F4FEE4B,
     molt_dataclasses_init_trampoline = 0xFFFFFF6A01E10B6D,
-    molt_dataclasses_is_dataclass = 0xFFFFFF85B4B7B7A0,
-    molt_dataclasses_make_dataclass = 0xFFFFFF66DD128836,
-    molt_dataclasses_replace = 0xFFFFFF81253D402E,
-    molt_dataclasses_repr = 0xFFFFFFD23E9F7792,
-    molt_dataclasses_set_field_metadata = 0xFFFFFF2D496B9061,
     molt_dataclasses_set_init_template = 0xFFFFFFCA01889D35,
     molt_date_fromisocalendar = 0xFFFFFF393D0939C6,
     molt_datetime_as_int = 0xFFFFFFD5C57FBD20,
@@ -4402,19 +4392,9 @@ const _: () = {
     assert!(RuntimeCallable::molt_ctypes_default_value.key() == runtime_callable_key("molt_ctypes_default_value"));
     assert!(RuntimeCallable::molt_ctypes_require_ffi.key() == runtime_callable_key("molt_ctypes_require_ffi"));
     assert!(RuntimeCallable::molt_ctypes_sizeof.key() == runtime_callable_key("molt_ctypes_sizeof"));
-    assert!(RuntimeCallable::molt_dataclasses_asdict.key() == runtime_callable_key("molt_dataclasses_asdict"));
-    assert!(RuntimeCallable::molt_dataclasses_astuple.key() == runtime_callable_key("molt_dataclasses_astuple"));
-    assert!(RuntimeCallable::molt_dataclasses_eq.key() == runtime_callable_key("molt_dataclasses_eq"));
-    assert!(RuntimeCallable::molt_dataclasses_fields.key() == runtime_callable_key("molt_dataclasses_fields"));
-    assert!(RuntimeCallable::molt_dataclasses_hash_fn.key() == runtime_callable_key("molt_dataclasses_hash_fn"));
     assert!(RuntimeCallable::molt_dataclasses_init.key() == runtime_callable_key("molt_dataclasses_init"));
     assert!(RuntimeCallable::molt_dataclasses_init_globals.key() == runtime_callable_key("molt_dataclasses_init_globals"));
     assert!(RuntimeCallable::molt_dataclasses_init_trampoline.key() == runtime_callable_key("molt_dataclasses_init_trampoline"));
-    assert!(RuntimeCallable::molt_dataclasses_is_dataclass.key() == runtime_callable_key("molt_dataclasses_is_dataclass"));
-    assert!(RuntimeCallable::molt_dataclasses_make_dataclass.key() == runtime_callable_key("molt_dataclasses_make_dataclass"));
-    assert!(RuntimeCallable::molt_dataclasses_replace.key() == runtime_callable_key("molt_dataclasses_replace"));
-    assert!(RuntimeCallable::molt_dataclasses_repr.key() == runtime_callable_key("molt_dataclasses_repr"));
-    assert!(RuntimeCallable::molt_dataclasses_set_field_metadata.key() == runtime_callable_key("molt_dataclasses_set_field_metadata"));
     assert!(RuntimeCallable::molt_dataclasses_set_init_template.key() == runtime_callable_key("molt_dataclasses_set_init_template"));
     assert!(RuntimeCallable::molt_date_fromisocalendar.key() == runtime_callable_key("molt_date_fromisocalendar"));
     assert!(RuntimeCallable::molt_datetime_as_int.key() == runtime_callable_key("molt_datetime_as_int"));

@@ -3617,7 +3617,7 @@ The run prints the time and the size of the library document, the steps and the 
 
 | Slice | Needs | Ends when |
 | --- | --- | --- |
-| **1. Delete the dead intrinsics.** See "What goes" | Nothing | The ten with no producer are gone |
+| **1. Delete the ten dead intrinsics. Built,** 2026-12-26. See "What goes" | Nothing | `cargo check` passes. No test has run |
 | **2. A literal text over the globals of a module, with locals of its own** | Nothing | The programs of that section equal CPython on the four versions, native and WASM |
 | **3. The judge experiment** on the 50 Lib classes | `lane/native-typing-ast-3`, a provider of `_sre` (HF-1350), items 2 to 4 of the judge in the test host, the farm | The table above has a row |
 | **4. Class statements that are library-only,** and `make_dataclass` and `namedtuple` of known arguments | 2 and 3; item 5; the native statements | A data class of the Lib equals CPython on each version |
@@ -3746,16 +3746,17 @@ Donors, not on main: `40ed6e43ed` (exact class across call edges), `2d5665aea0` 
 
 ### What goes
 
-14 intrinsics in `types/dataclasses.rs` and `types/dataclasses/`, 2,468 lines, are left from before 6997c9ea0d. I searched each name in every tracked file.
+The library file that used the 14 intrinsics of `types/dataclasses/` left with 6997c9ea0d. I searched each name in every tracked file.
 
-| Intrinsics | Who still makes a call | When |
+**Gone with slice 1,** because no code called them: `make_dataclass`, `is_dataclass`, `fields`, `asdict`, `astuple`, `replace`, `set_field_metadata`, `eq`, `hash_fn`, `repr`, the outcomes `DataclassReplaceInitFalse` and `DataclassReplaceMissingInitVar`, and six runtime names.
+
+| Still there | Who uses it | When it goes |
 | --- | --- | --- |
-| `make_dataclass`, `is_dataclass`, `fields`, `asdict`, `astuple`, `replace`, `set_field_metadata`, `eq`, `hash_fn`, `repr` | Nobody | Slice 1, with the outcomes `DataclassReplaceInitFalse` and `DataclassReplaceMissingInitVar` |
 | `set_init_template`, `init` | The Python front end emits both (`visitors/classes.py:1714` and `:1745`), and no library file reads the result | With those lines |
 | `init_trampoline` | `init` makes a function on it (`initializer.rs:408`) | With `init` |
 | `init_globals` | No program. The identity catalog has a row for it, and two binding tests read it | With that row |
 
-The last four take with them `frontend/dataclass_init.py`, `InitPlan` in `code_auxiliary.rs`, the class slot `DataclassInitTemplate` and the layout guess for data classes. The compiled text of `__init__` is the initializer, so `InitPlan` has no client. Passing tests name these four, and each such test needs its row on main first. They leave with the Python front end at the latest.
+These four take with them `frontend/dataclass_init.py`, `InitPlan` in `code_auxiliary.rs`, the class slot `DataclassInitTemplate` and the layout guess for data classes. The compiled text of `__init__` is the initializer, so `InitPlan` has no client. Passing tests name these four, and each such test needs its row on main first. They leave with the Python front end at the latest.
 
 ### Options
 
