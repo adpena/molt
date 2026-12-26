@@ -3,7 +3,7 @@
 //!
 //! No lock is held while Python runs.
 
-use crate::builtins::exceptions::{ExceptionValue, exception_last_bits_noinc};
+use crate::builtins::exceptions::ExceptionValue;
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::module_table::{ModuleExecutionGuard, ModuleKey, ModuleLockFailure};
 use crate::builtins::modules::{ModuleImportOutcome, module_import_attempt};
@@ -480,21 +480,8 @@ impl Direction {
 
 /// Name the codec on the exception that it raised.
 pub(crate) fn note_failure(py: &PyToken<'_>, direction: Direction, encoding: &str) {
-    let Some(exception) = exception_last_bits_noinc(py) else {
-        return;
-    };
-    let note = format!("{} with '{encoding}' codec failed", direction.verb());
-    crate::builtins::exceptions::with_saved_raised_exception(py, || {
-        let Ok(note) = text_object(py, note.as_bytes()) else {
-            return false;
-        };
-        let result = crate::builtins::exceptions::molt_exception_add_note_attached_body(
-            py,
-            exception,
-            note.bits(),
-        );
-        dec_ref_bits(py, result);
-        !exception_pending(py)
+    crate::builtins::exceptions::note_raised_exception(py, || {
+        Some(format!("{} with '{encoding}' codec failed", direction.verb()).into_bytes())
     });
 }
 
