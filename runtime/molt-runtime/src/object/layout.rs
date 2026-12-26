@@ -2291,6 +2291,17 @@ pub(crate) unsafe fn class_set_name_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u
     true
 }
 
+/// Rename a static class at the commit of the target. Preparation checked that
+/// C holds no view of the class.
+pub(crate) unsafe fn class_publish_static_name(py: &PyToken<'_>, ptr: *mut u8, name: u64) {
+    unsafe {
+        ClassReferenceSlot::Name.replace_borrowed(py, ptr, name);
+        if ClassReferenceSlot::Qualname.load(ptr) != 0 {
+            ClassReferenceSlot::Qualname.replace_borrowed(py, ptr, name);
+        }
+    }
+}
+
 pub(crate) unsafe fn class_dict_bits(ptr: *mut u8) -> u64 {
     unsafe { ClassReferenceSlot::Dictionary.load(ptr) }
 }

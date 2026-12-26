@@ -408,11 +408,12 @@ fn init_frame_layout(_py: &PyToken<'_>, frame_bits: u64) -> Option<()> {
     Some(())
 }
 
-fn union_type_class_name(_py: &PyToken<'_>) -> &'static str {
-    if runtime_target_minor(_py) >= 14 {
-        "Union"
+/// The name and the module of the class of `int | str` on target `3.minor`.
+pub(crate) fn union_type_names(minor: i64) -> (crate::NameId, crate::NameId) {
+    if minor >= 14 {
+        (crate::NameId::Union, crate::NameId::Typing)
     } else {
-        "UnionType"
+        (crate::NameId::UnionType, crate::NameId::PublicTypes)
     }
 }
 
@@ -523,7 +524,8 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let property = make_builtin_class(_py, "property");
     let lazy_import = make_builtin_class(_py, "lazy_import");
     let generic_alias = make_builtin_class(_py, "GenericAlias");
-    let union_type = make_builtin_class(_py, union_type_class_name(_py));
+    let (union_name, union_module) = union_type_names(runtime_target_minor(_py));
+    let union_type = make_builtin_class(_py, union_name.as_str());
     let reference_type = make_builtin_class(_py, "ReferenceType");
 
     let proxy_type = make_builtin_class(_py, "ProxyType");
@@ -1152,11 +1154,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             (
                 union_type,
                 crate::NameId::DunderModule,
-                Some(if runtime_target_minor(_py) >= 14 {
-                    crate::NameId::Typing.as_str()
-                } else {
-                    "types"
-                }),
+                Some(union_module.as_str()),
             ),
         ];
         for &(bits, name, value) in overrides {
