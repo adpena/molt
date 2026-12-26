@@ -359,7 +359,7 @@ def molt_worker_stub_env(root: Path) -> dict[str, str]:
 def run_cpython_reference(
     src: Path | ModuleEntry, *, check: bool = True, cwd: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``src`` under this CPython: the parity tests' oracle.
+    """Run ``src`` under the target's CPython: the parity tests' oracle.
 
     A path runs as ``python script.py``. A ModuleEntry runs as
     ``python -m name`` from its root (or the supplied cwd):
@@ -368,11 +368,15 @@ def run_cpython_reference(
     ``-E -s`` keep the environment and user site out; ``-I`` would also drop
     both the script directory and the cwd that these entry forms need.
     """
+    from tests.molt_diff import _resolve_diff_python_command
+
+    # The build has no version argument, so it has the default target.
+    python = _resolve_diff_python_command(None)
     if isinstance(src, ModuleEntry):
-        argv = [sys.executable, "-E", "-s", "-B", "-m", src.name]
+        argv = [*python, "-E", "-s", "-B", "-m", src.name]
         entry_cwd = src.root
     else:
-        argv = [sys.executable, "-E", "-s", "-B", str(src)]
+        argv = [*python, "-E", "-s", "-B", str(src)]
         entry_cwd = src.parent
     return _run_wasm_test_process(
         argv, role="tool", cwd=entry_cwd if cwd is None else cwd, check=check

@@ -1869,6 +1869,10 @@ fn contextual_import_witnesses_keep_runtime_binding() {
             &["x.y"][..],
         ),
         (
+            "    if gate:\n        leaf = replacement\n    return __import__(f'x.{leaf}', fromlist=['part'])\n",
+            &["x.y", "x.y.part"][..],
+        ),
+        (
             "    leaf = replacement\n    return importlib.import_module(f'x.{leaf}')\n",
             &[][..],
         ),
