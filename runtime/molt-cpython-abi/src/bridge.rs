@@ -127,7 +127,7 @@ impl ListAllocation {
         items.resize(len, std::ptr::null_mut());
         shadow.resize(len, std::ptr::null_mut());
         initialized.resize(len, true);
-        let ob_item = if items.is_empty() {
+        let ob_item = if items.capacity() == 0 {
             std::ptr::null_mut()
         } else {
             items.as_mut_ptr()
@@ -159,7 +159,7 @@ impl ListAllocation {
     fn publish_storage(&mut self) {
         let object = unsafe { &mut *self.object.get() };
         object.ob_base.ob_size = self.items.len() as crate::abi_types::Py_ssize_t;
-        object.ob_item = if self.items.is_empty() {
+        object.ob_item = if self.items.capacity() == 0 {
             std::ptr::null_mut()
         } else {
             self.items.as_mut_ptr()

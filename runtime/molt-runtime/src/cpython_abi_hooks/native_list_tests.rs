@@ -1,7 +1,7 @@
 //! Genuine native list storage crossing production runtime identity boundaries.
 use crate::object::foreign::NativeObjectOwner;
 use molt_cpython_abi::abi_types::{PyExc_ValueError, PyList_Type, PyObject};
-use molt_cpython_abi::api::{errors, numbers, object, sequences, strings, typeobj};
+use molt_cpython_abi::api::{errors, numbers, object, refcount, sequences, strings, typeobj};
 use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
 
 #[test]
@@ -1181,5 +1181,90 @@ fn list_direct_c_operations_keep_an_admitted_prior_exception_on_success() {
                 assert!(errors::PyErr_Occurred().is_null());
             }
         }
+    });
+}
+
+/// `Py_SET_SIZE` and direct slot stores on a list, as C code writes them.
+#[test]
+fn direct_c_length_and_slot_writes_move_no_reference_count() {
+    use molt_cpython_abi::abi_types::PyListObject;
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    assert!(super::register_cpython_hooks());
+    crate::concurrency::gil::with_gil(|_py| unsafe {
+        let new = || {
+            let item = sequences::PyList_New(0);
+            assert!(!item.is_null());
+            item
+        };
+        let refs = |item: *mut PyObject| (*item).refcount.get();
+        let slot =
+            |list: *mut PyObject, index: usize| (*list.cast::<PyListObject>()).ob_item.add(index);
+        let resize = |list: *mut PyObject, len: isize| {
+            (*list.cast::<PyListObject>()).ob_base.ob_size = len;
+        };
+
+        // `_sre.expand_template`: fill some slots of a new list, then cut it.
+        let list = sequences::PyList_New(4);
+        let items = [new(), new(), new()];
+        for (index, &item) in items.iter().take(2).enumerate() {
+            *slot(list, index) = object::Py_NewRef(item);
+        }
+        resize(list, 2);
+        assert_eq!(sequences::PyList_Size(list), 2);
+        assert_eq!(sequences::PyList_GetItem(list, 1), items[1]);
+        assert!(errors::PyErr_Occurred().is_null());
+        let held = items.map(refs);
+
+        // Swap two slots. No reference count moves.
+        let first = *slot(list, 0);
+        *slot(list, 0) = *slot(list, 1);
+        *slot(list, 1) = first;
+        assert_eq!(sequences::PyList_GetItem(list, 0), items[1]);
+        assert_eq!(sequences::PyList_GetItem(list, 1), items[0]);
+        assert_eq!(items.map(refs), held);
+
+        // Replace one slot as `Py_SETREF` does.
+        *slot(list, 0) = object::Py_NewRef(items[2]);
+        refcount::Py_DECREF(items[1]);
+        assert_eq!(sequences::PyList_GetItem(list, 0), items[2]);
+        assert_eq!(refs(items[1]), 1);
+
+        // Take the last item out, as Cython pops: C now owns its reference.
+        let owned = refs(items[0]);
+        let last = *slot(list, 1);
+        resize(list, 1);
+        assert_eq!(sequences::PyList_Size(list), 1);
+        assert_eq!(last, items[0]);
+        assert_eq!(refs(items[0]), owned);
+        refcount::Py_DECREF(last);
+
+        // Append inside `allocated`, as Cython does in a comprehension.
+        for item in items {
+            assert_eq!(sequences::PyList_Append(list, item), 0);
+        }
+        let physical = list.cast::<PyListObject>();
+        let len = (*physical).ob_base.ob_size;
+        let room = (*physical).allocated - len;
+        assert!(room > 0, "append must leave room to test a direct append");
+        let count = refs(items[0]);
+        *slot(list, len as usize) = object::Py_NewRef(items[0]);
+        resize(list, len + 1);
+        assert_eq!(sequences::PyList_Size(list), len + 1);
+        assert_eq!(sequences::PyList_GetItem(list, len), items[0]);
+        assert_eq!(refs(items[0]), count + 1);
+
+        // Cut to nothing. A size past `allocated` is refused.
+        resize(list, 0);
+        assert_eq!(sequences::PyList_Size(list), 0);
+        resize(list, isize::MAX);
+        assert_eq!(sequences::PyList_Size(list), -1);
+        assert!(!errors::PyErr_Occurred().is_null());
+        errors::PyErr_Clear();
+        resize(list, 0);
+        refcount::Py_DECREF(list);
+        for item in items {
+            assert_eq!(sequences::PyList_Size(item), 0);
+        }
+        assert!(errors::PyErr_Occurred().is_null());
     });
 }

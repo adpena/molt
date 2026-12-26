@@ -693,8 +693,7 @@ unsafe extern "C" fn stub_scalar_payload_borrowed(
     _bits: u64,
     _kind: crate::abi_types::MoltTypeTag,
 ) -> BorrowedHandleResult {
-    // Without a runtime no class seals a scalar word.
-    BorrowedHandleResult::missing()
+    BorrowedHandleResult::error()
 }
 
 unsafe extern "C" fn stub_float_payload(_bits: u64, _out: *mut f64) -> std::os::raw::c_int {
