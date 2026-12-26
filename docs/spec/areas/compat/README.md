@@ -11,7 +11,9 @@
 - All major compatibility claims must include reproducible evidence (differential tests and/or generator output).
 - No dual truth: if a file is generated, humans do not hand-edit semantic status in that file.
 - Native and wasm compatibility must be tracked as first-class dimensions, not hidden in prose notes.
-- Version-gated behavior for 3.12/3.13/3.14 must be explicit and test-backed.
+- Test version-specific behavior on each affected minor from 3.12 through 3.15.
+  [Target policy](../../../../src/molt/target_python_policy.py) requires 3.15 for qualification.
+  Evidence on an earlier minor qualifies only the case that ran.
 - Implemented or generated API coverage is not execution acceptance. Completed
   matrix cells identify the source revision, Python version, target OS and
   architecture, backend, profile, capabilities, and replayable evidence. Missing
@@ -30,15 +32,16 @@
   behavior.
 
 ## CPython Reference Inputs
-Canonical local CPython documentation mirror:
-- `molt/docs/python_documentation`
 
-Primary source categories:
-- Language reference: `docs/python_documentation/python-3.12-docs-text/reference/index.txt`
-- Stdlib/library reference: `docs/python_documentation/python-3.12-docs-text/library/index.txt`
-- C-API reference: `docs/python_documentation/python-3.12-docs-text/c-api/index.txt`
+Use the [pinned releases](../../../../config/cpython_regrtest_sources.toml) and
+the corresponding Python language, library and C API references. Record the
+exact patch release and compare the affected behavior with that interpreter.
+A local documentation mirror is optional.
 
-When updating compatibility status, use the 3.12/3.13/3.14 docs together and record version-specific deltas explicitly.
+[Setup](../../../getting-started.md) installs the selected sources on request.
+The [source plan](plans/stdlib_source/design.md) distinguishes compiler inputs,
+reference text and test inputs. A reference pin establishes provenance.
+Execution claims require the corresponding native or Wasm result.
 
 ## Directory Taxonomy
 - `contracts/`: normative contracts and policy boundaries.
@@ -94,18 +97,18 @@ stdlib/version coverage changes, the existing commands are:
 
 1. Refresh stdlib union baseline and source indexes when their inputs change (after a
    CPython pin moves in `config/cpython_regrtest_sources.toml`, run
-   `python3 tools/gen_stdlib_module_union.py --refresh-sources` first):
-   - `python3 tools/gen_stdlib_module_union.py --write`
+   `uv run --no-project python -B tools/venv_exec.py python tools/gen_stdlib_module_union.py --refresh-sources` first):
+   - `uv run --no-project python -B tools/venv_exec.py python tools/gen_stdlib_module_union.py --write`
    - `uv run --no-project python -B tools/venv_exec.py python tools/gen_stdlib_members.py --write`
 2. Refresh stdlib intrinsic audit doc:
-   - `python3 tools/check_stdlib_intrinsics.py --update-doc`
+   - `uv run --no-project python -B tools/venv_exec.py python tools/check_stdlib_intrinsics.py --update-doc`
 3. Refresh CPython availability matrix:
-   - `python3 tools/gen_compat_platform_availability.py --write`
+   - `uv run --no-project python -B tools/venv_exec.py python tools/gen_compat_platform_availability.py --write`
 4. Re-run compatibility gates:
-   - `python3 tools/check_stdlib_intrinsics.py`
-   - `python3 tools/check_stdlib_intrinsics.py --critical-allowlist`
-   - `python3 tools/check_dynamic_policy.py`
-   - `python3 tools/check_differential_suite_layout.py`
+   - `uv run --no-project python -B tools/venv_exec.py python tools/check_stdlib_intrinsics.py`
+   - `uv run --no-project python -B tools/venv_exec.py python tools/check_stdlib_intrinsics.py --critical-allowlist`
+   - `uv run --no-project python -B tools/venv_exec.py python tools/check_dynamic_policy.py`
+   - `uv run --no-project python -B tools/venv_exec.py python tools/check_differential_suite_layout.py`
 5. Sync affected public claims in the same change, starting with onboarding:
    - `README.md`
    - `docs/getting-started.md`
