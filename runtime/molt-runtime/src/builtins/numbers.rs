@@ -1404,6 +1404,35 @@ impl<F: FnOnce() -> String> ErrorText for LazyMessage<F> {
     }
 }
 
+/// `PyNumber_Check`: the class has `__index__`, `__int__` or `__float__`, or
+/// the object is a complex number. `None`: an exception is pending.
+pub(crate) fn is_number(py: &PyToken<'_>, bits: u64) -> Option<bool> {
+    use crate::NameId::{DunderFloat, DunderIndex, DunderInt};
+    use crate::RuntimeName;
+    let object = obj_from_bits(bits);
+    let Some(ptr) = object.as_ptr() else {
+        return Some(!object.is_none());
+    };
+    if unsafe { object_type_id(ptr) } == crate::TYPE_ID_COMPLEX {
+        return Some(true);
+    }
+    let class = crate::builtins::type_ops::type_of_bits(py, bits);
+    let classes = crate::builtins::classes::builtin_classes(py);
+    if class == classes.str || class == classes.bytes {
+        return Some(false);
+    }
+    let Some(class) = obj_from_bits(class).as_ptr() else {
+        return Some(false);
+    };
+    for name in [DunderIndex, DunderInt, DunderFloat] {
+        let found = unsafe { crate::class_attr_lookup_raw_mro(py, class, name.bits(py)) };
+        if found.ok()?.is_some() {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// CPython's `__index__` TypeError for `bits`, built only on failure.
 pub(crate) fn not_an_integer<'a>(
     py: &'a PyToken<'_>,

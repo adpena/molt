@@ -5,7 +5,8 @@
 use super::*;
 use crate::builtins::numbers::{index_ssize_from_obj, int_bits_from_i64};
 use crate::object::ops_string::{
-    utf8_byte_to_char_index_cached, utf8_char_to_byte_index_cached, utf8_codepoint_count_cached,
+    bad_argument, utf8_byte_to_char_index_cached, utf8_char_to_byte_index_cached,
+    utf8_codepoint_count_cached,
 };
 use crate::object::ops_sys::runtime_target_minor;
 use molt_obj_model::text_storage;
@@ -493,11 +494,11 @@ impl Source<'_> {
     }
 }
 
-/// The text and the index argument, checked as `_json` checks them.
+/// The text argument and a converted index, checked as `_json` checks them.
 fn text_and_index<'a>(
     py: &PyToken<'_>,
     text: &'a u64,
-    index: u64,
+    index: i64,
     negative: &str,
 ) -> Option<(Source<'a>, usize)> {
     // The caller holds the string, and a string never changes.
@@ -506,10 +507,6 @@ fn text_and_index<'a>(
             std::slice::from_raw_parts(bytes.as_ptr(), bytes.len())
         })
     };
-    let index = index_ssize_from_obj(py, index);
-    if exception_pending(py) {
-        return None;
-    }
     let Some(storage) = storage else {
         let message = format!(
             "first argument must be a string, not {}",
@@ -550,11 +547,22 @@ pub(crate) fn molt_json_scanstring_obj_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         const BOUNDS: &str = "end is out of bounds";
+        let is_text = obj_from_bits(text_bits)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
+        // Argument Clinic of 3.15 refuses the text before it converts the rest.
+        if !is_text && runtime_target_minor(_py) >= 15 {
+            return bad_argument(_py, "scanstring() argument 1", "str", text_bits);
+        }
+        let end = index_ssize_from_obj(_py, end_bits);
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
+        }
         let strict = is_truthy(_py, obj_from_bits(strict_bits));
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
-        let Some((text, end)) = text_and_index(_py, &text_bits, end_bits, BOUNDS) else {
+        let Some((text, end)) = text_and_index(_py, &text_bits, end, BOUNDS) else {
             return MoltObject::none().bits();
         };
         let Some(start) = text.byte(_py, end) else {
@@ -591,8 +599,11 @@ pub(crate) fn molt_json_scan_once_attached_body(
     parse_constant_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some((text, index)) =
-            text_and_index(_py, &text_bits, idx_bits, "idx cannot be negative")
+        let index = index_ssize_from_obj(_py, idx_bits);
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
+        }
+        let Some((text, index)) = text_and_index(_py, &text_bits, index, "idx cannot be negative")
         else {
             return MoltObject::none().bits();
         };

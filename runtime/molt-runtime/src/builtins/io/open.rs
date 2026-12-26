@@ -449,30 +449,6 @@ fn is_exact_name(py: &PyToken<'_>, file: u64) -> bool {
     class == classes.str || class == classes.bytes
 }
 
-/// `PyNumber_Check`: `open` gives such a file to `FileIO` as it is.
-fn is_number(py: &PyToken<'_>, bits: u64) -> Result<bool, u64> {
-    use crate::NameId::{DunderFloat, DunderIndex, DunderInt};
-    let object = obj_from_bits(bits);
-    if object.as_ptr().is_none() {
-        return Ok(!object.is_none());
-    }
-    if is_exact_name(py, bits) {
-        return Ok(false);
-    }
-    let class = type_of_bits(py, bits);
-    let Some(class) = obj_from_bits(class).as_ptr() else {
-        return Ok(false);
-    };
-    for name in [DunderIndex, DunderInt, DunderFloat] {
-        match unsafe { class_attr_lookup_raw_mro(py, class, name.bits(py)) } {
-            Ok(None) => {}
-            Ok(Some(_)) => return Ok(true),
-            Err(_) => return Err(MoltObject::none().bits()),
-        }
-    }
-    Ok(false)
-}
-
 /// The resource of a new stream, before a stream object owns it.
 struct Opened<'a> {
     state: Arc<MoltFileState>,
@@ -791,7 +767,9 @@ fn open_impl(py: &PyToken<'_>, call: OpenCall) -> Result<u64, u64> {
     checked()?;
 
     // The stream names the file by the result of `os.fspath`.
-    let name = if is_number(py, call.file)? {
+    let name = if crate::builtins::numbers::is_number(py, call.file)
+        .ok_or_else(|| MoltObject::none().bits())?
+    {
         OwnedRuntimeValue::retain(py.core_token(), call.file)
     } else {
         let (name, _) = fspath_bits_with_flavor(py, call.file)?;

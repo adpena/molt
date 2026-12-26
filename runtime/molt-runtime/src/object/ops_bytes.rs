@@ -152,13 +152,6 @@ pub(super) fn collect_bytearray_assign_bytes(_py: &PyToken<'_>, bits: u64) -> Op
             {
                 return Some(bytes_like_slice_raw(ptr).unwrap_or(&[]).to_vec());
             }
-            if type_id == TYPE_ID_STRING {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "can assign only bytes, buffers, or iterables of ints in range(0, 256)",
-                );
-            }
             if type_id == TYPE_ID_MEMORYVIEW {
                 if memoryview_released(ptr) {
                     let _ = raise_released_memoryview::<u64>(_py);
@@ -171,11 +164,39 @@ pub(super) fn collect_bytearray_assign_bytes(_py: &PyToken<'_>, bits: u64) -> Op
             }
         }
     }
+    let text = obj
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING });
+    if text || crate::builtins::numbers::is_number(_py, bits)? {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "can assign only bytes, buffers, or iterables of ints in range(0, 256)",
+        );
+    }
     if crate::object::buffer_exports::supports_buffer(_py, bits).ok()? {
         return byte_buffer(_py, bits).map(|(bytes, _owner)| bytes);
     }
-    let mut iter = crate::object::iterable::OwnedIterator::new(_py, bits)?;
+    let mut iter = bytes_constructor_iter(_py, bits, BytesCtorKind::Bytearray)?;
     bytes_collect_from_iter(_py, &mut iter, BytesCtorKind::Bytearray, 0)
+}
+
+/// The items of an `extend` source that exports no buffer.
+fn collect_bytearray_extend_items(py: &PyToken<'_>, bits: u64) -> Option<Vec<u8>> {
+    let mut iter = byte_iterator(py, bits, || {
+        let name = object_type_name(py, TypeNameForm::TpName100, bits);
+        format!("can't extend bytearray with {name}")
+    })?;
+    let items = bytes_collect_from_iter(py, &mut iter, BytesCtorKind::Bytearray, 0);
+    let text = obj_from_bits(bits)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING });
+    if items.is_none() && text && crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        replace_type_error(py, || {
+            "expected iterable of integers; got: 'str'".to_owned()
+        });
+    }
+    items
 }
 
 pub(crate) fn molt_bytearray_extend_attached_body(
@@ -234,8 +255,12 @@ pub(crate) fn molt_bytearray_extend_attached_body(
         };
         let payload = if let Some(source) = source.as_ref() {
             source.as_slice().to_vec()
+        } else if other_bits == bytearray_bits {
+            unsafe { bytes_like_slice_raw(bytearray_ptr) }
+                .unwrap_or(&[])
+                .to_vec()
         } else {
-            let Some(payload) = collect_bytearray_assign_bytes(_py, other_bits) else {
+            let Some(payload) = collect_bytearray_extend_items(_py, other_bits) else {
                 return MoltObject::none().bits();
             };
             payload
@@ -1665,27 +1690,43 @@ fn bytes_constructor_iter<'a, 'py>(
     source: u64,
     kind: BytesCtorKind,
 ) -> Option<crate::object::iterable::OwnedIterator<'a, 'py>> {
+    byte_iterator(py, source, || {
+        kind.non_iterable_message(&object_type_name(py, TypeNameForm::TpName200, source))
+    })
+}
+
+/// The iterator of a byte source. CPython prints its own sentence in place of
+/// each TypeError of the `iter` call.
+fn byte_iterator<'a, 'py>(
+    py: &'a PyToken<'py>,
+    source: u64,
+    message: impl FnOnce() -> String,
+) -> Option<crate::object::iterable::OwnedIterator<'a, 'py>> {
     let iter = crate::object::iterable::OwnedIterator::new(py, source);
-    if iter.is_none() && exception_pending(py) {
-        let error = molt_exception_last_pending_attached_body(py);
-        let replace = crate::builtins::exceptions::exception_matches_kind(
-            py,
-            error,
-            crate::BuiltinExc::TypeError,
-        );
-        if replace {
-            clear_exception(py);
-        }
-        dec_ref_bits(py, error);
-        if replace {
-            raise_exception::<()>(
-                py,
-                BuiltinExc::TypeError,
-                &kind.non_iterable_message(&object_type_name(py, TypeNameForm::TpName200, source)),
-            );
-        }
+    if iter.is_none() {
+        replace_type_error(py, message);
     }
     iter
+}
+
+/// Raise a TypeError with `message` in place of a pending TypeError.
+fn replace_type_error(py: &PyToken<'_>, message: impl FnOnce() -> String) {
+    if !exception_pending(py) {
+        return;
+    }
+    let error = molt_exception_last_pending_attached_body(py);
+    let replace = crate::builtins::exceptions::exception_matches_kind(
+        py,
+        error,
+        crate::BuiltinExc::TypeError,
+    );
+    if replace {
+        clear_exception(py);
+    }
+    dec_ref_bits(py, error);
+    if replace {
+        raise_exception::<()>(py, BuiltinExc::TypeError, &message());
+    }
 }
 
 /// __bytes__ is a physical descriptor, distinct from the converting builtin.
