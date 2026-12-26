@@ -71,7 +71,7 @@ pub(crate) unsafe fn alloc_instance_for_default_object_new(
     class_ptr: *mut u8,
 ) -> u64 {
     // Every default object allocation, including dataclasses, shares admission.
-    crate::molt_object_new_bound_attached_body(_py, MoltObject::from_ptr(class_ptr).bits())
+    unsafe { crate::builtins::types::allocate_default_object(_py, class_ptr) }
 }
 
 /// Consume and validate an owned `__init__` result.

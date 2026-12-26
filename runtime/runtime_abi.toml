@@ -1504,6 +1504,7 @@ SemanticPolicySealed = 12
 StructSequence = 24
 DisallowInstantiation = 25
 AbstractSyntaxNode = 26
+NativeNew = 27
 
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
@@ -1553,7 +1554,7 @@ large_granule_bytes = 128
 
 [class_lifecycle_plan]
 # Flags occupy the low bits. Each following field uses the same unsigned width.
-flags = ["present", "finalizer", "plain", "untracked", "inline_alloc", "poll_adapter"]
+flags = ["present", "finalizer", "plain", "untracked", "inline_alloc", "poll_adapter", "native_new"]
 identity_flags = ["untracked", "poll_adapter"]
 flag_bits = 16
 fields = ["size_class", "field_words", "object_bytes"]
@@ -1752,7 +1753,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "68a6587a473ddae0"
+fingerprint = "2ae27067fbb043cc"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

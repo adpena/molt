@@ -3461,7 +3461,8 @@ fn publish_builtin_exception_class(py: &PyToken<'_>, kind: BuiltinExc, class_bit
         dec_ref_bits(py, module_name);
     }
     dec_ref_bits(py, module_bits);
-    if !stored || !unsafe { policy.apply(py, class_ptr) } {
+    let declares_new = spec.declared_new_slot().is_some();
+    if !stored || !unsafe { policy.apply_builtin(py, class_ptr, declares_new) } {
         return discard();
     }
     unsafe { class_declare_builtin_exception(class_ptr, kind) };

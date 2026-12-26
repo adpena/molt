@@ -432,7 +432,10 @@ pub(crate) fn molt_ast_is_abstract_attached_body(_py: &PyToken<'_>, cls: u64) ->
 attached!(ast_new, py, (owner, args, kwargs), {
     NativeArguments::read(py, "__new__", args, kwargs)
         .and_then(|call| call.new_receiver(py, owner))
-        .map_or_else(none, |class| molt_object_new_bound_attached_body(py, class))
+        .and_then(|class| obj_from_bits(class).as_ptr())
+        .map_or_else(none, |class| unsafe {
+            crate::alloc_instance_for_class(py, class)
+        })
 });
 
 attached!(ast_init, py, (args, kwargs), {

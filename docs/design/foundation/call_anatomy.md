@@ -2000,7 +2000,9 @@ mutation authority, and lets the runtime and compiled code act on it with plain 
 `__del__`), `PLAIN` (instances are `TYPE_ID_OBJECT` with shape `Plain`, no native prefix, no
 intrinsic layout owner, fields contiguous from offset 0, a dictionary word at the tail),
 `UNTRACKED` (instances are never GC members: exact `object` only), `INLINE_ALLOC` (`PLAIN`, sealed,
-not abstract, small size class), plus the size class and the field word count. The word is
+not abstract, small size class), `NATIVE_NEW` (a base below `object` has its own native `__new__`,
+so `object.__new__` refuses the class while that `__new__` still allocates from the plan), plus the
+size class and the field word count. The word is
 computed at the end of `class_finish_definition` and recomputed for the class and every descendant
 inside `class_bump_layout_version`, the HF-812 authority every class mutation already calls (a
 `__del__` store refreshes the declaration flag before its `TypeMutation` publishes the bump; a

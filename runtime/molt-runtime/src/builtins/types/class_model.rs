@@ -756,35 +756,54 @@ pub(crate) fn molt_object_new_bound_attached_body(_py: &crate::PyToken<'_>, cls_
             return MoltObject::none().bits();
         };
         unsafe {
-            // A sealed plain class that is not abstract allocates from its
-            // lifecycle plan, which every admission below already decided.
-            // This is also the miss path of a compiled planned allocation
-            // (`ObjectAllocPlanned`), whose size its class plan fixes: that
-            // op raises nothing, so a failure here ends the process.
+            // The plan holds the answer of `tp_new_wrapper` for a plain class.
             let plan = crate::object::lifecycle_plan::plan(cls_ptr);
-            if plan.allocates_inline() {
-                let bits = crate::object::builders::alloc_planned_instance(_py, cls_ptr, plan);
-                let Some(ptr) = obj_from_bits(bits).as_ptr() else {
-                    crate::object::fatal_allocation_failure(
-                        crate::object::AllocationKind::Instance,
-                        plan.payload_bytes(),
-                    );
-                };
-                crate::object::gc::gc_publish_initialized(_py, ptr);
-                return bits;
-            }
-            if admit_object_new(_py, Some(cls_bits)).is_none() {
+            if !plan.admits_object_new()
+                && crate::builtins::type_ops::native_constructor_receiver(
+                    _py,
+                    builtin_classes(_py).object,
+                    Some(cls_bits),
+                )
+                .is_none()
+            {
                 return MoltObject::none().bits();
             }
-            if reject_abstract_object_new(_py, cls_ptr) {
-                return MoltObject::none().bits();
-            }
-            if crate::object::class_instance_type_id(cls_ptr) == crate::TYPE_ID_FILE_HANDLE {
-                return crate::builtins::io::new_stream(_py, cls_bits);
-            }
-            alloc_instance_for_class(_py, cls_ptr)
+            allocate_default_object(_py, cls_ptr)
         }
     })
+}
+
+/// CPython's `object_new` on a class whose `tp_new` it is: `type.__call__` and
+/// an admitted `object.__new__` make their instance here.
+pub(crate) unsafe fn allocate_default_object(py: &PyToken<'_>, class: *mut u8) -> u64 {
+    unsafe {
+        // A sealed plain class that is not abstract allocates from its
+        // lifecycle plan, which every admission below already decided.
+        // This is also the miss path of a compiled planned allocation
+        // (`ObjectAllocPlanned`), whose size its class plan fixes: that
+        // op raises nothing, so a failure here ends the process.
+        let plan = crate::object::lifecycle_plan::plan(class);
+        if plan.allocates_inline() {
+            let bits = crate::object::builders::alloc_planned_instance(py, class, plan);
+            let Some(ptr) = obj_from_bits(bits).as_ptr() else {
+                crate::object::fatal_allocation_failure(
+                    crate::object::AllocationKind::Instance,
+                    plan.payload_bytes(),
+                );
+            };
+            crate::object::gc::gc_publish_initialized(py, ptr);
+            return bits;
+        }
+        let bits = MoltObject::from_ptr(class).bits();
+        if admit_object_storage(py, bits, class).is_none() || reject_abstract_object_new(py, class)
+        {
+            return MoltObject::none().bits();
+        }
+        if crate::object::class_instance_type_id(class) == crate::TYPE_ID_FILE_HANDLE {
+            return crate::builtins::io::new_stream(py, bits);
+        }
+        alloc_instance_for_class(py, class)
+    }
 }
 
 /// The class that `object.__new__` may allocate, or its TypeError. CPython's
@@ -799,6 +818,17 @@ pub(crate) unsafe fn admit_object_new(
             builtin_classes(py).object,
             receiver,
         )?;
+        admit_object_storage(py, bits, class)
+    }
+}
+
+/// The class if `object`'s allocator can make its storage, or the TypeError.
+unsafe fn admit_object_storage(
+    py: &crate::PyToken<'_>,
+    bits: u64,
+    class: *mut u8,
+) -> Option<*mut u8> {
+    unsafe {
         crate::object::class_finish_definition(py, class).ok()?;
         let admitted = match crate::object::class_instance_type_id(class) {
             TYPE_ID_OBJECT => {

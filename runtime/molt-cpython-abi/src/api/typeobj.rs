@@ -858,7 +858,7 @@ pub(crate) unsafe fn ready_type(
                 || (*tp).tp_base.is_null()
                 || (*tp).tp_new.map(|f| f as *const ())
                     != (*(*tp).tp_base).tp_new.map(|f| f as *const ()));
-        inheritance::prepare_new(tp, managed);
+        inheritance::prepare_new(tp, runtime_projection);
         // Only this type's declarations introduce entries in its namespace.
         // METH_COEXIST can replace an operator wrapper; ordinary methods cannot.
         if !managed

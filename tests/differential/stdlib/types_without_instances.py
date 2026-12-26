@@ -6,6 +6,7 @@ own `__new__`, and the texts of `object.__new__(cls)` and of `cls()` where the
 type or a base has the flag.
 """
 
+import _ast
 import _io
 import builtins
 import codecs
@@ -357,7 +358,37 @@ class PropertyChild(property):
     pass
 
 
-for cls in [Plain, Slotted, IntChild, IntMaker, DictChild, PropertyChild]:
+class NamespaceChild(types.SimpleNamespace):
+    pass
+
+
+class NamespaceMaker(types.SimpleNamespace):
+    def __new__(cls):
+        return super().__new__(cls)
+
+
+# A call still runs the native `__new__` that this class inherits.
+class NamespaceReset(types.SimpleNamespace):
+    __new__ = object.__new__
+
+
+class NodeChild(_ast.Pass):
+    pass
+
+
+for cls in [
+    Plain,
+    Slotted,
+    IntChild,
+    IntMaker,
+    DictChild,
+    PropertyChild,
+    NamespaceChild,
+    NamespaceMaker,
+    NamespaceReset,
+    _ast.Pass,
+    NodeChild,
+]:
     print(cls.__name__, outcome(object.__new__, cls), outcome(cls), sep=" | ")
 print(int.__new__(IntChild, 3), int.__new__(IntMaker, 3), IntMaker(3))
 print(outcome(int.__new__, DictChild), outcome(dict.__new__, IntMaker), sep=" | ")

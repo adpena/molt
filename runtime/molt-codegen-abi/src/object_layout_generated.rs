@@ -3516,6 +3516,7 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     24,
     25,
     26,
+    27,
     63,
     62,
     48,
@@ -3583,6 +3584,7 @@ macro_rules! define_class_declarations {
             StructSequence = 1 << 24,
             DisallowInstantiation = 1 << 25,
             AbstractSyntaxNode = 1 << 26,
+            NativeNew = 1 << 27,
         }
     };
 }
@@ -4280,6 +4282,7 @@ pub const PLAN_PLAIN: u64 = 1 << 2;
 pub const PLAN_UNTRACKED: u64 = 1 << 3;
 pub const PLAN_INLINE_ALLOC: u64 = 1 << 4;
 pub const PLAN_POLL_ADAPTER: u64 = 1 << 5;
+pub const PLAN_NATIVE_NEW: u64 = 1 << 6;
 pub const PLAN_SIZE_CLASS_SHIFT: u32 = 16;
 pub const PLAN_FIELD_WORDS_SHIFT: u32 = 32;
 pub const PLAN_OBJECT_BYTES_SHIFT: u32 = 48;
@@ -4418,6 +4421,7 @@ pub const ALLOCATION_LAYOUT_ABI: u64 = crate::fingerprint_words([
     SIZE_CLASS_LARGE_GRANULE as u64,
     PLAN_FINALIZER,
     PLAN_INLINE_ALLOC,
+    PLAN_NATIVE_NEW,
     PLAN_PLAIN,
     PLAN_POLL_ADAPTER,
     PLAN_PRESENT,
@@ -7650,12 +7654,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x68a6587a473ddae0;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x2ae27067fbb043cc;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_68a6587a473ddae0_", $mode)
+        concat!("molt_generated_object_abi_2ae27067fbb043cc_", $mode)
     };
 }

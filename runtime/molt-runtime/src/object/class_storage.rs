@@ -90,8 +90,9 @@ impl ClassSemanticPolicy {
         unsafe { self.apply_with_static_module(py, class, None) }
     }
 
-    /// Seal a class of the builtin family. Its namespace is published later,
-    /// so the constructor declarations answer whether it has a `__new__`.
+    /// Seal a class of the builtin family or a builtin exception. Its namespace
+    /// is published later, so the constructor declarations answer whether it
+    /// has a `__new__`.
     pub(crate) unsafe fn apply_builtin(
         self,
         py: &PyToken<'_>,
@@ -156,28 +157,26 @@ impl ClassSemanticPolicy {
             }
             // CPython's `type_ready_set_new`: a static type whose base is
             // `object` does not inherit `tp_new`. A subtype of a type without
-            // `tp_new` inherits its absence.
-            let without_new = self.disallow_instantiation || {
+            // `tp_new` inherits its absence. `object` is the root of both facts.
+            let namespace = crate::obj_from_bits(crate::class_dict_bits(class))
+                .as_ptr()
+                .unwrap();
+            let Ok(declares_new) = declares_new(namespace) else {
+                return false;
+            };
+            let (native_new, without_new) = {
                 let mro = crate::builtins::type_ops::class_mro_view(py, class);
-                let inherits_none = match mro.get(1) {
-                    Some(&base) => {
-                        self.origin == ClassOrigin::Static && mro.len() == 2
-                            || class_declares(
-                                crate::obj_from_bits(base).as_ptr().unwrap(),
-                                ClassDeclaration::DisallowInstantiation,
-                            )
-                    }
-                    None => false,
-                };
-                inherits_none && {
-                    let namespace = crate::obj_from_bits(crate::class_dict_bits(class))
-                        .as_ptr()
-                        .unwrap();
-                    match declares_new(namespace) {
-                        Ok(declared) => !declared,
-                        Err(()) => return false,
-                    }
-                }
+                let inherits_none = mro.get(1).is_some_and(|&base| {
+                    self.origin == ClassOrigin::Static && mro.len() == 2
+                        || class_declares(
+                            crate::obj_from_bits(base).as_ptr().unwrap(),
+                            ClassDeclaration::DisallowInstantiation,
+                        )
+                });
+                (
+                    declares_new && mro.len() > 1,
+                    self.disallow_instantiation || inherits_none && !declares_new,
+                )
             };
             let retired_module = if let Some(module) = module {
                 assert_eq!(self.origin, ClassOrigin::Static);
@@ -201,6 +200,11 @@ impl ClassSemanticPolicy {
             }
             if without_new {
                 class_declare(class, ClassDeclaration::DisallowInstantiation);
+            }
+            if native_new {
+                class_declare(class, ClassDeclaration::NativeNew);
+            }
+            if without_new || native_new {
                 super::lifecycle_plan::refresh(class);
             }
             if (!self.immutable || super::class_set_immutable(py, class))
@@ -650,6 +654,44 @@ pub(crate) unsafe fn exception_new_slot(
     }
 }
 
+/// The first class of an MRO below `object` that declares a native `__new__`.
+/// CPython compares `tp_new`, which a type inherits along `tp_base`. The MRO
+/// gives the same class: a type with its own `tp_new` has its own storage, so
+/// it is on the `tp_base` chain of each subtype.
+pub(crate) unsafe fn mro_native_new(mro: &[u64]) -> Option<u64> {
+    mro.iter().copied().find(|&base| {
+        crate::obj_from_bits(base)
+            .as_ptr()
+            .is_some_and(|base| unsafe {
+                crate::object_type_id(base) == crate::TYPE_ID_TYPE
+                    && class_declares(base, ClassDeclaration::NativeNew)
+            })
+    })
+}
+
+/// The class whose native `__new__` makes the instances of `class`.
+unsafe fn native_new_owner(py: &PyToken<'_>, class: *mut u8) -> u64 {
+    unsafe {
+        mro_native_new(&crate::builtins::type_ops::class_mro_view(py, class))
+            .unwrap_or(crate::builtin_classes(py).object)
+    }
+}
+
+/// The nearest class, from `class` along its layout bases, whose `__new__` is
+/// native, as CPython's `tp_new_wrapper` finds its `staticbase`.
+unsafe fn native_new_base(py: &PyToken<'_>, class: *mut u8) -> Result<*mut u8, ()> {
+    unsafe {
+        let mut current = class;
+        while has_python_new(py, current)? {
+            let Some(base) = super::class_layout::class_layout_base(py, current)? else {
+                break;
+            };
+            current = base;
+        }
+        Ok(current)
+    }
+}
+
 /// Refuse `declaring.__new__(class)` for a class that `declaring` cannot make:
 /// a type that has no `__new__`, or one whose instances another body makes. The
 /// text for the first is the text of a call since 3.13 (gh-78465).
@@ -659,13 +701,10 @@ pub(crate) unsafe fn refuse_inherited_new(
     class: *mut u8,
 ) -> bool {
     unsafe {
-        let bits = MoltObject::from_ptr(class).bits();
         if class_declares(class, ClassDeclaration::DisallowInstantiation) {
             if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
                 return refuse_instantiation(py, class);
             }
-        } else if bits == declaring {
-            return false;
         } else if let Some(kind) = crate::obj_from_bits(declaring)
             .as_ptr()
             .and_then(|declaring| class_builtin_exception_kind(declaring))
@@ -675,39 +714,19 @@ pub(crate) unsafe fn refuse_inherited_new(
                 Ok(_) => {}
                 Err(()) => return true,
             }
-        } else if !class_declares(class, ClassDeclaration::StructSequence) {
-            let builtins = crate::builtin_classes(py);
-            let declares = |class| {
-                crate::builtins::types::native_constructors::declares_constructor(builtins, class)
-            };
-            if !(class_declares(class, ClassDeclaration::BuiltinClass)
-                && declares(bits)
-                && declares(declaring))
-            {
-                return false;
-            }
+        } else if native_new_owner(py, class) == declaring {
+            return false;
         }
         refuse_unsafe_new(py, declaring, class)
     }
 }
 
-/// CPython's `tp_new_wrapper` text. The class to use is the nearest one, from
-/// `class` along its layout bases, whose `__new__` is native.
+/// CPython's `tp_new_wrapper` text.
 pub(crate) unsafe fn refuse_unsafe_new(py: &PyToken<'_>, declaring: u64, class: *mut u8) -> bool {
     unsafe {
-        let mut maker = class;
-        loop {
-            match has_python_new(py, maker) {
-                Ok(false) => break,
-                Ok(true) => {}
-                Err(()) => return true,
-            }
-            maker = match super::class_layout::class_layout_base(py, maker) {
-                Ok(Some(base)) => base,
-                Ok(None) => break,
-                Err(()) => return true,
-            };
-        }
+        let Ok(maker) = native_new_base(py, class) else {
+            return true;
+        };
         let base = crate::builtins::classes::class_tp_name_text(py, declaring);
         let name = unsafe_new_name(py, class);
         let maker = unsafe_new_name(py, maker);
