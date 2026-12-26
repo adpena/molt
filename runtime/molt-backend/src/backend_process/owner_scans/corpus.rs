@@ -3,7 +3,9 @@
 //! immutable module answers with identical lowering inputs can cross programs.
 use super::{OwnerSession, initializers, source_bodies::lowering_sites, wire};
 use crate::backend_process::{read_bounded_request_bytes, stdin_request_limit_bytes};
-use molt_backend::source_bodies::{ImportHook, ModuleImportPolicy, lower_module_initializer};
+use molt_backend::source_bodies::{
+    ImportHook, ModuleImportPolicy, lower_entry_initializer, lower_module_initializer,
+};
 use molt_discovery::TargetMinor;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::function_table::{OutsideSymbols, resolve_function_references_in};
@@ -138,6 +140,7 @@ struct Program {
 
 struct Module {
     name: String,
+    entry_bindings: Option<initializers::EntryBindings>,
     functions: Vec<TirFunction>,
 }
 
@@ -178,6 +181,7 @@ struct Row<'a> {
     tir_op_bytes: usize,
     footprint: OpFootprint,
     declines: Vec<FunctionDeclines<'a>>,
+    entry_bindings: Option<&'a initializers::EntryBindings>,
     diagnostics: &'a [Diagnostic],
     timings: &'a Timings,
 }
@@ -248,6 +252,10 @@ impl Program {
             tir_op_bytes: size_of::<TirOp>(),
             footprint,
             declines,
+            entry_bindings: self
+                .modules
+                .iter()
+                .find_map(|module| module.entry_bindings.as_ref()),
             diagnostics: &self.diagnostics,
             timings: &self.timings,
         }
@@ -419,6 +427,7 @@ impl Compiler<'_> {
             match self.lower(
                 &row,
                 &context,
+                provider,
                 &mut program.timings,
                 progress,
                 profile
@@ -450,6 +459,7 @@ impl Compiler<'_> {
         &self,
         row: &wire::ProgramLoweringModule,
         context: &wire::ProgramInitializerContext,
+        provider: &wire::ProgramFilesystemModule,
         timing: &mut Timings,
         progress: &mut FragmentProgress,
         profile: Option<(&molt_ir::backend_environment::ProfileStream, &str)>,
@@ -497,16 +507,32 @@ impl Compiler<'_> {
                 &deletes,
             );
             let frame_writer = input.frame_locals_may_be_written;
-            let initializer = lower_module_initializer(source, input).map_err(|refusal| {
-                Diagnostic::Lowering {
-                    module: row.name.clone(),
-                    source: row.source.key.clone(),
-                    sites: lowering_sites(source, &refusal),
-                }
+            let is_entry = context.mode != wire::ProgramInitializerMode::Imported;
+            let lower = if is_entry {
+                lower_entry_initializer
+            } else {
+                lower_module_initializer
+            };
+            let initializer = lower(source, input).map_err(|refusal| Diagnostic::Lowering {
+                module: row.name.clone(),
+                source: row.source.key.clone(),
+                sites: lowering_sites(source, &refusal),
             })?;
+            let bindings = if is_entry {
+                let premise = provider
+                    .premise
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing entry premise".into()))?;
+                Some(
+                    initializers::entry_bindings(&initializer, source.tree(), row, premise)
+                        .map_err(invalid)?,
+                )
+            } else {
+                None
+            };
             initializer
                 .into_document(imports, &context.global_layout, frame_writer)
-                .map(|(document, _)| document.ir.functions)
+                .map(|(document, _)| (document.ir.functions, bindings))
                 .map_err(|error| invalid(format!("initializer dependencies: {error:?}")))
         };
         timing.lowering_calls += 1;
@@ -528,7 +554,7 @@ impl Compiler<'_> {
             )
             .emit(stream);
         }
-        let mut bodies = bodies?;
+        let (mut bodies, entry_bindings) = bodies?;
         let start = Instant::now();
         // The source issuer returns symbolic references. Bind them in the
         // fragment's own row order before lifting. Only the full image may
@@ -611,6 +637,7 @@ impl Compiler<'_> {
         }
         timing.verify_us += micros(start);
         Ok(Module {
+            entry_bindings,
             name: row.name.clone(),
             functions,
         })
@@ -1028,6 +1055,7 @@ mod tests {
         };
         program.modules.push(Rc::new(Module {
             name: "entry".into(),
+            entry_bindings: None,
             functions: vec![],
         }));
         let verified = program.row(0, &selector, Stage::Frontend);
@@ -1087,6 +1115,126 @@ mod tests {
     }
 
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    fn files(cwd: &Path, count: usize, assessments: serde_json::Value) -> Request {
+        let selector = serde_json::json!({"kind": "file", "value": "app.py"});
+        serde_json::from_value(serde_json::json!({
+            "target_minor": 15, "through": "frontend",
+            "filesystem": {
+                "cwd": cwd, "selectors": vec![selector; count],
+                "roots": [{"kind": "program", "path": cwd}], "search": [0],
+                "aliases": [], "external_packages": [], "explicit_roots": [], "core_roots": [],
+                "providers": [], "machinery_roots": [], "machinery_implementation": [],
+                "native_source_packages": [], "native_support": [],
+                "assessments": assessments,
+                "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32],
+                "normal_none_intrinsics": [0, 0, 0, 0]
+            }
+        }))
+        .unwrap()
+    }
+
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    #[test]
+    fn entry_binding_requires_a_stable_adopting_definition() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        std::fs::write(cwd.join("helper.py"), "def imported(): return 1\n").unwrap();
+        let inputs = [
+            concat!(
+                "def plain(x): return x\n",
+                "alias = plain\n",
+                "from helper import imported\n",
+                "def _identity(fn): return fn\n",
+                "@_identity\ndef decorated(): return 1\n",
+                "def replaced(): return 1\nreplaced = 7\n",
+                "def gone(): return 1\ndel gone\n",
+                "def task(): yield 1\n",
+                "def closed(x): return x\ndef closed[T](x): return T\n",
+                "def final[T](x): return T\ndef final(x): return x\n",
+                "def annotation[T](x: T) -> T: return x\n",
+            ),
+            "def f(): return 1\nglobals()['f'] = 7\n",
+            "def f(): return 1\ndef change(): globals()['f'] = 7\nchange()\n",
+            "def f(): return 1\ndef change():\n    global f\n    f = 7\n",
+            "while True:\n    def f(): return 1\n    if f(): break\n",
+            "def f(): return 1\nif flag: del f\n",
+            "def f(): return 1\nif flag: f = 8\n",
+            "def f(): return 1\ndef change(): globals()['f'] = 7\n",
+        ];
+        let mut visits = 0;
+        std::fs::write(cwd.join("app.py"), inputs[0]).unwrap();
+        visit(
+            files(&cwd, inputs.len(), serde_json::json!([])),
+            &BackendEnvironment::default(),
+            |_| {},
+            |index, selector, program| {
+                let row = program.row(index, selector, Stage::Frontend);
+                let entries = row.entry_bindings.unwrap_or_else(|| {
+                    panic!(
+                        "{}: {}",
+                        index,
+                        serde_json::to_string(row.diagnostics).unwrap()
+                    )
+                });
+                use initializers::Decision::*;
+                if index == 0 {
+                    let entry = program
+                        .modules
+                        .iter()
+                        .find(|m| m.entry_bindings.is_some())
+                        .unwrap();
+                    let candidate = |name: &str| {
+                        let Candidate(id) = entries[name].decision else {
+                            panic!("{name}: {:?}", entries[name])
+                        };
+                        &entry.functions[id.index()].name
+                    };
+                    assert_eq!(candidate("plain"), "py.app.plain");
+                    assert_eq!(candidate("annotation"), "py.app.annotation");
+                    assert_eq!(candidate("final"), "py.app.final_1");
+                    for (name, expected) in [
+                        ("alias", DynamicCallableAliasRequiresModuleDispatch),
+                        ("imported", ImportedBindingRequiresModuleDispatch),
+                        ("_identity", PrivateName),
+                        ("decorated", DecoratedBindingRequiresModuleDispatch),
+                        ("replaced", DynamicReboundBinding),
+                        ("gone", DeletedBinding),
+                        ("task", StatefulCallableRequiresModuleDispatch),
+                        ("closed", ClosureCallableRequiresModuleDispatch),
+                    ] {
+                        assert_eq!(entries[name].decision, expected, "{name}");
+                    }
+                    for name in ["closed", "final"] {
+                        let [prior] = entries[name].superseded.as_slice() else {
+                            panic!("lost {name}")
+                        };
+                        assert_eq!(
+                            entry.functions[prior.index()].name,
+                            format!("py.app.{name}")
+                        );
+                    }
+                    let hidden = entries["closed"].excluded_body.unwrap();
+                    assert_eq!(entry.functions[hidden.index()].name, "py.app.closed_1");
+                } else {
+                    assert!(entries["f"].superseded.is_empty());
+                    assert_eq!(
+                        entries["f"].decision, DynamicModuleBindingRequiresModuleDispatch,
+                        "{}",
+                        inputs[index]
+                    );
+                }
+                if let Some(next) = inputs.get(index + 1) {
+                    std::fs::write(cwd.join("app.py"), next).unwrap();
+                }
+                visits += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(visits, inputs.len());
+    }
+
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     #[test]
     fn each_import_keeps_its_own_stage_on_reuse() {
         use CompilerStage::*;
@@ -1104,24 +1252,14 @@ mod tests {
             "import helper\nimport broken\nclass C:\n    if helper.value:\n        x: int\n",
         )
         .unwrap();
-        let selector = serde_json::json!({"kind": "file", "value": "app.py"});
-        let request = serde_json::from_value(serde_json::json!({
-            "target_minor": 15, "through": "frontend",
-            "filesystem": {
-                "cwd": cwd, "selectors": vec![selector; 3],
-                "roots": [{"kind": "program", "path": cwd}], "search": [0],
-                "aliases": [], "external_packages": [], "explicit_roots": [], "core_roots": [],
-                "providers": [], "machinery_roots": [], "machinery_implementation": [],
-                "native_source_packages": [], "native_support": [],
-                "assessments": [{
-                    "path": broken, "raw_digest": digest,
-                    "diagnostic": {"kind": "syntax", "message": "unmatched ')'", "overrides": []}
-                }],
-                "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32],
-                "normal_none_intrinsics": [0, 0, 0, 0]
-            }
-        }))
-        .unwrap();
+        let request = files(
+            &cwd,
+            3,
+            serde_json::json!([{
+                "path": broken, "raw_digest": digest,
+                "diagnostic": {"kind": "syntax", "message": "unmatched ')'", "overrides": []}
+            }]),
+        );
         let mut visits = 0;
         visit(
             request,

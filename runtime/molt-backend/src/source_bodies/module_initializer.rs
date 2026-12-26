@@ -182,6 +182,7 @@ pub struct ModuleInitializer {
     pub failure_label: i64,
     /// Callable shapes issued by class and callable frames of this source.
     pub callable_declarations: ModuleCallableDeclarations,
+    pub entry_origins: Option<EntryOrigins>,
 }
 
 /// Identity within a source revision. The annotation body and the callable
@@ -192,6 +193,21 @@ enum ModuleCallableEntry {
     Annotation(NodeId),
     TypeValue(NodeId),
 }
+
+/// The constructor of a value stored by the entry frame. The body ordinal
+/// is in the emitted document (initializer first), never a parsed symbol.
+#[derive(Clone, Copy)]
+pub enum EntryOrigin {
+    Definition {
+        body: molt_ir::function_table::FunctionId,
+        decorated: bool,
+        execution: CodeExecutionKind,
+        captures: bool,
+    },
+    Import,
+}
+
+pub type EntryOrigins = BTreeMap<String, EntryOrigin>;
 
 #[derive(Clone, Default)]
 pub struct ModuleCallableDeclarations(BTreeMap<ModuleCallableEntry, ModuleCallableDeclaration>);
@@ -264,6 +280,14 @@ pub enum ModulePublicationRefusal {
 }
 
 impl ModuleInitializer {
+    pub fn body(&self) -> &FunctionIR {
+        &self.function
+    }
+
+    pub fn declared_body(&self, id: molt_ir::function_table::FunctionId) -> Option<&FunctionIR> {
+        self.declared_functions.get(id.index().checked_sub(1)?)
+    }
+
     pub fn has_callable_declarations(&self) -> bool {
         !self.callable_declarations.0.is_empty()
     }
@@ -390,6 +414,22 @@ impl ModuleInitializerRefusal {
 pub fn lower_module_initializer(
     source: &ProgramSource,
     input: ModuleInitializerInput<'_>,
+) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
+    lower_initializer(source, input, false)
+}
+
+/// Capture store origins only for the Rust consumer which binds an entry.
+pub fn lower_entry_initializer(
+    source: &ProgramSource,
+    input: ModuleInitializerInput<'_>,
+) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
+    lower_initializer(source, input, true)
+}
+
+fn lower_initializer(
+    source: &ProgramSource,
+    input: ModuleInitializerInput<'_>,
+    capture_entry: bool,
 ) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
     let tree = source.tree();
     let refused = |id, reason| ModuleInitializerRefusal {
@@ -528,7 +568,10 @@ pub fn lower_module_initializer(
     let publication_index = emit.ops.len();
     emit.emit_effect(OpKind::FrameLocalsSet, [globals.clone()], None);
     emit.module = Some(module.clone());
-    let mut declarations = class::NamespaceDeclarations::default();
+    let mut declarations = class::NamespaceDeclarations {
+        entry: (capture_entry && is_main).then(BTreeMap::new),
+        ..Default::default()
+    };
     emit.namespace = Some(NamespaceEmission {
         source,
         input: &input,
@@ -587,6 +630,7 @@ pub fn lower_module_initializer(
         functions: declared_functions,
         regions: class_regions,
         published: callable_declarations,
+        entry: entry_origins,
         ..
     } = declarations;
     if callable_declarations
@@ -618,6 +662,7 @@ pub fn lower_module_initializer(
         namespace: module,
         publication_index,
         failure_label: SOURCE_FAILURE,
+        entry_origins,
         callable_declarations,
     })
 }

@@ -162,17 +162,54 @@ fn initializer_assembly<'a>(
     function: &'a FunctionIR,
     context: InitializerContext<'a>,
 ) -> Result<(SourceOperationFacts, InitializerAssembly<'a>), String> {
-    let InitializerContext {
-        namespace,
-        dominance,
-        declarations,
-        tree,
-    } = context;
+    let InitializerContext { namespace, .. } = context;
     let ops = &function.ops;
     let module_object_index = ops
         .iter()
         .position(|op| op.kind == OpKind::ModuleNew && op.out.as_deref() == Some(namespace))
         .ok_or("initializer lost its owning module object")?;
+    let mut assembly = InitializerAssembly {
+        module_object_index,
+        stores: Vec::new(),
+        deletes: BTreeSet::new(),
+        open_write: None,
+        declarations: context.declarations,
+    };
+    let mut facts = SourceOperationFacts::default();
+    visit_writes(
+        function,
+        context,
+        |index, op| facts.observe(index, op),
+        |effect| match effect {
+            Effect::Store(store) => assembly.stores.push(store),
+            Effect::Delete(name, ..) => {
+                assembly.deletes.insert(name);
+            }
+            Effect::Open(reason) => assembly.open_write = Some(reason),
+        },
+    )?;
+    Ok((facts, assembly))
+}
+
+enum Effect<'a> {
+    Store(InitializerStore<'a>),
+    Delete(&'a str, usize, bool),
+    Open(wire::OpenNamespaceWrite),
+}
+
+fn visit_writes<'a>(
+    function: &'a FunctionIR,
+    context: InitializerContext<'a>,
+    mut observe: impl FnMut(usize, &'a OpIR),
+    mut write: impl FnMut(Effect<'a>),
+) -> Result<(), String> {
+    let InitializerContext {
+        namespace,
+        dominance,
+        tree,
+        ..
+    } = context;
+    let ops = &function.ops;
     let normal_returns: Vec<_> = ops
         .iter()
         .enumerate()
@@ -181,17 +218,9 @@ fn initializer_assembly<'a>(
         })
         .map(|(index, _)| index)
         .collect();
-    let mut assembly = InitializerAssembly {
-        module_object_index,
-        stores: Vec::new(),
-        deletes: BTreeSet::new(),
-        open_write: None,
-        declarations,
-    };
-    let mut facts = SourceOperationFacts::default();
     let definitions = SimpleDefinitionFacts::compute(&function.params, ops);
     for (index, op) in ops.iter().enumerate() {
-        facts.observe(index, op);
+        observe(index, op);
         let producer = |name: &str| {
             let site = definitions.unique_definition(name)?;
             let SimpleDefinitionSite::Operation(at) = site else {
@@ -207,7 +236,7 @@ fn initializer_assembly<'a>(
                 .s_value
                 .as_deref()
         };
-        let Some(write) = namespace_write(op, namespace, |receiver| {
+        let Some(kind) = namespace_write(op, namespace, |receiver| {
             use molt_ir::runtime_fn_generated::RuntimeFn;
             producer(receiver).is_some_and(|source| {
                 source.kind == OpKind::Call
@@ -217,52 +246,54 @@ fn initializer_assembly<'a>(
         }) else {
             continue;
         };
-        match (write, op.args.as_deref()) {
+        let unconditional = |name: &str| {
+            // A handler may swallow a failed write. Require the
+            // successful continuation on every normal exit.
+            let completed = if ops
+                .get(index + 1)
+                .is_some_and(|next| next.kind == OpKind::CheckException)
+            {
+                index + 1
+            } else {
+                index
+            };
+            // A nested writer can run after this initializer returns.
+            !tree.may_write_global_from_child(name)
+                && !normal_returns.is_empty()
+                && dominance.operation_runs_at_most_once(index)
+                && normal_returns.iter().all(|&ret| {
+                    dominance.definition_available(
+                        SimpleDefinitionSite::Operation(completed),
+                        SimpleProgramPoint::Before(ret),
+                    )
+                })
+        };
+        match (kind, op.args.as_deref()) {
             (NamespaceWrite::ImportAll, Some([_, target])) if target == namespace => {
-                assembly.open_write = Some(wire::OpenNamespaceWrite::ImportAll);
+                write(Effect::Open(wire::OpenNamespaceWrite::ImportAll));
             }
             (NamespaceWrite::Delete, Some([_, key])) => {
                 // The tolerant delete of globals().pop uses the current
                 // frame's globals, represented by a None receiver.
                 if let Some(name) = literal(key) {
-                    assembly.deletes.insert(name);
+                    write(Effect::Delete(name, index, unconditional(name)));
                 } else {
-                    assembly.open_write = Some(wire::OpenNamespaceWrite::ComputedDelete);
+                    write(Effect::Open(wire::OpenNamespaceWrite::ComputedDelete));
                 }
             }
             (NamespaceWrite::Store, Some([_, key, value])) => {
                 let Some(name) = literal(key) else {
-                    assembly.open_write = Some(wire::OpenNamespaceWrite::ComputedStore);
+                    write(Effect::Open(wire::OpenNamespaceWrite::ComputedStore));
                     continue;
                 };
-                // A handler may swallow a failed store. Require the
-                // successful continuation on every normal exit.
-                let completed = if ops
-                    .get(index + 1)
-                    .is_some_and(|next| next.kind == OpKind::CheckException)
-                {
-                    index + 1
-                } else {
-                    index
-                };
-                // A nested writer can run after this initializer returns.
-                let unconditional = !tree.may_write_global_from_child(name)
-                    && !normal_returns.is_empty()
-                    && dominance.operation_runs_at_most_once(index)
-                    && normal_returns.iter().all(|&ret| {
-                        dominance.definition_available(
-                            SimpleDefinitionSite::Operation(completed),
-                            SimpleProgramPoint::Before(ret),
-                        )
-                    });
-                assembly.stores.push(InitializerStore {
+                write(Effect::Store(InitializerStore {
                     index,
                     name,
                     value,
                     source_line: op.source_line,
-                    unconditional,
+                    unconditional: unconditional(name),
                     producer: producer(value),
-                });
+                }));
             }
             (NamespaceWrite::ImportAll, _) => {
                 return Err("initializer lost its star-import destination".into());
@@ -273,8 +304,13 @@ fn initializer_assembly<'a>(
             (NamespaceWrite::Store, _) => return Err("initializer lost its store operands".into()),
         }
     }
-    Ok((facts, assembly))
+    Ok(())
 }
+
+mod entry;
+#[cfg(test)]
+pub(super) use entry::Decision;
+pub(super) use entry::{EntryBindings, entry_bindings};
 
 #[derive(Clone)]
 pub(super) struct ImportInputs {
