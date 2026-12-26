@@ -370,7 +370,9 @@ fn init_scalar_subclass_layout(
         .as_ptr()
         .expect("validated scalar class");
     unsafe {
-        crate::object::class_storage::class_declare(class, declaration);
+        use crate::object::class_storage::{ClassDeclaration, class_declare};
+        class_declare(class, declaration);
+        class_declare(class, ClassDeclaration::NativeState);
     }
 }
 
@@ -883,11 +885,23 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             .as_ptr()
             .expect("validated intrinsic class");
         unsafe {
-            crate::object::class_storage::class_declare(
-                class,
-                crate::object::class_storage::ClassDeclaration::IntrinsicLayout,
-            );
+            use crate::object::class_storage::{ClassDeclaration, class_declare};
+            class_declare(class, ClassDeclaration::IntrinsicLayout);
+            class_declare(class, ClassDeclaration::NativeState);
         }
+    }
+    // Native state that the storage of a plain object holds.
+    for bits in [
+        io_base,
+        encoding_map,
+        coroutine_wrapper,
+        async_generator_asend,
+        async_generator_athrow,
+        builtin_method,
+    ] {
+        use crate::object::class_storage::{ClassDeclaration, class_declare};
+        let class = obj_from_bits(bits).as_ptr().expect("validated class");
+        unsafe { class_declare(class, ClassDeclaration::NativeState) };
     }
 
     let _ = molt_class_set_base_attached_body(_py, object, MoltObject::none().bits());

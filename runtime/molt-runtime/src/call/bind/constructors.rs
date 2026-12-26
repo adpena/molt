@@ -140,8 +140,8 @@ pub(super) unsafe fn call_type_with_arguments(
             // path that also runs `__init_subclass__` and class slot
             // setup inline.  Otherwise dispatch to the user's override.
             use crate::object::class_storage::ClassConstructor;
-            let new_lookup = match ClassConstructor::sealed(_py, call_ptr)
-                .and_then(|constructor| constructor.callable(_py, call_ptr))
+            let (constructor, new_lookup) = match ClassConstructor::sealed(_py, call_ptr)
+                .and_then(|own| Ok((own, own.callable(_py, call_ptr)?)))
             {
                 Ok(value) => value,
                 Err(()) => {
@@ -176,7 +176,7 @@ pub(super) unsafe fn call_type_with_arguments(
                 let new_bits = new_lookup.expect("non-default __new__ must resolve");
                 // `type.__call__` lends its arguments to each constructor
                 // phase; only receiver insertion promotes its positional span.
-                match arguments.constructor_child(Some(class_bits), pos_args) {
+                match arguments.constructor_phase(constructor, class_bits, pos_args) {
                     Ok(new_arguments) => call_bind_with_arguments(_py, new_bits, new_arguments),
                     Err(err) => {
                         dec_ref_bits(_py, kwargs_bits);

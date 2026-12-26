@@ -3517,6 +3517,7 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     24,
     25,
     26,
+    27,
     63,
     62,
     48,
@@ -3584,6 +3585,7 @@ macro_rules! define_class_declarations {
             StructSequence = 1 << 24,
             DisallowInstantiation = 1 << 25,
             AbstractSyntaxNode = 1 << 26,
+            NativeState = 1 << 27,
         }
     };
 }
@@ -7655,12 +7657,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x9d68381eb1dc4b57;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8f5012610072f804;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_9d68381eb1dc4b57_", $mode)
+        concat!("molt_generated_object_abi_8f5012610072f804_", $mode)
     };
 }

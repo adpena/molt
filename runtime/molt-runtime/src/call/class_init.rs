@@ -232,8 +232,8 @@ pub(crate) unsafe fn construct_exception_from_args(
             );
         }
 
-        let Ok(new) = ClassConstructor::sealed(_py, class_ptr)
-            .and_then(|constructor| constructor.callable(_py, class_ptr))
+        let Ok((constructor, new)) = ClassConstructor::sealed(_py, class_ptr)
+            .and_then(|own| Ok((own, own.callable(_py, class_ptr)?)))
         else {
             return MoltObject::none().bits();
         };
@@ -296,8 +296,8 @@ pub(crate) unsafe fn construct_exception_from_args(
             // `type.__call__` lends its arguments to each constructor
             // phase; the phase retains its own argument vector.
             let new_bits = new.expect("another constructor was found");
-            let result = match arguments.constructor_child(Some(class_bits), arguments.positional())
-            {
+            let positional = arguments.positional();
+            let result = match arguments.constructor_phase(constructor, class_bits, positional) {
                 Ok(child) => crate::call::bind::call_bind_with_arguments(_py, new_bits, child),
                 Err(error) => error,
             };
@@ -451,7 +451,7 @@ pub(crate) unsafe fn construct_regular_class(
         });
         let instance = match new {
             Some(new) => {
-                match arguments.constructor_child(Some(class_bits), arguments.positional()) {
+                match arguments.constructor_phase(constructor, class_bits, arguments.positional()) {
                     Ok(child) => crate::call::bind::call_bind_with_arguments(py, new, child),
                     Err(error) => error,
                 }

@@ -161,6 +161,8 @@ impl PositionalArguments<'_> {
 pub(crate) enum ReceiverOrigin {
     Explicit,
     Bound,
+    /// `type.__call__` runs the native `tp_new` of this class.
+    TypeCall,
 }
 
 /// The consuming call's arguments: CPython's value-stack operands of a CALL,
@@ -540,6 +542,21 @@ impl<'a, 'py> CallArguments<'a, 'py> {
             }
         };
         CallArguments::capi(self.py, receiver, positional, mapping)
+    }
+
+    /// The phase that runs `constructor`. A Python one reads `__new__` and
+    /// calls it as a program does; a native one is `tp_new` itself.
+    pub(crate) fn constructor_phase<'b>(
+        &'b self,
+        constructor: crate::object::class_storage::ClassConstructor,
+        class: u64,
+        positional: &'b [u64],
+    ) -> Result<CallArguments<'b, 'py>, u64> {
+        let mut child = self.constructor_child(Some(class), positional)?;
+        if constructor != crate::object::class_storage::ClassConstructor::Python {
+            child.receiver_origin = ReceiverOrigin::TypeCall;
+        }
+        Ok(child)
     }
 
     /// Allocate an owned inspection only at a constructor branch that actually

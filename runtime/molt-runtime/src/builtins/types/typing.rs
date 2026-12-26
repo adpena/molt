@@ -152,7 +152,7 @@ impl Class {
                 _ => Some(NameId::Typing.as_str()),
             },
             layout_size: bytes as i64,
-            instance_shape: shape,
+            native_state: shape,
             native_slots: Some(ClassSlotPolicy {
                 allows_dict: matches!(self, TypeVar | ParamSpec | TypeVarTuple),
                 allows_weakref: matches!(

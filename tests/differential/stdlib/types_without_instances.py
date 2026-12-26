@@ -1582,6 +1582,106 @@ class NodeAfter(_ast.AST):
 for state in ["replaced", "written back"]:
     for cls in [_ast.Pass, NodePlain, NodeBefore, NodeAfter]:
         print(state, cls.__name__, outcome(cls), outcome(object.__new__, cls))
-    for cls in [_ast.Pass, NodePlain, NodeAfter]:
-        print(state, cls.__name__, outcome(node_new, cls))
+    for cls in [_ast.AST, _ast.Pass, NodePlain, NodeBefore, NodeAfter, int, 1]:
+        print(state, cls, outcome(node_new, cls))
+    print(state, outcome(node_new))
     _ast.AST.__new__ = node_new
+
+
+# Each native `__new__` asks one question of the class that it receives.
+for owner in [
+    collections.deque,
+    collections.OrderedDict,
+    functools.partial,
+    itertools.chain,
+    itertools.count,
+    operator.itemgetter,
+    types.GenericAlias,
+    types.ModuleType,
+    types.SimpleNamespace,
+    weakref.ref,
+    property,
+    super,
+    type,
+]:
+    print(owner.__name__, outcome(owner.__new__), outcome(owner.__new__, 1))
+    print("  int", outcome(owner.__new__, int))
+    print("  object", outcome(lambda: object.__new__(type("C", (owner,), {}))))
+print(outcome(lambda: types.GenericAlias.__new__(list, int, int)))
+print(outcome(lambda: itertools.count.__new__(int, 1, 1)))
+
+
+# Two bases that each have their own native state cannot share an instance. A
+# class with no state, or with only a dictionary or a weak list, joins any base.
+class Plain:
+    pass
+
+
+class Slot:
+    __slots__ = ("value",)
+
+
+class Dictionary:
+    __slots__ = ("__dict__",)
+
+
+class Weak:
+    __slots__ = ("__weakref__",)
+
+
+PARENTS = [
+    Plain,
+    Slot,
+    Dictionary,
+    Weak,
+    _ast.AST,
+    _ast.Pass,
+    _io._IOBase,
+    _io._RawIOBase,
+    _io.BytesIO,
+    _io.FileIO,
+    _io.StringIO,
+    types.ModuleType,
+    types.SimpleNamespace,
+    collections.OrderedDict,
+    collections.defaultdict,
+    collections.deque,
+    functools.partial,
+    itertools.chain,
+    itertools.count,
+    weakref.ref,
+    classmethod,
+    dict,
+    float,
+    frozenset,
+    int,
+    list,
+    property,
+    str,
+    super,
+    tuple,
+    Exception,
+    ExceptionGroup,
+    ImportError,
+    KeyError,
+    OSError,
+    StopIteration,
+    SystemExit,
+    UnicodeDecodeError,
+    ValueError,
+]
+for first in PARENTS:
+    refusals = {}
+    for second in PARENTS:
+        try:
+            pair = type("Pair", (first, second), {})
+        except TypeError as error:
+            # 3.12 breaks the line in the text of an inconsistent MRO.
+            text = str(error).split("\n")[0].split(" order ")[0]
+            refusals.setdefault(text, []).append(second.__name__)
+        else:
+            print(first.__name__, "+", second.__name__, "is a", pair.__base__.__name__)
+    for text, names in refusals.items():
+        print(first.__name__, "refuses", *names, "with", text)
+for parents in [(Plain, Weak, _ast.AST), (Weak, Plain, _io._IOBase), (Slot, Plain, Weak)]:
+    print(type("Three", parents, {}).__base__.__name__)

@@ -589,11 +589,9 @@ fn wrapper_method(
     let args = &call.positional;
     let keywords = call.keyword_view();
     if matches!(operation, WrapperOperation::New) {
-        let Some((_, class)) = crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            kind.class(py),
-            args.first().copied(),
-        ) else {
+        let Some((_, class)) =
+            crate::builtins::type_ops::native_subtype(py, kind.class(py), args.first().copied())
+        else {
             return MoltObject::none().bits();
         };
         let instance = unsafe { alloc_instance_for_class(py, class) };

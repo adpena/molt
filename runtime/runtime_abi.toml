@@ -386,6 +386,7 @@ variants = [
   { name = "CName", value = 9, doc = "Physical native tp_name, distinct from public name and qualified name." },
   { name = "StructSequence", value = 10, doc = "Exact immutable native struct-sequence specification, or Missing." },
   { name = "FullyQualifiedName", value = 11, doc = "CPython's `%T`: `module.qualname` for a heap type (no module for\n`builtins` or `__main__`), the type's own name otherwise. A new str." },
+  { name = "PythonConstructor", value = 12, doc = "True when the runtime constructor of the class is a Python `__new__`, which\nCPython calls `slot_tp_new`. Missing for a native constructor." },
 ]
 
 [cpython_hook_enums.TypeAttributeField]
@@ -1505,6 +1506,7 @@ SemanticPolicySealed = 12
 StructSequence = 24
 DisallowInstantiation = 25
 AbstractSyntaxNode = 26
+NativeState = 27
 
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
@@ -1753,7 +1755,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "9d68381eb1dc4b57"
+fingerprint = "8f5012610072f804"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

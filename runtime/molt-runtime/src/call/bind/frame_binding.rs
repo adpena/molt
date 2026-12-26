@@ -322,6 +322,10 @@ pub(super) unsafe fn function_binding_shape(
         // write that refreshes the binder flag.
         full_binder |= !kwdefaults.is_none();
         full_binder |= positional_default_count(py, func_ptr).is_none();
+        // Only the binder admits the class that a native `__new__` receives.
+        full_binder |=
+            crate::builtins::functions::native_callable::admitted_constructor(py, func_ptr)
+                .is_some();
         FunctionBindingShape { full_binder }
     }
 }
@@ -416,6 +420,7 @@ pub(super) unsafe fn call_function_with_arguments(
             _py,
             func_ptr,
             args.positional().first().copied(),
+            args.receiver_origin,
         ) {
             return MoltObject::none().bits();
         }

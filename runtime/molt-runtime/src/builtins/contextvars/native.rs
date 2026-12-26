@@ -89,7 +89,7 @@ fn layout<T>(shape: ObjectShapeId, weakref: bool) -> RuntimeClassLayout {
         layout_size: (std::mem::size_of::<T>()
             + std::mem::size_of::<molt_codegen_abi::InstanceDictTail>())
             as i64,
-        instance_shape: Some(shape),
+        native_state: Some(shape),
         native_slots: Some(ClassSlotPolicy {
             allows_dict: false,
             allows_weakref: weakref,
@@ -113,7 +113,7 @@ fn class(
     if cached != 0 {
         return cached;
     }
-    let context_shape = layout.instance_shape.filter(|shape| {
+    let context_shape = layout.native_state.filter(|shape| {
         matches!(
             shape,
             ObjectShapeId::Context | ObjectShapeId::ContextVar | ObjectShapeId::ContextToken
@@ -567,8 +567,7 @@ pub(crate) fn molt_contextvars_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let declaring = context_class(py);
         if declaring == 0
-            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
-                .is_none()
+            || crate::builtins::type_ops::native_subtype(py, declaring, Some(class)).is_none()
         {
             return none();
         }
@@ -587,8 +586,7 @@ pub(crate) fn molt_contextvars_token_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let declaring = token_class(py);
         if declaring == 0
-            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
-                .is_none()
+            || crate::builtins::type_ops::native_subtype(py, declaring, Some(class)).is_none()
         {
             return none();
         }
@@ -609,8 +607,7 @@ pub(crate) fn molt_contextvars_var_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let declaring = variable_class(py);
         if declaring == 0
-            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
-                .is_none()
+            || crate::builtins::type_ops::native_subtype(py, declaring, Some(class)).is_none()
         {
             return none();
         }

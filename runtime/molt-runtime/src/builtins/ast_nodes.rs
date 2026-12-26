@@ -186,7 +186,7 @@ fn base_type(py: &PyToken<'_>) -> u64 {
         semantics: ClassSemanticPolicy::heap(false, true),
         native_module: Some("ast"),
         layout_size: std::mem::size_of::<molt_codegen_abi::InstanceDictTail>() as i64,
-        instance_shape: None,
+        native_state: Some(crate::object::ObjectShapeId::Plain),
         native_slots: Some(ClassSlotPolicy {
             allows_dict: true,
             allows_weakref: false,

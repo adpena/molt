@@ -1269,6 +1269,7 @@ pub(crate) unsafe fn class_set_instance_shape_id(class_ptr: *mut u8, shape: Obje
         return false;
     }
     unsafe {
+        class_storage::class_declare(class_ptr, class_storage::ClassDeclaration::NativeState);
         (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
             let current = policy.instance_shape();
             (current == ObjectShapeId::Plain as u16 || current == shape as u16).then_some(
@@ -1342,6 +1343,7 @@ pub(crate) unsafe fn class_set_exception_layout_root(
         return false;
     }
     unsafe {
+        class_storage::class_declare(class_ptr, class_storage::ClassDeclaration::NativeState);
         (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
             let current = policy.exception_root();
             (current == Some(Base) || current == Some(root)).then_some(
@@ -1472,6 +1474,7 @@ pub(crate) unsafe fn class_set_instance_type_id(class_ptr: *mut u8, type_id: u32
         return false;
     }
     unsafe {
+        class_storage::class_declare(class_ptr, class_storage::ClassDeclaration::NativeState);
         (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
             let current = policy.instance_kind();
             (current == 0 || current == type_id).then_some(

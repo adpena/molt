@@ -49,8 +49,9 @@ pub(crate) fn native_subtype(
 
 /// The receiver of a Python-level `declaring.__new__`. CPython's
 /// `tp_new_wrapper` refuses a class that `declaring` cannot make, before the
-/// constructor reads its own arguments. Native code that makes an object never
-/// asks this; it uses `native_subtype`.
+/// constructor reads its own arguments. The admission of a native call asks it,
+/// and `object.__new__`, which compiled code enters without that admission.
+/// Native code that makes an object uses `native_subtype`.
 pub(crate) fn native_constructor_receiver(
     py: &PyToken<'_>,
     declaring: u64,

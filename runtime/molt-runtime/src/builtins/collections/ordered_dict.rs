@@ -404,7 +404,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             layout_size: (std::mem::size_of::<OrderedDict>()
                 + std::mem::size_of::<molt_codegen_abi::DictSubclassTail>())
                 as i64,
-            instance_shape: Some(ObjectShapeId::CollectionsOrderedDict),
+            native_state: Some(ObjectShapeId::CollectionsOrderedDict),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
                 allows_weakref: true,
@@ -449,7 +449,7 @@ fn view_class(py: &PyToken<'_>, kind: DictionaryViewKind) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<DictionaryViewPayload>() as i64,
-            instance_shape: None,
+            native_state: None,
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: false,
                 allows_weakref: false,

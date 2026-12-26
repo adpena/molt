@@ -449,32 +449,9 @@ pub(crate) fn molt_generic_alias_type_new_attached_body(
     args_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let cls_obj = obj_from_bits(cls_bits);
-        let Some(cls_ptr) = cls_obj.as_ptr() else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "GenericAlias.__new__ expects type",
-            );
-        };
-        unsafe {
-            if object_type_id(cls_ptr) != TYPE_ID_TYPE {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "GenericAlias.__new__ expects type",
-                );
-            }
-        }
-        let builtins = builtin_classes(_py);
-        let is_generic_alias_subtype =
-            cls_bits == builtins.generic_alias || issubclass_bits(cls_bits, builtins.generic_alias);
-        if !is_generic_alias_subtype {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "GenericAlias.__new__ expected GenericAlias subtype",
-            );
+        let declaring = builtin_classes(_py).generic_alias;
+        if crate::builtins::type_ops::native_subtype(_py, declaring, Some(cls_bits)).is_none() {
+            return MoltObject::none().bits();
         }
 
         let out_bits = molt_generic_alias_new_attached_body(_py, origin_bits, args_bits);

@@ -66,7 +66,7 @@ pub(crate) extern "C" fn weakref_new_method(__context: u64, args: u64, kwargs: u
         ) else {
             return MoltObject::none().bits();
         };
-        let Some((class, _)) = crate::builtins::type_ops::native_constructor_receiver(
+        let Some((class, _)) = crate::builtins::type_ops::native_subtype(
             py,
             builtin_classes(py).reference_type,
             call.positional.first().copied(),

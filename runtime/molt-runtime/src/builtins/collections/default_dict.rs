@@ -103,7 +103,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             layout_size: (std::mem::size_of::<DefaultDict>()
                 + std::mem::size_of::<molt_codegen_abi::DictSubclassTail>())
                 as i64,
-            instance_shape: Some(ObjectShapeId::CollectionsDefaultDict),
+            native_state: Some(ObjectShapeId::CollectionsDefaultDict),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: false,
                 allows_weakref: false,

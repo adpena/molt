@@ -1112,18 +1112,45 @@ pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> 
         })
     }
 }
+/// The class whose native constructor `function` publishes, when the admission of
+/// a call must ask `tp_new_wrapper`'s question. A C type's own wrapper asks it,
+/// and so does the body of `object.__new__`, which compiled code also enters.
+pub(crate) unsafe fn admitted_constructor(py: &PyToken<'_>, function: *mut u8) -> Option<u64> {
+    unsafe {
+        if Field::Name.load(function) != Some(crate::NameId::DunderNew.bits(py))
+            || crate::cpython_abi_hooks::is_cext_callable(function)
+        {
+            return None;
+        }
+        let new = MoltObject::from_ptr(function).bits();
+        crate::object::class_storage::native_new_declarer(py, new)
+            .filter(|&declaring| declaring != builtin_classes(py).object)
+    }
+}
+
 /// Receiver validation for direct Python calls, before variadic ABI packing.
+/// CPython asks the question of `tp_new_wrapper` here for every native `__new__`,
+/// so no constructor body asks it. `type.__call__` runs `tp_new` itself.
 pub(crate) unsafe fn admit_native_call(
     py: &PyToken<'_>,
     function: *mut u8,
     receiver: Option<u64>,
+    origin: crate::call::bind::ReceiverOrigin,
 ) -> bool {
     unsafe {
         let Some(kind) = NativeCallableKind::from_class(py, object_class_bits(function)) else {
             return true;
         };
         if !kind.is_descriptor() {
-            return true;
+            // A foreign class is no managed receiver; the body refuses it.
+            return origin == crate::call::bind::ReceiverOrigin::TypeCall
+                || admitted_constructor(py, function).is_none_or(|declaring| {
+                    use crate::builtins::type_ops::native_constructor_receiver;
+                    receiver
+                        .and_then(|class| obj_from_bits(class).as_ptr())
+                        .is_some_and(|class| object_type_id(class) == crate::TYPE_ID_FOREIGN)
+                        || native_constructor_receiver(py, declaring, receiver).is_some()
+                });
         }
         let (owner, instance) = if kind == NativeCallableKind::ClassMethodDescriptor {
             (receiver, None)
@@ -1177,7 +1204,8 @@ pub(crate) unsafe fn admit_native_noargs(
             return Some(true);
         }
         let owner = match receiver_origin {
-            crate::call::bind::ReceiverOrigin::Explicit => NativeDescriptorReceiver::borrowed(
+            crate::call::bind::ReceiverOrigin::Explicit
+            | crate::call::bind::ReceiverOrigin::TypeCall => NativeDescriptorReceiver::borrowed(
                 Field::Owner
                     .load(function)
                     .unwrap_or(MoltObject::none().bits()),
@@ -1239,18 +1267,26 @@ pub(crate) unsafe fn admit_native_callable(
     callable: u64,
     positional: &[u64],
 ) -> bool {
+    use crate::call::bind::ReceiverOrigin as Origin;
     unsafe {
         let Some(pointer) = obj_from_bits(callable).as_ptr() else {
             return true;
         };
         match object_type_id(pointer) {
-            TYPE_ID_FUNCTION => admit_native_call(py, pointer, positional.first().copied()),
+            TYPE_ID_FUNCTION => {
+                admit_native_call(py, pointer, positional.first().copied(), Origin::Explicit)
+            }
             TYPE_ID_BOUND_METHOD => {
                 let Some(function) = obj_from_bits(bound_method_func_bits(pointer)).as_ptr() else {
                     return true;
                 };
                 object_type_id(function) != TYPE_ID_FUNCTION
-                    || admit_native_call(py, function, Some(bound_method_self_bits(pointer)))
+                    || admit_native_call(
+                        py,
+                        function,
+                        Some(bound_method_self_bits(pointer)),
+                        Origin::Bound,
+                    )
             }
             _ => true,
         }

@@ -206,11 +206,8 @@ pub(crate) fn exact_receiver(
     call: &Arguments<'_, '_>,
     declaring: u64,
 ) -> Option<*mut u8> {
-    let (class, ptr) = crate::builtins::type_ops::native_constructor_receiver(
-        py,
-        declaring,
-        call.positional.first().copied(),
-    )?;
+    let (class, ptr) =
+        crate::builtins::type_ops::native_subtype(py, declaring, call.positional.first().copied())?;
     if class != declaring {
         let base = crate::builtins::classes::class_tp_name_text(py, declaring);
         let name = crate::builtins::classes::class_tp_name_text(py, class);
@@ -382,11 +379,8 @@ pub(crate) extern "C" fn traceback_new(__context: u64, args: u64, kwargs: u64) -
 
 unsafe fn owner(py: &PyToken<'_>, call: &Arguments<'_, '_>, base: u64) -> Option<(u64, *mut u8)> {
     unsafe {
-        let (class, ptr) = crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            base,
-            call.positional.first().copied(),
-        )?;
+        let (class, ptr) =
+            crate::builtins::type_ops::native_subtype(py, base, call.positional.first().copied())?;
         crate::object::class_finish_definition(py, ptr).ok()?;
         Some((class, ptr))
     }

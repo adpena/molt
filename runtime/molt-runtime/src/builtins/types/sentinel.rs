@@ -101,7 +101,7 @@ pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: SentinelPayload::INSTANCE_BYTES as i64,
-            instance_shape: Some(ObjectShapeId::TypesSentinel),
+            native_state: Some(ObjectShapeId::TypesSentinel),
             native_slots: Some(ClassSlotPolicy::default()),
         },
         |owner, dict| {

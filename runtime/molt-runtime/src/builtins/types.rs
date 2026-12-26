@@ -250,7 +250,9 @@ pub(crate) struct RuntimeClassLayout {
     /// Python-defined runtime helpers leave this absent.
     pub native_module: Option<&'static str>,
     pub layout_size: i64,
-    pub instance_shape: Option<crate::object::ObjectShapeId>,
+    /// The type has state that its base has not, held in this shape. `Plain`
+    /// is state in the storage that every object with a dictionary has.
+    pub native_state: Option<crate::object::ObjectShapeId>,
     pub native_slots: Option<crate::object::class_storage::ClassSlotPolicy>,
 }
 
@@ -259,7 +261,7 @@ impl RuntimeClassLayout {
         semantics: ClassSemanticPolicy::heap(false, true),
         native_module: None,
         layout_size: std::mem::size_of::<molt_codegen_abi::InstanceDictTail>() as i64,
-        instance_shape: None,
+        native_state: None,
         native_slots: None,
     };
 }
@@ -287,7 +289,7 @@ pub(crate) fn init_cached_runtime_class_with_base(
         semantics,
         native_module,
         layout_size,
-        instance_shape,
+        native_state,
         native_slots,
     } = layout;
     if exception_pending(_py) {
@@ -308,7 +310,7 @@ pub(crate) fn init_cached_runtime_class_with_base(
         if let Some(policy) = native_slots {
             unsafe { crate::object::class_storage::class_declare_native_slots(class_ptr, policy) };
         }
-        if let Some(shape) = instance_shape
+        if let Some(shape) = native_state
             && !unsafe { crate::object::class_set_instance_shape_id(class_ptr, shape) }
         {
             return runtime_class_init_failed(_py, class_bits, name);
@@ -1083,7 +1085,7 @@ mod tests {
                     semantics: ClassSemanticPolicy::heap(true, true),
                     native_module: None,
                     layout_size: 0,
-                    instance_shape: None,
+                    native_state: None,
                     native_slots: None,
                 },
                 |_class, _dict| false,

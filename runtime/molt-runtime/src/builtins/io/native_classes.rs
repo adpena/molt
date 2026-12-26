@@ -96,7 +96,7 @@ fn layout<T>(shape: ObjectShapeId, instance_dict: bool) -> RuntimeClassLayout {
         layout_size: (std::mem::size_of::<T>()
             + std::mem::size_of::<molt_codegen_abi::InstanceDictTail>())
             as i64,
-        instance_shape: Some(shape),
+        native_state: Some(shape),
         native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
             allows_dict: instance_dict,
             allows_weakref: instance_dict,

@@ -123,7 +123,11 @@ fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name
         crate::object::class_storage::class_declare_native_slots(
             class_ptr,
             crate::object::class_storage::ClassSlotPolicy::default(),
-        )
+        );
+        crate::object::class_storage::class_declare(
+            class_ptr,
+            crate::object::class_storage::ClassDeclaration::NativeState,
+        );
     };
     let builtins = builtin_classes(py);
     if !unsafe {

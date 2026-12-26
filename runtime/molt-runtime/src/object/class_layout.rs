@@ -530,13 +530,7 @@ impl BaseSelection {
             let has_slots = introduces_slots(py, class)?;
             let bases = class_bases_vec(class_bases_bits(class));
             let best = self.select(py, &bases)?;
-            let inherited = NativeLayout::inherited(best);
-            let introduces = class_declares(class, ClassDeclaration::IntrinsicLayout)
-                || class_declares(class, ClassDeclaration::IntValue)
-                || class_declares(class, ClassDeclaration::FloatValue)
-                || NativeLayout::of(class) != inherited
-                || has_slots;
-            let owner = if introduces {
+            let owner = if has_slots || class_declares(class, ClassDeclaration::NativeState) {
                 bits
             } else {
                 best.map_or(bits, |base| base.owner)

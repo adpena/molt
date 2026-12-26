@@ -86,6 +86,23 @@ unsafe fn runtime_builtin_slot(
     }
 }
 
+/// Whether the runtime constructor of `tp` is a Python one. The class owns that
+/// fact: a deleted `__new__` never gives the native slot back.
+unsafe fn has_python_constructor(
+    bridge: &crate::bridge::ObjectBridge,
+    tp: *mut PyTypeObject,
+) -> bool {
+    bridge.type_uses_runtime_slots(tp)
+        && bridge
+            .molt_handle_for_pyobj(tp.cast())
+            .is_some_and(|class| {
+                let field = crate::hooks::TypeMetadataField::PythonConstructor;
+                let answer =
+                    unsafe { (crate::hooks::hooks_or_stubs().type_metadata)(class.bits(), field) };
+                matches!(answer.decode(), crate::hooks::DecodedHandleResult::Ok(_))
+            })
+}
+
 /// Restrict only actual runtime native declarations. Ordinary Python classes
 /// derive their protocols from special methods even when a native base exposes
 /// only one of the same-name slots (e.g. dict/set subclasses have both lengths).
@@ -390,6 +407,11 @@ impl Mutation {
                             // CPython update_one_slot: the C __new__ wrapper
                             // preserves the already selected native constructor.
                             specific = slot_wrapper_ptr(current, *slot);
+                        } else if *slot == SlotWrapper::Direct(DirectSlot::New)
+                            && has_python_constructor(bridge, current)
+                        {
+                            use_generic = true;
+                            generic = row.base.function;
                         } else if let Some(function) =
                             runtime_builtin_slot(bridge, current, descriptor, row)
                         {

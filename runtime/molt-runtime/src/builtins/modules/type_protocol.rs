@@ -148,7 +148,7 @@ pub(crate) fn molt_module_type_new_attached_body(
         if call_vararg_kwargs(py, crate::NameId::DunderNew.as_str(), kwargs_bits).is_none() {
             return MoltObject::none().bits();
         }
-        let Some((_, class_ptr)) = crate::builtins::type_ops::native_constructor_receiver(
+        let Some((_, class_ptr)) = crate::builtins::type_ops::native_subtype(
             py,
             builtin_classes(py).module,
             args.first().copied(),

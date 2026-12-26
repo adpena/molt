@@ -179,7 +179,7 @@ pub(crate) fn mappingproxy_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: MappingProxyPayload::INSTANCE_BYTES as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::TypesMappingProxy),
+            native_state: Some(crate::object::ObjectShapeId::TypesMappingProxy),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class_bits, dict_ptr| {
@@ -497,7 +497,7 @@ pub(crate) fn frame_locals_proxy_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: molt_codegen_abi::FrameLocalsProxyTail::INSTANCE_BYTES as i64,
-            instance_shape: Some(crate::object::ObjectShapeId::TypesFrameLocalsProxy),
+            native_state: Some(crate::object::ObjectShapeId::TypesFrameLocalsProxy),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class_bits, dict_ptr| {
@@ -575,7 +575,7 @@ pub(crate) fn method_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<BoundMethodPayload>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::native(
                 crate::TYPE_ID_BOUND_METHOD,
             )),
@@ -635,7 +635,7 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(true),
             native_module: Some(crate::NameId::PublicTypes.as_str()),
             layout_size: std::mem::size_of::<InstanceDictTail>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
                 allows_weakref: false,
@@ -656,7 +656,7 @@ pub(crate) fn capsule_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<InstanceDictTail>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         &[],
@@ -718,7 +718,7 @@ pub(crate) fn cell_class(_py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
             layout_size: std::mem::size_of::<CellPayload>() as i64,
-            instance_shape: None,
+            native_state: Some(crate::object::ObjectShapeId::Plain),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class_bits, dict_ptr| {

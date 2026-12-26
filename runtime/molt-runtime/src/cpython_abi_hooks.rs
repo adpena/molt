@@ -3879,6 +3879,13 @@ unsafe extern "C" fn hook_type_metadata(
                 }
                 doc
             }
+            TypeMetadataField::PythonConstructor => {
+                use crate::object::class_storage::ClassConstructor;
+                if ClassConstructor::of(class) != ClassConstructor::Python {
+                    return OwnedHandleResult::missing();
+                }
+                crate::MoltObject::from_bool(true).bits()
+            }
             TypeMetadataField::SolidOwner => {
                 match crate::object::class_layout::class_solid_owner(py, type_bits) {
                     Ok(owner) => owner,

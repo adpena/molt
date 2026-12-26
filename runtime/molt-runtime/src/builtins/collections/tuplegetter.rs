@@ -100,7 +100,7 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
             semantics: ClassSemanticPolicy::heap(true, false),
             native_module: Some("collections"),
             layout_size: size_of::<TupleGetterPayload>() as i64,
-            instance_shape: Some(ObjectShapeId::CollectionsTupleGetter),
+            native_state: Some(ObjectShapeId::CollectionsTupleGetter),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
         |class, dict| {

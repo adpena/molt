@@ -692,24 +692,11 @@ impl ClassConstructor {
     }
 
     /// CPython's `type_ready_set_new`: a class starts with the constructor of
-    /// its best base. A native constructor other than `object`'s implies native
-    /// storage, so its class is the best base even where the layout facts do
-    /// not state that storage.
+    /// its best base.
     unsafe fn inherited(py: &PyToken<'_>, class: *mut u8) -> Result<Self, ()> {
         unsafe {
-            let Some(best) = super::class_layout::class_layout_base(py, class)? else {
-                return Ok(Self::Object);
-            };
-            let bases = crate::class_bases_vec(crate::class_bases_bits(class));
-            let base = std::iter::once(best)
-                .chain(
-                    bases
-                        .iter()
-                        .filter_map(|&b| crate::obj_from_bits(b).as_ptr()),
-                )
-                .find(|&base| native_constructor_class(base).is_some())
-                .unwrap_or(best);
-            Ok(Self::of(base))
+            let best = super::class_layout::class_layout_base(py, class)?;
+            Ok(best.map_or(Self::Object, |base| Self::of(base)))
         }
     }
 
@@ -763,7 +750,7 @@ unsafe fn own_new(py: &PyToken<'_>, class: *mut u8) -> Option<u64> {
 }
 
 /// The class that a native `__new__` belongs to. None for any other value.
-unsafe fn native_new_declarer(py: &PyToken<'_>, new: u64) -> Option<u64> {
+pub(crate) unsafe fn native_new_declarer(py: &PyToken<'_>, new: u64) -> Option<u64> {
     unsafe { crate::cpython_abi_hooks::builtin_slot_owner(py, new, crate::NameId::DunderNew) }
 }
 
@@ -832,21 +819,37 @@ pub(crate) unsafe fn native_constructor_class(class: *mut u8) -> Option<*mut u8>
     }
 }
 
-/// The class whose native `__new__` can make the instances of `class`.
-unsafe fn native_new_owner(py: &PyToken<'_>, class: *mut u8) -> Option<u64> {
+/// Whether two classes have one native `tp_new`. The builtin exceptions share a
+/// few constructor bodies.
+unsafe fn same_native_new(class: *mut u8, declaring: *mut u8) -> bool {
     unsafe {
-        let Some(maker) = native_constructor_class(class) else {
-            return Some(crate::builtin_classes(py).object);
+        let (own, declared) = (ClassConstructor::of(class), ClassConstructor::of(declaring));
+        let shared = |constructor| match constructor {
+            ClassConstructor::Native(new) => crate::obj_from_bits(new)
+                .as_ptr()
+                .filter(|&native| crate::object_type_id(native) == crate::TYPE_ID_TYPE)
+                .and_then(|native| class_builtin_exception_kind(native))
+                .map(|kind| kind.spec().effective_new_slot()),
+            _ => None,
         };
-        let ClassConstructor::Native(new) = ClassConstructor::of(maker) else {
-            return None;
-        };
-        let native = crate::obj_from_bits(new).as_ptr()?;
-        if crate::object_type_id(native) == crate::TYPE_ID_TYPE {
-            Some(new)
-        } else {
-            native_new_declarer(py, new)
-        }
+        declared != ClassConstructor::Python
+            && (own == declared || shared(own).is_some_and(|new| shared(declared) == Some(new)))
+    }
+}
+
+/// A proof without a walk of the layout bases, which several bases make slow. An
+/// immutable `declaring` keeps its constructor and is on that walk. When no class
+/// of the MRO has another native constructor, the walk can find only this one.
+unsafe fn sole_native_new(py: &PyToken<'_>, class: *mut u8, declaring: *mut u8) -> bool {
+    unsafe {
+        super::class_is_immutable(py, declaring)
+            && crate::builtins::type_ops::class_mro_view(py, class)
+                .iter()
+                .all(|&base| {
+                    let constructor = ClassConstructor::of(crate::ptr_from_bits(base));
+                    !matches!(constructor, ClassConstructor::Native(_))
+                        || constructor == ClassConstructor::of(declaring)
+                })
     }
 }
 
@@ -861,10 +864,7 @@ unsafe fn native_new_base(py: &PyToken<'_>, class: *mut u8) -> Result<*mut u8, (
                 _ => break,
             }
         }
-        Ok(match ClassConstructor::of(current) {
-            ClassConstructor::Object => native_constructor_class(class).unwrap_or(current),
-            _ => current,
-        })
+        Ok(current)
     }
 }
 
@@ -884,17 +884,18 @@ pub(crate) unsafe fn refuse_inherited_new(
             if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
                 return refuse_instantiation(py, class);
             }
-        } else if let Some(kind) = crate::obj_from_bits(declaring)
-            .as_ptr()
-            .and_then(|declaring| class_builtin_exception_kind(declaring))
-        {
-            match exception_new_slot(py, class) {
-                Ok(slot) if slot == Some(kind.spec().effective_new_slot()) => return false,
+        } else {
+            let declaring = crate::obj_from_bits(declaring).as_ptr().expect("a class");
+            if ClassConstructor::of(declaring) != ClassConstructor::Object
+                && sole_native_new(py, class, declaring)
+            {
+                return false;
+            }
+            match native_new_base(py, class) {
+                Ok(base) if same_native_new(base, declaring) => return false,
                 Ok(_) => {}
                 Err(()) => return true,
             }
-        } else if native_new_owner(py, class) == Some(declaring) {
-            return false;
         }
         refuse_unsafe_new(py, declaring, class)
     }
