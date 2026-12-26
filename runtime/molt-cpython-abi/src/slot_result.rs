@@ -407,7 +407,7 @@ mod tests {
     /// `__name__` and in `PyType_FromSpec`. From 3.15 `%T` takes str objects, so
     /// a lone surrogate of `__qualname__` stays.
     #[test]
-    fn a_c_name_is_decoded_and_a_full_name_keeps_its_bytes() {
+    fn names_keep_their_bytes() {
         let names_of = |actual| SlotTypeNames {
             owner: b"O",
             actual,
