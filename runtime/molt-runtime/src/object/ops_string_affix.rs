@@ -1,6 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::builtins::numbers::{index_c_int_from_obj, index_ssize_from_obj};
+use crate::object::ops_format::string_storage;
 use crate::object::ops_sys::runtime_target_minor;
 use molt_obj_model::text_storage;
 use num_traits::ToPrimitive;
@@ -224,18 +225,6 @@ pub(crate) fn molt_string_rstrip_attached_body(
 unsafe fn receiver<'a>(py: &PyToken<'_>, bits: u64, method: NameId) -> Option<&'a [u8]> {
     let ptr = validate_string_receiver(py, bits, method)?;
     Some(unsafe { std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)) })
-}
-
-/// The storage of a `str`, or None for any other object.
-///
-/// # Safety
-/// The caller holds a reference to the object as long as it reads the storage.
-unsafe fn string_storage<'a>(bits: u64) -> Option<&'a [u8]> {
-    let ptr = obj_from_bits(bits).as_ptr()?;
-    unsafe {
-        (object_type_id(ptr) == TYPE_ID_STRING)
-            .then(|| std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)))
-    }
 }
 
 /// The storage of a `str` argument, or the refusal of `_PyArg_BadArgument`.

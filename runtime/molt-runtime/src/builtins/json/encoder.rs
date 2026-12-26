@@ -8,7 +8,7 @@ use crate::builtins::exceptions::*;
 use crate::builtins::numbers::{index_ssize_from_obj, int_subclass_value_bits_raw};
 use crate::object::iterable::materialize_sequence;
 use crate::object::list_storage::ListStorage;
-use crate::object::ops_format::{string_obj_bytes, with_string_bytes};
+use crate::object::ops_format::{string_obj_bytes, string_storage, with_string_bytes};
 use crate::object::ops_sys::runtime_target_minor;
 use crate::object::seq_access::{pin_item, with_immutable_tuple_slice};
 use molt_obj_model::text_storage;
@@ -589,7 +589,7 @@ pub(crate) fn molt_json_iterencode_attached_body(
             .map(|bits| Owned::retain(_py.core_token(), bits));
         let [key_separator, item_separator, indent] = texts
             .each_ref()
-            .map(|text| text.string_bytes(_py.core_token()));
+            .map(|text| unsafe { string_storage(text.bits()) });
         let markers = crate::object::ops::dict_backing_bits(_py, markers_bits);
         let wrong = match ((key_separator, item_separator), markers) {
             ((None, _), _) => Some((5, "str", argument(_py, key_separator_bits))),

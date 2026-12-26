@@ -649,6 +649,18 @@ fn format_union_type(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     }
 }
 
+/// The storage of a `str`, or None for any other object.
+///
+/// # Safety
+/// The caller holds a reference to the object as long as it reads the storage.
+pub(crate) unsafe fn string_storage<'a>(bits: u64) -> Option<&'a [u8]> {
+    let ptr = obj_from_bits(bits).as_ptr()?;
+    unsafe {
+        (object_type_id(ptr) == TYPE_ID_STRING)
+            .then(|| std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)))
+    }
+}
+
 /// Read Python string storage without allocating or imposing Rust's Unicode
 /// scalar restriction. The borrowed bytes cannot escape the reader.
 ///
@@ -659,15 +671,7 @@ pub(crate) unsafe fn with_string_bytes<R>(
     obj: MoltObject,
     read: impl for<'bytes> FnOnce(&'bytes [u8]) -> R,
 ) -> Option<R> {
-    let ptr = obj.as_ptr()?;
-    unsafe {
-        if object_type_id(ptr) != TYPE_ID_STRING {
-            return None;
-        }
-        let len = string_len(ptr);
-        let bytes = std::slice::from_raw_parts(string_bytes(ptr), len);
-        Some(read(bytes))
-    }
+    unsafe { string_storage(obj.bits()) }.map(read)
 }
 
 /// Whether `obj` is a string whose storage is exactly `expected`. Compares in
