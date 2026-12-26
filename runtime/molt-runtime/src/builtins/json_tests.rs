@@ -1,66 +1,127 @@
 use super::*;
 use crate::BuiltinExc;
 
-/// One call of the encoder as `json.dumps(value, skipkeys=..., ...)` makes it.
-fn dumps(
-    py: &PyToken<'_>,
-    value: u64,
-    [skipkeys, allow_nan, sort_keys]: [bool; 3],
-    indent: u64,
-    default: u64,
-) -> u64 {
-    let none = MoltObject::none().bits();
-    let [item, key] =
-        [b", ", b": "].map(|text| MoltObject::from_ptr(alloc_string(py, text)).bits());
-    let encoder = crate::builtins::functions::alloc_runtime_function_obj(
-        py,
-        crate::builtins::functions::RuntimeCallableRef {
-            key: fn_key!(molt_json_encode_basestring_ascii_obj),
-            target: crate::molt_json_encode_basestring_ascii_obj as *const (),
-        },
-        1,
-    );
-    let encoder = MoltObject::from_ptr(encoder).bits();
-    let result = molt_json_iterencode_attached_body(
-        py,
-        value,
-        MoltObject::from_int(0).bits(),
-        none,
-        default,
-        encoder,
-        indent,
-        key,
-        item,
-        MoltObject::from_bool(sort_keys).bits(),
-        MoltObject::from_bool(skipkeys).bits(),
-        MoltObject::from_bool(allow_nan).bits(),
-    );
-    for bits in [encoder, key, item] {
-        dec_ref_bits(py, bits);
-    }
-    let Some(tuple) = obj_from_bits(result).as_ptr() else {
-        return result;
-    };
-    let text =
-        unsafe { crate::object::seq_access::with_immutable_tuple_slice(tuple, |parts| parts[0]) }
-            .expect("the encoder gives a tuple");
-    inc_ref_bits(py, text);
-    dec_ref_bits(py, result);
-    text
+#[test]
+fn json_decoding_preserves_python_codepoints_and_character_positions() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::concurrency::gil::with_gil(|py| {
+        let py = &py;
+        let options = JsonLoadsOptions {
+            parse_float: None,
+            parse_int: None,
+            parse_constant: None,
+            object_hook: None,
+            object_pairs_hook: None,
+            strict: true,
+        };
+        // CPython v3.12.13 Lib/json/__init__.py and Modules/_json.c:
+        // byte inputs use surrogatepass; only escaped pairs combine.
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"\"\\ud800\"", b"\xed\xa0\x80"),
+            (b"\"\\udfff\"", b"\xed\xbf\xbf"),
+            (b"\"\\ud800\\udfff\"", b"\xf0\x90\x8f\xbf"),
+            (b"\"\xed\xa0\x80\xed\xbf\xbf\"", b"\xed\xa0\x80\xed\xbf\xbf"),
+            (b"\"\\udbff\\udfff\"", b"\xf4\x8f\xbf\xbf"),
+            (b"\"\xf0\x90\x80\x80\"", b"\xf0\x90\x80\x80"),
+            (b"\xef\xbb\xbf\"\xed\xa0\x80\"", b"\xed\xa0\x80"),
+            (b"\xff\xfe\"\x00\x00\xd8\"\x00", b"\xed\xa0\x80"),
+            (b"\xfe\xff\x00\"\xdc\x00\x00\"", b"\xed\xb0\x80"),
+            (
+                b"\xff\xfe\x00\x00\"\x00\x00\x00\x00\xd8\x00\x00\"\x00\x00\x00",
+                b"\xed\xa0\x80",
+            ),
+            (
+                b"\x00\x00\xfe\xff\x00\x00\x00\"\x00\x00\xdc\x00\x00\x00\x00\"",
+                b"\xed\xb0\x80",
+            ),
+        ];
+        for &(wire, expected) in cases {
+            let text = decode_json_text(py, wire).unwrap();
+            let parsed = run_json_parse(py, &text, options)
+                .unwrap_or_else(|_| panic!("JSON parse failed: {wire:?}"));
+            assert_eq!(
+                crate::object::ops_format::string_obj_bytes(obj_from_bits(parsed)).as_deref(),
+                Some(expected),
+                "{wire:?}"
+            );
+            dec_ref_bits(py, parsed);
+            let (scanned, end) = json_scanstring_decode(&text, 1, true).unwrap();
+            assert_eq!(scanned, expected, "{wire:?}");
+            assert_eq!(end, byte_index_to_char_index(&text, text.len()));
+        }
+        let text = b"x\"\xf0\x90\x80\x80\xed\xa0\x80\" tail";
+        let (parsed, end) = run_json_raw_decode(py, text, 1, options)
+            .unwrap_or_else(|_| panic!("raw decode failed"));
+        assert_eq!(end, 5);
+        assert_eq!(
+            crate::object::ops_format::string_obj_bytes(obj_from_bits(parsed)).as_deref(),
+            Some(b"\xf0\x90\x80\x80\xed\xa0\x80".as_slice())
+        );
+        dec_ref_bits(py, parsed);
+        let invalid = b"[\n \"\xc3\xa9\xed\xa0\x80\",?]";
+        let Err(JsonParseError::Message { msg, pos }) = run_json_parse(py, invalid, options) else {
+            panic!("invalid JSON unexpectedly parsed")
+        };
+        assert_eq!(
+            json_parse_error_message(invalid, &msg, pos),
+            "Expecting value: line 2 column 7 (char 8)"
+        );
+        assert_eq!(json_string_line_col(invalid, 8), (2, 7));
+        let input = alloc_string(py, b"\"decoded heap string \\ud800\"");
+        assert!(!input.is_null());
+        let input_bits = MoltObject::from_ptr(input).bits();
+        let baseline = unsafe { (*header_from_obj_ptr(input)).ref_count_snapshot() };
+        assert_eq!(
+            molt_json_coerce_text_attached_body(py, input_bits),
+            input_bits
+        );
+        assert_eq!(
+            unsafe { (*header_from_obj_ptr(input)).ref_count_snapshot() },
+            baseline + 1
+        );
+        dec_ref_bits(py, input_bits);
+        let scanned = molt_json_scanstring_obj_attached_body(
+            py,
+            input_bits,
+            MoltObject::from_int(1).bits(),
+            MoltObject::from_bool(true).bits(),
+        );
+        let tuple = obj_from_bits(scanned)
+            .as_ptr()
+            .expect("scanner result tuple");
+        let child = unsafe { crate::object::seq_access::item(tuple, 0) }.unwrap();
+        let child = obj_from_bits(child).as_ptr().unwrap();
+        assert_eq!(
+            unsafe { (*header_from_obj_ptr(child)).ref_count_snapshot() },
+            1,
+            "only the result tuple owns the decoded heap string"
+        );
+        dec_ref_bits(py, scanned);
+        dec_ref_bits(py, input_bits);
+        assert!(!exception_pending(py));
+    });
 }
 
-fn float_token(value: f64, allow_nan: bool) -> Option<String> {
-    let _transaction = crate::test_support::RuntimeTestTransaction::new();
-    crate::with_gil_entry_nopanic!(py, {
-        let none = MoltObject::none().bits();
-        let value = MoltObject::from_float(value).bits();
-        let result = dumps(py, value, [false, allow_nan, false], none, none);
-        let text = string_obj_to_owned(obj_from_bits(result));
-        assert_eq!(text.is_none(), exception_pending(py));
-        crate::clear_exception(py);
-        dec_ref_bits(py, result);
-        text
-    })
+#[test]
+fn json_encoding_detection_retains_cpython_malformed_prefix_policy() {
+    // The encoding decision precedes validation, so even malformed
+    // prefixes select the decoder (and therefore the error label).
+    for (input, expected) in [
+        (b"".as_slice(), "utf-8"),
+        (b"\x00", "utf-8"),
+        (b"\x00\x01", "utf-16-be"),
+        (b"\x01\x00", "utf-16-le"),
+        (b"\x00\x01\x00", "utf-8"),
+        (b"\x01\x00\x00", "utf-8"),
+        (b"\x00\x00\x01\x22", "utf-32-be"),
+        (b"\x00\x01\x22\x00", "utf-16-be"),
+        (b"\x22\x00\x00\x01", "utf-16-le"),
+        (b"\x22\x00\x00\x00", "utf-32-le"),
+        (b"\xff\xfe\x00\x00", "utf-32"),
+        (b"\x00\x00\xfe\xff", "utf-32"),
+    ] {
+        assert_eq!(detect_json_encoding(input), expected, "{input:?}");
+    }
 }
 
 #[test]
@@ -74,20 +135,27 @@ fn json_finite_float_tokens_use_canonical_cpython_repr() {
         (-0.0, "-0.0"),
     ];
     for (value, expected) in cases {
-        assert_eq!(float_token(value, true).as_deref(), Some(expected));
+        match json_float_token(value, true) {
+            Ok(actual) => assert_eq!(actual, expected),
+            Err(_) => panic!("finite float token unexpectedly failed for {value:?}"),
+        }
     }
 }
 
 #[test]
 fn json_nonfinite_policy_remains_json_specific() {
-    for (value, expected) in [
-        (f64::NAN, "NaN"),
-        (f64::INFINITY, "Infinity"),
-        (f64::NEG_INFINITY, "-Infinity"),
-    ] {
-        assert_eq!(float_token(value, true).as_deref(), Some(expected));
-        assert_eq!(float_token(value, false), None);
-    }
+    assert!(matches!(
+        json_float_token(f64::NAN, true),
+        Ok(token) if token == "NaN"
+    ));
+    assert!(matches!(
+        json_float_token(f64::INFINITY, true),
+        Ok(token) if token == "Infinity"
+    ));
+    assert!(matches!(
+        json_float_token(f64::NEG_INFINITY, false),
+        Err(JsonEncodeError::Value(_))
+    ));
 }
 
 #[cfg(test)]
@@ -227,8 +295,24 @@ mod dict_order_tests {
     }
 
     fn extended(py: &PyToken<'_>, dict: u64, skip: bool, sort: bool) -> u64 {
-        let none = MoltObject::none().bits();
-        dumps(py, dict, [skip, true, sort], none, none)
+        let item = MoltObject::from_ptr(alloc_string(py, b", ")).bits();
+        let key = MoltObject::from_ptr(alloc_string(py, b": ")).bits();
+        let result = molt_json_dumps_ex_attached_body(
+            py,
+            dict,
+            MoltObject::from_bool(skip).bits(),
+            MoltObject::from_bool(true).bits(),
+            MoltObject::from_bool(true).bits(),
+            MoltObject::from_bool(true).bits(),
+            MoltObject::from_bool(sort).bits(),
+            MoltObject::none().bits(),
+            item,
+            key,
+            MoltObject::none().bits(),
+        );
+        dec_ref_bits(py, key);
+        dec_ref_bits(py, item);
+        result
     }
 
     fn assert_error(py: &PyToken<'_>, result: u64, name: crate::BuiltinExc) {
@@ -244,7 +328,7 @@ mod dict_order_tests {
     }
 
     #[test]
-    fn original_numeric_items_sort_before_json_key_conversion() {
+    fn original_numeric_items_sort_before_json_key_conversion_in_both_encoders() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let dict = MoltObject::from_ptr(alloc_dict_with_pairs(
@@ -257,18 +341,29 @@ mod dict_order_tests {
                 ],
             ))
             .bits();
-            for (sort, text) in [
-                (true, "{\"2\": 200, \"10\": 100}"),
-                (false, "{\"10\": 100, \"2\": 200}"),
+            for result in [
+                molt_json_dumps_attached_body(
+                    py,
+                    dict,
+                    MoltObject::none().bits(),
+                    MoltObject::from_bool(true).bits(),
+                    MoltObject::from_bool(true).bits(),
+                ),
+                extended(py, dict, false, true),
             ] {
-                let result = extended(py, dict, false, sort);
                 assert!(!exception_pending(py));
                 assert_eq!(
                     string_obj_to_owned(obj_from_bits(result)).as_deref(),
-                    Some(text)
+                    Some("{\"2\": 200, \"10\": 100}")
                 );
                 dec_ref_bits(py, result);
             }
+            let result = extended(py, dict, false, false);
+            assert_eq!(
+                string_obj_to_owned(obj_from_bits(result)).as_deref(),
+                Some("{\"10\": 100, \"2\": 200}")
+            );
+            dec_ref_bits(py, result);
             dec_ref_bits(py, dict);
         });
     }
@@ -294,6 +389,17 @@ mod dict_order_tests {
                 );
                 assert_eq!((refs(tuple), refs(value)), before);
             }
+            assert_error(
+                py,
+                molt_json_dumps_attached_body(
+                    py,
+                    dict,
+                    MoltObject::none().bits(),
+                    MoltObject::from_bool(true).bits(),
+                    MoltObject::from_bool(true).bits(),
+                ),
+                crate::BuiltinExc::TypeError,
+            );
             let result = extended(py, dict, true, false);
             assert_eq!(
                 string_obj_to_owned(obj_from_bits(result)).as_deref(),
@@ -507,6 +613,8 @@ mod dict_order_tests {
                 1,
             ))
             .bits();
+            let item = MoltObject::from_ptr(alloc_string(py, b", ")).bits();
+            let key = MoltObject::from_ptr(alloc_string(py, b": ")).bits();
             let before = refs(object);
             raise_exception::<()>(py, BuiltinExc::LookupError, "first JSON value marker");
             let failure = molt_exception_last_attached_body(py);
@@ -514,8 +622,19 @@ mod dict_order_tests {
             FAILURE.store(failure, Ordering::SeqCst);
             for sort in [false, true] {
                 DEFAULT_CALLS.store(0, Ordering::SeqCst);
-                let none = MoltObject::none().bits();
-                let result = dumps(py, dict, [false, false, sort], none, callback);
+                let result = molt_json_dumps_ex_attached_body(
+                    py,
+                    dict,
+                    MoltObject::from_bool(false).bits(),
+                    MoltObject::from_bool(true).bits(),
+                    MoltObject::from_bool(true).bits(),
+                    MoltObject::from_bool(false).bits(),
+                    MoltObject::from_bool(sort).bits(),
+                    MoltObject::none().bits(),
+                    item,
+                    key,
+                    callback,
+                );
                 assert!(obj_from_bits(result).is_none() && exception_pending(py));
                 let actual = molt_exception_last_attached_body(py);
                 assert_eq!(
@@ -527,9 +646,23 @@ mod dict_order_tests {
                 dec_ref_bits(py, actual);
                 dec_ref_bits(py, result);
                 assert_eq!(refs(object), before);
+                // The basic encoder has no default callback: its first value's
+                // TypeError must likewise precede the later key's ValueError.
+                assert_error(
+                    py,
+                    molt_json_dumps_attached_body(
+                        py,
+                        dict,
+                        MoltObject::none().bits(),
+                        MoltObject::from_bool(sort).bits(),
+                        MoltObject::from_bool(true).bits(),
+                    ),
+                    crate::BuiltinExc::TypeError,
+                );
+                assert_eq!(refs(object), before);
             }
             reset();
-            for bits in [failure, callback, dict, object, class] {
+            for bits in [failure, key, item, callback, dict, object, class] {
                 dec_ref_bits(py, bits);
             }
         });
@@ -552,33 +685,64 @@ mod dict_order_tests {
                 &[left, zero, one, one, right, two],
             ))
             .bits();
+            let item = MoltObject::from_ptr(alloc_string(py, b", ")).bits();
+            let key = MoltObject::from_ptr(alloc_string(py, b": ")).bits();
             let dashes = MoltObject::from_ptr(alloc_string(py, b"--")).bits();
-            let none = MoltObject::none().bits();
             for minor in [12, 13, 14, 15] {
-                // The C encoder of 3.12 takes an indent and never writes it.
-                let indented = match minor {
-                    12 => "{\"1\": 1}",
-                    _ => "{\n--\"1\": 1\n}",
-                };
                 transaction.with_target_python_minor(py, minor, || {
-                    for (dict, sort, expected) in [
-                        (skipped, false, "{}"),
-                        (skipped, true, "{}"),
-                        (empty, false, "{}"),
-                        (empty, true, "{}"),
-                        (mixed, false, indented),
-                    ] {
-                        let result = dumps(py, dict, [true, true, sort], dashes, none);
-                        assert!(!exception_pending(py));
-                        assert_eq!(
-                            string_obj_to_owned(obj_from_bits(result)).as_deref(),
-                            Some(expected)
-                        );
-                        dec_ref_bits(py, result);
+                    for sort in [false, true] {
+                        for (indent, legacy_text) in [
+                            (MoltObject::none().bits(), "{}"),
+                            (zero, "{\n\n}"),
+                            (two, "{\n  \n}"),
+                            (dashes, "{\n--\n}"),
+                        ] {
+                            let expected_skipped = if minor == 12 { legacy_text } else { "{}" };
+                            for (dict, expected) in [(skipped, expected_skipped), (empty, "{}")] {
+                                let result = molt_json_dumps_ex_attached_body(
+                                    py,
+                                    dict,
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(sort).bits(),
+                                    indent,
+                                    item,
+                                    key,
+                                    MoltObject::none().bits(),
+                                );
+                                assert!(!exception_pending(py));
+                                assert_eq!(
+                                    string_obj_to_owned(obj_from_bits(result)).as_deref(),
+                                    Some(expected)
+                                );
+                                dec_ref_bits(py, result);
+                            }
+                        }
                     }
                 });
             }
-            for bits in [dashes, mixed, empty, skipped, right, left] {
+            let result = molt_json_dumps_ex_attached_body(
+                py,
+                mixed,
+                MoltObject::from_bool(true).bits(),
+                MoltObject::from_bool(true).bits(),
+                MoltObject::from_bool(true).bits(),
+                MoltObject::from_bool(true).bits(),
+                MoltObject::from_bool(false).bits(),
+                two,
+                item,
+                key,
+                MoltObject::none().bits(),
+            );
+            assert!(!exception_pending(py));
+            assert_eq!(
+                string_obj_to_owned(obj_from_bits(result)).as_deref(),
+                Some("{\n  \"1\": 1\n}")
+            );
+            dec_ref_bits(py, result);
+            for bits in [dashes, key, item, mixed, empty, skipped, right, left] {
                 dec_ref_bits(py, bits);
             }
         });
