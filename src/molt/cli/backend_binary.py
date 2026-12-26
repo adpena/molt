@@ -295,9 +295,8 @@ def _backend_fingerprint_path(
 ) -> Path:
     """This checkout's identity memo for the backend variant ``artifact``.
 
-    It holds the source identity, metadata for reuse without hashing sources
-    and the last admitted content and environment for Cargo Fresh verification.
-    Only the product store selects an executable.
+    Source metadata avoids rehashing unchanged files. A separate local
+    receipt proves Cargo Fresh. Only the store selects an executable.
     """
     namespace = hashlib.sha256(os.fsencode(project_root.resolve())).hexdigest()
     return _artifact_state_path_for_build_state_root(
@@ -469,32 +468,24 @@ def _require_unpublished_host_tool(
         )
 
 
-def _remember_backend_identity(
-    memo: Path,
-    stored: Mapping[str, object] | None,
-    fingerprint: Mapping[str, object],
-    binary: StableRegularFileIdentity,
-) -> None:
-    """Only successful admission can establish a prior for a Fresh result."""
-    current = {key: fingerprint.get(key) for key in _BACKEND_IDENTITY_MEMO_KEYS}
-    current["artifact_content_identity"] = artifact_bytes_identity(binary)
-    if stored is not None and all(
-        stored.get(key) == value for key, value in current.items()
-    ):
-        return
-    try:
-        _atomic_write_json(memo, _fingerprint_payload(current), indent=2)
-    except OSError:
-        pass
-
-
-_BACKEND_IDENTITY_MEMO_KEYS = (
-    "hash",
-    "rustc",
-    "inputs_digest",
-    "meta_digest",
-    "cargo_environment",
-)
+def _admitted_backend_success(
+    admission: StoredHostToolAdmission,
+    path: Path,
+    memo: Mapping[str, object] | None,
+    fingerprint: dict[str, Any],
+) -> _BackendBinaryEnsureResult:
+    """Refresh checkout metadata without touching local Cargo evidence."""
+    source = _fingerprint_payload(fingerprint)
+    if memo != source:
+        try:
+            _atomic_write_json(path, source, indent=2)
+        except OSError:
+            pass
+    return _backend_ensure_success(
+        coordinate=admission.stored.coordinate,
+        observation=admission.observation,
+        fingerprint=admission.fingerprint,
+    )
 
 
 def _backend_probe_validation_payload(
@@ -709,6 +700,7 @@ def _select_backend_generation(
     *,
     fingerprint: Mapping[str, Any],
     cargo_environment: CargoEnvironmentInputs,
+    local_receipt: Path | None = None,
 ) -> None:
     """Write a store variant's ``receipt``, which selects ``generation``.
 
@@ -726,12 +718,13 @@ def _select_backend_generation(
             "cargo_environment": cargo_environment.to_dict(),
         }
     )
-    # Exclusive: an existing receipt is never replaced.
-    atomic_write_bytes(
-        receipt,
-        json.dumps(payload, indent=2, allow_nan=False).encode() + b"\n",
-        exclusive=True,
-    )
+    encoded = json.dumps(payload, indent=2, allow_nan=False).encode() + b"\n"
+    if local_receipt is not None:
+        # Only the local build just proved these bytes. Commit its evidence
+        # before a reader can select the immutable generation.
+        atomic_write_bytes(local_receipt, encoded)
+        verify_stable_regular_file_identity(generation, label="backend selection")
+    atomic_write_bytes(receipt, encoded, exclusive=True)
     verify_stable_regular_file_identity(generation, label="backend selection")
 
 
@@ -913,13 +906,8 @@ def _admit_stored_backend(
             fingerprint=admission.fingerprint,
             identity=admission.observation.identity,
         ):
-            _remember_backend_identity(
-                memo_path, memo, admission.fingerprint, admission.observation.identity
-            )
-            return _backend_ensure_success(
-                coordinate=admission.stored.coordinate,
-                observation=admission.observation,
-                fingerprint=admission.fingerprint,
+            return _admitted_backend_success(
+                admission, memo_path, memo, fingerprint
             ), fingerprint
     return None, fingerprint
 
@@ -1268,18 +1256,6 @@ def _admit_backend_binary(
                 binary=binary,
             )
 
-        def _admitted(
-            admission: StoredHostToolAdmission,
-        ) -> _BackendBinaryEnsureResult:
-            _remember_backend_identity(
-                memo_path, memo, admission.fingerprint, admission.observation.identity
-            )
-            return _backend_ensure_success(
-                coordinate=admission.stored.coordinate,
-                observation=admission.observation,
-                fingerprint=admission.fingerprint,
-            )
-
         _quick_target = _backend_probe_target(backend_features, product)
         probe_failure: tuple[Path, _BackendBinaryEnsureResult] | None = None
         # Another checkout with these inputs may have published while this
@@ -1321,7 +1297,9 @@ def _admit_backend_binary(
                 stage_start,
             )
             if validated:
-                return _admitted(admission)
+                return _admitted_backend_success(
+                    admission, memo_path, memo, fingerprint
+                )
             _probe_result = _probe_backend_binary_support(
                 _quick_target,
                 binary=admission.generation,
@@ -1331,7 +1309,9 @@ def _admit_backend_binary(
             )
             if _probe_result:
                 store.retain(identity)
-                return _admitted(admission)
+                return _admitted_backend_success(
+                    admission, memo_path, memo, fingerprint
+                )
             if _probe_result.phase in _PROBE_TERMINAL_PHASES:
                 return _probe_result
             probe_failure = (admission.generation, _probe_result)
@@ -1375,12 +1355,17 @@ def _admit_backend_binary(
             source_generation = CompilerSourceGeneration.capture(
                 [*source_paths, project_root / "Cargo.lock"]
             )
+            # Bind the selected Cargo unit to its local proof authority.
+            # Switching from the old shared-hit memo invalidates that unit once.
+            fresh_path = memo_path.with_suffix(
+                f".{build_admission.fingerprint}.cargo-fresh"
+            )
             inputs = source_generation.cargo_inputs(
                 project_root,
                 product,
                 cargo_output,
                 fingerprint["hash"],
-                memo_path=memo_path,
+                memo_path=fresh_path,
             )
             plan = build_admission.plan.with_compiler_inputs(inputs)
         except (OSError, ValueError) as exc:
@@ -1536,12 +1521,13 @@ def _admit_backend_binary(
             ) as (_, binary):
                 verify_stable_regular_file_identity(produced, label="Cargo executable")
                 if reads.executable_fresh is True:
+                    prior = _read_runtime_fingerprint(fresh_path)
                     if (
-                        memo is None
-                        or _artifact_semantic_identity(memo)
+                        prior is None
+                        or _artifact_semantic_identity(prior)
                         != _artifact_semantic_identity(fingerprint)
-                        or memo.get("cargo_environment") != reads.environment.to_dict()
-                        or memo.get("artifact_content_identity")
+                        or prior.get("cargo_environment") != reads.environment.to_dict()
+                        or prior.get("artifact_content_identity")
                         != artifact_bytes_identity(binary)
                     ):
                         raise CompilerIdentityError(
@@ -1585,6 +1571,7 @@ def _admit_backend_binary(
                 rebuilt_generation,
                 fingerprint=fingerprint,
                 cargo_environment=reads.environment,
+                local_receipt=None if reads.executable_fresh else fresh_path,
             )
             store.retain(identity)
         except (OSError, ValueError) as exc:
@@ -1593,16 +1580,10 @@ def _admit_backend_binary(
                 f"{tool_label} artifact provenance publication failed: {exc}",
                 command=cmd,
             )
-        _remember_backend_identity(
-            memo_path,
-            memo,
-            {**fingerprint, "cargo_environment": reads.environment.to_dict()},
-            rebuilt_generation,
+        admission = StoredHostToolAdmission(
+            stored,
+            rebuilt_generation.path,
+            fingerprint,
+            StableRegularFileObservation(rebuilt_generation, acquired_at_ns),
         )
-        return _backend_ensure_success(
-            coordinate=stored.coordinate,
-            observation=StableRegularFileObservation(
-                rebuilt_generation, acquired_at_ns
-            ),
-            fingerprint=fingerprint,
-        )
+        return _admitted_backend_success(admission, memo_path, memo, fingerprint)
