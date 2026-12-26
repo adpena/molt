@@ -200,6 +200,59 @@ pub(crate) fn molt_file_detach_attached_body(_py: &crate::PyToken<'_>, handle_bi
     })
 }
 
+/// What `TextIOWrapper.reconfigure` changes. A field of `None` keeps the value
+/// of the stream.
+struct Reconfigure {
+    encoding: Option<String>,
+    errors: Option<String>,
+    newline: Option<Option<String>>,
+    line_buffering: Option<bool>,
+    write_through: Option<bool>,
+}
+
+impl Reconfigure {
+    /// Converts the arguments in the order of CPython, before the stream is
+    /// flushed or its state is read: the types of the three texts, the value of
+    /// `newline`, then the two flags.
+    fn read(py: &PyToken<'_>, texts: [u64; 3], flags: [u64; 2]) -> Option<Self> {
+        let missing = missing_bits(py);
+        let mut found = [None, None, None];
+        for ((slot, name), bits) in found
+            .iter_mut()
+            .zip(["encoding", "errors", "newline"])
+            .zip(texts)
+        {
+            if bits == missing || obj_from_bits(bits).is_none() {
+                continue;
+            }
+            *slot = string_obj_to_owned(obj_from_bits(bits));
+            if slot.is_none() {
+                let kind = crate::object::ops::protocol_type_name(py, bits, usize::MAX);
+                let message =
+                    format!("reconfigure() argument '{name}' must be str or None, not {kind}");
+                return raise_exception(py, BuiltinExc::TypeError, &message);
+            }
+        }
+        let [encoding, errors, newline] = found;
+        if !super::open::validate_newline(py, newline.as_deref()) {
+            return None;
+        }
+        let mut chosen = [None, None];
+        for (slot, bits) in chosen.iter_mut().zip(flags) {
+            if bits != missing && !obj_from_bits(bits).is_none() {
+                *slot = Some(file_offset(py, bits).ok()? != 0);
+            }
+        }
+        Some(Self {
+            encoding,
+            errors,
+            newline: (texts[2] != missing).then_some(newline),
+            line_buffering: chosen[0],
+            write_through: chosen[1],
+        })
+    }
+}
+
 pub(crate) fn molt_file_reconfigure_attached_body(
     _py: &crate::PyToken<'_>,
     handle_bits: u64,
@@ -222,7 +275,15 @@ pub(crate) fn molt_file_reconfigure_attached_body(
             if handle_ptr.is_null() {
                 return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "file handle missing");
             }
-            let handle = &mut *handle_ptr;
+            let Some(changes) = Reconfigure::read(
+                _py,
+                [encoding_bits, errors_bits, newline_bits],
+                [line_buffering_bits, write_through_bits],
+            ) else {
+                return MoltObject::none().bits();
+            };
+            // The conversions can run Python, so the stream is read after them.
+            let handle = &mut *file_handle_ptr(ptr);
             if let Err(bits) = file_handle_require_attached(_py, handle) {
                 return bits;
             }
@@ -258,10 +319,9 @@ pub(crate) fn molt_file_reconfigure_attached_body(
             let missing = missing_bits(_py);
             let mut new_encoding = handle.encoding.clone();
             let mut new_encoding_original = handle.encoding_original.clone();
-            if encoding_bits != missing
-                && let Some(encoding) =
-                    optional_text_argument(_py, encoding_bits, "reconfigure", "encoding")
-            {
+            let encoding_changed = changes.encoding.is_some();
+            let errors_changed = changes.errors.is_some();
+            if let Some(encoding) = changes.encoding {
                 let (label, display) = match selected_text_encoding(_py, Some(&encoding)) {
                     Ok(val) => val,
                     Err(msg) => return raise_exception::<_>(_py, BuiltinExc::LookupError, &msg),
@@ -269,55 +329,13 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                 new_encoding = Some(label);
                 new_encoding_original = Some(display);
             }
-            let mut new_errors = handle.errors.clone();
-            if errors_bits != missing
-                && let Some(errors) =
-                    optional_text_argument(_py, errors_bits, "reconfigure", "errors")
-            {
-                new_errors = Some(errors);
-            }
-            let mut new_newline = handle.newline.clone();
-            if newline_bits != missing {
-                new_newline = newline_argument(_py, newline_bits, "reconfigure");
-            }
-            let mut new_line_buffering = handle.line_buffering;
-            if line_buffering_bits != missing {
-                let obj = obj_from_bits(line_buffering_bits);
-                if !obj.is_none() {
-                    let val = match to_i64(obj) {
-                        Some(val) => val != 0,
-                        None => {
-                            let type_name =
-                                class_name_for_error(type_of_bits(_py, line_buffering_bits));
-                            let msg =
-                                format!("'{type_name}' object cannot be interpreted as an integer");
-                            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                        }
-                    };
-                    new_line_buffering = val;
-                }
-            }
-            let mut new_write_through = handle.write_through;
-            if write_through_bits != missing {
-                let obj = obj_from_bits(write_through_bits);
-                if !obj.is_none() {
-                    let val = match to_i64(obj) {
-                        Some(val) => val != 0,
-                        None => {
-                            let type_name =
-                                class_name_for_error(type_of_bits(_py, write_through_bits));
-                            let msg =
-                                format!("'{type_name}' object cannot be interpreted as an integer");
-                            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                        }
-                    };
-                    new_write_through = val;
-                }
-            }
-
             handle.encoding = new_encoding;
-            handle.errors = new_errors;
-            if encoding_bits != missing {
+            if let Some(errors) = changes.errors {
+                handle.errors = Some(errors);
+            } else if encoding_changed {
+                handle.errors = Some("strict".to_owned());
+            }
+            if encoding_changed {
                 handle.encoding_original = new_encoding_original;
                 handle.text_bom_seen = false;
                 handle.text_bom_written = super::handle::initial_text_bom_written(
@@ -330,7 +348,7 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                     handle.encoding.as_deref(),
                 );
             }
-            if encoding_bits != missing || errors_bits != missing {
+            if encoding_changed || errors_changed {
                 handle.text_pending_bytes.clear();
                 handle.pending_byte = None;
                 handle.text_pending_text.clear();
@@ -341,9 +359,15 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                 handle.text_pending_text.clear();
                 handle.newlines = 0;
             }
-            handle.newline = new_newline;
-            handle.line_buffering = new_line_buffering;
-            handle.write_through = new_write_through;
+            if let Some(newline) = changes.newline {
+                handle.newline = newline;
+            }
+            if let Some(line_buffering) = changes.line_buffering {
+                handle.line_buffering = line_buffering;
+            }
+            if let Some(write_through) = changes.write_through {
+                handle.write_through = write_through;
+            }
             MoltObject::none().bits()
         }
     })
@@ -414,7 +438,7 @@ unsafe fn with_backend<T>(
     }
 }
 
-/// `PyLong_AsLong`, which `FileIO` uses for a position and a size.
+/// `PyLong_AsLong`: a position or a size of `FileIO`, or a flag of `reconfigure`.
 fn file_offset(py: &PyToken<'_>, value: u64) -> Result<i64, u64> {
     if let Some(value) = crate::builtins::numbers::index_i64_integral_bits(value) {
         return Ok(value);

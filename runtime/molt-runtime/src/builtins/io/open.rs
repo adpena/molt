@@ -186,7 +186,7 @@ pub(super) fn optional_text_argument(
     if let Some(text) = string_obj_to_owned(obj) {
         return Some(text);
     }
-    let type_name = class_name_for_error(type_of_bits(py, bits));
+    let type_name = crate::object::ops::argument_type_name(py, bits);
     let msg = format!("{callable}() argument '{name}' must be str or None, not {type_name}");
     raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
 }
@@ -201,11 +201,6 @@ pub(super) fn validate_newline(py: &PyToken<'_>, newline: Option<&str>) -> bool 
             false
         }
     }
-}
-
-pub(super) fn newline_argument(py: &PyToken<'_>, bits: u64, callable: &str) -> Option<String> {
-    let newline = optional_text_argument(py, bits, callable, "newline");
-    validate_newline(py, newline.as_deref()).then_some(newline)?
 }
 
 #[cfg(unix)]

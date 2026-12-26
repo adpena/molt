@@ -334,7 +334,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
             Ok(present) => present,
             Err(()) => return MoltObject::none().bits(),
         };
-        let name = class_c_message_name(py, type_of_bits(py, receiver));
+        let name = crate::object::ops::protocol_type_name(py, receiver, 200);
         let message = if mapping {
             format!("{name} is not a sequence")
         } else {
@@ -394,7 +394,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
                 Err(()) => return MoltObject::none().bits(),
             };
             let Some(method) = method else {
-                let name = class_c_message_name(py, type_of_bits(py, receiver));
+                let name = crate::object::ops::protocol_type_name(py, receiver, 200);
                 return raise_exception::<_>(
                     py,
                     BuiltinExc::TypeError,

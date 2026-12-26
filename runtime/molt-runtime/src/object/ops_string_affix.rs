@@ -303,7 +303,7 @@ unsafe fn fill_argument<'a>(py: &PyToken<'_>, fill_bits: u64) -> Option<&'a [u8]
         Some(_) => "The fill character must be exactly one character long".to_owned(),
         None => format!(
             "The fill character must be a unicode character, not {}",
-            class_name_for_error(type_of_bits(py, fill_bits))
+            crate::object::ops::protocol_type_name(py, fill_bits, 100)
         ),
     };
     raise_exception(py, BuiltinExc::TypeError, &message)

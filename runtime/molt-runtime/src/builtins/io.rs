@@ -93,7 +93,7 @@ pub(crate) use open::dup_fd;
 pub(crate) use open::set_close_on_exec;
 #[cfg(windows)]
 use open::windows_handle_isatty;
-use open::{newline_argument, optional_text_argument, validate_newline};
+use open::{optional_text_argument, validate_newline};
 #[cfg(windows)]
 pub(crate) use open::{windows_crt_fd_from_handle, windows_path_from_handle};
 pub use {

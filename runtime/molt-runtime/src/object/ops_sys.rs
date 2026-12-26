@@ -1185,7 +1185,7 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
                 }
             }
         }
-        let type_name = crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, val));
+        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
         let msg = format!("object of type '{type_name}' has no len()");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })

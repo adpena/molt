@@ -893,18 +893,20 @@ pub(crate) fn molt_file_readlines_attached_body(
                 return closed::refuse_direction(_py, ptr, closed::Direction::Read);
             }
             let hint_obj = obj_from_bits(hint_bits);
+            // Only `BytesIO` gives a value of the caller here, and it asks no
+            // `__index__`. Every other stream converted its hint before.
             let hint = if hint_obj.is_none() {
                 None
+            } else if crate::builtins::numbers::index_integral_payload_bits(hint_bits).is_none() {
+                let found = crate::object::ops::protocol_type_name(_py, hint_bits, usize::MAX);
+                let message = format!("integer argument expected, got '{found}'");
+                return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
             } else {
-                match to_i64(hint_obj) {
-                    Some(val) if val <= 0 => None,
-                    Some(val) => Some(val as usize),
-                    None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, hint_bits));
-                        let msg = format!("argument should be integer or None, not '{type_name}'");
-                        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                    }
+                let hint = crate::builtins::numbers::index_ssize_from_obj(_py, hint_bits);
+                if exception_pending(_py) {
+                    return MoltObject::none().bits();
                 }
+                usize::try_from(hint).ok().filter(|&hint| hint > 0)
             };
             let backend_state = Arc::clone(match file_handle_physical_state(_py, handle) {
                 Ok(state) => state,
