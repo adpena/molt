@@ -110,7 +110,12 @@ source_table = "runtime/molt-ir/src/tir/runtime_names.toml"
 # A namespace intentionally contains a subset of known names: an absent member
 # continues its ordinary lookup tier. This is membership, not classification of
 # every runtime name; method tables and input decoding remain typed.
-audited_defaults = ["runtime/molt-runtime/src/builtins/attributes.rs"]
+# The special method lookup is a membership too: CPython's slot functions have
+# one rule, and the two tables name the methods that leave it.
+audited_defaults = [
+  "runtime/molt-cpython-abi/src/slot_lookup.rs",
+  "runtime/molt-runtime/src/builtins/attributes.rs",
+]
 
 [[generator]]
 tool = "tools/gen_project_version.py"
