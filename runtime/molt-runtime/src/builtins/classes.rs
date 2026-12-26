@@ -1651,11 +1651,14 @@ pub(crate) fn class_tp_name_text(py: &PyToken<'_>, class_bits: u64) -> String {
 /// CPython's `%T` (`_PyType_GetFullyQualifiedName`): a static type shows its
 /// `tp_name`; a heap type shows `module.qualname`, without the module when it
 /// is `builtins`, `__main__` or not a str. Bytes, so a lone surrogate stays.
+/// The lookup of `__module__` can run the `__eq__` of a key, which can free the
+/// class, so this holds it.
 pub(crate) fn class_fully_qualified_name(py: &PyToken<'_>, class_bits: u64) -> Vec<u8> {
     use crate::object::ops_format::{format_class_name_bytes, string_obj_bytes};
     let Some(ptr) = obj_from_bits(class_bits).as_ptr() else {
         return format_class_name_bytes(class_bits);
     };
+    let _class = molt_runtime_core::ProtectedRuntimeValue::retain(py.core_token(), class_bits);
     unsafe {
         if object_type_id(ptr) != TYPE_ID_TYPE
             || !crate::object::class_storage::class_is_heap_type(ptr)

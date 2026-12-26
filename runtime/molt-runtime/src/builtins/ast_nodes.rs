@@ -23,6 +23,7 @@ use crate::object::class_storage::{
 use crate::object::iterable::OwnedIterator;
 use crate::object::ops::dict_read_backing_bits;
 use crate::object::ops_arith::union_slot_result;
+use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
 use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
 use crate::object::ops_format::{ReprGuard, string_obj_bytes};
 use crate::object::ops_hash::HashContext;
@@ -185,8 +186,11 @@ impl<'a, 'py> Names<'a, 'py> {
         let mut index = 0;
         while let Some(candidate) = names.next().ok()? {
             let candidate = owned(self.py, candidate)?;
-            if equal(self.py, candidate.bits(), name)? {
-                return Some(index);
+            let candidate = obj_from_bits(candidate.bits());
+            match compare_object_eq_bool(self.py, candidate, obj_from_bits(name)) {
+                CompareBoolOutcome::True => return Some(index),
+                CompareBoolOutcome::Error => return None,
+                CompareBoolOutcome::False | CompareBoolOutcome::NotComparable => {}
             }
             index += 1;
         }
@@ -217,15 +221,6 @@ fn entries<'a, 'py>(
     unsafe { dict_snapshot(py, table, DictSnapshotKind::Entries) }.map(Some)
 }
 
-fn equal(py: &PyToken<'_>, left: u64, right: u64) -> Option<bool> {
-    if left == right {
-        return Some(true);
-    }
-    let result = owned(py, crate::molt_eq_attached_body(py, left, right))?;
-    let equal = is_truthy(py, obj_from_bits(result.bits()));
-    (!exception_pending(py)).then_some(equal)
-}
-
 fn is_instance_of(py: &PyToken<'_>, value: u64, class: u64) -> bool {
     issubclass_bits(type_of_bits(py, value), class)
 }
@@ -233,6 +228,15 @@ fn is_instance_of(py: &PyToken<'_>, value: u64, class: u64) -> bool {
 /// The `%T` spelling of the type of `value`.
 fn qualified_type(py: &PyToken<'_>, value: u64) -> Vec<u8> {
     class_fully_qualified_name(py, type_of_bits(py, value))
+}
+
+/// The name of a node's type in a message: `%T` from 3.15, `tp_name` before.
+fn owner_name(py: &PyToken<'_>, minor: i64, node: u64) -> Vec<u8> {
+    if minor >= 15 {
+        qualified_type(py, node)
+    } else {
+        type_name(py, node)
+    }
 }
 
 fn plural(count: usize) -> &'static [u8] {
@@ -253,15 +257,15 @@ fn plain(py: &PyToken<'_>, value: u64) -> Option<Vec<u8>> {
     }
 }
 
-/// The names that still need a value. CPython keeps them in a set, which
-/// decides their count, their order and which name has no hash.
-struct Remaining<'a, 'py> {
+/// Names in a set, as CPython keeps them. The set decides their count, their
+/// order and which name has no hash.
+struct NameSet<'a, 'py> {
     py: &'a PyToken<'py>,
     set: Owned<'a>,
     storage: *mut u8,
 }
 
-impl<'a, 'py> Remaining<'a, 'py> {
+impl<'a, 'py> NameSet<'a, 'py> {
     fn new(py: &'a PyToken<'py>, names: Option<&Names<'_, '_>>) -> Option<Self> {
         let set = new_set_from_iterable(names.map(|names| names.value.bits()), false);
         let storage = obj_from_bits(set).as_ptr()?;
@@ -277,6 +281,11 @@ impl<'a, 'py> Remaining<'a, 'py> {
         let names = names.value.bits();
         molt_set_difference_update_attached_body(self.py, self.set.bits(), names);
         (!exception_pending(self.py)).then_some(())
+    }
+
+    fn add(&self, name: u64) -> Option<()> {
+        unsafe { set_add_in_place(self.py, self.storage, name, HashContext::SetElement) }
+            .then_some(())
     }
 
     /// Whether the set had `name`.
@@ -575,7 +584,7 @@ fn init(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<()> {
     let size = fields.len()?;
     // Python 3.12 does not look for the names that get no value.
     let remaining = if minor >= 13 {
-        Some(Remaining::new(py, Some(&fields))?)
+        Some(NameSet::new(py, Some(&fields))?)
     } else {
         None
     };
@@ -607,11 +616,7 @@ fn init(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<()> {
                 None => fields.index(key)? < values.len(),
             };
             if twice {
-                let owner = if minor >= 15 {
-                    qualified_type(py, node)
-                } else {
-                    type_name(py, node)
-                };
+                let owner = owner_name(py, minor, node);
                 let key = if minor >= 13 {
                     repr_text(py, key)?
                 } else {
@@ -641,15 +646,17 @@ fn warn(py: &PyToken<'_>, message: &[&[u8]]) -> Option<()> {
 }
 
 fn unexpected_keyword(py: &PyToken<'_>, minor: i64, node: u64, key: u64) -> Option<()> {
+    // The `repr` can change the type of the node. CPython has its name first.
+    let owner = owner_name(py, minor, node);
     let key = repr_text(py, key)?;
     let unexpected = b".__init__ got an unexpected keyword argument ";
     if minor >= 15 {
-        return type_error(py, &[&qualified_type(py, node), unexpected, &key]);
+        return type_error(py, &[&owner, unexpected, &key]);
     }
     warn(
         py,
         &[
-            &type_name(py, node),
+            &owner,
             unexpected,
             &key,
             b". Support for arbitrary keyword arguments is deprecated and will be removed in \
@@ -664,7 +671,7 @@ fn complete(
     minor: i64,
     node: u64,
     fields: &Names<'_, '_>,
-    remaining: &Remaining<'_, '_>,
+    remaining: &NameSet<'_, '_>,
 ) -> Option<()> {
     // A user's subclass can lack `_field_types`. Its absent fields stay absent.
     let Some(types) = optional(py, class_of(py, node).bits(), NameId::PrivateFieldTypes)? else {
@@ -673,15 +680,17 @@ fn complete(
     let builtins = builtin_classes(py);
     let expr_context = node_type(py, schema::EXPR_CONTEXT)?;
     let soon = b" This will become an error in Python 3.15.";
+    let missing = NameSet::new(py, None)?;
     for &name in remaining.names()?.iter() {
         let Some(kind) = entry(py, types.bits(), name)? else {
-            let name = repr_text(py, name)?;
             let absent = b" is missing from ";
             if minor >= 15 {
+                let name = repr_text(py, name)?;
                 let owner = qualified_type(py, node);
                 return type_error(py, &[b"Field ", &name, absent, &owner, b"._field_types"]);
             }
             let owner = type_name(py, node);
+            let name = repr_text(py, name)?;
             warn(
                 py,
                 &[b"Field ", &name, absent, &owner, b"._field_types.", soon],
@@ -697,7 +706,7 @@ fn complete(
         } else if kind == expr_context {
             set_attribute(py, node, name, load(py)?)?;
         } else if minor >= 15 {
-            continue;
+            missing.add(name)?;
         } else {
             warn(
                 py,
@@ -710,10 +719,9 @@ fn complete(
                 ],
             )?;
         }
-        remaining.discard(name)?;
     }
-    let count = remaining.len();
-    if minor < 15 || count == 0 {
+    let count = missing.len();
+    if count == 0 {
         return Some(());
     }
     // The count is of the set, and the list is of `_fields`. A repeated name
@@ -722,7 +730,7 @@ fn complete(
     let mut written = 0;
     for index in 0..fields.len()? {
         let name = fields.get(index)?;
-        if !remaining.contains(name.bits())? {
+        if !missing.contains(name.bits())? {
             continue;
         }
         list.extend(plain(py, name.bits())?);
@@ -800,10 +808,7 @@ fn replace<'a>(py: &'a PyToken<'_>, args: u64, kwargs: u64) -> Option<Owned<'a>>
         check_replacement(py, node, state.as_ref(), [&fields, &attributes], keywords)?;
     }
     let payload = object(py, alloc_dict_with_pairs(py, &[]))?;
-    let target = obj_from_bits(payload.bits()).as_ptr()?;
-    let set = |name: u64, value: u64| {
-        unsafe { crate::object::ops::dict_set_in_place(py, target, name, value) }.then_some(())
-    };
+    let target = DictUpdateTarget::Storage(payload.bits());
     if let Some(state) = &state {
         for names in [&fields, &attributes].into_iter().flatten() {
             for index in 0..names.len()? {
@@ -813,12 +818,14 @@ fn replace<'a>(py: &'a PyToken<'_>, args: u64, kwargs: u64) -> Option<Owned<'a>>
                 };
                 // The hash of a name can run code that changes the state.
                 let value = Owned::retain(py.core_token(), value);
-                set(name.bits(), value.bits())?;
+                if !unsafe { target.insert(py, name.bits(), value.bits()) } {
+                    return None;
+                }
             }
         }
     }
-    for (key, value) in call.keyword_pairs() {
-        set(key, value)?;
+    if !unsafe { dict_update_apply(py, target, kwargs) } {
+        return None;
     }
     owned(py, call_with_kwargs(py, class.bits(), &[], payload.bits()))
 }
@@ -831,7 +838,7 @@ fn check_replacement(
     [fields, attributes]: [&Option<Names<'_, '_>>; 2],
     keywords: impl Iterator<Item = u64>,
 ) -> Option<()> {
-    let remaining = Remaining::new(py, fields.as_ref())?;
+    let remaining = NameSet::new(py, fields.as_ref())?;
     if let Some(attributes) = attributes {
         remaining.extend(attributes)?;
     }

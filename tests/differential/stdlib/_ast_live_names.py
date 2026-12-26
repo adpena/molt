@@ -330,6 +330,80 @@ if VERSION < (3, 15):
     del _warnings.filters[: len(added)]
 
 
+# The name of the type in a message, when an argument of the message changes the type.
+
+
+class ChangingName(str):
+    __hash__ = str.__hash__
+
+    def __repr__(self):
+        ChangingName.node.__class__ = Other
+        return "changed"
+
+
+def named(fields, types):
+    node = old(_fields=fields, _field_types=types)
+    # CPython 3.14 and older reads the name of a freed type here.
+    kept.append(type(node))
+    ChangingName.node = node
+    return node
+
+
+kept = []
+name = ChangingName("p")
+attempt("message: unknown name", lambda: named((), {}).__init__(**{ChangingName("q"): 1}))
+attempt("message: twice", lambda: named(("p",), {}).__init__(1, **{name: 1}))
+attempt("message: no type", lambda: named((name,), {}).__init__())
+attempt("message: no value", lambda: named((name,), {"p": int}).__init__())
+if VERSION >= (3, 14):
+    attempt("message: replace unknown", lambda: named((), {}).__replace__(**{name: 1}))
+    attempt("message: replace no value", lambda: named((name,), {}).__replace__())
+
+
+# From 3.15 a message names the module of the type. That lookup compares keys.
+
+if VERSION >= (3, 15):
+
+    class ChangingKey(str):
+        node = None
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            node, ChangingKey.node = ChangingKey.node, None
+            if node is not None:
+                change(node)
+                log.append("changed")
+            return str.__eq__(self, other)
+
+    def in_module(fields, types):
+        namespace = {ChangingKey("__module__"): "place"}
+        node = old(_fields=fields, _field_types=types, **namespace)
+        ChangingKey.node = node
+        return node
+
+    ordered("module: no type", lambda: in_module(("p",), {}).__init__())
+    ordered("module: unknown name", lambda: in_module((), {}).__init__(q=1))
+    ordered("module: twice", lambda: in_module(("p",), {}).__init__(1, p=1))
+    ordered("module: no value", lambda: in_module(("p",), {"p": int}).__init__())
+
+
+# How often a name is hashed.
+
+
+class Counted(str):
+    def __hash__(self):
+        log.append("hash")
+        return str.__hash__(self)
+
+
+for kind in (int | None, list[int], _ast.expr_context, int):
+    counted = old(_fields=(Counted("p"),), _field_types={"p": kind})
+    if VERSION < (3, 13) or VERSION >= (3, 15) or kind is not int:
+        ordered(f"hash: {kind}", lambda: counted.__init__())
+    if VERSION >= (3, 14) and kind != int:
+        ordered(f"hash: replace {kind}", lambda: vars(counted.__replace__(**{Counted("p"): 1})))
+
+
 # The representation of a child list, and of a name that is not an exact `str`.
 
 if VERSION >= (3, 14):
