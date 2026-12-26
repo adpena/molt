@@ -1013,7 +1013,6 @@ fn alloc_stdio_handle(
     writable: bool,
     name: &str,
     errors: &str,
-    write_through: bool,
 ) -> u64 {
     let trace_stdio = runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_STDIO_BUILD);
     // Native hosts give each stream a private duplicate that the handle owns
@@ -1042,7 +1041,13 @@ fn alloc_stdio_handle(
     } else {
         "w"
     };
-    let line_buffering = writable && stdio_isatty(fd);
+    // `create_stdio` of Python/pylifecycle.c. Only Windows translates line ends.
+    let line_buffering = fd == 2 || stdio_isatty(fd);
+    let newline = if cfg!(windows) {
+        Newline::Universal
+    } else {
+        Newline::Lf
+    };
     let state = Arc::new(MoltFileState {
         backend: Mutex::new(Some(MoltFileBackend::File(file))),
         #[cfg(windows)]
@@ -1096,9 +1101,9 @@ fn alloc_stdio_handle(
         kind: text_encoding(encoding).expect("startup validates the stdio codec"),
         encoding: encoding.clone(),
         errors: Arc::from(errors),
-        newline: Newline::Universal,
+        newline,
         line_buffering,
-        write_through,
+        write_through: false,
     };
     let facts = BufferFacts {
         readable,
@@ -1158,7 +1163,6 @@ pub(crate) fn molt_sys_stdin_attached_body(_py: &crate::PyToken<'_>) -> u64 {
                 false,
                 "<stdin>",
                 &crate::builtins::platform::startup_encoding(_py).stdio_errors,
-                false,
             )
         })
     })
@@ -1174,7 +1178,6 @@ pub(crate) fn molt_sys_stdout_attached_body(_py: &crate::PyToken<'_>) -> u64 {
                 true,
                 "<stdout>",
                 &crate::builtins::platform::startup_encoding(_py).stdio_errors,
-                false,
             )
         })
     })
@@ -1183,7 +1186,7 @@ pub(crate) fn molt_sys_stdout_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 pub(crate) fn molt_sys_stderr_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         cached_stdio_handle(_py, &runtime_state(_py).io.sys_stderr_handle_bits, || {
-            alloc_stdio_handle(_py, 2, false, true, "<stderr>", "backslashreplace", true)
+            alloc_stdio_handle(_py, 2, false, true, "<stderr>", "backslashreplace")
         })
     })
 }

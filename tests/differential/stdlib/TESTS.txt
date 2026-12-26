@@ -1148,6 +1148,7 @@ tests/differential/stdlib/graphlib_exhaustive_parity.py
 tests/differential/stdlib/graphlib_flow.py
 tests/differential/stdlib/graphlib_topological.py
 tests/differential/stdlib/gzip_basic.py
+tests/differential/stdlib/gzip_text_stream.py
 tests/differential/stdlib/hash_target_width_contract.py
 tests/differential/stdlib/hashlib_optional_algorithms.py
 tests/differential/stdlib/heapq_basic.py

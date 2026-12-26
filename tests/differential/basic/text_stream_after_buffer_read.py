@@ -1,7 +1,6 @@
 """Purpose: a text stream and its buffer share one position.
 
-The text stream takes the bytes that its buffer already read. A move of the text
-stream drops them.
+The text stream reads and writes through its buffer, whoever used it before.
 """
 
 import io
@@ -64,7 +63,9 @@ for kind, make in (
     for use, first in USES.items():
         for then, second in THEN.items():
             stream = make()
-            print(kind, use, then, attempt(lambda: (first(stream.buffer), second(stream))))
+            print(
+                kind, use, then, attempt(lambda: (first(stream.buffer), second(stream)))
+            )
             stream.close()
 
 for use, first in USES.items():
@@ -87,7 +88,91 @@ for use, first in USES.items():
     print("  truncate", attempt(stream.truncate))
     stream.close()
 
+
+def content():
+    with open(path, "rb") as source:
+        data = source.read()
+    return data[:16], data.find(b"XYZ"), len(data)
+
+
+# One read of the text stream takes one chunk of its buffer.
 stream = fresh()
-print("text first", stream.read(3), stream.buffer.read(4), stream.read(3), stream.tell() > 0)
+print(
+    "text first",
+    stream.read(3),
+    stream.buffer.read(4),
+    stream.read(3),
+    stream.tell() > 0,
+)
 stream.close()
+
+# The buffer that `detach` gives back keeps the bytes that it holds.
+fresh().close()
+buffer = open(path, "rb")
+buffer.read(3)
+detached = io.TextIOWrapper(buffer, "latin-1").detach()
+print("detach", detached is buffer, detached.read(5), detached.tell())
+detached.close()
+
+# Bytes that wait in the buffer come before the text.
+stream = fresh("r+")
+stream.buffer.write(b"abc")
+stream.write("XYZ")
+stream.close()
+print("buffer then text", content())
+stream = fresh("r+")
+stream.buffer.write(b"abc")
+print("buffer then read", stream.read(4))
+stream.close()
+print("  ", content())
+
+# A write goes where the buffer stands, and that depends on its size.
+for size in (16, 4096, 16384):
+    for first in (lambda f: f.readline(), lambda f: f.read(3), lambda f: f.read()):
+        stream = fresh("r+", buffering=size)
+        stream.buffer.read(10)
+        first(stream)
+        stream.write("XYZ")
+        print("read then write", size, stream.tell())
+        stream.close()
+        print("  ", content())
+
+
+class Reader(io.BufferedReader):
+    pass
+
+
+class Loud(io.BufferedReader):
+    def read1(self, size=-1):
+        print("  read1", size)
+        return super().read1(size)
+
+
+class Raw(io.RawIOBase):
+    def __init__(self, data):
+        self.data = data
+
+    def readable(self):
+        return True
+
+    def readinto(self, target):
+        count = min(len(target), len(self.data), 5)
+        target[:count] = self.data[:count]
+        self.data = self.data[count:]
+        return count
+
+
+# Any object with the methods of a buffer is a buffer.
+for title, make in (
+    ("subclass", lambda: Reader(io.BytesIO(DATA))),
+    ("override", lambda: Loud(io.BytesIO(DATA))),
+    ("python raw", lambda: io.BufferedReader(Raw(DATA[:23]))),
+    ("no read1", lambda: Raw(DATA[:23])),
+):
+    buffer = make()
+    buffer.read(3)
+    stream = io.TextIOWrapper(buffer, encoding="latin-1", newline="")
+    print(title, repr(stream.read(4)), repr(stream.readline()), len(stream.read()))
+    stream.close()
+    print("  closed", buffer.closed)
 os.unlink(path)

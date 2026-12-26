@@ -46,6 +46,8 @@ use molt_runtime_core::OwnedRuntimeValue;
 use molt_stdlib_text::codec_registry::{CodecRuntimeClass, EncodingKind};
 use num_bigint::{BigInt, Sign};
 
+/// CPython's `_CHUNK_SIZE`: the least that one read asks for, and the most that
+/// waits before a write.
 const CHUNK_SIZE: usize = 8192;
 
 /// What an initializer chose.
@@ -155,7 +157,6 @@ pub(crate) struct TextLayer {
     seekable: bool,
     /// Whether reads keep the snapshot that `tell` needs. Iteration stops it.
     telling: bool,
-    chunk_size: usize,
     decoded: Decoded,
     snapshot: Option<Snapshot>,
     pending: Vec<u8>,
@@ -175,7 +176,6 @@ impl TextLayer {
             has_read1: false,
             seekable: false,
             telling: false,
-            chunk_size: CHUNK_SIZE,
             decoded: Decoded::default(),
             snapshot: None,
             pending: Vec::new(),
@@ -455,7 +455,7 @@ unsafe fn read_chunk(py: &PyToken<'_>, pointer: *mut u8, hint: usize) -> Result<
             }
         });
         let wanted = (layer.ratio.max(1.0) * hint as f64) as usize;
-        let size = i64::try_from(wanted.max(layer.chunk_size)).unwrap_or(i64::MAX);
+        let size = i64::try_from(wanted.max(CHUNK_SIZE)).unwrap_or(i64::MAX);
         let request = if layer.has_read1 {
             Request::Read1(size)
         } else {
@@ -687,6 +687,8 @@ pub(in crate::builtins::io) unsafe fn read_lines(
     pointer: *mut u8,
     hint: i64,
 ) -> Result<u64, u64> {
+    // `iter(stream)` looks at `closed`, and so does each line.
+    unsafe { require_open(py, pointer) }?;
     let mut lines = Vec::new();
     let mut total = 0;
     while let Some(line) = unsafe { next_line(py, pointer) }? {
@@ -750,8 +752,7 @@ pub(in crate::builtins::io) unsafe fn write(
             encode(py, kind, &errors, object.bits(), translated)?
         }
     };
-    let chunk_size = unsafe { layer(pointer) }.chunk_size;
-    if bytes.len() >= chunk_size {
+    if bytes.len() >= CHUNK_SIZE {
         // The buffer can run Python that writes to this stream again.
         while unsafe { layer(pointer) }.owes_write {
             unsafe { write_pending(py, pointer) }?;
@@ -762,7 +763,7 @@ pub(in crate::builtins::io) unsafe fn write(
     layer.owes_write = !layer.pending.is_empty()
         || layer.owes_write
         || !crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
-    if layer.pending.len() >= chunk_size || needs_flush || write_through {
+    if layer.pending.len() >= CHUNK_SIZE || needs_flush || write_through {
         unsafe { write_pending(py, pointer) }?;
     }
     if needs_flush {
