@@ -209,6 +209,48 @@ def test_runtime_boundary_is_enforced_for_both_source_roots(
     assert "Line 3: Importing the host molt compiler package" in output
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
+def test_lazy_client_cycle_needs_a_read_of_that_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = check_stdlib_intrinsics
+    overlay = tmp_path / "providers"
+    overlay.mkdir()
+    monkeypatch.setattr(audit, "STDLIB_ROOT", overlay)
+    paths = {
+        "_pair": overlay / "_pair.py",
+        "pkg": tmp_path / "__init__.py",
+        "pkg.live": tmp_path / "live.py",
+        "pkg.client": tmp_path / "client.py",
+    }
+    paths["pkg"].touch()
+    paths["pkg.live"].touch()
+    paths["pkg.client"].write_text("from _pair import value\n")
+    target = audit._parse_target_python_version("3.15")
+    for body, expected in (
+        ("value = used", False),
+        ("other = None\nvalue = other", False),
+        ("value = other", True),
+    ):
+        paths["_pair"].write_text(
+            "lazy from pkg import live as used, client as other\n" + body + "\n"
+        )
+        cycles, unread = audit._provider_cycles(paths, target)
+        assert not unread
+        assert ("_pair" in cycles) is expected
+
+    paths["_pair"].write_text("import pkg.live\n")
+    for body in (
+        "if cond: __package__ = 'other'\nelse: __package__ = None\nclass C:\n    from . import client\n",
+        "from importlib import import_module\nclass C:\n    x = import_module('.client', __package__)\n",
+        "class C:\n    x = [__import__('client', globals(), level=1) for _ in (0,)]\n",
+    ):
+        paths["pkg.live"].write_text(body)
+        cycles, unread = audit._provider_cycles(paths, target)
+        assert not unread
+        assert cycles["_pair"].client == "pkg.client", body
+
+
 @pytest.mark.parametrize(
     ("provider", "listed", "code"),
     [

@@ -102,7 +102,6 @@ from molt.cli import link_pipeline as cli_link_pipeline
 from molt.cli import maintenance as cli_maintenance
 from molt.cli import module_cache as cli_module_cache
 from molt.cli import module_dependencies as cli_module_dependencies
-from molt.cli import module_import_scanner as cli_module_import_scanner
 from molt.cli import module_resolution as cli_module_resolution
 from molt.cli import module_source as cli_module_source
 from molt.cli import module_stdlib_policy as cli_module_stdlib_policy
@@ -138,7 +137,6 @@ from molt.cli.external_native import (
 from molt.cli.frontend_parallel import _FrontendWorkerResourceDecision
 from molt.compiler_analysis.python_imports import (
     ModuleSourceRole,
-    _ImportScanRequests,
     _StaticSourceExecutionRequest,
 )
 from molt.native_target import resolve_native_target_spec
@@ -1030,6 +1028,7 @@ def _sealed_manifest_custody_overrides() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("target_minor", [12, 13, 14, 15])
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_sealed_manifest_runtime_import_field_is_self_contained_without_source(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -1046,21 +1045,9 @@ def test_sealed_manifest_runtime_import_field_is_self_contained_without_source(
     is absent. Without the field the submodule used to silently vanish.
     """
     selected_target = TargetPythonVersion(3, target_minor, 0)
-    collected_targets: list[TargetPythonVersion] = []
-    parsed_targets: list[TargetPythonVersion] = []
-    original_collect = _source_import_scan._collect_imports
-    original_parse = cli_external_native._parse_source_for_target
+    from unittest.mock import patch
+    from molt.cli.syntax_facts import _CompilerHost
 
-    def collect_selected(*args, target_python, **kwargs):
-        collected_targets.append(target_python)
-        return original_collect(*args, target_python=target_python, **kwargs)
-
-    def parse_selected(*args, target_python, **kwargs):
-        parsed_targets.append(target_python)
-        return original_parse(*args, target_python=target_python, **kwargs)
-
-    monkeypatch.setattr(_source_import_scan, "_collect_imports", collect_selected)
-    monkeypatch.setattr(cli_external_native, "_parse_source_for_target", parse_selected)
     external_root = tmp_path / "site"
     # The runtime-imported package-internal submodule has NO Python importer.
     hidden_path = external_root / "nativepkg" / "hidden.py"
@@ -1107,16 +1094,25 @@ def test_sealed_manifest_runtime_import_field_is_self_contained_without_source(
     )
     assert policy_error is None
     assert policy is not None
-    plan, plan_errors = resolve_native_artifact_plan(
-        external_module_roots=(external_root,),
-        admitted_packages=policy.admitted_external_packages,
-        target=admit_target("wasm"),
-        target_python=selected_target,
-    )
+    with patch.object(
+        _CompilerHost, "inventory", autospec=True, side_effect=_CompilerHost.inventory
+    ) as inventory:
+        plan, plan_errors = resolve_native_artifact_plan(
+            external_module_roots=(external_root,),
+            admitted_packages=policy.admitted_external_packages,
+            target=admit_target("wasm"),
+            target_python=selected_target,
+        )
     assert plan_errors == []
     assert plan is not None
-    assert parsed_targets and set(parsed_targets) == {selected_target}
-    assert collected_targets and set(collected_targets) == {selected_target}
+    waves = [call.args[1] for call in inventory.call_args_list]
+    assert {wave.target_minor for wave in waves} == {target_minor}
+    assert [
+        row.module_name
+        for wave in waves
+        for row in wave.sources
+        if row.module_name == "nativepkg.hidden"
+    ] == ["nativepkg.hidden"]
     artifact = plan.artifacts[0]
     # The stdlib import went to the AOT import-graph closure; the
     # package-internal C-only import got staged as a support module even though
@@ -3154,6 +3150,7 @@ def test_external_native_artifact_plan_selects_python_exported_imports(
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_selects_callable_exported_imports(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -3216,6 +3213,7 @@ def test_external_native_artifact_plan_selects_callable_exported_imports(
     }
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_selects_module_attr_callable_exports(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -3361,6 +3359,7 @@ def test_external_native_artifact_plan_rejects_fake_module_attr_export(
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_rejects_duplicate_module_roots(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -3637,6 +3636,7 @@ def test_external_native_artifact_plan_rejects_archive_callable_symbol_without_c
     ), errors
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_accepts_archive_callable_defined_symbol(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -4925,6 +4925,7 @@ def test_external_native_artifact_plan_filters_to_required_modules(
     assert str(artifact_path) in required_errors[0]
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_does_not_expand_package_root_to_children(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -6673,6 +6674,7 @@ def test_external_native_artifact_plan_closes_over_object_capsule_requirements(
     assert by_module["numpy._core._multiarray_umath"].provided_capsules == (capsule,)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_publishes_capsule_owner_alias_modules(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -8345,7 +8347,8 @@ def test_collect_static_source_execution_preserves_loader_name_and_path(
     target = tmp_path / "runtime_site" / "target.py"
     target.parent.mkdir()
     target.write_text("VALUE = 1\n", encoding="utf-8")
-    entry = tmp_path / "main.py"
+    from importlib.util import spec_from_file_location
+
     tree = ast.parse(
         "import importlib.util\n"
         f"path = {str(target)!r}\n"
@@ -8355,15 +8358,9 @@ def test_collect_static_source_execution_preserves_loader_name_and_path(
     requests = _source_import_scan._collect_static_source_execution_requests(
         tree, is_package=False
     )
-    assert requests == (_StaticSourceExecutionRequest("loaded_name", str(target)),)
-    completed = cli_module_import_scanner._complete_import_scan(
-        _ImportScanRequests((), requests),
-        source_path=entry,
-        module_graph={},
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    assert completed.source_executions == (("loaded_name", target.resolve()),)
+    spec = spec_from_file_location("loaded_name", target)
+    assert spec is not None and spec.origin is not None
+    assert requests == (_StaticSourceExecutionRequest(spec.name, spec.origin),)
 
 
 def test_cached_json_round_trips_molt_value_and_set() -> None:

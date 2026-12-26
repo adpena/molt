@@ -155,7 +155,6 @@ impl DiscoveryStage<'_> {
                 digest: key,
                 source,
                 namespaces: Default::default(),
-                file_execution: None,
             },
         );
         Ok(Ok((id, input)))

@@ -28,7 +28,7 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         error,
         health: None,
         syntax_facts: None,
-        owner_scans: None,
+        import_inventory: None,
         program_revision: None,
         image: None,
         link_prepare: None,
@@ -187,7 +187,7 @@ fn handle_answer(
         if request.jobs.is_some()
             || request.link_prepare.is_some()
             || request.program_revision.is_some()
-            || request.owner_scans.is_some()
+            || request.import_inventory.is_some()
             || request.syntax_facts.is_some()
         {
             return (
@@ -207,7 +207,7 @@ fn handle_answer(
     if let Some(link) = &request.link_prepare {
         if request.jobs.is_some()
             || request.program_revision.is_some()
-            || request.owner_scans.is_some()
+            || request.import_inventory.is_some()
             || request.syntax_facts.is_some()
         {
             return (
@@ -253,11 +253,11 @@ fn handle_answer(
             None,
         );
     }
-    if let Some(batch) = &request.owner_scans {
+    if let Some(batch) = &request.import_inventory {
         return (
-            match owners.answer(batch) {
+            match owners.import_inventory(batch) {
                 Ok(batch) => DaemonResponse {
-                    owner_scans: Some(batch),
+                    import_inventory: Some(batch),
                     ..response(None, false)
                 },
                 Err(error) => response(Some(error), false),

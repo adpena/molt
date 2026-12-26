@@ -34,6 +34,58 @@ impl BlockId {
     }
 }
 
+/// Classify candidate *operands*, never the callee by spelling. Only a
+/// bound import identity can use these reads. Starred arguments that need
+/// runtime binding do not admit a static request.
+pub(super) fn reads_import_metadata(tree: &Tree, node: NodeId) -> bool {
+    use crate::catalog_generated::{ImportArgumentRole, import_callable};
+    use molt_python_identity::PythonIdentity;
+    match tree.node(node) {
+        Node::ImportFrom { level: 1.., .. } => true,
+        Node::Call { args, keywords, .. } => {
+            let importer =
+                import_callable(PythonIdentity::BUILTINS_IMPORT).expect("builtin import signature");
+            let level = importer
+                .argument_roles
+                .iter()
+                .position(|role| matches!(role, ImportArgumentRole::Level))
+                .expect("level parameter");
+            args.len() > level || keywords.iter().any(|&kw|
+                matches!(tree.node(kw), Node::Keyword { arg: Some(name), .. } if name.as_ref() == importer.parameter_names[level]))
+        }
+        _ => false,
+    }
+}
+
+/// The ordered globals read by Python's relative import protocol. No
+/// per-scope name lookup or local namespace participates in these reads.
+#[derive(Clone, Copy)]
+pub(super) enum ImportSlot {
+    Package,
+    Spec,
+    Name,
+    Path,
+}
+
+impl ImportSlot {
+    pub(super) const ALL: [Self; 4] = [Self::Package, Self::Spec, Self::Name, Self::Path];
+
+    pub(super) const fn var(self) -> Var {
+        use crate::symbol::sym;
+        let symbol = match self {
+            Self::Package => sym::DUNDER_PACKAGE,
+            Self::Spec => sym::DUNDER_SPEC,
+            Self::Name => sym::DUNDER_NAME,
+            Self::Path => sym::DUNDER_PATH,
+        };
+        Var {
+            name: LocalSymbol::from_catalog(symbol),
+            storage: Storage::Global,
+            isolate: None,
+        }
+    }
+}
+
 /// One variable of a scope: a name and where it lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Var {
@@ -219,8 +271,8 @@ pub struct Cfg {
     pub import_suites: Vec<ImportSuite>,
     /// Entry block of each top-level module statement, in source order.
     pub(super) module_statements: Vec<Option<BlockId>>,
-    /// Relative imports read this global without evaluating a name expression.
-    pub(super) package_binding: Option<Var>,
+    /// Read before a relative import or an eager class body, never after its effect.
+    pub(super) import_sites: Vec<(NodeId, BlockId, usize)>,
     /// The block the scope's code falls off the end from, when its last
     /// statement does not leave (`return`, `raise`, `break`, `continue`):
     /// the body completes normally exactly when this block is reachable.
@@ -289,6 +341,7 @@ struct Builder<'t> {
     target_sources: HashMap<NodeId, WriteSource>,
     returns: Vec<(NodeId, BlockId)>,
     import_suites: Vec<ImportSuite>,
+    import_sites: Vec<(NodeId, BlockId, usize)>,
 }
 
 /// Build the graph of one scope.
@@ -313,6 +366,7 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut LocalS
         target_sources: HashMap::new(),
         returns: Vec::new(),
         import_suites: Vec::new(),
+        import_sites: Vec::new(),
     };
     let entry = builder.new_block();
     builder.current = entry;
@@ -372,14 +426,7 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut LocalS
         returns: builder.returns,
         import_suites: builder.import_suites,
         module_statements,
-        package_binding: builder
-            .names
-            .find(&Box::from("__package__"))
-            .map(|name| Var {
-                name,
-                storage: Storage::Global,
-                isolate: None,
-            }),
+        import_sites: builder.import_sites,
         exit,
     }
 }
@@ -452,20 +499,29 @@ impl Builder<'_> {
             let dead = self.new_block();
             self.start(dead);
         }
-        match self.handler {
-            None => self.block().events.push(event),
-            Some(handler) => {
-                if !self.block().events.is_empty() {
-                    let next = self.new_block();
-                    self.goto(next);
-                    self.start(next);
-                }
-                self.block().events.push(event);
-                self.block().exception = Some(handler);
-                let next = self.new_block();
-                self.goto(next);
-                self.start(next);
-            }
+        if self.handler.is_some() && !self.block().events.is_empty() {
+            let next = self.new_block();
+            self.goto(next);
+            self.start(next);
+        }
+        let metadata = match &event {
+            Event::Effect {
+                node,
+                kind: EffectKind::Import | EffectKind::Operation,
+            } if reads_import_metadata(self.tree, *node) => Some(*node),
+            Event::Define { node } if self.scopes.package_captures.contains(node) => Some(*node),
+            _ => None,
+        };
+        if let Some(node) = metadata {
+            let position = self.block().events.len();
+            self.import_sites.push((node, self.current, position));
+        }
+        self.block().events.push(event);
+        if let Some(handler) = self.handler {
+            self.block().exception = Some(handler);
+            let next = self.new_block();
+            self.goto(next);
+            self.start(next);
         }
     }
 
@@ -873,6 +929,21 @@ impl Builder<'_> {
                 captured.push(var);
                 self.event(Event::Read { var, node });
             }
+            // A nested class may publish a global without first reading it.
+            // Its enclosing class must carry this slot through its own exit.
+            if let Some(exports) = scopes.class_globals.get(&node) {
+                for name in exports {
+                    let var = Var {
+                        name: self.names.intern_str(name),
+                        storage: Storage::Global,
+                        isolate: None,
+                    };
+                    if !captured.contains(&var) {
+                        captured.push(var);
+                        self.event(Event::Read { var, node });
+                    }
+                }
+            }
             // The scopes nested in the body capture their global and free
             // names from the body's entry too, where the solve reads them
             // from these captures.
@@ -990,6 +1061,12 @@ impl Builder<'_> {
                 continue;
             }
             for (name, storage) in self.scopes.uses(scope) {
+                // A nested class-local read can miss its namespace and
+                // require the global captured through each enclosing class.
+                let storage = match storage {
+                    Storage::ClassNamespace if class_root => Storage::Global,
+                    other => other,
+                };
                 let outside = match storage {
                     Storage::Global | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {
                         true

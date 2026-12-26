@@ -14,6 +14,7 @@ from molt.cli.syntax_facts import (
     SyntaxFactsTable,
     build_syntax_facts_table,
     close_producer_host,
+    decode_names,
     operation_syntax_facts_table,
 )
 from molt.default_paths import _default_molt_cache
@@ -108,7 +109,6 @@ from molt.cli.models import (
 from molt.cli.build_output_layout import _BuildOutputLayout
 from molt.cli.output import CliFailure as _CliFailure
 from molt.cli.output import fail as _fail
-from molt.target_python import TargetPythonVersion
 
 if TYPE_CHECKING:
     from molt.cli.backend_ir import _PreparedBackendIR
@@ -279,7 +279,6 @@ def _prepare_frontend_analysis(
     import_topology: PythonImportTopology,
     entry_module: str,
     json_output: bool,
-    target_python: TargetPythonVersion,
 ) -> tuple[_PreparedFrontendAnalysis | None, _CliFailure | None]:
     """Each held source's declarations, in the held plan's schedule. Refused
     providers come diagnosed from the compiler's stage."""
@@ -310,10 +309,7 @@ def _prepare_frontend_analysis(
                 command="build",
             )
     for module_name, row in rows.items():
-        names = syntax_facts.admitted_names(
-            target_python, row.source.key, row.declarations
-        )
-        namespace_declarations[module_name] = names
+        namespace_declarations[module_name] = decode_names(row.declarations)
         namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
             None if row.binding_writers is None else frozenset(row.binding_writers),
             frozenset(
@@ -864,7 +860,6 @@ def _prepare_frontend_stage_state(
             import_topology=resolved_build_entry.import_topology,
             entry_module=entry_module,
             json_output=json_output,
-            target_python=prepared_build_config.target_python,
         )
     )
     frontend_parallel_details["syntax_facts"] = syntax_facts.stats.payload()

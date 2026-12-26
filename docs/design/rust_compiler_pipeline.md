@@ -1545,7 +1545,49 @@ failure are fixed at once.
 design counts 256 files by grep, about 30 of them in `src/molt/cli`, plus
 generators and gates such as `tools/gen_protocol.py` and
 `tools/check_stdlib_intrinsics.py`. Each gets one outcome: owned by Rust
-output, deleted, or donor only. The inventory is not started.
+output, deleted, or donor only. The source inventory, native package support
+and provider-cycle consumers are accounted for below. The full lowering
+and launcher census remains open.
+
+**Import consumers on protocol 63.** The CLI holds the source revision.
+The backend reuses the admitted Ruff program or requests exactly the missing
+text. Its ordered answer binds each module, target, package and namespace
+premise. An unreadable source is an explicit per-source refusal for the cycle
+audit. A broken batch or a missing answer is a protocol error.
+
+* Rust owns source import sites, intrinsic reads and facade evidence. The CLI
+  completes star exports against the current providers. A source-only cache
+  entry cannot establish that a package or a member still exists.
+* Every source contributes namespace writes before filtering. A graph-wide
+  unknown writer absorbs the per-module keys, even on a package with children.
+  Only in that case can every module share the same scan view. Comparing all
+  3,039 views across the four pinned releases found no difference. For a
+  bounded writer each target still gets its own view. Other releases supply
+  their member reads without building unused writer graphs.
+* Native extension and external package support walk the same captured files
+  they hash, including dotted parents. Extension providers attest statements.
+  Native runtime roots also follow initializer calls. The provider audit uses the
+  initializer projection and retains line witnesses. Explicit lazy imports
+  stay in the package even without a read in the initializer. Relative
+  statements read globals at their execution point. An explicit package
+  operand uses ordinary name resolution, including class-local fallback.
+  Joined candidates keep possible files without authorizing a static call.
+  This projection cannot prove that a callback never runs.
+* The Python owner queue, transfer wire and separate file record store are
+  retired. The Python import scanner survives as a differential donor. There
+  is no production import of it. This leaves semantic lowering and artifact
+  emission as separate switch obligations.
+
+On arm64 macOS against `493f46a5b3`, with compiler products already built,
+the 786-module classification took 1.879 → 0.307 s with empty records and
+0.995 → 0.176 s for the median of three warm repeats. The candidate sent
+98 sources in one inventory batch and none on each repeat. The ordinary
+syntax wave still admitted 782 sources on each run. The normalized status,
+intrinsic, facade and unresolved outputs agreed on all eight runs. Parent
+peak RSS across four calls went from 270,204,928 to 175,620,096 bytes.
+These figures exclude compiler construction and child RSS. They measure
+classification only. The full critical allowlist command took 24.20 → 3.28 s
+in one warm comparison, including process startup.
 
 **The switch itself** is one change. It deletes every crossing: the launcher's
 hand-off of a build miss to `python -m molt.cli`, the `--stdio` and daemon
@@ -6181,6 +6223,12 @@ the demand queue cannot prove that an earlier module is finished.
 A changed file triggers digest validation against the caller's
 snapshot. A weak reference allows a withdrawn or superseded source to be released.
 
+#### Archived owner transfer experiment
+
+The following transfer measurements describe the earlier scanner. Protocol
+63 retired that queue and its persistent records. These counts are historical
+and cannot be used as current CLI counters.
+
 A transfer contains the owner’s declaration, result provenance, calls, argument
 facts, contents, conditional runtime-import plans, and demands. The scanner admits
 call-free bodies and a bounded family of straight-line calls. General imports,
@@ -6277,7 +6325,7 @@ executable digest. On its cold pair the transfer eliminated 141 Python
 binding analyses and 141 full scan payload constructions. Opposite-order cold
 pairs gave different wall-time winners.
 
-### Runtime-selected intrinsic results in discovery
+### Runtime-selected intrinsic results in discovery (archived transfer measurements)
 
 A selected runtime feature can guarantee that an exact intrinsic returns
 `None` on normal completion. Call evaluation still tracks exceptions,

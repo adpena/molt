@@ -25,9 +25,9 @@ SRC_ROOT = ROOT / "src"
 
 
 from tools import finding_status  # noqa: E402
-from molt.compiler_analysis.python_import_scan import (  # noqa: E402
-    module_init_import_candidates,
-)
+from molt.cli.module_source import PythonSourceSnapshot  # noqa: E402
+from molt.python_module_names import module_prefixes  # noqa: E402
+from molt.cli.syntax_facts import default_syntax_facts_table  # noqa: E402
 from molt.compiler_analysis.python_imports import (  # noqa: E402
     UnresolvedStaticImportError,
 )
@@ -42,14 +42,13 @@ from molt.stdlib_intrinsic_policy import (  # noqa: E402
     STATUS_STUB,
     classify_stdlib_module_statuses,
     intrinsic_names_from_nodes,
-    stdlib_namespace_inventory,
+    stdlib_member_reads,
 )
 from molt.stdlib_intrinsic_policy import StdlibIntrinsicClassification  # noqa: E402
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS  # noqa: E402
 from molt.target_python import (  # noqa: E402
     _DEFAULT_TARGET_PYTHON_VERSION,
     TargetPythonVersion,
-    _parse_source_for_target,
     _parse_target_python_version,
 )
 
@@ -836,20 +835,6 @@ class _ProviderCycle:
         )
 
 
-def _import_line(tree: ast.Module, module: str) -> int | None:
-    """The first absolute import statement that loads ``module``."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            loaded = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            loaded = [f"{node.module}.{alias.name}" for alias in node.names]
-        else:
-            continue
-        if any(name == module or name.startswith(f"{module}.") for name in loaded):
-            return node.lineno
-    return None
-
-
 def _import_site(path: Path, line: int | None) -> str:
     # A resolved import call has no statement line.
     shown = _display_path(path)
@@ -866,67 +851,82 @@ def _provider_cycles(
     it. Also return the pinned modules in a closure whose grammar this frontend
     cannot read.
     """
-    trees: dict[str, ast.Module | None] = {}
-    edges: dict[str, tuple[str, ...]] = {}
-
-    def tree(module: str) -> ast.Module | None:
-        if module not in trees:
-            path = paths[module]
-            try:
-                trees[module] = _parse_source_for_target(
-                    path.read_bytes(), filename=str(path), target_python=target
-                )
-            except SyntaxError:
-                # The boundary scan reports Molt's own unreadable files.
-                trees[module] = None
-        return trees[module]
-
-    def initializes(module: str) -> tuple[str, ...]:
-        if module not in edges:
-            source = tree(module)
-            loaded: set[str] = set()
-            for name in (
-                ()
-                if source is None
-                else module_init_import_candidates(
-                    source,
-                    module_name=module,
-                    is_package=paths[module].name == "__init__.py",
-                    target_python=target,
-                )
-            ):
-                while name:
-                    loaded.add(name)
-                    name = name.rpartition(".")[0]
-            edges[module] = tuple(sorted(loaded & paths.keys()))
-        return edges[module]
-
+    table = default_syntax_facts_table()
     pinned = _compiled_from_source(paths)
-    cycles: dict[str, _ProviderCycle] = {}
-    for provider in sorted(paths.keys() - pinned):
-        # Breadth first, each module with the provider's import that reached it.
-        reached = {name: name for name in initializes(provider) if name != provider}
-        queue = list(reached)
-        for module in queue:
-            client = tree(module) if module in pinned else None
-            line = None if client is None else _import_line(client, provider)
-            if line is not None:
-                source = tree(provider)
-                assert source is not None
-                first = reached[module]
-                cycles[provider] = _ProviderCycle(
-                    provider,
-                    _import_site(paths[provider], _import_line(source, first)),
-                    first,
-                    module,
-                    _import_site(paths[module], line),
+    providers = paths.keys() - pinned
+    edges: dict[str, tuple[str, ...]] = {}
+    lines: dict[str, dict[str, int]] = {}
+    unread: set[str] = set()
+
+    def admit(modules: set[str]) -> None:
+        wave: list[tuple[str, Path, str, None]] = []
+        for name in sorted(modules - edges.keys()):
+            path = paths[name]
+            try:
+                wave.append((name, path, PythonSourceSnapshot.capture(path).text, None))
+            except (SyntaxError, UnicodeDecodeError):
+                unread.add(name)
+                edges[name], lines[name] = (), {}
+        answers = table.initialization_imports(target, tuple(wave))
+        for (module, *_), inventory in zip(wave, answers, strict=True):
+            if inventory is None:
+                unread.add(module)
+                edges[module], lines[module] = (), {}
+                continue
+            # A dormant absolute statement can identify a client, but it
+            # must never create an initialization edge in the other direction.
+            locations: dict[str, int] = {}
+            for declaration in inventory.declarations:
+                for name in module_prefixes(declaration.name):
+                    locations.setdefault(name, declaration.line)
+            lines[module] = locations
+            edges[module] = tuple(
+                sorted(
+                    {
+                        name
+                        for loaded in inventory.immediate
+                        for name in module_prefixes(loaded)
+                        if name in paths
+                    }
                 )
-                break
-            for name in initializes(module):
-                if name != provider and name not in reached:
-                    reached[name] = reached[module]
-                    queue.append(name)
-    return cycles, frozenset(name for name in pinned if trees.get(name, ...) is None)
+            )
+
+    # Advance all open searches by one distance together. Each source has
+    # one owner even when many providers reach it in the same wave.
+    admit(providers)
+    cycles: dict[str, _ProviderCycle] = {}
+    reached = {
+        provider: {name: name for name in edges[provider] if name != provider}
+        for provider in sorted(providers)
+    }
+    frontier = {provider: list(names) for provider, names in reached.items() if names}
+    while frontier:
+        admit({name for names in frontier.values() for name in names})
+        following: dict[str, list[str]] = {}
+        for provider, names in frontier.items():
+            seen = reached[provider]
+            pending: list[str] = []
+            for module in names:
+                line = lines[module].get(provider) if module in pinned else None
+                if line is not None:
+                    first = seen[module]
+                    cycles[provider] = _ProviderCycle(
+                        provider,
+                        _import_site(paths[provider], lines[provider].get(first)),
+                        first,
+                        module,
+                        _import_site(paths[module], line),
+                    )
+                    break
+                for name in edges[module]:
+                    if name != provider and name not in seen:
+                        seen[name] = seen[module]
+                        pending.append(name)
+            else:
+                if pending:
+                    following[provider] = pending
+        frontier = following
+    return cycles, frozenset(unread & pinned)
 
 
 def _all_provider_cycles() -> tuple[dict[str, _ProviderCycle], dict[str, list[str]]]:
@@ -967,9 +967,7 @@ def _shared_providers(target: TargetPythonVersion) -> _SharedProviders:
         packages.update(
             name for name, path in paths.items() if path.name == "__init__.py"
         )
-        reads.update(
-            stdlib_namespace_inventory(paths, target_python=other).member_reads
-        )
+        reads.update(stdlib_member_reads(paths, target_python=other))
     return _SharedProviders(frozenset(names), frozenset(packages), frozenset(reads))
 
 

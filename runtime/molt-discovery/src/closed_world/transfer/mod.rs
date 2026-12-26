@@ -45,7 +45,7 @@ use crate::catalog_generated::{
     intrinsic_target_property,
 };
 use crate::closed_world::cfg::{
-    BlockId, EffectKind, Event, Terminator, Var, WriteSource, globals_keyed_call,
+    BlockId, EffectKind, Event, ImportSlot, Terminator, Var, WriteSource, globals_keyed_call,
 };
 use crate::closed_world::premise::{CallbackWritable, PolicyReadLog, PolicyReader};
 use crate::closed_world::scan::is_compiler_intrinsics_module;
@@ -954,7 +954,7 @@ impl<'a> Evaluator<'a> {
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
     ) -> (Self, Results) {
-        Self::solved_module_observing(tree, table, policy, None)
+        Self::solved_module_observing(tree, table, policy, None, Results::new())
     }
 
     fn solved_module_observing(
@@ -962,8 +962,8 @@ impl<'a> Evaluator<'a> {
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
         reads: Option<&'a PolicyReadLog>,
+        mut results: Results,
     ) -> (Self, Results) {
-        let mut results = Results::new();
         if !policy.activation_arguments.is_empty() {
             results.enable_contextual_string_witnesses();
         }
@@ -2189,7 +2189,30 @@ impl<'a> ModuleEvaluation<'a> {
         policy: &'a UnitPolicy<'a>,
         reads: Option<&'a PolicyReadLog>,
     ) -> Self {
-        let (evaluator, results) = Evaluator::solved_module_observing(tree, table, policy, reads);
+        Self::solve_with(tree, table, policy, reads, Results::new())
+    }
+
+    /// File inclusion needs possible names at mixed expression joins too.
+    /// Keep partial witnesses out of ordinary lowering and retained solves.
+    pub(super) fn for_initialization(
+        tree: &'a Tree,
+        table: &'a ModuleTable,
+        policy: &'a UnitPolicy<'a>,
+    ) -> Self {
+        let mut results = Results::new();
+        results.enable_contextual_string_witnesses();
+        Self::solve_with(tree, table, policy, None, results)
+    }
+
+    fn solve_with(
+        tree: &'a Tree,
+        table: &'a ModuleTable,
+        policy: &'a UnitPolicy<'a>,
+        reads: Option<&'a PolicyReadLog>,
+        results: Results,
+    ) -> Self {
+        let (evaluator, results) =
+            Evaluator::solved_module_observing(tree, table, policy, reads, results);
         ModuleEvaluation {
             tree,
             table,
@@ -2985,6 +3008,289 @@ impl<'a> ModuleEvaluation<'a> {
         })
     }
 
+    /// Possible spellings at this read, including the loader value on an
+    /// unassigned arm. A join, a callback or a loop does not establish one
+    /// exact package. Follow only reaching definitions, never later writers.
+    pub(super) fn package_witnesses(
+        &mut self,
+        node: NodeId,
+        loader: Option<String>,
+    ) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .string_witnesses(node)
+            .into_iter()
+            .filter_map(|s| s.as_utf8().map(str::to_owned))
+            .collect();
+        let package =
+            matches!(self.tree.node(node), Node::Name { id, .. } if id.as_ref() == "__package__");
+        self.reaching_name(node, |eval, scope, id, def| match def {
+            ValueDef::Entry(_) if package && scope == ScopeId::MODULE => {
+                names.extend(loader.iter().cloned());
+            }
+            ValueDef::Write(at) => {
+                let (_, result) = eval.write_witness(scope, id, *at);
+                eval.extend_strings(result, &mut names);
+            }
+            _ => {}
+        });
+        names
+    }
+
+    /// A class store may run a mapping callback. Its input is still a
+    /// possible value even when the public binding has lost all precision.
+    fn write_witness(
+        &mut self,
+        scope: ScopeId,
+        id: ValueId,
+        at: EventRef,
+    ) -> (IdentityMask, ResultId) {
+        if let Event::Write {
+            var,
+            source: WriteSource::Value(rhs),
+            ..
+        } = event(self.table, scope, at)
+            && var.storage == Storage::ClassNamespace
+            && let Some(value) = self.fact(*rhs)
+        {
+            return (value.identities, value.result);
+        }
+        let value = self.evaluators[&scope].resolve(&self.results, id);
+        (value.identities, value.result)
+    }
+
+    /// A dynamic class namespace can still return a reaching importer.
+    /// This is file evidence only and must not authorize a direct call.
+    pub(super) fn class_name_witnesses(&mut self, node: NodeId) -> IdentityMask {
+        let mut identities = IdentityMask::EMPTY;
+        if self.table.scopes.scope(self.table.owner(node)).kind == ScopeKind::Class {
+            self.reaching_name(node, |eval, scope, id, def| {
+                if let ValueDef::Write(at) = *def {
+                    identities |= eval.write_witness(scope, id, at).0;
+                }
+            });
+        }
+        identities
+    }
+
+    fn extend_strings(&self, result: ResultId, names: &mut Vec<String>) {
+        names.extend(
+            self.results
+                .string_witnesses(result)
+                .iter()
+                .filter_map(|s| s.as_utf8().map(str::to_owned)),
+        );
+    }
+
+    /// An eager class can publish globals even when it reads none. Follow
+    /// its exit for just the requested binding. A conditional write passes
+    /// its unchanged arm through to the SSA value before class construction.
+    fn class_exit(&self, scope: ScopeId, effect: EventRef, var: Var) -> Option<(ScopeId, ValueId)> {
+        if var.storage != Storage::Global || self.table.scopes.class_globals.is_empty() {
+            return None;
+        }
+        let Event::Effect {
+            node,
+            kind: EffectKind::Operation,
+        } = event(self.table, scope, effect)
+        else {
+            return None;
+        };
+        let globals = self.table.scopes.class_globals.get(node)?;
+        if !globals.contains(self.table.names.get(var.name)) {
+            return None;
+        }
+        let child = self.table.scopes.scope_of(*node)?;
+        let ssa = self.table.graphs[child.index()].ssa();
+        ssa.exits
+            .iter()
+            .find_map(|&(slot, id)| (*ssa.var(slot) == var).then_some((child, id)))
+    }
+
+    fn reaching_slot(&self, scope: ScopeId, read: ValueId, var: Var) -> Vec<(ScopeId, ValueId)> {
+        let ssa = self.table.graphs[scope.index()].ssa();
+        let mut published = Vec::new();
+        let mut result = ssa
+            .reaching_through(read, |effect| {
+                let Some((child, exit)) = self.class_exit(scope, effect, var) else {
+                    return true;
+                };
+                let mut entry = false;
+                for (owner, id) in self.reaching_slot(child, exit, var) {
+                    if matches!(
+                        self.table.graphs[owner.index()].ssa().value(id),
+                        ValueDef::Entry(_)
+                    ) {
+                        entry = true;
+                    } else {
+                        published.push((owner, id));
+                    }
+                }
+                entry
+            })
+            .map(|id| (scope, id))
+            .collect::<Vec<_>>();
+        result.append(&mut published);
+        result
+    }
+
+    /// Collect only witnesses, never static proof. Entry passes through a
+    /// class to its definition site. A delete removes a global, and a
+    /// reaching None can fall through to the next metadata field.
+    fn import_alternatives(&mut self, node: NodeId, field: ImportSlot) -> ImportAlternatives {
+        use crate::facts::result::Kind;
+        let mut alternatives = ImportAlternatives::default();
+        for (scope, reads) in self.import_frames(node) {
+            let mut entry = false;
+            for (owner, id) in self.reaching_slot(scope, reads[field as usize], field.var()) {
+                let ssa = self.table.graphs[owner.index()].ssa();
+                match ssa.value(id) {
+                    ValueDef::Entry(_) => entry = true,
+                    ValueDef::Delete(_) => alternatives.absent = true,
+                    ValueDef::Write(_) => {
+                        alternatives.written = true;
+                        if matches!(field, ImportSlot::Path) {
+                            continue;
+                        }
+                        if self.evaluator(owner).is_none() {
+                            continue;
+                        }
+                        let result = self.evaluators[&owner].resolve(&self.results, id).result;
+                        alternatives.none |= self
+                            .results
+                            .get(result)
+                            .scalar_kinds
+                            .contains(Kind::NoneType);
+                        if matches!(field, ImportSlot::Package | ImportSlot::Name) {
+                            self.extend_strings(result, &mut alternatives.names);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !entry {
+                break;
+            }
+            alternatives.loader = scope == ScopeId::MODULE;
+        }
+        alternatives
+    }
+
+    pub(super) fn statement_packages(
+        &mut self,
+        node: NodeId,
+        context: &super::scan::ModuleContext<'_>,
+    ) -> Vec<String> {
+        let package = self.import_alternatives(node, ImportSlot::Package);
+        let mut names = package.names;
+        let mut loader = package.loader;
+        if package.absent || package.none {
+            let spec = self.import_alternatives(node, ImportSlot::Spec);
+            loader |= spec.loader;
+            if spec.absent || spec.none {
+                let mut name = self.import_alternatives(node, ImportSlot::Name);
+                if name.loader {
+                    name.names.extend(context.module_name.map(str::to_owned));
+                }
+                let path = self.import_alternatives(node, ImportSlot::Path);
+                for spelling in name.names {
+                    if (path.absent || path.loader && !context.is_package)
+                        && let Some((parent, _)) = spelling.rsplit_once('.')
+                    {
+                        names.push(parent.to_owned());
+                    }
+                    if path.written || path.loader && context.is_package {
+                        names.push(spelling);
+                    }
+                }
+            }
+        }
+        if loader {
+            names.extend(context.package().map(str::to_owned));
+        }
+        names
+    }
+
+    /// A statement consults globals, regardless of a class namespace.
+    /// An entry definition in an eager body continues at its definition
+    /// event in the enclosing graph. Never cross a deferred activation.
+    fn import_frames(&self, node: NodeId) -> impl Iterator<Item = (ScopeId, [ValueId; 4])> + 'a {
+        let table = self.table;
+        std::iter::successors(Some(node), move |&site| {
+            let scope = table.scopes.scope(table.owner(site));
+            (scope.kind == ScopeKind::Class).then_some(scope.node)
+        })
+        .map_while(move |site| {
+            let scope = table.owner(site);
+            let reads = table.graphs[scope.index()].ssa().import_read(site)?;
+            Some((scope, reads))
+        })
+    }
+
+    /// An initializer read forces only aliases reaching the actual operand.
+    pub(super) fn reaching_imports(&mut self, node: NodeId, aliases: &mut HashSet<NodeId>) {
+        if self.evaluator(self.table.owner(node)).is_none() {
+            return;
+        }
+        self.reaching_name(node, |eval, scope, _, def| {
+            if let ValueDef::Write(at) = *def
+                && let Event::Write {
+                    source: WriteSource::Import(alias),
+                    ..
+                } = event(eval.table, scope, at)
+            {
+                aliases.insert(*alias);
+            }
+        });
+    }
+
+    /// Both lazy alias reads and explicit package arguments use ordinary
+    /// name resolution. A class-local miss consults globals at definition
+    /// time, skipping all enclosing class namespaces.
+    fn reaching_name(
+        &mut self,
+        node: NodeId,
+        mut visit: impl FnMut(&mut Self, ScopeId, ValueId, &ValueDef),
+    ) {
+        let table = self.table;
+        let mut scope = table.owner(node);
+        let Some((_, mut var, mut read)) = self
+            .evaluators
+            .get(&scope)
+            .and_then(|frame| frame.reads.get(&node).copied())
+        else {
+            return;
+        };
+        if !matches!(var.storage, Storage::Global | Storage::ClassNamespace) {
+            return;
+        }
+        loop {
+            let mut needs_global = false;
+            for (origin, id) in self.reaching_slot(scope, read, var) {
+                if self.evaluator(origin).is_none() {
+                    continue;
+                }
+                let ssa = table.graphs[origin.index()].ssa();
+                match *ssa.value(id) {
+                    ValueDef::Entry(_) if scope != ScopeId::MODULE => needs_global = true,
+                    ValueDef::Delete(_) if var.storage == Storage::ClassNamespace => {
+                        needs_global = true
+                    }
+                    _ => visit(self, origin, id, ssa.value(id)),
+                }
+            }
+            let owner = table.scopes.scope(scope);
+            if !needs_global || owner.kind != ScopeKind::Class {
+                break;
+            }
+            scope = table.owner(owner.node);
+            var.storage = Storage::Global;
+            let Some(&capture) = self.evaluators[&scope].captures.get(&(owner.node, var)) else {
+                break;
+            };
+            read = capture;
+        }
+    }
+
     /// The strings of a tuple or list expression whose every item is a
     /// known string (`_resolve_string_sequence`).
     pub fn strings(&mut self, node: NodeId) -> Option<Vec<crate::PythonString>> {
@@ -3006,70 +3312,138 @@ impl<'a> ModuleEvaluation<'a> {
             .collect()
     }
 
-    /// Which loader bindings a relative statement may use at a module-body
-    /// effect or class definition. `None` means the node has no such event.
-    pub(super) fn relative_import_anchor(&self, node: NodeId) -> Option<LoaderImportAnchor> {
-        if self.initializer_activation {
-            // Definition-time loader bindings cannot witness a call-time
-            // relative import. Retain the site's runtime obligation.
-            return Some(LoaderImportAnchor::UnknownPackage);
-        }
-        let evaluator = &self.evaluators[&ScopeId::MODULE];
-        let table = evaluator.table;
-        let cfg = table.graphs[ScopeId::MODULE.index()].cfg();
-        let at = cfg.blocks.iter().enumerate().find_map(|(block, data)| {
-            data.events
-                .iter()
-                .position(|event| {
-                    matches!(event, Event::Effect { node: at, .. } | Event::Define { node: at }
-                        if *at == node)
-                })
-                .map(|index| EventRef {
-                    block: BlockId(block as u32),
-                    index: index as u32,
-                })
-        })?;
-        let reads = &table.graphs[ScopeId::MODULE.index()].ssa().package_reads;
-        if let Ok(index) = reads.binary_search_by_key(&at, |&(site, _)| site) {
-            let value = evaluator.resolve(&self.results, reads[index].1);
-            if value.clean
-                && value.star_clean
-                && let crate::closed_world::scan::MetadataValue::Known(package) =
-                    self.metadata_result(value.result)
-            {
-                return Some(LoaderImportAnchor::ExplicitPackage(package));
+    /// A clean write cuts off earlier definitions. Only an unchanged entry
+    /// reaches the enclosing class or loader. Joins still supply witnesses
+    /// through statement_packages, never a definite loader identity.
+    fn import_binding(&self, node: NodeId, field: ImportSlot) -> ImportBinding {
+        for (scope, reads) in self.import_frames(node) {
+            let graph = &self.table.graphs[scope.index()];
+            let ssa = graph.ssa();
+            let frame = &self.evaluators[&scope];
+            let mut id = reads[field as usize];
+            let value = frame.resolve(&self.results, id);
+            if !value.star_clean || (!value.clean && frame.callback.admits(field.var().name)) {
+                return ImportBinding::Unknown;
+            }
+            while let ValueDef::Clobber { prev, effect, .. } = *ssa.value(id) {
+                if self.class_exit(scope, effect, field.var()).is_some() {
+                    return ImportBinding::Unknown;
+                }
+                id = prev;
+            }
+            match ssa.value(id) {
+                ValueDef::Entry(_) if scope == ScopeId::MODULE => return ImportBinding::Loader,
+                ValueDef::Entry(_) => continue,
+                ValueDef::Delete(_) => return ImportBinding::Absent,
+                ValueDef::Write(_) => {
+                    return ImportBinding::Written(self.metadata_result(value.result));
+                }
+                _ => return ImportBinding::Unknown,
             }
         }
-        let tainted = evaluator.tainted_before(at);
-        let loader_binding = |name: &str| {
-            let Some(metadata) = table.names.find(&Box::from(name)) else {
-                // Neither the module nor a bounded premise names it.
-                return !tainted || !evaluator.callback.is_unrestricted();
-            };
-            let callback_rebinds = tainted && evaluator.callback.admits(metadata);
-            let module_rebinds = cfg
-                .blocks
-                .iter()
-                .flat_map(|block| &block.events)
-                .any(|event| match event {
-                    Event::Write { var, source, .. } => {
-                        source.binds() && var.storage == Storage::Global && var.name == metadata
-                    }
-                    Event::Delete { var, .. } => {
-                        var.storage == Storage::Global && var.name == metadata
-                    }
-                    _ => false,
-                });
-            !module_rebinds && !callback_rebinds
-        };
-        Some(if !loader_binding("__package__") {
-            LoaderImportAnchor::UnknownPackage
-        } else if loader_binding("__spec__") {
-            LoaderImportAnchor::PackageAndSpec
-        } else {
-            LoaderImportAnchor::PackageOnly
-        })
+        ImportBinding::Unknown
     }
+
+    pub(super) fn relative_import_anchor(
+        &mut self,
+        node: NodeId,
+        context: &super::scan::ModuleContext<'_>,
+    ) -> LoaderImportAnchor {
+        use super::scan::MetadataValue;
+        use ImportBinding::{Absent, Loader, Written};
+        use LoaderImportAnchor::{ExplicitPackage, PackageAndSpec, PackageOnly, UnknownPackage};
+
+        if self.initializer_activation {
+            return UnknownPackage;
+        }
+        let scope = self.table.owner(node);
+        let mut outer = scope;
+        while self.table.scopes.scope(outer).kind == ScopeKind::Class {
+            outer = self.table.owner(self.table.scopes.scope(outer).node);
+        }
+        if outer != ScopeId::MODULE {
+            // A deferred body can observe writes after its definition. Only
+            // borrow the loader when no module write or callback can replace it.
+            let module = &self.evaluators[&ScopeId::MODULE];
+            let graph = &self.table.graphs[ScopeId::MODULE.index()];
+            let intact = |var: Var| {
+                !module.callback.admits(var.name)
+                    && !graph.ssa().overwrites.iter().any(|&(at, _)| {
+                        match event(self.table, ScopeId::MODULE, at) {
+                            Event::Write {
+                                var: target,
+                                source,
+                                ..
+                            } => *target == var && source.binds(),
+                            Event::Delete { var: target, .. } => *target == var,
+                            _ => false,
+                        }
+                    })
+            };
+            return if !intact(ImportSlot::Package.var()) {
+                UnknownPackage
+            } else if intact(ImportSlot::Spec.var()) {
+                PackageAndSpec
+            } else {
+                PackageOnly
+            };
+        }
+        if self.evaluator(scope).is_none() {
+            return UnknownPackage;
+        }
+        match self.import_binding(node, ImportSlot::Package) {
+            Loader if self.import_binding(node, ImportSlot::Spec) == Loader => PackageAndSpec,
+            Loader => PackageOnly,
+            Written(MetadataValue::Known(package)) => ExplicitPackage(package),
+            Absent | Written(MetadataValue::None) => {
+                match self.import_binding(node, ImportSlot::Spec) {
+                    // The original spec's parent is independent of any __name__ write.
+                    Loader => PackageOnly,
+                    Absent | Written(MetadataValue::None) => {
+                        let name = match self.import_binding(node, ImportSlot::Name) {
+                            Loader => context.module_name.map(str::to_owned),
+                            Written(MetadataValue::Known(name)) => Some(name),
+                            _ => None,
+                        };
+                        let Some(name) = name else {
+                            return UnknownPackage;
+                        };
+                        let has_path = match self.import_binding(node, ImportSlot::Path) {
+                            Loader => context.is_package,
+                            Absent => false,
+                            Written(_) => true,
+                            _ => return UnknownPackage,
+                        };
+                        ExplicitPackage(if has_path {
+                            name
+                        } else {
+                            name.rsplit_once('.')
+                                .map_or_else(String::new, |(parent, _)| parent.to_owned())
+                        })
+                    }
+                    _ => UnknownPackage,
+                }
+            }
+            _ => UnknownPackage,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ImportAlternatives {
+    names: Vec<String>,
+    loader: bool,
+    absent: bool,
+    none: bool,
+    written: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum ImportBinding {
+    Loader,
+    Absent,
+    Written(super::scan::MetadataValue),
+    Unknown,
 }
 
 /// Relative import metadata that can be borrowed from the loader. A known

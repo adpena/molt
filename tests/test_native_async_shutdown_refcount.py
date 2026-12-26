@@ -279,19 +279,11 @@ def _cleanup_owner(
     return namespace["Owner"], namespace
 
 
-# Pinned Lib/selectors.py owns the registration map. The two select providers
-# below own the native handles and their close/drop callbacks.
+# All select adapters share one native handle lifetime.
 _CLOSE_DROP_OWNERS = [
     (
         "select.py",
-        "_SelectorBackend",
-        "_handle",
-        "_MOLT_SELECTOR_CLOSE",
-        "_MOLT_SELECTOR_DROP",
-    ),
-    (
-        "select.py",
-        "_PollObject",
+        "_SelectorHandle",
         "_handle",
         "_MOLT_SELECTOR_CLOSE",
         "_MOLT_SELECTOR_DROP",

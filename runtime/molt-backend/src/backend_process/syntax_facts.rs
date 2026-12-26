@@ -39,6 +39,40 @@ use super::protocol::schema_generated::{
     UnicodeEncodeErrorArgs,
 };
 
+impl From<&molt_discovery::ParseRefusal> for SyntaxRefusal {
+    fn from(error: &molt_discovery::ParseRefusal) -> Self {
+        Self {
+            kind: SyntaxRefusalKind::Parse,
+            message: format!("{error:?}"),
+            lineno: 0,
+            col_offset: 0,
+            end_lineno: 0,
+            end_col_offset: 0,
+            encoding_error: None,
+        }
+    }
+}
+
+impl From<&molt_discovery::symtable::SymtableError> for SyntaxRefusal {
+    fn from(error: &molt_discovery::symtable::SymtableError) -> Self {
+        let (kind, col_offset) = match error.kind {
+            SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymbolTable, 0),
+            SymtableErrorKind::ModuleScopeNonlocal { column } => {
+                (SyntaxRefusalKind::ModuleScopeNonlocal, column)
+            }
+        };
+        Self {
+            kind,
+            message: error.message.clone(),
+            lineno: error.line,
+            col_offset,
+            end_lineno: 0,
+            end_col_offset: 0,
+            encoding_error: None,
+        }
+    }
+}
+
 impl From<&CodegenRefusal> for SyntaxRefusal {
     fn from(refusal: &CodegenRefusal) -> Self {
         let (kind, position, message, encoding_error) = match refusal {
@@ -408,15 +442,7 @@ fn compute(
     let syntax = match ProgramSyntax::parse(text, target) {
         Ok(syntax) => syntax,
         Err(error) => {
-            let refusal = SyntaxRefusal {
-                kind: SyntaxRefusalKind::Parse,
-                message: format!("{error:?}"),
-                lineno: 0,
-                col_offset: 0,
-                end_lineno: 0,
-                end_col_offset: 0,
-                encoding_error: None,
-            };
+            let refusal = SyntaxRefusal::from(&error);
             return (record(None, None, Some(refusal), None), None);
         }
     };
@@ -433,21 +459,7 @@ fn compute(
             }
         }
         Err(error) => {
-            let (kind, col_offset) = match error.kind {
-                SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymbolTable, 0),
-                SymtableErrorKind::ModuleScopeNonlocal { column } => {
-                    (SyntaxRefusalKind::ModuleScopeNonlocal, column)
-                }
-            };
-            let refusal = SyntaxRefusal {
-                kind,
-                message: error.message.clone(),
-                lineno: error.line,
-                col_offset,
-                end_lineno: 0,
-                end_col_offset: 0,
-                encoding_error: None,
-            };
+            let refusal = SyntaxRefusal::from(error);
             (None, Some(refusal), None)
         }
     };
@@ -598,7 +610,6 @@ fn function_facts(functions: Vec<ModuleFunction>) -> Vec<ModuleFunctionFacts> {
 fn names_facts(names: ModuleNames, publications: ModulePublications) -> ModuleNamesFacts {
     ModuleNamesFacts {
         functions: function_facts(names.functions),
-        transfer_owners: names.transfer_owners.into_iter().map(source_key).collect(),
         universe: names.universe.into_iter().map(String::from).collect(),
         initializer_bindings: names
             .initializer_bindings
@@ -666,13 +677,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retain_callable_source_even_without_discovery_transfers() {
+    fn retain_callable_source_with_the_declared_names() {
         let request =
             inline_test_request("def choose(x):\n    if x: return transform(x)\n    return x\n");
         let store = tempfile::tempdir().unwrap();
         let described = describe(&request.sources[0], TargetMinor::Py315, Some(store.path()));
         let facts = described.result.facts.unwrap();
-        assert!(facts.names.unwrap().transfer_owners.is_empty());
+        assert!(facts.names.is_some());
         assert!(described.program.is_some());
     }
 

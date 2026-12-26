@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 import ast
-from molt.compiler_analysis.python_import_scan import (
-    SourceImportPurpose,
-    _collect_imports_for_graph,
-    _collect_import_scan_requests,
-)
-from molt.compiler_analysis.python_source_keys import (
-    _PythonAstDigestAdmission,
-    python_node_source_key,
-)
-from molt.compiler_analysis.python_imports import (
-    _ImportScanRequests,
+import msgspec
+from molt.backend_protocol_generated import (
+    ImportCandidates,
+    ImportInventory,
+    ImportOperands,
+    SourceKey,
 )
 from molt.compiler_analysis.python_namespace_graph import (
     PythonNamespacePremise,
@@ -27,16 +22,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Mapping, cast
+from typing import TYPE_CHECKING, Mapping
 
 if TYPE_CHECKING:
     from molt.cli.module_source import PythonSourceSnapshot
     from molt.cli.syntax_facts import SyntaxFactsTable
 
 from molt._public_objects_generated import PUBLIC_OBJECTS
-from molt.target_python import TargetPythonVersion, _parse_source_for_target
+from molt.target_python import TargetPythonVersion
 from molt.compiler_analysis.python_imports import (
-    StaticImportRequest,
+    ImportResolutionError,
     StaticImportPlan,
     UnresolvedStaticImportError,
     normalize_stdlib_module_name,
@@ -184,38 +179,6 @@ class StdlibModuleIntrinsicUse:
     discarded: tuple[tuple[str, int], ...]
 
 
-def _module_all_names(tree: ast.Module) -> frozenset[str]:
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        value: ast.expr | None = None
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "__all__"
-            for target in node.targets
-        ):
-            value = node.value
-        elif (
-            isinstance(node, (ast.AnnAssign, ast.AugAssign))
-            and isinstance(node.target, ast.Name)
-            and node.target.id == "__all__"
-        ):
-            value = node.value
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "__all__"
-        ):
-            value = ast.Tuple(elts=list(node.args), ctx=ast.Load())
-        if value is None:
-            continue
-        names.update(
-            item.value
-            for item in ast.walk(value)
-            if isinstance(item, ast.Constant) and isinstance(item.value, str)
-        )
-    return frozenset(names)
-
-
 def _binds_public_object(intrinsic: str, binding: str) -> bool:
     """Whether ``binding`` is the name ``public_objects.toml`` gives ``intrinsic``.
 
@@ -225,71 +188,6 @@ def _binds_public_object(intrinsic: str, binding: str) -> bool:
     """
     identity = PUBLIC_OBJECTS.get(intrinsic)
     return identity is not None and identity.name == binding
-
-
-def _intrinsic_use_from_tree(tree: ast.Module) -> StdlibModuleIntrinsicUse:
-    parents: dict[ast.AST, ast.AST] = {}
-    loads: set[str] = set()
-    for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            parents[child] = node
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            loads.add(node.id)
-    exported = _module_all_names(tree)
-
-    def at_module_scope(node: ast.AST) -> bool:
-        scope = parents.get(node)
-        while scope is not None:
-            if isinstance(
-                scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-            ):
-                return False
-            scope = parents.get(scope)
-        return True
-
-    used: set[str] = set()
-    unread: list[StdlibIntrinsicBinding] = []
-    discarded: list[tuple[str, int]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        name = _required_intrinsic_name(node)
-        if name is None:
-            continue
-        parent = parents.get(node)
-        if isinstance(parent, ast.Expr):
-            discarded.append((name, node.lineno))
-            continue
-        if (
-            isinstance(parent, (ast.Assign, ast.AnnAssign))
-            and parent.value is node
-            and at_module_scope(parent)
-        ):
-            targets = (
-                parent.targets if isinstance(parent, ast.Assign) else [parent.target]
-            )
-            if all(isinstance(target, ast.Name) for target in targets):
-                bound = [cast(ast.Name, target).id for target in targets]
-                if any(
-                    binding in loads
-                    or not binding.startswith("_")
-                    or binding in exported
-                    or _binds_public_object(name, binding)
-                    for binding in bound
-                ):
-                    used.add(name)
-                else:
-                    unread.extend(
-                        StdlibIntrinsicBinding(binding, name, node.lineno)
-                        for binding in bound
-                    )
-                continue
-        used.add(name)
-    return StdlibModuleIntrinsicUse(
-        frozenset(used),
-        tuple(sorted(unread, key=lambda item: (item.line, item.name))),
-        tuple(sorted(discarded, key=lambda item: (item[1], item[0]))),
-    )
 
 
 def is_stdlib_stub_source(source: str | bytes) -> bool:
@@ -323,21 +221,6 @@ def _is_generated_stub_tree(tree: ast.Module) -> bool:
             ):
                 return True
     return False
-
-
-def _stdlib_module_intrinsic_status_from_tree(
-    tree: ast.Module, path_name: str, use: StdlibModuleIntrinsicUse
-) -> str:
-    """The status a module's own source proves, before graph relationships."""
-    if path_name == "_intrinsics.py":
-        return STATUS_INTRINSIC
-    if _is_generated_stub_tree(tree):
-        return STATUS_STUB
-    if use.used:
-        return STATUS_INTRINSIC
-    if _is_fail_closed_import_policy_gate_tree(tree):
-        return STATUS_POLICY_GATE
-    return STATUS_PYTHON_COMPILED
 
 
 @dataclass(frozen=True)
@@ -376,10 +259,10 @@ class StdlibFacadeEvidence:
 class StdlibImportSite:
     line: int
     # None denotes an actual dynamic-import call whose static request is opaque.
-    request: StaticImportRequest | None
-    plan: StaticImportPlan
+    request: ImportOperands | None
+    plan: ImportCandidates
     # The from-list candidates in plan are not required module owners.
-    owner_plan: StaticImportPlan
+    owner_plan: ImportCandidates
 
     @property
     def unresolved(self) -> bool:
@@ -394,29 +277,21 @@ class StdlibModuleImportEvidence:
     """Source-bound plans, not runtime graph admission or cached closure results."""
 
     source_path: Path
-    source_scan: _ImportScanRequests
+    inventory: ImportInventory
     facade: StdlibFacadeEvidence | None
     completed_sites: tuple[StdlibImportSite, ...] | None = None
-    completed_imports: frozenset[str] | None = None
 
     @property
     def sites(self) -> tuple[StdlibImportSite, ...]:
         if self.completed_sites is not None:
             return self.completed_sites
         return tuple(
-            StdlibImportSite(
-                site.line,
-                site.request,
-                site.plan,
-                site.owner_plan,
-            )
-            for site in self.source_scan.source_sites
+            StdlibImportSite(site.source.line, site.request, site.plan, site.owner_plan)
+            for site in self.inventory.sites
         )
 
     @property
     def proven_modules(self) -> frozenset[str]:
-        if self.completed_imports is not None:
-            return self.completed_imports
         return frozenset(
             module
             for site in self.sites
@@ -427,12 +302,78 @@ class StdlibModuleImportEvidence:
     @property
     def unresolved_sites(
         self,
-    ) -> tuple[tuple[int, StaticImportRequest, StaticImportPlan], ...]:
+    ) -> tuple[tuple[int, ImportOperands, ImportCandidates], ...]:
         return tuple(
             (site.line, site.request, site.plan)
             for site in self.sites
             if site.unresolved and site.request is not None
         )
+
+
+def complete_stdlib_imports(
+    evidence: StdlibModuleImportEvidence,
+    module_graph: Mapping[str, Path],
+    inventories: dict[str, ImportInventory],
+    target_python: TargetPythonVersion,
+    snapshots: Mapping[str, PythonSourceSnapshot] | None = None,
+) -> StdlibModuleImportEvidence:
+    """Join package exports to this graph only. Keep source records topology-free."""
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    if not any(
+        site.request is not None and "*" in site.request.fromlist
+        for site in evidence.inventory.sites
+    ):
+        return evidence
+
+    def complete(site: StdlibImportSite) -> StdlibImportSite:
+        if site.request is None or "*" not in site.request.fromlist:
+            return site
+        modules = dict.fromkeys(site.plan.modules)
+        unresolved: list[str] = []
+        for owner in site.owner_plan.modules:
+            name = normalize_stdlib_module_name(owner) or owner
+            path = module_graph.get(name)
+            if path is None:
+                reason = "package source is unavailable"
+            elif path.name != "__init__.py":
+                continue
+            else:
+                if name not in inventories:
+                    # A core test may reference a provider outside its own source
+                    # wave. Classification already holds even upstream sources.
+                    source = (
+                        snapshots[name]
+                        if snapshots is not None
+                        else _namespace_source(name, path, target_python)
+                    )
+                    table = default_syntax_facts_table()
+                    (inventories[name],) = table.import_inventory(
+                        target_python, ((name, path, source.text, None),)
+                    )
+                package = inventories[name]
+                if package.exports == "absent":
+                    continue
+                if package.exports == "known":
+                    for member in package.names:
+                        child = f"{owner}.{member}"
+                        key = normalize_stdlib_module_name(child) or child
+                        if key in module_graph:
+                            modules[child] = None
+                    continue
+                reason = package.reason or package.exports
+            unresolved.append(f"unresolved star exports for {owner!r}: {reason}")
+        return replace(
+            site,
+            plan=msgspec.structs.replace(
+                site.plan,
+                modules=tuple(modules),
+                errors=tuple(dict.fromkeys((*site.plan.errors, *unresolved))),
+                requires_runtime=site.plan.requires_runtime or bool(unresolved),
+            ),
+        )
+
+    return replace(evidence, completed_sites=tuple(map(complete, evidence.sites)))
 
 
 @dataclass(frozen=True)
@@ -511,89 +452,6 @@ class StdlibIntrinsicClassification:
         ]
 
 
-def _pure_facade_imports(tree: ast.Module) -> tuple[ast.ImportFrom, ...] | None:
-    """Recognize a literal forwarding subset of the existing import AST.
-
-    No export evaluation or alternate import resolution belongs here. Anything
-    outside this subset remains subject to the existing non-facade rules.
-    """
-    body = list(tree.body)
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        body.pop(0)
-    future_bindings: set[str] = set()
-    while body:
-        future = body[0]
-        if not (
-            isinstance(future, ast.ImportFrom)
-            and future.level == 0
-            and future.module == "__future__"
-        ):
-            break
-        body.pop(0)
-        for alias in future.names:
-            # Future aliases could mutate module metadata or collide with exports.
-            if alias.name == "*" or alias.asname is not None:
-                return None
-            future_bindings.add(alias.name)
-    if not body:
-        return None
-    # Providers can own target-dependent export lists. Forwarding support
-    # depends on every resolved owner, never public/private module spelling.
-    # This recognizes syntax only; import execution still validates exports.
-    if all(isinstance(node, ast.ImportFrom) for node in body):
-        imports = cast(list[ast.ImportFrom], body)
-        for node in imports:
-            for alias in node.names:
-                binding = alias.asname or alias.name
-                if binding in future_bindings or (
-                    binding.startswith("__")
-                    and binding.endswith("__")
-                    and binding != "__all__"
-                ):
-                    return None
-        return tuple(imports)
-    if len(body) < 2:
-        return None
-    declaration = body.pop()
-    if not (
-        isinstance(declaration, ast.Assign)
-        and len(declaration.targets) == 1
-        and isinstance(declaration.targets[0], ast.Name)
-        and declaration.targets[0].id == "__all__"
-        and isinstance(declaration.value, (ast.List, ast.Tuple))
-    ):
-        return None
-    exports: list[str] = []
-    for item in declaration.value.elts:
-        if not isinstance(item, ast.Constant) or not isinstance(item.value, str):
-            return None
-        exports.append(item.value)
-    imports: list[ast.ImportFrom] = []
-    bindings: set[str] = set()
-    for node in body:
-        if not isinstance(node, ast.ImportFrom) or node.module == "__future__":
-            return None
-        for alias in node.names:
-            binding = alias.asname or alias.name
-            if (
-                alias.name == "*"
-                or binding in bindings
-                or binding in future_bindings
-                or (binding.startswith("__") and binding.endswith("__"))
-            ):
-                return None
-            bindings.add(binding)
-        imports.append(node)
-    if not bindings or len(exports) != len(bindings) or set(exports) != bindings:
-        return None
-    return tuple(imports)
-
-
 def stdlib_module_import_evidence(
     module_name: str,
     path: Path,
@@ -649,10 +507,19 @@ def stdlib_module_namespace_summary(
     package = python_package_name(module_name, is_package=path.name == "__init__.py")
     summary = table.namespace_summary(text, target_python, package=package)
     if summary is None:
-        raise UnresolvedStaticImportError(
+        from molt.target_python import diagnose_rejected_source
+
+        message = (
             f"stdlib intrinsic import evidence ({module_name}: {path}, "
             f"Python {target_python.short}) cannot parse source"
         )
+        try:
+            diagnose_rejected_source(
+                text, filename=str(path), target_python=target_python
+            )
+        except SyntaxError as exc:
+            raise UnresolvedStaticImportError(f"{message}: {exc.msg}") from exc
+        raise UnresolvedStaticImportError(message)
     return summary
 
 
@@ -669,17 +536,12 @@ class StdlibNamespaceInventory:
     member_reads: frozenset[tuple[str, str]]
 
 
-def stdlib_namespace_inventory(
+def _stdlib_import_sources(
     module_graph: Mapping[str, Path],
-    *,
     target_python: TargetPythonVersion,
-) -> StdlibNamespaceInventory:
-    """Derive one premise over an explicit complete inventory, without discovery.
-
-    Hold source bytes and raw summaries together until classification. No
-    Python AST crosses this boundary. Package bindings include extensions
-    and namespace descendants from the same supplied topology.
-    """
+) -> tuple[
+    SyntaxFactsTable, dict[str, PythonSourceSnapshot], frozenset[tuple[str, str]]
+]:
     from molt.cli.syntax_facts import default_syntax_facts_table
 
     # One Rust wave over the captured texts. Relative imports still distinguish
@@ -703,6 +565,54 @@ def stdlib_namespace_inventory(
             ),
         )
     table.flush()
+    member_reads: set[tuple[str, str]] = set()
+    for name, item in snapshots.items():
+        reads = table.from_imports(
+            item.text,
+            target_python,
+            item.path,
+            utf8_file=item.utf8_file,
+            package=python_package_name(
+                name, is_package=item.path.name == "__init__.py"
+            ),
+        )
+        if reads is None:
+            # Preserve the target-specific syntax diagnostic for a rejected source.
+            stdlib_module_namespace_summary(
+                name,
+                item.path,
+                target_python=target_python,
+                source=item.text,
+                table=table,
+            )
+            raise UnresolvedStaticImportError(
+                f"stdlib reader relation incomplete: declaration analysis refused {name}: {item.path}"
+            )
+        member_reads.update(reads)
+    return table, snapshots, frozenset(member_reads)
+
+
+def stdlib_member_reads(
+    module_graph: Mapping[str, Path],
+    *,
+    target_python: TargetPythonVersion,
+) -> frozenset[tuple[str, str]]:
+    """Other releases contribute readers, never their writers or binding policy."""
+    return _stdlib_import_sources(module_graph, target_python)[2]
+
+
+def stdlib_namespace_inventory(
+    module_graph: Mapping[str, Path],
+    *,
+    target_python: TargetPythonVersion,
+) -> StdlibNamespaceInventory:
+    """Derive one premise over an explicit complete inventory, without discovery.
+
+    Hold source bytes and raw summaries together until classification. No
+    Python AST crosses this boundary. Package bindings include extensions
+    and namespace descendants from the same supplied topology.
+    """
+    table, snapshots, member_reads = _stdlib_import_sources(module_graph, target_python)
     summaries = {
         name: stdlib_module_namespace_summary(
             name,
@@ -721,45 +631,34 @@ def stdlib_namespace_inventory(
         ),
         module_graph.get,
     )
-    member_reads: set[tuple[str, str]] = set()
-    for name, item in snapshots.items():
-        reads = table.from_imports(
-            item.text,
-            target_python,
-            item.path,
-            utf8_file=item.utf8_file,
-            package=python_package_name(
-                name, is_package=item.path.name == "__init__.py"
-            ),
-        )
-        if reads is None:
-            raise UnresolvedStaticImportError(
-                f"stdlib reader relation incomplete: declaration analysis refused {name}: {item.path}"
-            )
-        member_reads.update(reads)
-    children: dict[str, set[str]] = {}
-    for name in module_graph:
-        parent, _, child = name.rpartition(".")
-        while parent:
-            children.setdefault(parent, set()).add(child)
-            parent, _, child = parent.rpartition(".")
+    # An unknown writer to any module absorbs all finite target writes,
+    # escaped keys and package children. The remaining scan fields belong
+    # to the graph. Keep the real premise (including masks and redirects).
+    if snapshots and writes.any_module is None:
+        source = next(iter(snapshots.values()))
+        shared = writes.premise(source.path, frozenset()).scan_view(None)
+        premises = dict.fromkeys(snapshots, shared)
+    else:
+        children: dict[str, set[str]] = {}
+        for name in module_graph:
+            parent, _, child = name.rpartition(".")
+            while parent:
+                children.setdefault(parent, set()).add(child)
+                parent, _, child = parent.rpartition(".")
+        premises = {
+            name: writes.premise(
+                item.path, frozenset(children.get(name, ()))
+            ).scan_view(table.universe(item.text, target_python))
+            for name, item in snapshots.items()
+        }
     return StdlibNamespaceInventory(
         table.producer_fingerprint() if snapshots else None,
         target_python,
         MappingProxyType(snapshots),
         MappingProxyType(dict(module_graph)),
         MappingProxyType(summaries),
-        MappingProxyType(
-            {
-                # Inventory scans read the same binding view as discovery.
-                # Never repeat graph-wide lowering facts in per-source records.
-                name: writes.premise(
-                    item.path, frozenset(children.get(name, ()))
-                ).scan_view(table.universe(item.text, target_python))
-                for name, item in snapshots.items()
-            }
-        ),
-        frozenset(member_reads),
+        MappingProxyType(premises),
+        member_reads,
     )
 
 
@@ -771,90 +670,92 @@ def stdlib_module_intrinsic_facts(
     source: str | bytes | None = None,
     namespace_summary: PythonNamespaceSummary | None = None,
     namespace_premise: PythonNamespacePremise | None = None,
+    inventory: ImportInventory | None = None,
 ) -> StdlibModuleIntrinsicFacts:
-    if namespace_summary is not None and not isinstance(source, bytes):
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    if (namespace_summary is not None or inventory is not None) and not isinstance(
+        source, bytes
+    ):
         raise ValueError(
             "precomputed namespace facts require the captured source bytes"
         )
-    if source is None:
-        source = _namespace_source(module_name, path, target_python).content
-    try:
-        tree = _parse_source_for_target(
-            source,
-            filename=str(path),
-            target_python=target_python,
+    if inventory is None or namespace_summary is None:
+        text = (
+            source
+            if isinstance(source, str)
+            else _namespace_source(module_name, path, target_python, source).text
         )
-    except SyntaxError as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}:{exc.lineno}, "
-            f"Python {target_python.short}) cannot parse source: {exc.msg}"
-        ) from exc
+        table = default_syntax_facts_table()
+        if namespace_summary is None:
+            namespace_summary = stdlib_module_namespace_summary(
+                module_name, path, target_python=target_python, source=text, table=table
+            )
+        if inventory is None:
+            (inventory,) = table.import_inventory(
+                target_python, ((module_name, path, text, namespace_premise),)
+            )
+    return intrinsic_facts_from_inventory(path, inventory, namespace_summary)
 
-    use = _intrinsic_use_from_tree(tree)
-    admission = _PythonAstDigestAdmission(tree)
-    if namespace_summary is None:
-        namespace_summary = stdlib_module_namespace_summary(
-            module_name,
-            path,
-            target_python=target_python,
-            source=source,
-        )
-    package = python_package_name(module_name, is_package=path.name == "__init__.py")
-    admission.namespace_summaries[target_python.feature_version, package] = (
-        namespace_summary
+
+def intrinsic_facts_from_inventory(
+    path: Path, inventory: ImportInventory, summary: PythonNamespaceSummary
+) -> StdlibModuleIntrinsicFacts:
+    """Apply publication policy to local reads. Only graph closure may promote support."""
+    local = inventory.intrinsics
+    if local is None:
+        raise ValueError("module initialization cannot prove intrinsic inventory")
+    # A public object makes the entire assignment a read, including private
+    # siblings. Different calls on one line can have different publication.
+    public = {
+        (row.line, row.col)
+        for row in local.unread
+        if _binds_public_object(row.intrinsic, row.name)
+    }
+    used = set(local.used)
+    unread = []
+    for row in local.unread:
+        if (row.line, row.col) in public:
+            used.add(row.intrinsic)
+        else:
+            unread.append(StdlibIntrinsicBinding(row.name, row.intrinsic, row.line))
+    use = StdlibModuleIntrinsicUse(
+        frozenset(used),
+        tuple(unread),
+        tuple((row.intrinsic, row.line) for row in local.discarded),
     )
-    evidence = _stdlib_module_import_evidence_from_tree(
-        module_name,
-        path,
-        tree,
-        target_python=target_python,
-        namespace_premise=namespace_premise,
-        admission=admission,
-    )
+    if path.name == "_intrinsics.py":
+        status = STATUS_INTRINSIC
+    elif local.generated_stub:
+        status = STATUS_STUB
+    elif use.used:
+        status = STATUS_INTRINSIC
+    elif local.policy_gate:
+        status = STATUS_POLICY_GATE
+    else:
+        status = STATUS_PYTHON_COMPILED
     return StdlibModuleIntrinsicFacts(
-        _stdlib_module_intrinsic_status_from_tree(tree, path.name, use),
-        evidence,
+        status,
+        StdlibModuleImportEvidence(
+            path, inventory, _facade_evidence(inventory, local.facade)
+        ),
         use,
-        namespace_summary,
+        summary,
     )
 
 
-def _stdlib_module_import_evidence_from_tree(
-    module_name: str,
-    path: Path,
-    tree: ast.Module,
-    *,
-    target_python: TargetPythonVersion,
-    namespace_premise: PythonNamespacePremise | None = None,
-    admission: _PythonAstDigestAdmission,
-) -> StdlibModuleImportEvidence:
-    projection = _collect_imports_for_graph(
-        tree,
-        module_name,
-        path.name == "__init__.py",
-        target_python=target_python,
-        namespace_premise=namespace_premise,
-        ast_digest_admission=admission,
-        purpose=SourceImportPurpose.INVENTORY,
-    )
-    scan = _collect_import_scan_requests(
-        projection,
-        tree,
-        is_package=path.name == "__init__.py",
-        module_name=module_name,
-        import_scan_mode="full",
-        target_python=target_python,
-        namespace_premise=namespace_premise,
-        ast_digest_admission=admission,
-        purpose=SourceImportPurpose.INVENTORY,
-    )
-    facade_imports = _pure_facade_imports(tree)
-    facade_keys = {python_node_source_key(node) for node in facade_imports or ()}
+def _facade_evidence(
+    inventory: ImportInventory, facade_imports: tuple[SourceKey, ...] | None
+) -> StdlibFacadeEvidence | None:
+    if facade_imports is None:
+        return None
+    sites = {site.source: site for site in inventory.sites if site.bindings}
     facade_bindings: list[StdlibFacadeBinding] = []
     # Export bindings and owner plans come from the canonical source producer.
-    for site in scan.source_sites:
-        if not site.bindings:
-            continue
+    for node in facade_imports:
+        site = sites.get(node)
+        if site is None:
+            return StdlibFacadeEvidence(())
         owner_plan = site.owner_plan
         owner = (
             normalize_stdlib_module_name(owner_plan.modules[0]) or owner_plan.modules[0]
@@ -864,18 +765,11 @@ def _stdlib_module_import_evidence_from_tree(
             and not owner_plan.requires_runtime_execution
             else None
         )
-        if site.source in facade_keys:
-            facade_bindings.extend(
-                StdlibFacadeBinding(export, owner, name, site.line)
-                for export, name in site.bindings
-            )
-    return StdlibModuleImportEvidence(
-        path,
-        scan,
-        StdlibFacadeEvidence(tuple(facade_bindings))
-        if facade_imports is not None
-        else None,
-    )
+        facade_bindings.extend(
+            StdlibFacadeBinding(alias.local, owner, alias.member, site.source.line)
+            for alias in site.bindings
+        )
+    return StdlibFacadeEvidence(tuple(facade_bindings))
 
 
 def stdlib_module_static_imports(
@@ -889,8 +783,16 @@ def stdlib_module_static_imports(
     )
     for site in evidence.sites:
         if site.unresolved:
+            plan = site.plan
             require_static_import_modules(
-                site.plan,
+                StaticImportPlan(
+                    plan.modules,
+                    msgspec.convert(
+                        plan.errors, type=tuple[ImportResolutionError, ...]
+                    ),
+                    plan.requires_runtime,
+                    plan.requires_runtime_execution,
+                ),
                 consumer=(
                     f"stdlib intrinsic support graph ({module_name}: "
                     f"{path}:{site.line}, "
@@ -1079,37 +981,19 @@ def classify_stdlib_module_statuses(
             },
         )
         facts = stdlib_intrinsic_source_facts_inventory(classified, inventory.premises)
-    from molt.cli.module_import_scanner import _complete_import_scan
-    from molt.cli.module_resolution import _ModuleResolutionCache
-
-    resolution = _ModuleResolutionCache()
-    requests = {name: fact.import_evidence.source_scan for name, fact in facts.items()}
-    for name, fact in facts.items():
-        scan = _complete_import_scan(
-            requests[name],
-            source_path=module_graph[name],
-            resolution_cache=resolution,
-            target_python=target_python,
-            module_graph=module_graph,
-            source_requests=requests,
-        )
-        sites = tuple(
-            StdlibImportSite(site.line, site.request, site.plan, site.owner_plan)
-            for site in scan.source_sites
-        )
-        facts[name] = replace(
-            fact,
-            import_evidence=replace(
+        inventories = {
+            name: fact.import_evidence.inventory for name, fact in facts.items()
+        }
+        for name, fact in facts.items():
+            evidence = complete_stdlib_imports(
                 fact.import_evidence,
-                completed_sites=sites,
-                completed_imports=frozenset(
-                    module
-                    for site in sites
-                    if not site.unresolved
-                    for module in site.plan.modules
-                ),
-            ),
-        )
+                module_graph,
+                inventories,
+                target_python,
+                inventory.snapshots,
+            )
+            if evidence is not fact.import_evidence:
+                facts[name] = replace(fact, import_evidence=evidence)
     classification = _closed_intrinsic_statuses(
         module_graph, facts, inventory.member_reads | shared_reads
     )

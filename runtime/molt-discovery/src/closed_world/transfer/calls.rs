@@ -691,19 +691,9 @@ impl<'a> Evaluator<'a> {
     /// incoming write needs its own witness, including arms with no origin.
     fn reaching_writes(&self, value: ValueId, accept: impl Fn(WriteSource) -> bool) -> bool {
         let ssa = self.table.graphs[self.scope.index()].ssa();
-        let mut pending = vec![value];
-        let mut seen = HashSet::new();
         let mut reaches = false;
-        while let Some(value) = pending.pop() {
-            if !seen.insert(value) {
-                continue;
-            }
+        for value in ssa.reaching_definitions(value) {
             match *ssa.value(value) {
-                ValueDef::Phi { operands, .. } => {
-                    pending.extend_from_slice(ssa.phi_operands(operands))
-                }
-                ValueDef::Clobber { prev, .. } => pending.push(prev),
-                ValueDef::Unreachable => {}
                 ValueDef::Write(at) if matches!(*event(self.table,self.scope,at),Event::Write{source,..} if accept(source)) => {
                     reaches = true
                 }

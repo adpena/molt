@@ -53,6 +53,12 @@ impl Symbol {
 pub struct LocalSymbol(u32);
 
 impl LocalSymbol {
+    /// Catalog slots are seeded in the same order in every local table.
+    pub(crate) const fn from_catalog(symbol: Symbol) -> Self {
+        assert!(symbol.index() < sym::SPELLINGS.len());
+        Self(symbol.0)
+    }
+
     pub fn index(self) -> usize {
         self.0 as usize
     }

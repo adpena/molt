@@ -1440,7 +1440,6 @@ impl DiscoveryStage<'_> {
                             products: Arc::clone(&prior.input.products),
                             digest: prior.input.key.clone(),
                             source: Arc::clone(&prior.input.source),
-                            file_execution: None,
                             namespaces: [(
                                 package.map(str::to_owned),
                                 Arc::clone(&prior.input.namespace),

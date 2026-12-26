@@ -48,31 +48,11 @@ MOLT = Path(CF.__file__).resolve().parents[1]
 ROOT = MOLT.parents[1]
 
 
-def test_import_scan_producer_is_closed_within_its_fingerprint() -> None:
-    from molt.cli.python_import_resolution import PythonImportPolicy
-    from molt.cli.python_source_closure import local_python_import_closure
-
-    source = MOLT.parent
-    reached = local_python_import_closure(
-        source,
-        (MOLT / "compiler_analysis/python_import_scan.py",),
-        policy=PythonImportPolicy(
-            module_level_only=False,
-            include_parent_packages=True,
-            fail_on_nonliteral_dynamic_import=True,
-            allowed_prefix="molt",
-            purpose="source_dependency",
-        ),
-        search_roots=(source,),
-        source_roots=(source,),
-    )
-    assert {path.relative_to(MOLT).as_posix() for path in reached.paths} == set(
-        CF._IMPORT_SCAN_PRODUCER_SOURCES
-    )
-    assert all(
-        path.relative_to(MOLT).parts[0] not in {"cli", "frontend"}
-        for path in reached.paths
-    )
+def test_no_secondary_import_scan_fingerprint() -> None:
+    assert not hasattr(CF, "_import_scan_tooling_fingerprint")
+    assert not hasattr(CF, "_IMPORT_SCAN_PRODUCER_SOURCES")
+    assert "stdlib_intrinsic_policy.py" in CF._FRONTEND_COMPILER_INPUTS
+    assert "cli/syntax_facts.py" in CF._FRONTEND_COMPILER_INPUTS
 
 
 def _module_files() -> dict[str, Path]:

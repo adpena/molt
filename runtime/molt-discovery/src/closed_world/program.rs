@@ -12,8 +12,8 @@ use crate::closed_world::evaluated_text::TextMode;
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::program_texts::{TextSite, text_sites};
 use crate::closed_world::scan::{
-    Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, SourceAllExports,
-    UnitBody, UnitScan, lowering_import_inventory, scan_unit,
+    Declaration, FunctionKind, ImportInventory, LoweringImportInventory, ModuleContext, ScanUnit,
+    SourceAllExports, UnitBody, UnitScan, lowering_import_inventory, scan_unit,
 };
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
@@ -27,6 +27,8 @@ pub use constants::{TupleConstant, TupleConstants, TupleId};
 mod binding_uses;
 pub use binding_uses::BindingFact;
 mod call_sites;
+mod intrinsic;
+pub use intrinsic::IntrinsicEvidence;
 mod demand;
 mod identity;
 pub use identity::{OwnedSourceIdentity, SourceIdentity, TextId};
@@ -44,10 +46,7 @@ pub use settled::{
 };
 
 mod owners;
-pub(crate) use owners::owner_transfer_kind;
-pub use owners::{
-    DemandWork, OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind, SolveEvent,
-};
+pub use owners::{DemandWork, OwnerEvaluationCache, OwnerQuery, OwnerQueryError, SolveEvent};
 
 mod publication;
 
@@ -642,7 +641,7 @@ impl ProgramSource {
             let mut parent = self.enclosing_definition_scope(current)?;
             // PEP 709 targets have lexical scopes but no code object or
             // qualname segment. An enclosing generator remains a code owner.
-            if let Some(&host) = scopes.inline_chain(parent).last() {
+            if let Some(host) = scopes.inline_chain(parent).last() {
                 parent = host;
                 if scopes.scope(parent).kind == ScopeKind::Annotation {
                     parent = self.enclosing_definition_scope(parent)?;
@@ -787,6 +786,35 @@ impl ProgramSource {
             first_line: self.definition_first_line(position.line, decorators),
             code: self.code_name_layout(owner)?,
         })
+    }
+
+    /// All import sites needed for source classification, including dormant
+    /// consumers. This query neither schedules providers nor activates owners.
+    pub fn import_inventory(
+        &self,
+        context: &ModuleContext<'_>,
+        policy: &UnitPolicy<'_>,
+    ) -> ImportInventory {
+        ImportInventory::collect(
+            self,
+            context,
+            policy,
+            super::regions::RegionExtent::LoweringInventory,
+        )
+    }
+
+    /// The initializer alone, for providers whose deferred code is native.
+    pub fn initialization_import_inventory(
+        &self,
+        context: &ModuleContext<'_>,
+        policy: &UnitPolicy<'_>,
+    ) -> ImportInventory {
+        ImportInventory::collect(
+            self,
+            context,
+            policy,
+            super::regions::RegionExtent::ExecutedUnit,
+        )
     }
 
     /// The scheduling observations of this source under its admitted policy.
@@ -1871,6 +1899,448 @@ mod tests {
 
     fn closed_callback() -> CallbackWritable {
         CallbackWritable::from_premise(Some(&[]), None, Some(&[])).without_initializer_writes()
+    }
+
+    #[test]
+    fn import_inventory_preserves_aliases_and_dormant_sites_without_activation() {
+        let source = ProgramSource::parse(
+            concat!(
+                "import alpha.beta, gamma as g\n",
+                "def deferred():\n",
+                "    from pkg import Value as V, child\n",
+                "try:\n",
+                "    __import__('pkg', fromlist=('child',))\n",
+                "except ImportError:\n",
+                "    import recovery\n",
+                "finally:\n",
+                "    __import__(unknown)\n",
+                "__all__ = ['g']\n",
+            ),
+            TargetMinor::Py312,
+        )
+        .unwrap();
+        let context = ModuleContext {
+            module_name: Some("pkg.entry"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let inventory = source.import_inventory(&context, &policy);
+        assert_eq!(
+            inventory.exports,
+            SourceAllExports::Known(Arc::from([Box::from("g")]))
+        );
+        let sites = inventory.sites;
+        assert_eq!(
+            sites.iter().map(|s| s.source.line).collect::<Vec<_>>(),
+            [1, 1, 3, 5, 7, 9]
+        );
+        assert_eq!(
+            sites[0].bindings,
+            [("alpha".to_owned(), "alpha.beta".to_owned())]
+        );
+        assert_eq!(sites[1].bindings, [("g".to_owned(), "gamma".to_owned())]);
+        assert_eq!(sites[2].bindings[0], ("V".to_owned(), "Value".to_owned()));
+        assert_eq!(sites[2].owner_plan.modules, ["pkg"]);
+        assert_eq!(sites[2].plan.modules, ["pkg", "pkg.Value", "pkg.child"]);
+        assert_eq!(sites[3].plan.modules, ["pkg", "pkg.child"]);
+        assert!(sites[5].request.is_none() && sites[5].plan.requires_runtime);
+        let init = source.initialization_import_inventory(&context, &policy);
+        assert_eq!(
+            init.sites.iter().map(|s| s.source.line).collect::<Vec<_>>(),
+            [1, 1, 5, 7, 9]
+        );
+    }
+
+    #[test]
+    fn explicit_lazy_files_stay_in_the_image_and_reads_force_the_initializer() {
+        let source = ProgramSource::parse(
+            concat!(
+                "lazy from heap import largest as pick\n",
+                "lazy import worker as task\n",
+                "lazy import both\n",
+                "import both\n",
+                "def later(): return pick\n",
+                "class C: job = task\n",
+            ),
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let context = ModuleContext {
+            module_name: Some("pkg"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let mut policy = premise_policy(&callback);
+        policy.target_minor = 15;
+        let init = source
+            .initialization_import_inventory(&context, &policy)
+            .into_initialization();
+        assert_eq!(init.immediate, ["both", "worker"]);
+        assert_eq!(init.deferred, ["heap", "heap.largest"]);
+        assert_eq!(
+            init.statements.modules,
+            ["both", "heap", "heap.largest", "worker"]
+        );
+
+        // Reads belong to the reaching write, even when two imports
+        // publish the same name or the read executes inside a class.
+        let source = ProgramSource::parse(
+            concat!(
+                "early = 1\n",
+                "before = early\n",
+                "class Before: value = early\n",
+                "lazy import late as early\n",
+                "lazy from replaced import item as old\n",
+                "old = 2\n",
+                "after = old\n",
+                "class After: value = old\n",
+                "lazy import first as task\n",
+                "lazy import second as task\n",
+                "class Current: job = task\n",
+                "lazy import shadowed as local\n",
+                "class Shadow:\n",
+                "    local = 3\n",
+                "    value = local\n",
+                "lazy import nested as outer\n",
+                "class Parent:\n",
+                "    outer = 4\n",
+                "    class Child:\n",
+                "        value = outer\n",
+                "        outer = 5\n",
+                "condition = bool(input())\n",
+                "lazy import possible as branch\n",
+                "if condition: branch = 6\n",
+                "result = branch\n",
+                "lazy import killed as other\n",
+                "if condition: other = 7\n",
+                "else: other = 8\n",
+                "result = other\n",
+                "lazy from counter import start as total\n",
+                "total += 1\n",
+            ),
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let init = source
+            .initialization_import_inventory(&context, &policy)
+            .into_initialization();
+        assert_eq!(
+            init.immediate,
+            ["counter", "counter.start", "nested", "possible", "second"]
+        );
+        assert_eq!(
+            init.deferred,
+            [
+                "first",
+                "killed",
+                "late",
+                "replaced",
+                "replaced.item",
+                "shadowed"
+            ]
+        );
+    }
+
+    #[test]
+    fn initializer_respects_entry_name_until_it_is_replaced() {
+        let context = ModuleContext {
+            module_name: Some("pkg.tool"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let mut policy = premise_policy(&callback);
+        policy.entry = UnitEntry::Module {
+            imported_as: context.module_name,
+            origin: crate::closed_world::transfer::SourceOrigin::Program,
+        };
+        let source = ProgramSource::parse(
+            concat!(
+                "import first\n",
+                "if __name__ == '__main__': import script_only\n",
+                "__name__ = '__main__'\n",
+                "if __name__ == '__main__': import after_write\n",
+            ),
+            TargetMinor::Py312,
+        )
+        .unwrap();
+        let result = source
+            .initialization_import_inventory(&context, &policy)
+            .into_initialization();
+        assert_eq!(result.immediate, ["after_write", "first"]);
+    }
+
+    #[test]
+    fn repeated_relative_statements_keep_file_candidates_without_binding_a_callback() {
+        let context = ModuleContext {
+            module_name: Some("pkg.owner"),
+            is_package: false,
+        };
+        let callback = CallbackWritable::from_premise(None, None, Some(&[]));
+        let policy = premise_policy(&callback);
+        for explicit in [false, true] {
+            let source = if explicit {
+                "from . import a\n__package__ = dynamic()\nfrom . import b\n"
+            } else {
+                "from . import a\nfrom . import b\n"
+            };
+            let source = ProgramSource::parse(source, TargetMinor::Py312).unwrap();
+            let inventory = source.initialization_import_inventory(&context, &policy);
+            assert!(inventory.sites.last().unwrap().owner_plan.requires_runtime);
+            let files = inventory.into_initialization().statements;
+            if explicit {
+                assert!(files.requires_runtime);
+            } else {
+                assert!(files.requires_runtime_execution);
+                assert!(files.modules.iter().any(|m| m == "pkg.b"));
+            }
+        }
+    }
+
+    #[test]
+    fn relative_statements_read_globals_at_eager_class_entry_and_at_the_statement() {
+        let context = ModuleContext {
+            module_name: Some("pkg.entry"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let inventory = |text: &str| {
+            ProgramSource::parse(text, TargetMinor::Py312)
+                .unwrap()
+                .initialization_import_inventory(&context, &policy)
+        };
+        for (text, expected) in [
+            (
+                "__package__ = 'pkg.sub'\nclass C:\n    from . import helper\n",
+                "pkg.sub",
+            ),
+            (
+                "class C:\n    from . import helper\n__package__ = 'pkg.sub'\n",
+                "pkg",
+            ),
+            (
+                "class C:\n    __package__ = 'pkg.sub'\n    from . import helper\n",
+                "pkg",
+            ),
+            (
+                "class C:\n    global __package__\n    __package__ = 'pkg.sub'\n    from . import helper\n",
+                "pkg.sub",
+            ),
+            (
+                "__package__ = 'pkg.sub'\nclass C:\n    __package__ = 'local'\n    class D:\n        from . import helper\n",
+                "pkg.sub",
+            ),
+            (
+                "class C:\n    global __package__\n    __package__ = 'pkg.sub'\n    class D:\n        from . import helper\n",
+                "pkg.sub",
+            ),
+            (
+                "__package__ = None\n__name__ = 'other.entry'\nfrom . import helper\n",
+                "pkg",
+            ),
+            (
+                "__package__ = None\nclass C:\n    from . import helper\n",
+                "pkg",
+            ),
+            (
+                "__package__ = None\n__spec__ = None\n__name__ = 'other.entry'\nclass C:\n    from . import helper\n__path__ = []\n",
+                "other",
+            ),
+            (
+                "__package__ = None\n__spec__ = None\n__name__ = 'other.entry'\n__path__ = None\nfrom . import helper\n",
+                "other.entry",
+            ),
+        ] {
+            let result = inventory(text);
+            assert_eq!(result.sites[0].owner_plan.modules, [expected], "{text}");
+            let init = result.into_initialization();
+            assert_eq!(
+                init.statements.modules,
+                [format!("{expected}.helper")],
+                "{text}"
+            );
+            assert!(!init.statements.requires_runtime, "{text}");
+        }
+        for setup in [
+            "if cond: __package__ = 'pkg.sub'",
+            "if cond: __package__ = 'pkg.sub'\nelse: __package__ = None",
+            "if cond: __package__ = 'pkg.sub'\nelse: del __package__",
+            "__package__ = 'pkg.sub' if cond else None",
+            "__package__ = None\nif cond: __spec__ = None\n__name__ = 'pkg.sub.entry'",
+            "__package__ = None\n__spec__ = None\n__name__ = 'pkg.sub'\nif cond: __path__ = None",
+        ] {
+            let branch = inventory(&format!("{setup}\nclass C:\n    from . import helper\n"));
+            assert_eq!(
+                branch.sites[0].owner_plan.errors,
+                [ImportError::UnknownPackage],
+                "{setup}"
+            );
+            assert_eq!(
+                branch.into_initialization().immediate,
+                ["pkg", "pkg.helper", "pkg.sub", "pkg.sub.helper"],
+                "{setup}"
+            );
+        }
+        let publish = "class C:\n    global __package__\n    __package__ = 'pkg.sub'\n";
+        let nested =
+            "class C:\n    class D:\n        global __package__\n        __package__ = 'pkg.sub'\n";
+        let implicit = "__import__('helper', globals(), locals(), (), 1)\n";
+        for (text, expected) in [
+            (
+                format!("{publish}from . import helper\n"),
+                &["pkg.sub", "pkg.sub.helper"][..],
+            ),
+            (
+                format!("{nested}from . import helper\n"),
+                &["pkg.sub", "pkg.sub.helper"],
+            ),
+            (
+                format!("{publish}__package__ = None\nfrom . import helper\n"),
+                &["pkg", "pkg.helper"],
+            ),
+            (
+                "if cond:\n    class C:\n        global __package__\n        __package__ = 'pkg.sub'\nfrom . import helper\n".to_owned(),
+                &["pkg", "pkg.helper", "pkg.sub", "pkg.sub.helper"],
+            ),
+            (implicit.to_owned(), &["pkg.helper"]),
+            (format!("{publish}{implicit}"), &["pkg.sub.helper"]),
+            (
+                "class C:\n    __import__('helper', level=1, globals=globals())\n".to_owned(),
+                &["pkg.helper"],
+            ),
+            (
+                "__import__('helper', {'__package__':'other'}, level=1)\n".to_owned(),
+                &["other.helper"],
+            ),
+            ("__import__('helper', foreign, level=1)\n".to_owned(), &[]),
+        ] {
+            assert_eq!(
+                inventory(&text).into_initialization().immediate,
+                expected,
+                "{text}"
+            );
+        }
+        for (setup, helper) in [
+            ("", "pkg.helper"),
+            ("__package__ = 'pkg.sub'\n", "pkg.sub.helper"),
+        ] {
+            for (open, close) in [("[", "]"), ("{", "}"), ("{0:", "}"), ("(", ")")] {
+                let text = format!(
+                    "{setup}class C:\n    x = {open}__import__('helper', globals(), level=1) for _ in (0,){close}\n"
+                );
+                let imports = inventory(&text).into_initialization().immediate;
+                if open == "(" {
+                    assert!(imports.is_empty(), "{text}");
+                } else {
+                    assert_eq!(imports, [helper], "{text}");
+                }
+            }
+        }
+        for (body, expected) in [
+            ("", &["pkg.child"][..]),
+            ("    __package__ = 'local'\n", &["local.child"]),
+            (
+                "    if cond: __package__ = 'local'\n",
+                &["local.child", "pkg.child"],
+            ),
+            (
+                "    __package__ = 'local'\n    del __package__\n",
+                &["pkg.child"],
+            ),
+            ("    __package__ = None\n", &[]),
+        ] {
+            let init = inventory(&format!(
+                "from importlib import import_module\nclass C:\n{body}    x = import_module('.child', __package__)\n"
+            )).into_initialization();
+            let children: Vec<_> = init
+                .immediate
+                .iter()
+                .filter(|name| name.ends_with(".child"))
+                .collect();
+            assert_eq!(children, expected, "{body}");
+        }
+        for text in [
+            "__package__ = dynamic()\nclass C:\n    from . import helper\n",
+            "__package__ = None\n__spec__ = dynamic()\nclass C:\n    from . import helper\n",
+        ] {
+            let init = inventory(text).into_initialization();
+            assert!(
+                init.immediate.is_empty() && init.statements.requires_runtime,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn package_witnesses_are_reaching_candidates_only() {
+        let source = ProgramSource::parse(
+            concat!(
+                "from importlib import import_module\n",
+                "if choose(): __package__ = 'outer'\n",
+                "import_module('.child', __package__)\n",
+                "__package__ = 'later'\n",
+                "def never(): import deferred\n",
+            ),
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let context = ModuleContext {
+            module_name: Some("pkg.nested.helper"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let init = source.initialization_import_inventory(&context, &policy);
+        assert!(init.sites.last().unwrap().plan.modules.is_empty());
+        let result = init.into_initialization();
+        assert_eq!(
+            result.immediate,
+            [
+                "importlib",
+                "importlib.import_module",
+                "outer.child",
+                "pkg.nested.child"
+            ]
+        );
+        assert_eq!(
+            result.statements.modules,
+            ["importlib", "importlib.import_module"]
+        );
+    }
+
+    #[test]
+    fn import_inventory_distinguishes_loader_warning_from_unknown_or_failed_owner() {
+        let context = ModuleContext {
+            module_name: Some("pkg.entry"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let inventory = |text: &str| {
+            ProgramSource::parse(text, TargetMinor::Py312)
+                .unwrap()
+                .import_inventory(&context, &policy)
+        };
+        let warning = inventory(
+            "__package__ = None\n__spec__ = None\n__name__ = 'other.entry'\ntry:\n    from . import child\nexcept ImportError:\n    pass\n",
+        );
+        let site = &warning.sites[0];
+        assert_eq!(site.owner_plan.modules, ["other"]);
+        assert_eq!(site.plan.modules, ["other", "other.child"]);
+        assert!(site.plan.requires_runtime_execution && !site.plan.requires_runtime);
+        let failed = inventory("from ...other import child\n");
+        assert_eq!(failed.sites[0].plan.errors, [ImportError::BeyondTop]);
+        for text in [
+            "from owner import *\nfrom .child import Value\n",
+            "__package__ = unknown()\nfrom .child import Value\n",
+        ] {
+            let sites = inventory(text).sites;
+            let site = sites.last().unwrap();
+            assert_eq!(site.plan.errors, [ImportError::UnknownPackage]);
+            assert!(site.plan.requires_runtime && site.owner_plan.modules.is_empty());
+            assert!(site.plan.modules.is_empty());
+        }
     }
 
     #[test]

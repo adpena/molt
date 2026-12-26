@@ -641,16 +641,18 @@ def test_cache_retention_trims_the_hot_root_when_its_volume_is_low(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from molt import cache_eviction
-    from molt.cli.frontend_record_files import FrontendRecordFiles
 
     artifact = tmp_path / "artifact"
     cache = artifact / ".molt_cache"
     cache.mkdir(parents=True)
     hot = tmp_path / "home" / "hot"
     _bind(artifact, hot, budget=1 << 30)
-    files = FrontendRecordFiles(cache)
-    assert files.put("import-scan", "a" * 24, b"[1]")
-    blob = files.blob_path(hashlib.sha256(b"[1]").hexdigest())
+    store = default_paths.syntax_facts_store_root(cache)
+    digest = hashlib.sha256(b"value = 1\n").hexdigest()
+    shard = store / ("a" * 64) / "py315" / digest[:2]
+    shard.mkdir(parents=True)
+    blob = shard / f"{digest}.n0000000000000000.json"
+    blob.write_bytes(b"{}")
     assert blob.is_relative_to(hot)
     outside = cache / "unrelated.bin"
     outside.write_bytes(b"x" * 10)

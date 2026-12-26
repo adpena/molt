@@ -31,8 +31,6 @@ from molt.compiler_distribution import installed_manifest_transaction
 
 
 if TYPE_CHECKING:
-    from molt.cli.frontend_record_files import FrontendRecordFiles
-    from molt.cli.module_graph_cache import _ImportScanDecoder
     from molt.cli.module_source import PythonSourceSnapshot
     from molt.cli.runtime_cargo_plan import RuntimeCargoPlan
     from molt.cli.rust_cpu_policy import RustCpuPolicy
@@ -123,7 +121,7 @@ class _FrontendInputRole(enum.Enum):
     """Why a compiler source that frontend code imports is in or out of the key.
 
     The frontend semantic fingerprint keys every persisted frontend record:
-    module analysis, module lowering, import scans and intrinsic facts. It
+    module analysis, module lowering and intrinsic facts. It
     commits to the code that maps a record's keyed inputs to its content, and
     to nothing else (docs/design/frontend_semantic_fingerprint.md).
     """
@@ -189,8 +187,6 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/module_dependencies.py": _P,
         "cli/module_graph.py": _P,
         "cli/module_graph_cache.py": _P,
-        "cli/owner_scans.py": _P,
-        "cli/module_import_scanner.py": _P,
         "cli/module_registry.py": _P,
         "cli/module_resolution.py": _P,
         "cli/module_source.py": _P,
@@ -254,7 +250,6 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/atomic_io.py": _FrontendInputRole.STORAGE,
         "cli/json_cache.py": _FrontendInputRole.STORAGE,
         "cli/source_record_store.py": _FrontendInputRole.STORAGE,
-        "cli/frontend_record_files.py": _FrontendInputRole.STORAGE,
         "file_publication.py": _FrontendInputRole.STORAGE,
         "cli/binary_image_analysis.py": _FrontendInputRole.REPORTING,
         "cli/build_diagnostics.py": _FrontendInputRole.REPORTING,
@@ -301,53 +296,6 @@ _FRONTEND_REFERENCE_SOURCES: tuple[str, ...] = tuple(
     relative
     for relative, role in _FRONTEND_COMPILER_INPUTS.items()
     if role is _FrontendInputRole.REFERENCE
-)
-
-# Validated by the source scan producer closure check in presubmit.
-# A consumer of these records can change without making the scan bytes stale.
-_IMPORT_SCAN_PRODUCER_SOURCES = (
-    "__init__.py",
-    "_python_release_generated.py",
-    "_version.py",
-    "backend_protocol_generated.py",
-    "compiler_analysis/__init__.py",
-    "compiler_analysis/builtin_binding_guards_generated.py",
-    "compiler_analysis/literal_identity.py",
-    "compiler_analysis/native_support_slice.py",
-    "compiler_analysis/python_binding_facts.py",
-    "compiler_analysis/python_binding_flow.py",
-    "compiler_analysis/python_builtin_shapes.py",
-    "compiler_analysis/python_call_arguments.py",
-    "compiler_analysis/python_effects.py",
-    "compiler_analysis/python_effects_generated.py",
-    "compiler_analysis/python_function_kind.py",
-    "compiler_analysis/python_identity_catalog_generated.py",
-    "compiler_analysis/python_import_redirects.py",
-    "compiler_analysis/python_import_scan.py",
-    "compiler_analysis/python_imports.py",
-    "compiler_analysis/python_lexical_scope.py",
-    "compiler_analysis/python_namespace_graph.py",
-    "compiler_analysis/python_namespace_writes.py",
-    "compiler_analysis/python_parameter_classes.py",
-    "compiler_analysis/python_source_keys.py",
-    "compiler_analysis/python_string_facts.py",
-    "compiler_analysis/python_syntax.py",
-    "compiler_analysis/python_value_identity.py",
-    "compiler_analysis/static_truth.py",
-    "host_python.py",
-    "python_canonical_ast.py",
-    "python_private_names.py",
-    "target_python.py",
-    "target_python_policy.py",
-    "typed_cache.py",
-)
-_IMPORT_SCAN_RECORD_SOURCES = (
-    *_IMPORT_SCAN_PRODUCER_SOURCES,
-    "exact_json.py",
-    "cli/module_graph_cache.py",
-    "cli/module_source.py",
-    "cli/owner_scans.py",
-    "cli/syntax_facts.py",
 )
 
 
@@ -448,7 +396,6 @@ class _SourceTreeFingerprintTransaction:
     installed_executables: dict[
         tuple[str, str, HostToolProduct], StableRegularFileObservation
     ] = field(default_factory=dict)
-    import_scan_decoder: _ImportScanDecoder | None = None
     cargo_documents: dict[str, object] = field(default_factory=dict)
     frontend_semantic_sources: dict[Path, _FrontendSemanticSourceSnapshot] = field(
         default_factory=dict
@@ -458,8 +405,6 @@ class _SourceTreeFingerprintTransaction:
     resolved_paths: dict[str, Path] = field(default_factory=dict)
     # Pin one connection owner through the operation, including nested calls.
     source_records: SourceRecordStore | None = None
-    # The record-file view whose index this operation publishes once.
-    frontend_records: FrontendRecordFiles | None = None
     # Each host tool this operation admits, resolved once: discovery's syntax
     # facts and code generation run the same generation (backend_binary).
     admitted_host_tools: dict[tuple[object, ...], object] = field(default_factory=dict)
@@ -540,21 +485,7 @@ def _source_tree_fingerprint_transaction(*, fresh: bool = False) -> Generator[No
             ):
                 _save_operation_records(store)
         finally:
-            try:
-                files = transaction.frontend_records
-                if (
-                    not implicit_close
-                    and files is not None
-                    and (current is None or files is not current.frontend_records)
-                    and not files.save()
-                ):
-                    print(
-                        f"molt: warning: cannot index {files.pending_count()} "
-                        f"frontend record(s) in {files.root}",
-                        file=sys.stderr,
-                    )
-            finally:
-                _SOURCE_TREE_FINGERPRINT_TRANSACTION.reset(transaction_token)
+            _SOURCE_TREE_FINGERPRINT_TRANSACTION.reset(transaction_token)
 
 
 def _operation_resolved(path: str | os.PathLike[str]) -> Path:
@@ -850,41 +781,6 @@ def _frontend_semantic_tooling_fingerprint() -> str:
     from the broad ``frontend-tooling`` fingerprint.
     """
     return _frontend_semantic_tooling_snapshot().fingerprint
-
-
-def _import_scan_tooling_fingerprint() -> str:
-    """Identify the source request producer, its codec and source decoder.
-
-    Scans read each source's raw namespace summary and deferred owner transfers from the Rust producer
-    (HF-938 Q1), so its fingerprint is an input beside the Python sources.
-    """
-    # The operation pins the source layout for each selected compiler.
-    root = _compiler_root()
-    scope = "import-scan-tooling"
-    key = (scope, str(root))
-    transaction = _SOURCE_TREE_FINGERPRINT_TRANSACTION.get()
-    if transaction is not None and key in transaction.fingerprints:
-        return transaction.fingerprints[key]
-
-    source_root = _operation_resolved(_compiler_python_source_root(root))
-    package = source_root / "molt"
-    files = admitted_source_files(
-        tuple(package / name for name in _IMPORT_SCAN_RECORD_SOURCES),
-        follow_file_symlinks=True,
-    )
-    hashes = {
-        path: _file_content_signature(path) for path in files if path.suffix == ".py"
-    }
-    from molt.cli.syntax_facts import default_syntax_facts_table
-
-    fingerprint = _compute_source_tree_content_digest(
-        _source_tree_content_signature(source_root, (), hashes),
-        scope,
-        "analysis-package-v2:" + default_syntax_facts_table().producer_fingerprint(),
-    )
-    if transaction is not None:
-        transaction.fingerprints[key] = fingerprint
-    return fingerprint
 
 
 def _frontend_semantic_tooling_snapshot() -> _FrontendSemanticSourceSnapshot:

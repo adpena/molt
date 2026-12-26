@@ -9,7 +9,6 @@ import pytest
 from tests.namespace_summary_test_support import seeded_admission
 
 from molt.cli.module_graph import _upstream_lib
-from molt.cli.module_import_scanner import _complete_import_scan
 from molt.compiler_analysis.python_import_scan import (
     SourceImportPurpose,
     _DynamicRelativeImportDiscovery,
@@ -18,7 +17,6 @@ from molt.compiler_analysis.python_import_scan import (
     _collect_imports_for_graph,
     _sealed_import_modules,
 )
-from molt.cli.module_resolution import _ModuleResolutionCache
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from molt.compiler_analysis.python_source_keys import (
     _PythonAstDigestAdmission,
@@ -411,19 +409,21 @@ def test_dynamic_fromlist_preserves_explicit_globals_authority(
 
 
 @pytest.mark.parametrize(
-    "source,mode,expected_base,expected_children",
+    "source,mode,expected_base,expected_children,expected_unresolved",
     [
         (
             "__import__('bundle', fromlist=('*',))\n",
             "full",
             "bundle",
             ("bundle.child",),
+            False,
         ),
         (
             "import bundle\n__import__('bundle', fromlist=('*',))\n",
             "full",
             "bundle",
             ("bundle.child",),
+            False,
         ),
         (
             "from builtins import __import__ as load\n"
@@ -431,6 +431,7 @@ def test_dynamic_fromlist_preserves_explicit_globals_authority(
             "full",
             "bundle",
             ("bundle.child",),
+            False,
         ),
         (
             "from builtins import __import__ as load\n"
@@ -439,6 +440,7 @@ def test_dynamic_fromlist_preserves_explicit_globals_authority(
             "module_init",
             "bundle",
             ("bundle.child",),
+            True,
         ),
         (
             "__package__ = choose_package()\n"
@@ -446,12 +448,14 @@ def test_dynamic_fromlist_preserves_explicit_globals_authority(
             "full",
             "pkg.bundle",
             ("pkg.bundle.child",),
+            True,
         ),
         (
             "__import__('bundle', fromlist=('named', '*'))\n",
             "full",
             "bundle",
             ("bundle.named", "bundle.child"),
+            False,
         ),
     ],
 )
@@ -461,6 +465,7 @@ def test_call_star_uses_live_all_expansion_without_promoting_discovery(
     mode: ImportScanMode,
     expected_base: str,
     expected_children: tuple[str, ...],
+    expected_unresolved: bool,
 ) -> None:
     package = tmp_path.joinpath(*expected_base.split("."))
     package.mkdir(parents=True)
@@ -494,36 +499,37 @@ def test_call_star_uses_live_all_expansion_without_promoting_discovery(
     )
     assert requests.star_modules == ()
     assert requests.dynamic_star_modules == (expected_base,)
-    cache = _ModuleResolutionCache()
+    from molt.stdlib_intrinsic_policy import classify_stdlib_module_statuses
 
     def complete():
-        return _complete_import_scan(
-            requests,
-            source_path=owner,
-            module_graph={
+        return classify_stdlib_module_statuses(
+            {
+                "pkg.entry": owner,
                 expected_base: init,
                 **{
                     f"{expected_base}.{child}": package / f"{child}.py"
                     for child in ("child", "named", "later")
                 },
             },
-            resolution_cache=cache,
             target_python=target,
-        )
+        ).import_evidence["pkg.entry"]
 
     completed = complete()
-    assert expected_base in completed.dynamic_relative_import_candidates
-    assert all(
-        child in completed.dynamic_relative_import_candidates
-        for child in expected_children
-    )
-    assert all(child not in completed.imports for child in expected_children)
-    assert (expected_base in completed.imports) == source.startswith("import bundle\n")
-    # Filesystem-derived __all__ expansion remains live, not cached source closure.
+    # An unknown package or dynamic argument cannot promote a lexical
+    # guess. When the call is known, the current package supplies __all__.
+    site = completed.sites[-1]
     init.write_text("__all__ = ['later']\n", encoding="utf-8")
     changed = complete()
-    assert expected_base + ".later" in changed.dynamic_relative_import_candidates
-    assert expected_base + ".child" not in changed.dynamic_relative_import_candidates
+    assert site.unresolved is expected_unresolved
+    if expected_unresolved:
+        assert changed.sites[-1].unresolved
+        assert expected_base + ".child" not in completed.proven_modules
+        assert expected_base + ".later" not in changed.proven_modules
+    else:
+        assert expected_base in site.owner_plan.modules
+        assert set(expected_children) <= set(site.plan.modules)
+        assert expected_base + ".later" in changed.proven_modules
+        assert expected_base + ".child" not in changed.proven_modules
 
 
 @pytest.mark.parametrize("level", ["+1", "-(-1)", "~~1", "True", "+True"])

@@ -2953,6 +2953,7 @@ def test_extension_build_threads_source_plan_roots_to_cython_regeneration(
     assert manifest["cython_standalone"][0]["compile_args"] == list(profile_args)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_extension_build_derives_module_attr_support_source_closure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3031,6 +3032,12 @@ def test_extension_build_derives_module_attr_support_source_closure(
         (out_dir / "extension_manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["support_files"] == [
+        {
+            "path": "pkg/__init__.py",
+            "sha256": hashlib.sha256(
+                (project_root / "pkg" / "__init__.py").read_bytes()
+            ).hexdigest(),
+        },
         {
             "path": "pkg/ndimage/_filters.py",
             "sha256": hashlib.sha256(
@@ -4978,6 +4985,7 @@ def test_extension_audit_reports_required_callable_exports_json(
     assert payload["data"]["missing_callable_exports"] == []
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_extension_seal_publishes_package_root_export_for_existing_static_artifact(
     tmp_path: Path,
     capsys,

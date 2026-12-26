@@ -14,12 +14,7 @@ import pytest
 from tests.namespace_summary_test_support import seeded_admission
 
 from molt.cli import module_graph_cache as graph_cache
-from molt.cli.module_source import PythonSourceSnapshot
-from molt.compiler_analysis.python_imports import (
-    _ImportScanRequests,
-)
 from molt.compiler_analysis.python_source_keys import python_node_source_key
-from tests.namespace_summary_test_support import rust_namespace_summary
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_identity_catalog_generated import (
     PythonIdentity,
@@ -40,43 +35,28 @@ def _source(path: Path, source: str) -> Path:
     return path.resolve()
 
 
-def test_persisted_import_scan_roundtrip_preserves_dynamic_discovery_fact(
+def test_persisted_import_inventory_separates_dynamic_relative_imports(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = _source(tmp_path / "pkg" / "owner.py", "pass\n")
-    monkeypatch.setattr(
-        graph_cache,
-        "_import_scan_tooling_fingerprint",
-        lambda: "dynamic-relative-imports",
-    )
-    expected = _ImportScanRequests(
-        ("ssl",),
-        (),
-        (),
-        ("pkg.child",),
-        True,
-        namespace_summary=rust_namespace_summary(source.read_text(encoding="utf-8")),
-    )
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
-    graph_cache._write_persisted_import_scan(
-        source,
-        module_name="pkg.owner",
-        is_package=False,
-        import_scan_mode="full",
-        scan=expected,
-        snapshot=PythonSourceSnapshot.capture(source),
+    source = _source(
+        tmp_path / "pkg" / "owner.py",
+        "import ssl\n__package__ = callback()\nfrom . import child\n",
     )
-
-    assert (
-        graph_cache._read_persisted_import_scan_record(
+    counts = {}
+    for _ in range(2):
+        evidence = graph_cache._stdlib_intrinsic_source_facts(
+            "pkg.owner",
             source,
-            module_name="pkg.owner",
-            is_package=False,
-            import_scan_mode="full",
-        )
-        == expected
-    )
+            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+            operation_counts=counts,
+        ).import_evidence
+        assert evidence.proven_modules == {"ssl"}
+        (unresolved,) = evidence.unresolved_sites
+        assert unresolved[1].fromlist == ("child",)
+        assert unresolved[2].requires_runtime
+    assert counts["intrinsic_source_hits"] == 1
 
 
 def test_runtime_protocol_bit_tracks_activation_and_inventory() -> None:

@@ -43,8 +43,6 @@ pub struct ModuleNames {
     pub callable_candidates: Vec<(SourceKey, Box<str>)>,
     /// A mixed source may need executable bodies or constant identities.
     pub needs_body_publication: bool,
-    /// Deferred bodies whose spelling may admit a complete binding transfer.
-    pub transfer_owners: Vec<SourceKey>,
     /// Every `from M import n` at any scope, except star imports: the read
     /// relation a provider's private names need from their importers.
     pub imported_names: BTreeSet<ImportedName>,
@@ -168,7 +166,6 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
     let mut isolate_spawn_line: Option<u32> = None;
     let mut has_star_import = false;
     let mut needs_body_publication = false;
-    let mut transfer_owners = Vec::new();
     let mut imported_names = BTreeSet::new();
     for node in tree.walk(Tree::ROOT) {
         let callable = matches!(
@@ -184,11 +181,6 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
                         ..
                     }
             );
-        if (callable || matches!(tree.node(node), Node::GeneratorExp { .. }))
-            && crate::closed_world::program::owner_transfer_kind(tree, node).is_some()
-        {
-            transfer_owners.push(tree.source_key(node));
-        }
         match tree.node(node) {
             Node::ImportFrom {
                 module,
@@ -247,7 +239,6 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
         .collect();
     ModuleNames {
         needs_body_publication,
-        transfer_owners,
         imported_names,
         universe,
         initializer_bindings,

@@ -30,6 +30,7 @@ from tests.build_record_launcher import LauncherHit, launcher_check
 
 if TYPE_CHECKING:
     from molt.build_record_schema_generated import BuildRecord
+    from molt.cli.syntax_facts import SyntaxFactsProducer
 
 KEY = "a1" * 32
 
@@ -171,11 +172,16 @@ def test_hot_frontend_publication_allows_immediate_build_record_replay(
     monkeypatch: pytest.MonkeyPatch,
     bound_cache_volume: tuple[Path, Path],
     cache_from_env: bool,
+    host_syntax_facts: SyntaxFactsProducer,
 ) -> None:
+    from dataclasses import replace
+
     from molt.cli.build_command import _excluded_read_roots
     from molt.cli.build_request import BuildRequest
-    from molt.cli.frontend_record_files import FrontendRecordFiles
     from molt.cli.module_source import PythonSourceSnapshot
+    from molt.cli.syntax_facts import SyntaxFactsTable
+    from molt.default_paths import syntax_facts_store_root
+    from molt.target_python import TargetPythonVersion
 
     artifact, hot = bound_cache_volume
     if cache_from_env:
@@ -186,25 +192,37 @@ def test_hot_frontend_publication_allows_immediate_build_record_replay(
         monkeypatch.delenv("MOLT_CACHE", raising=False)
     source = tmp_path / "main.py"
     output = tmp_path / "program"
-    source.write_bytes(b"value = 1\n")
-    seed = FrontendRecordFiles(cache)
-    assert seed.put("import-scan", "a" * 64, b"first scan")
-    assert seed.root.is_relative_to(hot)
+    text = "value = 1\n"
+    source.write_bytes(text.encode())
+    store = syntax_facts_store_root(cache)
+    assert store.is_relative_to(hot)
+    producer = replace(host_syntax_facts, store=store)
+    target = TargetPythonVersion(3, 15, 0)
+    assert SyntaxFactsTable(lambda: producer).universe(text, target) is not None
+    # The producer finishes publication before serving the next request.
+    reader = SyntaxFactsTable(lambda: producer)
+    assert reader.universe(text, target) is not None
+    assert reader.stats.store_reads == {"hit": 1}
+    (entry,) = store.rglob("*.json")
     request = BuildRequest(file_path=str(source), output=str(output))
     with build_record.recording(transient) as ledger:
         snapshot = PythonSourceSnapshot.capture(source)
-        reader = FrontendRecordFiles(cache)
-        scan = reader.get("import-scan", "a" * 64, max_bytes=100)
-        assert scan is not None and scan.payload == b"first scan"
-        assert reader.put("import-scan", "b" * 64, b"another scan")
+        # The Python observer sees only host-side reads of the compiler store.
+        assert entry in entry.parent.iterdir() and entry.read_bytes()
+        assert reader.universe("another = 2\n", target) is not None
         output.write_bytes(snapshot.content)
-    assert ("directory", str(seed.root / "index")) in ledger.observed
+    assert ("directory", str(entry.parent)) in ledger.observed
+    assert ("file", str(entry)) in ledger.observed
     build_record.resolve_observed(
         ledger, _excluded_read_roots(request), published_outputs=(output,)
     )
     record, reason = _write(tmp_path, ledger, output)
     assert reason is None and _current(record, output)
-    assert reader.put("import-scan", "c" * 64, b"another build's scan")
+    entry.unlink()
+    assert _current(record, output)
+    assert SyntaxFactsTable(lambda: producer).universe(text, target) is not None
+    assert reader.universe("third = 3\n", target) is not None
+    assert entry.exists()
     assert _current(record, output)
     source.write_bytes(b"value = 2\n")
     assert not _current(record, output)
@@ -233,6 +251,7 @@ def test_hot_cache_ownership_keeps_source_probes_bindings_and_foreign_files(
     host_locks = hot / "host-cache" / "locks"
     products = [
         project / "app-cache" / "object",
+        hot / "app-cache" / default_paths.SYNTAX_FACTS_DIRECTORY / "record",
         host_locks / "compile.00.lock",
         hot / "app-cache" / "locks" / "immutable-publish.00.lock",
         *(root / "tmp" / "gs" / "v2" / "allocation" for root in (project, hot)),

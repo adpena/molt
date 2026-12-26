@@ -580,16 +580,20 @@ def _collect_entries(
                 )
         # Unknown namespaces may own live mutable stages or persistent controls.
         # Their root is never an inferred recursive eviction unit.
-    # Immutable record blobs and index files, at their resolved root (the
-    # hot-state root when bound) and in the cache's own former layout: a
-    # reader that loses one misses and recomputes, so each file is its own
-    # entry and needs no lock. Future layouts and stages have no authority.
+    # Retire only recognized immutable v1 files in either former location.
+    # No reader needs an index rewrite and no directory is an eviction unit.
     for layout in sorted(
         {
             frontend_record_files_root(cache_root),
             cache_root / FRONTEND_RECORD_FILES_DIRECTORY / FRONTEND_RECORD_FILES_LAYOUT,
         }
     ):
+        root = layout.parent.parent
+        if not all(
+            _is_direct_directory(path)
+            for path in (root.parent, root, layout.parent, layout)
+        ):
+            continue
         blobs, index = layout / "blobs", layout / "index"
         if _is_direct_directory(blobs):
             for shard in _children(blobs):
@@ -963,10 +967,6 @@ def _prune_locked(
     environ: Mapping[str, str] | None = None,
 ) -> PruneCompleted:
     started = time.monotonic()
-    if not dry_run:
-        from molt.cli.frontend_record_files import FrontendRecordFiles
-
-        FrontendRecordFiles(cache_root).compact_index()
     entries = _collect_entries(cache_root, environ=environ)
     before_bytes = sum(item.size_bytes for item in entries)
     before_count = len(entries)

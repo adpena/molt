@@ -44,11 +44,11 @@ from molt.backend_protocol_generated import (
     ProgramSyntaxLocation,
     ProgramSyntaxOverride,
     ProgramUndiagnosedSource,
-    SourceKey,
     StringBound,
     UpstreamStdlib,
 )
-from molt.cli import module_import_scanner as _module_import_scanner
+from molt._intrinsic_symbols import INTRINSIC_RUNTIME_ROOTS
+from molt.cli.module_registry import runtime_builtin_kind
 from molt.cli import module_resolution as _module_resolution
 from molt.cli import module_source as _module_source
 from molt.cli import module_stdlib_policy as _module_stdlib_policy
@@ -69,7 +69,8 @@ from molt.cli.models import (
     _ModuleGraphMetadata,
     _ResolvedBuildEntry,
 )
-from molt.cli.owner_scans import identity_words
+from molt.cli.syntax_facts import identity_words, source_key
+from molt.python_module_names import module_prefixes
 from molt.compilation_target import Target, is_wasm_target
 from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_import_redirects import (
@@ -88,6 +89,37 @@ from molt.typed_cache import typed_cache
 if TYPE_CHECKING:
     from molt.cli.syntax_facts import SyntaxFactsTable
     from molt.frontend.lowering.exception_lowering import SyntaxErrorName
+
+
+# The runtime roots the import protocol's Rust body imports (manifest
+# `runtime_roots` of `molt_importlib_import_transaction`, bedrock §13 D6):
+# the meta-path walk warns through `_warnings` as CPython's `_find_spec`
+# does, the archive path hook imports `zipimport` and file hits use the
+# `importlib.machinery` loaders. The protocol also reads `sys`, a
+# runtime-builtin row that every build admits by its kind. A root's package
+# parents come first: the plan is closed under package parents.
+_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES = tuple(
+    dict.fromkeys(
+        ".".join(root.split(".")[:depth])
+        for root in INTRINSIC_RUNTIME_ROOTS["molt_importlib_import_transaction"]
+        if runtime_builtin_kind(root) != "runtime_builtin"
+        for depth in range(1, root.count(".") + 2)
+    )
+)
+
+
+# Bodies that implement the protocol: their own imports do not make a
+# program need it. The importlib package holds the machinery root.
+_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES = frozenset(
+    {
+        "builtins",
+        "_intrinsics",
+        *_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES,
+        "importlib",
+        "importlib.abc",
+        "importlib.util",
+    }
+)
 
 
 ENTRY_OVERRIDE_SPAWN = "multiprocessing.spawn"
@@ -429,14 +461,12 @@ def _filesystem_inputs(
         core_roots=_module_stdlib_policy._core_stdlib_module_names(),
         spawn_root=None if is_wasm_target(target) else ENTRY_OVERRIDE_SPAWN,
         machinery_roots=(
-            _module_import_scanner._RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
+            _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
             if runtime_import_machinery is RuntimeImportMachinery.PYTHON
             else ()
         ),
         machinery_implementation=tuple(
-            sorted(
-                _module_import_scanner._RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES
-            )
+            sorted(_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES)
         ),
         providers=providers,
         native_source_packages=tuple(
@@ -687,10 +717,6 @@ def _assess_source(
     )
 
 
-def _source_key(key: SourceKey) -> PythonSourceKey:
-    return (key.line, key.col, key.end_line, key.end_col, key.kind)
-
-
 def _namespace_premise(
     row: ProgramNamespacePremise, normal_none_intrinsics: int
 ) -> PythonNamespacePremise:
@@ -707,23 +733,23 @@ def _namespace_premise(
         opaque_activation_sources=(
             None
             if row.opaque_activation_sources is None
-            else tuple(map(_source_key, row.opaque_activation_sources))
+            else tuple(map(source_key, row.opaque_activation_sources))
         ),
         namespace_reflected=row.namespace_reflected,
         exact_receivers=tuple(
-            (_source_key(pair.function), _source_key(pair.owner))
+            (source_key(pair.function), source_key(pair.owner))
             for pair in row.exact_receivers
         ),
         resolved_initializers=tuple(
             ResolvedInitializer(
-                _source_key(item.initializer),
-                _source_key(item.owner),
-                tuple(map(_source_key, item.sites)),
+                source_key(item.initializer),
+                source_key(item.owner),
+                tuple(map(source_key, item.sites)),
             )
             for item in row.resolved_initializers
         ),
         initializer_refusals=tuple(
-            (_source_key(row.owner), row.reason) for row in row.initializer_refusals
+            (source_key(row.owner), row.reason) for row in row.initializer_refusals
         ),
         code_rebinding=row.code_rebinding,
         escape_writes=tuple((w.name, w.writer) for w in row.escape_writes),
@@ -767,8 +793,8 @@ def _parents(names: Collection[str], known: Collection[str]) -> frozenset[str]:
     return frozenset(
         parent
         for name in names
-        for depth in range(1, name.count(".") + 1)
-        if (parent := name.rsplit(".", depth)[0]) in known
+        for parent in module_prefixes(name)[:-1]
+        if parent in known
     )
 
 
@@ -975,7 +1001,7 @@ def _prepare_import_plan(
         namespace_portions_by_module=namespace_portions,
         namespace_premise_by_module=premises,
         demanded_callables_by_module={
-            name: frozenset(map(_source_key, row.demanded_callables))
+            name: frozenset(map(source_key, row.demanded_callables))
             for name, row in rows.items()
         },
     )

@@ -26,7 +26,9 @@ use crate::catalog_generated::{
 use crate::closed_world::cfg::{Cfg, Event, Terminator};
 pub use crate::closed_world::exports::{ExportUncertainty, SourceAllExports};
 use crate::closed_world::partitions::{CallEvidence, ParameterClass, activation_partition};
-use crate::closed_world::regions::{RegionPhase, execution_regions, visit_lowering_regions};
+use crate::closed_world::regions::{
+    RegionExtent, RegionPhase, execution_regions, visit_import_regions,
+};
 use crate::closed_world::scope::{ScopeId, ScopeKind};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
@@ -44,6 +46,17 @@ pub struct ModuleContext<'a> {
     /// `None` for the entry script.
     pub module_name: Option<&'a str>,
     pub is_package: bool,
+}
+
+impl ModuleContext<'_> {
+    pub(super) fn package(&self) -> Option<&str> {
+        let name = self.module_name?;
+        Some(if self.is_package {
+            name
+        } else {
+            name.rsplit_once('.')?.0
+        })
+    }
 }
 
 /// One alias's source binding (`_SourceImportBinding`).
@@ -260,6 +273,15 @@ impl ImportPlan {
         }
     }
 
+    fn failed(error: ImportError) -> Self {
+        Self {
+            modules: Vec::new(),
+            errors: vec![error],
+            requires_runtime: error == ImportError::UnknownPackage,
+            requires_runtime_execution: false,
+        }
+    }
+
     /// The plan of a site whose request is unknown until run time.
     fn runtime() -> Self {
         ImportPlan {
@@ -304,6 +326,60 @@ impl ImportSite {
             owner_plan: ImportPlan::proven(candidates(base, &[])),
             request: Some(request),
             bindings: Vec::new(),
+        }
+    }
+
+    /// Only a captured mapping can supply the package of a relative
+    /// __import__. A dynamic globals argument is not the lexical package.
+    fn dunder_with_metadata(source: SourceKey, request: ImportRequest) -> Self {
+        let package = match &request.globals {
+            ImportGlobals::Captured(state) => match &state.package {
+                Some(MetadataValue::Known(package)) => Ok(package.as_str()),
+                Some(MetadataValue::Invalid) => Err(ImportError::InvalidPackage),
+                Some(MetadataValue::Unknown) => Err(ImportError::UnknownPackage),
+                None | Some(MetadataValue::None) => match (&state.spec_parent, &state.name) {
+                    (None | Some(MetadataValue::None), Some(MetadataValue::Known(name))) => {
+                        Ok(if state.has_path {
+                            name.as_str()
+                        } else {
+                            name.rsplit_once('.').map_or("", |(parent, _)| parent)
+                        })
+                    }
+                    _ => Err(ImportError::UnknownPackage),
+                },
+            },
+            ImportGlobals::Omitted => Err(ImportError::NoParent),
+            ImportGlobals::Supplied => Err(ImportError::UnknownPackage),
+        };
+        let resolution = if request.level == 0 {
+            Err(ImportError::EmptyName)
+        } else {
+            package.and_then(|package| {
+                if package.is_empty() {
+                    Err(ImportError::NoParent)
+                } else {
+                    package_relative_name(package, request.level as usize, &request.name)
+                        .ok_or(ImportError::BeyondTop)
+                }
+            })
+        };
+        match resolution {
+            Ok(base) => {
+                let mut site = Self::proven(source, request, &base);
+                site.plan.requires_runtime_execution = true;
+                site.owner_plan.requires_runtime_execution = true;
+                site
+            }
+            Err(error) => {
+                let plan = ImportPlan::failed(error);
+                Self {
+                    source,
+                    request: Some(request),
+                    owner_plan: plan.clone(),
+                    plan,
+                    bindings: Vec::new(),
+                }
+            }
         }
     }
 
@@ -602,13 +678,7 @@ fn import_members<'tree>(tree: &'tree Tree, aliases: &[NodeId]) -> Vec<&'tree st
 /// The absolute base of a relative import, or `None` when it climbs past
 /// the top-level package.
 fn relative_base(context: &ModuleContext<'_>, level: u32, module: Option<&str>) -> Option<String> {
-    let name = context.module_name?;
-    let package = if context.is_package {
-        name
-    } else {
-        name.rsplit_once('.')?.0
-    };
-    package_relative_name(package, level as usize, module.unwrap_or(""))
+    package_relative_name(context.package()?, level as usize, module.unwrap_or(""))
 }
 
 pub fn package_relative_name(mut package: &str, level: usize, module: &str) -> Option<String> {
@@ -799,7 +869,7 @@ pub fn scan_unit(
     };
     let mut projector = Projector {
         tree,
-        executed: &executed,
+        projection: Projection::Selected(&executed),
         evaluation,
         context,
         out: UnitBody::default(),
@@ -1057,6 +1127,193 @@ impl SyntaxProviders {
     }
 }
 
+/// Ordered source obligations. Unlike graph witnesses, unresolved sites do
+/// not contribute guessed lexical providers to this projection.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImportInventory {
+    /// Additional candidates for packaging only. They never authorize a static import.
+    witnesses: Vec<String>,
+    deferred: BTreeSet<SourceKey>,
+    pub sites: Vec<ImportSite>,
+    pub exports: SourceAllExports,
+}
+
+/// File availability and initialization have different consumers. Deferred
+/// edges remain in the closed image, even if the initializer never reads them.
+pub struct InitializationImports {
+    pub immediate: Vec<String>,
+    pub deferred: Vec<String>,
+    pub statements: ImportPlan,
+}
+
+impl ImportInventory {
+    /// A native package must include every possible initializer dependency.
+    /// Module-attribute providers collect files for statements only. A
+    /// candidate can require runtime resolution even when its file is known.
+    pub fn into_initialization(self) -> InitializationImports {
+        let mut immediate = self.witnesses;
+        let mut deferred = Vec::new();
+        let mut statements = ImportPlan::proven(Vec::new());
+        for site in self.sites {
+            let mut modules = site.plan.modules;
+            if let Some(request) = site.request
+                && request.kind == ImportRequestKind::Statement
+                && statements.errors.is_empty()
+                && !statements.requires_runtime
+            {
+                if site.owner_plan.requires_runtime && !modules.is_empty() {
+                    // Keep possible files for a callback-sensitive anchor.
+                    // This is never evidence of a statically bound module.
+                    statements.requires_runtime_execution = true;
+                    statements.modules.extend(modules.iter().cloned());
+                } else if !site.owner_plan.errors.is_empty() || site.owner_plan.requires_runtime {
+                    statements = site.owner_plan;
+                } else {
+                    // From an unnamed relative base, only a star requests the
+                    // parent itself. Ordinary names identify its children.
+                    let children_only =
+                        request.name.is_empty() && !request.fromlist.iter().any(|n| n == "*");
+                    statements.modules.extend(
+                        modules
+                            .iter()
+                            .filter(|name| {
+                                !children_only || !site.owner_plan.modules.contains(name)
+                            })
+                            .cloned(),
+                    );
+                }
+            }
+            if self.deferred.contains(&site.source) {
+                deferred.append(&mut modules);
+            } else {
+                immediate.append(&mut modules);
+            }
+        }
+        for names in [&mut immediate, &mut deferred, &mut statements.modules] {
+            names.sort_unstable();
+            names.dedup();
+        }
+        deferred.retain(|name| immediate.binary_search(name).is_err());
+        InitializationImports {
+            immediate,
+            deferred,
+            statements,
+        }
+    }
+
+    pub(super) fn collect(
+        source: &super::program::ProgramSource,
+        context: &ModuleContext<'_>,
+        policy: &super::transfer::UnitPolicy<'_>,
+        extent: RegionExtent,
+    ) -> Self {
+        let tree = source.tree();
+        let table = source.table();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!("a program source is a module");
+        };
+        let mut evaluation = match extent {
+            RegionExtent::ExecutedUnit => ModuleEvaluation::for_initialization(tree, table, policy),
+            RegionExtent::LoweringInventory => ModuleEvaluation::new(tree, table, policy),
+        };
+        let mut nodes = Vec::new();
+        let mut reads = Vec::new();
+        let track_lazy =
+            extent == RegionExtent::ExecutedUnit && !table.scopes.deferred_globals.is_empty();
+        visit_import_regions(
+            tree,
+            &mut evaluation,
+            body,
+            table.scopes.annotation_execution,
+            extent,
+            |node| match tree.node(node) {
+                Node::Import { .. } | Node::ImportFrom { .. } | Node::Call { .. } => {
+                    nodes.push(node)
+                }
+                // The CFG distinguishes loads (including augmented targets) from stores.
+                Node::Name { id, .. }
+                    if track_lazy && table.scopes.deferred_globals.contains(id.as_ref()) =>
+                {
+                    reads.push(node);
+                }
+                _ => {}
+            },
+        );
+        let mut forced = HashSet::new();
+        for read in reads {
+            evaluation.reaching_imports(read, &mut forced);
+        }
+        let mut projector = Projector {
+            tree,
+            projection: Projection::Inventory(extent),
+            evaluation: &mut evaluation,
+            context,
+            out: UnitBody::default(),
+        };
+        let mut deferred = BTreeSet::new();
+        for node in nodes {
+            if track_lazy
+                && let Node::Import {
+                    names,
+                    is_lazy: true,
+                }
+                | Node::ImportFrom {
+                    names,
+                    is_lazy: true,
+                    ..
+                } = tree.node(node)
+            {
+                // A lazy declaration creates one independently forced binding
+                // per alias. Resolve relative names at the statement's effect,
+                // but give each result the location of its own binding.
+                for alias in names.iter() {
+                    let one = std::slice::from_ref(alias);
+                    let start = projector.out.sites.len();
+                    if let Node::ImportFrom { module, level, .. } = tree.node(node) {
+                        projector.import_from(node, module.as_deref(), one, *level);
+                    } else {
+                        projector.import(one);
+                    }
+                    for site in &mut projector.out.sites[start..] {
+                        site.source = tree.source_key(*alias);
+                        if !forced.contains(alias) {
+                            deferred.insert(site.source);
+                        }
+                    }
+                }
+                continue;
+            }
+            match tree.node(node) {
+                Node::Import { names, .. } => projector.import(names),
+                Node::ImportFrom {
+                    module,
+                    names,
+                    level,
+                    ..
+                } => {
+                    projector.import_from(node, module.as_deref(), names, *level);
+                }
+                Node::Call { .. } => projector.call_import(node),
+                _ => unreachable!("only import candidates were selected"),
+            }
+        }
+        let mut sites = projector.out.sites;
+        // Evaluation order differs from spelling order for defaults, class
+        // bodies and assignments. A stable sort keeps same-statement aliases.
+        sites.sort_by_key(|site| (site.source.line, site.source.col));
+        Self {
+            witnesses: projector.out.imports,
+            deferred,
+            sites,
+            exports: if extent == RegionExtent::LoweringInventory {
+                evaluation.all_exports()
+            } else {
+                SourceAllExports::Incomplete
+            },
+        }
+    }
+}
+
 /// Possible module reads while lowering the selected source. These sites do
 /// not establish reachability or permit activation of a dormant definition.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1093,11 +1350,12 @@ pub(super) fn lowering_import_inventory(
     let mut included = HashSet::new();
     // Plain import syntax already carries its declaration. Only the relative
     // projector needs to test a statement against its execution region.
-    visit_lowering_regions(
+    visit_import_regions(
         tree,
         evaluation,
         body,
         table.scopes.annotation_execution,
+        RegionExtent::LoweringInventory,
         |node| match tree.node(node) {
             Node::ImportFrom { level: 1.., .. } => {
                 included.insert(node);
@@ -1109,7 +1367,7 @@ pub(super) fn lowering_import_inventory(
     );
     let mut projector = Projector {
         tree,
-        executed: &included,
+        projection: Projection::Selected(&included),
         evaluation,
         context,
         out: UnitBody::default(),
@@ -2032,30 +2290,24 @@ fn absolute_dunder_returned_modules(
 /// Plan a bound call from the captured operands. Relative `__import__`
 /// requires globals-state admission and does not reach this planner.
 fn plan_call_request(request: &ImportRequest) -> ImportPlan {
-    let failed = |error: ImportError, runtime: bool| ImportPlan {
-        modules: Vec::new(),
-        errors: vec![error],
-        requires_runtime: runtime,
-        requires_runtime_execution: false,
-    };
     if request.name.is_empty() && request.level == 0 {
-        return failed(ImportError::EmptyName, false);
+        return ImportPlan::failed(ImportError::EmptyName);
     }
     let members: Vec<&str> = request.fromlist.iter().map(String::as_str).collect();
     if request.kind == ImportRequestKind::ImportModule && request.name.starts_with('.') {
         let tail = request.name.trim_start_matches('.');
         let level = request.name.len() - tail.len();
         return match &request.package_argument {
-            None | Some(MetadataValue::None) => failed(ImportError::NoParent, false),
-            Some(MetadataValue::Invalid) => failed(ImportError::InvalidPackage, false),
-            Some(MetadataValue::Unknown) => failed(ImportError::UnknownPackage, true),
+            None | Some(MetadataValue::None) => ImportPlan::failed(ImportError::NoParent),
+            Some(MetadataValue::Invalid) => ImportPlan::failed(ImportError::InvalidPackage),
+            Some(MetadataValue::Unknown) => ImportPlan::failed(ImportError::UnknownPackage),
             Some(MetadataValue::Known(package)) if package.is_empty() => {
-                failed(ImportError::NoParent, false)
+                ImportPlan::failed(ImportError::NoParent)
             }
             Some(MetadataValue::Known(package)) => {
                 match package_relative_name(package, level, tail) {
                     Some(base) => ImportPlan::proven(candidates(&base, &members)),
-                    None => failed(ImportError::BeyondTop, false),
+                    None => ImportPlan::failed(ImportError::BeyondTop),
                 }
             }
         };
@@ -2381,9 +2633,23 @@ fn declaration_shape(
 }
 
 /// One walk of a unit's statements in source order.
+enum Projection<'t> {
+    Selected(&'t HashSet<NodeId>),
+    Inventory(RegionExtent),
+}
+
+impl Projection<'_> {
+    fn contains(&self, node: &NodeId) -> bool {
+        match self {
+            Self::Selected(nodes) => nodes.contains(node),
+            Self::Inventory(_) => true,
+        }
+    }
+}
+
 struct Projector<'t, 'e, 'a> {
     tree: &'t Tree,
-    executed: &'t HashSet<NodeId>,
+    projection: Projection<'t>,
     evaluation: &'e mut ModuleEvaluation<'a>,
     context: &'t ModuleContext<'t>,
     out: UnitBody,
@@ -2443,13 +2709,13 @@ impl Projector<'_, '_, '_> {
             let Node::Alias { name, asname } = tree.node(alias) else {
                 continue;
             };
-            if !self.executed.contains(&alias) {
+            if !self.projection.contains(&alias) {
                 continue;
             }
             let Some(statement) = tree.parent(alias) else {
                 continue;
             };
-            self.out.sites.push(ImportSite::proven(
+            let mut site = ImportSite::proven(
                 tree.source_key(statement),
                 ImportRequest {
                     kind: ImportRequestKind::Statement,
@@ -2461,7 +2727,14 @@ impl Projector<'_, '_, '_> {
                     level_is_invalid: false,
                 },
                 name,
-            ));
+            );
+            if matches!(self.projection, Projection::Inventory(_)) {
+                site.bindings
+                    .push((tree.import_binding(alias).to_owned(), name.to_string()));
+                self.out.sites.push(site);
+                continue;
+            }
+            self.out.sites.push(site);
             self.out.imports.push(name.to_string());
             let bound = if asname.is_some() {
                 name.to_string()
@@ -2484,7 +2757,7 @@ impl Projector<'_, '_, '_> {
         level: u32,
     ) {
         let tree = self.tree;
-        if !self.executed.contains(&statement)
+        if !self.projection.contains(&statement)
             || level == 0 && module.is_some_and(is_compiler_intrinsics_module)
         {
             return;
@@ -2492,16 +2765,16 @@ impl Projector<'_, '_, '_> {
         let members = import_members(tree, names);
         // The reaching package binding takes precedence over the loader,
         // even for a top-level entry with no lexical package.
-        let anchor = (level != 0).then(|| self.loader_anchor(statement));
+        let anchor = (level != 0).then(|| {
+            self.evaluation
+                .relative_import_anchor(statement, self.context)
+        });
         let base = match &anchor {
             None => Some(module.unwrap_or("").to_owned()),
             Some(LoaderImportAnchor::ExplicitPackage(package)) => {
                 package_relative_name(package, level as usize, module.unwrap_or(""))
             }
             Some(_) => relative_base(self.context, level, module),
-        };
-        let Some(base) = base else {
-            return;
         };
         let source = tree.source_key(statement);
         let request = ImportRequest {
@@ -2513,29 +2786,52 @@ impl Projector<'_, '_, '_> {
             package_argument: None,
             level_is_invalid: false,
         };
-        let mut site = match anchor {
-            None | Some(LoaderImportAnchor::PackageAndSpec) => {
-                ImportSite::proven(source, request, &base)
+        let mut site = match (&base, anchor) {
+            (None, anchor) => {
+                if !matches!(self.projection, Projection::Inventory(_))
+                    && anchor != Some(LoaderImportAnchor::UnknownPackage)
+                {
+                    return;
+                }
+                let error = match anchor {
+                    Some(LoaderImportAnchor::UnknownPackage) => ImportError::UnknownPackage,
+                    Some(LoaderImportAnchor::ExplicitPackage(package)) if !package.is_empty() => {
+                        ImportError::BeyondTop
+                    }
+                    Some(LoaderImportAnchor::ExplicitPackage(_)) => ImportError::NoParent,
+                    _ if relative_base(self.context, 1, None).is_some() => ImportError::BeyondTop,
+                    _ => ImportError::NoParent,
+                };
+                let plan = ImportPlan::failed(error);
+                ImportSite {
+                    source,
+                    request: Some(request),
+                    owner_plan: plan.clone(),
+                    plan,
+                    bindings: Vec::new(),
+                }
             }
-            Some(LoaderImportAnchor::PackageOnly | LoaderImportAnchor::ExplicitPackage(_)) => {
-                let mut site = ImportSite::proven(source, request, &base);
+            (Some(base), None | Some(LoaderImportAnchor::PackageAndSpec)) => {
+                ImportSite::proven(source, request, base)
+            }
+            (
+                Some(base),
+                Some(LoaderImportAnchor::PackageOnly | LoaderImportAnchor::ExplicitPackage(_)),
+            ) => {
+                let mut site = ImportSite::proven(source, request, base);
                 site.plan.requires_runtime_execution = true;
                 site.owner_plan.requires_runtime_execution = true;
                 site
             }
-            Some(LoaderImportAnchor::UnknownPackage) => {
+            (Some(base), Some(LoaderImportAnchor::UnknownPackage)) => {
                 // Code the pass cannot follow may rebind `__package__`, so
                 // the run-time loader resolves the target. The lexical
                 // package is the one the lowered body names, so its
                 // candidates enter the image as witnesses.
-                let lexical = ImportSite::proven(source, request.clone(), &base);
-                self.out.imports.extend(lexical.plan.modules);
-                let plan = ImportPlan {
-                    modules: Vec::new(),
-                    errors: vec![ImportError::UnknownPackage],
-                    requires_runtime: true,
-                    requires_runtime_execution: false,
-                };
+                if matches!(self.projection, Projection::Selected(_)) {
+                    self.out.imports.extend(candidates(base, &members));
+                }
+                let plan = ImportPlan::failed(ImportError::UnknownPackage);
                 ImportSite {
                     source,
                     request: Some(request),
@@ -2545,6 +2841,30 @@ impl Projector<'_, '_, '_> {
                 }
             }
         };
+        if matches!(
+            self.projection,
+            Projection::Inventory(RegionExtent::ExecutedUnit) | Projection::Selected(_)
+        ) && site.owner_plan.requires_runtime
+        {
+            // A prior import may replace metadata. Its ordinary return
+            // still reaches the loader binding. An explicit write cuts that
+            // path, and a conditional write can contribute another path.
+            for package in self.evaluation.statement_packages(statement, self.context) {
+                let Some(resolved) =
+                    package_relative_name(&package, level as usize, module.unwrap_or(""))
+                else {
+                    continue;
+                };
+                if matches!(self.projection, Projection::Selected(_)) {
+                    // The lexical witness already belongs to this site.
+                    if base.as_ref() != Some(&resolved) {
+                        self.out.imports.extend(candidates(&resolved, &members));
+                    }
+                } else {
+                    site.plan.modules.extend(candidates(&resolved, &members));
+                }
+            }
+        }
         site.bindings = names
             .iter()
             .filter_map(|&alias| match tree.node(alias) {
@@ -2555,6 +2875,11 @@ impl Projector<'_, '_, '_> {
                 _ => None,
             })
             .collect();
+        if matches!(self.projection, Projection::Inventory(_)) {
+            self.out.sites.push(site);
+            return;
+        }
+        let Some(base) = base else { return };
         self.out.imports.extend(site.plan.modules.iter().cloned());
         if !site.plan.requires_runtime && members.contains(&"*") && !base.is_empty() {
             self.out.star_modules.push(base.clone());
@@ -2569,21 +2894,6 @@ impl Projector<'_, '_, '_> {
         }
     }
 
-    /// The loader evidence at a statement. Class bodies use the module
-    /// state at the class definition.
-    fn loader_anchor(&self, statement: NodeId) -> LoaderImportAnchor {
-        let mut at = statement;
-        loop {
-            if let Some(anchor) = self.evaluation.relative_import_anchor(at) {
-                return anchor;
-            }
-            match self.tree.parent(at) {
-                Some(parent) => at = parent,
-                None => return LoaderImportAnchor::UnknownPackage,
-            }
-        }
-    }
-
     /// The import calls a statement's own evaluation executes, in source
     /// order (a nested statement's calls belong to that statement).
     fn call_imports(&mut self, statement: NodeId) {
@@ -2594,7 +2904,7 @@ impl Projector<'_, '_, '_> {
         while let Some(&node) = region.get(next) {
             next += 1;
             let ast = tree.node(node);
-            if matches!(ast, Node::Call { .. }) && self.executed.contains(&node) {
+            if matches!(ast, Node::Call { .. }) && self.projection.contains(&node) {
                 calls.push(node);
             }
             ast.for_each_child(|child| {
@@ -2626,7 +2936,7 @@ impl Projector<'_, '_, '_> {
             .into_iter()
             .filter(|&node| {
                 matches!(tree.node(node), Node::Call { .. })
-                    && self.executed.contains(&node)
+                    && self.projection.contains(&node)
                     && table.owner(node) == scope
             })
             .collect();
@@ -2652,6 +2962,31 @@ impl Projector<'_, '_, '_> {
         let callees = self.evaluation.identities(*func);
         if let Some((identity, callable)) = static_import_callable(callees) {
             self.project_import_call(call, callees, identity, callable);
+        } else if matches!(
+            self.projection,
+            Projection::Inventory(RegionExtent::ExecutedUnit)
+        ) && matches!(self.tree.node(*func), Node::Name { .. })
+            && let Some((identity, callable)) =
+                static_import_callable(self.evaluation.class_name_witnesses(*func))
+        {
+            // A class mapping may have intercepted either lookup. Retain
+            // possible files independently of the static site projection.
+            let mut files = Projector {
+                tree: self.tree,
+                projection: Projection::Inventory(RegionExtent::ExecutedUnit),
+                evaluation: self.evaluation,
+                context: self.context,
+                out: UnitBody::default(),
+            };
+            files.project_import_call(call, callees, identity, callable);
+            self.out.imports.extend(files.out.imports);
+            self.out.imports.extend(
+                files
+                    .out
+                    .sites
+                    .into_iter()
+                    .flat_map(|site| site.plan.modules),
+            );
         }
     }
 
@@ -2714,7 +3049,26 @@ impl Projector<'_, '_, '_> {
                 level_is_invalid: false,
             };
             let plan = plan_call_request(&request);
-            self.out.imports.extend(plan.modules.iter().cloned());
+            if !matches!(self.projection, Projection::Inventory(_)) {
+                self.out.imports.extend(plan.modules.iter().cloned());
+            }
+            if !matches!(
+                self.projection,
+                Projection::Inventory(RegionExtent::LoweringInventory)
+            ) && name.starts_with('.')
+                && matches!(request.package_argument, Some(MetadataValue::Unknown))
+                && let Some(package) = bound.role(ImportArgumentRole::Package)
+            {
+                // Keep possible package anchors outside the static site proof.
+                let tail = name.trim_start_matches('.');
+                let level = name.len() - tail.len();
+                let loader = relative_base(self.context, 1, None);
+                for anchor in self.evaluation.package_witnesses(package, loader) {
+                    self.out
+                        .imports
+                        .extend(package_relative_name(&anchor, level, tail));
+                }
+            }
             if callable.behavior != ImportBehavior::Finder && !plan.modules.is_empty() {
                 self.out.bindings.push(SourceBinding {
                     alias: source,
@@ -2731,7 +3085,11 @@ impl Projector<'_, '_, '_> {
             });
             return;
         }
-        if name.is_empty() || name.starts_with('.') {
+        let inventory = matches!(self.projection, Projection::Inventory(_));
+        if name.starts_with('.') || (name.is_empty() && !inventory) {
+            if inventory {
+                self.out.sites.push(ImportSite::runtime(source));
+            }
             return;
         }
         let level = match bound.role(ImportArgumentRole::Level) {
@@ -2742,15 +3100,15 @@ impl Projector<'_, '_, '_> {
                 _ => None,
             },
         };
-        match level {
-            Some(0) => {}
-            None => {
-                // `__import__` with a level no fact proves.
+        let level = match level {
+            Some(0) => 0,
+            Some(_) if !inventory => return,
+            Some(level) if u32::try_from(level).is_ok() => level as u32,
+            _ => {
                 self.out.sites.push(ImportSite::runtime(source));
                 return;
             }
-            Some(_) => return,
-        }
+        };
         let (fromlist, fromlist_truth) = match bound.role(ImportArgumentRole::Fromlist) {
             None => (Some(Vec::new()), Some(false)),
             Some(node) => {
@@ -2770,7 +3128,7 @@ impl Projector<'_, '_, '_> {
                 let request = ImportRequest {
                     kind: ImportRequestKind::DunderImport,
                     name: name.to_string(),
-                    level: 0,
+                    level,
                     fromlist: members.iter().map(|item| (*item).to_owned()).collect(),
                     globals: ImportGlobals::from_operand(
                         tree,
@@ -2780,6 +3138,32 @@ impl Projector<'_, '_, '_> {
                     package_argument: None,
                     level_is_invalid: false,
                 };
+                if level > 0 || name.is_empty() {
+                    if level > 0
+                        && matches!(
+                            self.projection,
+                            Projection::Inventory(RegionExtent::ExecutedUnit)
+                        )
+                        && let Some(globals) = bound.role(ImportArgumentRole::Globals)
+                        && self
+                            .evaluation
+                            .identities(globals)
+                            .intersects(PythonIdentity::CURRENT_GLOBALS.mask())
+                    {
+                        // The mapping can change before dispatch. Reaching
+                        // globals retain files but never prove the request.
+                        for package in self.evaluation.statement_packages(call, self.context) {
+                            if let Some(base) =
+                                package_relative_name(&package, level as usize, name)
+                            {
+                                self.out.imports.extend(candidates(&base, &members));
+                            }
+                        }
+                    }
+                    let site = ImportSite::dunder_with_metadata(source, request);
+                    self.out.sites.push(site);
+                    return;
+                }
                 self.out
                     .sites
                     .push(ImportSite::proven(source, request, name));
