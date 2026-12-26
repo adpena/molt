@@ -1034,6 +1034,8 @@ pub(crate) struct BufferedOperationOwner {
     pub(crate) thread: u64,
     // Observable pending bytes while the operation temporarily owns write_buf.
     pub(crate) pending: Option<usize>,
+    /// The operation is a flush, which goes on after a new start of its stream.
+    pub(crate) accepts_start: bool,
 }
 
 /// Where a stream object stands in its life. `io::lifecycle::enter` is the one
@@ -1065,6 +1067,9 @@ pub(crate) struct MoltFileHandle {
     /// Where the raw stream of a buffered stream stands, as its own raw calls
     /// left it. The table in `builtins/io/buffered.rs` names those calls.
     pub(crate) buffered_raw_position: i64,
+    /// How often an initializer gave this buffered stream a new buffer. The
+    /// initializer writes it; a flush reads it after each call to Python.
+    pub(crate) buffered_starts: u64,
     // One Python dictionary owner shared by every native IO handle family.
     pub(crate) dict_bits: u64,
     pub(crate) backing: StreamBacking,

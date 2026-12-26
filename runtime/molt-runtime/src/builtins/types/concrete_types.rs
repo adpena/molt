@@ -1507,56 +1507,71 @@ pub(crate) fn molt_types_simplenamespace_replace_attached_body(
     })
 }
 
+/// CPython's `namespace_repr`: the names of the start, each with its value of now.
+unsafe fn simplenamespace_repr(py: &PyToken<'_>, namespace: *mut u8) -> Option<Vec<u8>> {
+    use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
+    use crate::object::ops_format::string_obj_bytes;
+    let class = type_of_bits(py, MoltObject::from_ptr(namespace).bits());
+    let mut text = if class == simplenamespace_class(py) {
+        b"namespace".to_vec()
+    } else {
+        crate::builtins::classes::class_tp_name(py, class)
+    };
+    let guard = crate::object::ops_format::ReprGuard::new(py, namespace);
+    if !guard.active() {
+        text.extend(b"(...)");
+        return (!exception_pending(py)).then_some(text);
+    }
+    text.push(b'(');
+    let opened = text.len();
+    if let Some(dictionary) = obj_from_bits(unsafe { instance_dict_bits(namespace) }).as_ptr() {
+        inc_ref_bits(py, MoltObject::from_ptr(dictionary).bits());
+        let _dictionary = crate::PtrDropGuard::new(py, dictionary);
+        let entries = unsafe { dict_snapshot(py, dictionary, DictSnapshotKind::Entries) }?;
+        for pair in entries.as_chunks::<2>().0 {
+            let Some(name) = string_obj_bytes(obj_from_bits(pair[0])).filter(|n| !n.is_empty())
+            else {
+                continue;
+            };
+            let Some(value) =
+                unsafe { crate::object::ops::dict_get_in_place(py, dictionary, pair[0]) }.ok()?
+            else {
+                continue;
+            };
+            inc_ref_bits(py, value);
+            let shown = molt_repr_from_obj_attached_body(py, value);
+            dec_ref_bits(py, value);
+            let bytes = string_obj_bytes(obj_from_bits(shown));
+            dec_ref_bits(py, shown);
+            if exception_pending(py) {
+                return None;
+            }
+            if text.len() > opened {
+                text.extend(b", ");
+            }
+            text.extend(name);
+            text.push(b'=');
+            text.extend(bytes?);
+        }
+    }
+    text.push(b')');
+    Some(text)
+}
+
 pub(crate) fn molt_types_simplenamespace_repr_attached_body(
     _py: &crate::PyToken<'_>,
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let mut out = String::from("namespace(");
-        let dict_bits = unsafe { instance_dict_bits(self_ptr) };
-        if dict_bits != 0 && !obj_from_bits(dict_bits).is_none() {
-            let dict_ptr = obj_from_bits(dict_bits).as_ptr();
-            if let Some(dict_ptr) = dict_ptr {
-                unsafe {
-                    if object_type_id(dict_ptr) == TYPE_ID_DICT {
-                        let Some(order) = crate::object::ops_dict::dict_snapshot(
-                            _py,
-                            dict_ptr,
-                            crate::object::ops_dict::DictSnapshotKind::Entries,
-                        ) else {
-                            return MoltObject::none().bits();
-                        };
-                        let mut idx = 0;
-                        let mut first = true;
-                        while idx + 1 < order.len() {
-                            let key_bits = order[idx];
-                            let val_bits = order[idx + 1];
-                            let key_str = string_obj_to_owned(obj_from_bits(key_bits))
-                                .unwrap_or_else(|| "<key>".to_string());
-                            let val_repr_bits = molt_repr_from_obj_attached_body(_py, val_bits);
-                            let val_repr = string_obj_to_owned(obj_from_bits(val_repr_bits))
-                                .unwrap_or_default();
-                            dec_ref_bits(_py, val_repr_bits);
-                            if !first {
-                                out.push_str(", ");
-                            }
-                            first = false;
-                            out.push_str(&key_str);
-                            out.push('=');
-                            out.push_str(&val_repr);
-                            idx += 2;
-                        }
-                    }
-                }
-            }
-        }
-        out.push(')');
-        let out_ptr = alloc_string(_py, out.as_bytes());
-        if out_ptr.is_null() {
+        let namespace = obj_from_bits(self_bits).as_ptr().unwrap();
+        let Some(text) = (unsafe { simplenamespace_repr(_py, namespace) }) else {
+            return MoltObject::none().bits();
+        };
+        let text = alloc_string(_py, &text);
+        if text.is_null() {
             return MoltObject::none().bits();
         }
-        MoltObject::from_ptr(out_ptr).bits()
+        MoltObject::from_ptr(text).bits()
     })
 }
 

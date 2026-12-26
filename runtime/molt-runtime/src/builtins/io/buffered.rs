@@ -395,13 +395,49 @@ impl Operation {
     }
 }
 impl Operation {
-    /// An initializer does not start a stream again while it is at work. The
-    /// raw call that runs would put its old data into the new stream; CPython
-    /// 3.15 aborts there. No lock stays, because the initializer runs Python.
-    unsafe fn refuse_active(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
-        if unsafe { applies(pointer) } {
-            drop(unsafe { Self::enter(py, pointer, false) }?);
+    /// An initializer waits for the operation of another thread. A stream that
+    /// this thread works on starts again only inside its own flush. No lock
+    /// stays, because the initializer runs Python.
+    unsafe fn admit_start(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
+        let Some(state) = (unsafe { (*file_handle_ptr(pointer)).buffered_operation.clone() })
+        else {
+            return Ok(());
+        };
+        // CPython 3.12 to 3.14 accept the start. 3.15 aborts the process there:
+        // it has no result to copy, and a clean error is the safe answer.
+        if !crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+            let owner = state
+                .owner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if owner.accepts_start && owner.thread == crate::concurrency::current_thread_id() {
+                return Ok(());
+            }
         }
+        drop(unsafe { Self::enter(py, pointer, false) }?);
+        Ok(())
+    }
+
+    /// Say that this operation is a flush, so its stream may start again.
+    pub(super) fn accept_start(&self) {
+        if let Some(state) = &self.0 {
+            state
+                .owner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .accepts_start = true;
+        }
+    }
+
+    /// Hold the guard that a new start gave the stream of this flush.
+    pub(super) unsafe fn follow_start(
+        &mut self,
+        py: &PyToken<'_>,
+        pointer: *mut u8,
+    ) -> Result<(), u64> {
+        *self = Self(None);
+        *self = unsafe { Self::enter(py, pointer, false) }?;
+        self.accept_start();
         Ok(())
     }
 
@@ -426,12 +462,12 @@ impl Operation {
 impl Drop for Operation {
     fn drop(&mut self) {
         if let Some(state) = &self.0 {
-            state
+            *state
                 .owner
                 .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .thread = 0;
-            state.ready.notify_one();
+                .unwrap_or_else(|error| error.into_inner()) = Default::default();
+            // After a new start no later owner of this guard wakes the others.
+            state.ready.notify_all();
         }
     }
 }
@@ -462,6 +498,19 @@ pub(super) unsafe fn raw_owner<'a>(
             raw
         },
     ))
+}
+
+/// The raw stream of now. An uninitialized stream keeps the one it had, and the
+/// file that `open` opened stands for itself.
+pub(super) unsafe fn current_raw<'a>(
+    py: &'a PyToken<'_>,
+    pointer: *mut u8,
+) -> OwnedRuntimeValue<'a> {
+    let raw = match unsafe { (*file_handle_ptr(pointer)).buffer_bits } {
+        0 => MoltObject::from_ptr(pointer).bits(),
+        raw => raw,
+    };
+    OwnedRuntimeValue::retain(py.core_token(), raw)
 }
 
 pub(super) unsafe fn checked_raw<'a>(
@@ -538,7 +587,7 @@ pub(super) unsafe fn initialize(
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    if let Err(error) = unsafe { Operation::refuse_active(py, pointer) } {
+    if let Err(error) = unsafe { Operation::admit_start(py, pointer) } {
         return error;
     }
     if let Err(error) = unsafe { begin_initialization(py, pointer) } {
@@ -612,6 +661,7 @@ pub(super) unsafe fn initialize(
             StreamBacking::Child
         };
         handle.buffered_operation = None;
+        handle.buffered_starts += 1;
         if callback {
             guard(handle);
         }
@@ -652,7 +702,7 @@ pub(super) unsafe fn initialize_random(
     if exception_pending(py) {
         return Err(MoltObject::none().bits());
     }
-    unsafe { Operation::refuse_active(py, pointer) }?;
+    unsafe { Operation::admit_start(py, pointer) }?;
     unsafe { begin_initialization(py, pointer) }?;
     for capability in [
         Capability::Seekable,
@@ -674,7 +724,9 @@ pub(super) unsafe fn initialize_random(
     unsafe {
         let source = open_source(py, pointer, raw)?;
         super::handle::bind_physical_stream(py, pointer, source, raw, size, None)?;
-        guard(&mut *file_handle_ptr(pointer));
+        let handle = &mut *file_handle_ptr(pointer);
+        handle.buffered_starts += 1;
+        guard(handle);
         first_raw_tell(py, pointer, raw);
     }
     Ok(())

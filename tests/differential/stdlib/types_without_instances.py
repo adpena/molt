@@ -1249,8 +1249,8 @@ with tempfile.TemporaryDirectory() as directory:
     os.close(ends[0])
     os.close(ends[1])
 
-    # Old data never enters a stream that starts again while it is at work.
-    # Molt refuses the start. CPython accepts it, and 3.15 then aborts.
+    # A stream may start again inside its own flush. Old data never enters the
+    # new start. CPython 3.15 aborts here, and Molt refuses the start there.
     def restart():
         stream.__init__(io.FileIO("file", "r+"))
         raise ValueError("stop")
@@ -1267,6 +1267,45 @@ with tempfile.TemporaryDirectory() as directory:
             attempt("close", stream.close)
             print(content("file"))
             raw.log.clear()
+
+        # The raw write uses its data, starts the stream again, and returns.
+        class StartingFile(io.FileIO):
+            def write(self, data):
+                count = super().write(data[: self.most])
+                self.start()
+                return count
+
+        def again():
+            stream.__init__(LoggedFile("file", "r+"))
+
+        def again_with_data():
+            again()
+            print("inner", stream.write(b"12345"), stream.tell())
+
+        def again_with_write():
+            again()
+            print("inner", stream.write(b"12345"), stream.flush(), stream.write(b"6"))
+
+        def refused_size():
+            attempt("inner", lambda: stream.__init__(LoggedFile("file", "r+"), 0))
+
+        for cls in [io.BufferedWriter, io.BufferedRandom]:
+            for start in [again, again_with_data, again_with_write, refused_size]:
+                for most in [1, 3]:
+                    letters()
+                    letters("file", b"zzzzzzzz")
+                    raw = StartingFile("made", "r+")
+                    raw.start, raw.most = start, most
+                    stream = cls(raw)
+                    stream.write(b"XYZ")
+                    print(cls.__name__, start.__name__, most)
+                    attempt("flush", stream.flush)
+                    attempt("tell", stream.tell)
+                    attempt("write", lambda: stream.write(b"new"))
+                    attempt("close", stream.close)
+                    print(content("made"), content("file"), LoggedFile.log)
+                    del stream, raw
+                    LoggedFile.log.clear()
 
     # An argument error shows at most 50 bytes of a type name.
     LongName = type("LongName" * 8, (), {})
@@ -1780,3 +1819,33 @@ source = {"a": 1}
 if sys.version_info >= (3, 13):
     types.SimpleNamespace(source).a = 2
 print(source)
+
+
+# The repr shows the name of the subclass, and stops at a namespace that holds
+# itself.
+class ReprEditor:
+    def __repr__(self):
+        edited.__dict__.pop("gone")
+        edited.__dict__["late"] = 1
+        return "editor"
+
+
+class ReprError:
+    def __repr__(self):
+        raise ValueError("no repr")
+
+
+holder = types.SimpleNamespace(a=1)
+holder.me, holder.inner = holder, [holder]
+child = ChildNamespace(b="\u00e9", holder=holder)
+child.me = child
+print(holder, child, types.SimpleNamespace(), ChildNamespace())
+ChildNamespace.__name__ = "Other.name"
+print(child)
+odd = types.SimpleNamespace(**{"a b": 1, "": 2, "\udc80": 3})
+odd.__dict__[4] = 5
+print(ascii(repr(odd)))
+edited = types.SimpleNamespace(editor=ReprEditor(), gone=1, kept=2)
+print(edited)
+print(outcome(repr, types.SimpleNamespace(a=1, bad=ReprError())))
+print(holder)
