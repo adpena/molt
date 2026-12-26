@@ -30,6 +30,23 @@ print([m.span() for m in word.finditer(text)])
 print(word.split("a-b--c", 1), word.sub("-", text), word.subn("", text, 2))
 print(word.sub(lambda m: m.group().upper(), text))
 
+
+class Code(int):
+    def __new__(cls, value, name="code"):
+        self = super().__new__(cls, value)
+        self.name = name
+        return self
+
+    def __int__(self):
+        raise AssertionError("a C reader called __int__")
+
+    __index__ = __int__
+
+
+named = _sre.compile(r"\w+", Code(32), [Code(c) for c in WORD], Code(0), {}, (None,))
+print(named.flags, named.findall(text), named == word)
+print(named.findall("one two three", Code(2), Code(9)), _sre.ascii_tolower(Code(65)))
+
 for call in (
     lambda: group.search(b"abc"),
     lambda: group.search(1),
