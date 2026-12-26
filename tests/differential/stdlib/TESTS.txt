@@ -1613,6 +1613,7 @@ tests/differential/stdlib/operator_methodcaller_basic.py
 tests/differential/stdlib/operator_methodcaller_kwargs.py
 tests/differential/stdlib/operator_truth_length_hint.py
 tests/differential/stdlib/os_access_chdir_cpu_count.py
+tests/differential/stdlib/os_dir_fd_bool_warning.py
 tests/differential/stdlib/os_dir_fd_error_badf.py
 tests/differential/stdlib/os_dir_fd_error_notdir.py
 tests/differential/stdlib/os_dir_fd_follow_symlinks_false.py
