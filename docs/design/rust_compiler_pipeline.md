@@ -3452,13 +3452,13 @@ targets, so it also rejects valid text (HF-1416). When that parser is the target
 
 ## A class that the library completes (HF-1479, design)
 
-Owner: w2, 2026-12-26. Three critics read this page. The first refused it. The second and the third said "build with named changes", and their changes are in the text.
-**The contract is final:** contract 0216, "Source texts that the build compiled", at c73d88753a. It states the behaviour. This page owns the rules that the build follows.
+Owner: w2, 2026-12-26. Three critics read this page. Their changes are in the text.
+**The contract is final:** contract 0216, "Source texts that the build compiled", at c73d88753a.
 
 **Answer.** The build runs what the pinned library does to a class statement, in the judge, on the TIR of the library itself. At each call of `exec` it
 keeps the text, compiles it, and runs on to the end of the statement. Each text becomes an ordinary compiled body. The program compares the whole text before it uses the body. The solver owns each fact about the class. Nothing here names `dataclass`.
 
-The boxed judge (`runtime/molt-runtime/src/tir_reference.rs`) holds real objects and calls the runtime's own entry for each native operation. So it needs no second rule for `getattr` or for a list.
+The boxed judge (`runtime/molt-runtime/src/tir_reference.rs`) holds real objects and calls the runtime's own entry for each native operation.
 
 ### Why a data class is slow, or fails
 
@@ -3495,19 +3495,19 @@ The front end lowers the class statement to one TIR body, with the lowering that
 1. It has one binding in its module, and that binding comes before the class statement runs. An alias of `ClassVar` that is bound after the class is not known.
 2. The binding is a constant, a library-only expression, or an import that ends in the library. The build follows an import through modules of the program while each link has one binding: `from compat import CV` works.
 3. A mutable object is known only if each use of it is a read. After `KW["kw_only"] = True`, `KW` is unknown.
-4. A module-level `if` on `TYPE_CHECKING` or `sys.version_info` is decided. So is a `try` whose first arm imports a name that the pinned library has: the import cannot fail, and the handler is dead.
+4. A module-level `if` on `TYPE_CHECKING` or `sys.version_info` is decided. For a `try` around an import, the judge runs the import. If it ends for the target, the first arm is decided. Else the name is unknown: `curses` is in the pinned library, and `_curses` is not on Windows.
 5. A base is known only if it is a class statement with one binding, and the build sees no store into it from outside, such as `B.x = 5`.
 
-An unknown option of the decorator, or an unknown base, ends the request with `UnknownValue`. The build never puts an empty class in the place of a base.
+An unknown option of the decorator, or an unknown base, ends the request with `UnknownValue`.
 
 **What a stand-in answers.** In a type position it is a new empty class. In a value position it answers identity, `isinstance`, its class and its hash. Each other question stops the operation that asks:
 
 - Inside an expression, that operation gives a stand-in. A failed call of the library on a stand-in does the same.
 - Inside the decorator, the request ends with `UnknownValue`. The library asks for the truth of `init=`, `repr=`, `hash=`, `compare=` and `kw_only=`, so an unknown one is never guessed.
-- `repr` and format give a real string with a mark in it: the digest of the request and a number. If the text at `exec` holds a mark, the request ends with `UnknownValue`. If an operation loses the mark, the text differs from the real one, and the program refuses.
-- `MappingProxyType(metadata)` only asks for a mapping. An unknown mapping stands as one with no entries.
+- `repr` and format give a real string with a mark in it: the digest of the request and a number. If the text at `exec` holds a mark, the request ends with `UnknownValue`.
+- `MappingProxyType(metadata)` only asks for a mapping. An unknown one has no entries.
 
-**What a stand-in gets wrong.** Each case gives a text that can differ. The program then compares, and refuses. No case gives a wrong result. The report names each class and the line of the code that can change it, as a row `MayDiffer`:
+**What a stand-in gets wrong.** Each case gives a text that can differ. The program then compares, and refuses. The report names each class and the line of the code that can change it, as a row `MayDiffer`:
 
 | The program's code | The real library | The build takes |
 | --- | --- | --- |
@@ -3515,7 +3515,7 @@ An unknown option of the decorator, or an unknown base, ends the request with `U
 | A metaclass, a base with `__init_subclass__`, or a decorator below the library's | The changed class | The class as the statement states it |
 | A default that a function of the program returns: it can be a `Field` | The options of that `Field` | A plain default |
 
-A default whose class has `__get__` ends the request with `UnknownValue`, because the library reads it through the class. If the build cannot see the class of a default, the row is `MayDiffer`. An identity decorator gets a row too. The row goes when the solver shows that the code stores nothing in the class.
+A default whose class has `__get__` ends the request with `UnknownValue`, because the library reads it through the class. If the build cannot see the class of a default, the row is `MayDiffer`. The row goes when the solver shows that the code stores nothing in the class.
 
 A library error before `exec`, as for `x: list = []`, needs no report. The program runs the same library code and raises the same `ValueError`.
 
@@ -3534,26 +3534,26 @@ A library error before `exec`, as for `x: list = []`, needs no report. The progr
 | 3 | Entry | It starts at the main module and ends at exit | Run the initializers, then take requests. Each request starts from the state after the initializers |
 | 4 | The call of `exec` or `eval` | The runtime refuses a text that has no body | The front end compiles the text, and the body joins the end of the function table. `Program` borrows a fixed table today |
 | 5 | Where it lives | `#[cfg(test)]` in `molt-runtime`, with test hooks in `object/mod.rs`, `module_table.rs`, `frames/activation.rs` and `lifecycle.rs` | A build of the runtime with these hooks that the compiler can start. The product runtime keeps none |
-| 6 | The machine, the target, identity, budget | None, but for 1,000,000 steps and 16 nested callbacks | See below |
-
-Items 2, 3 and 4 are the real work.
+| 6 | The machine, identity, the target, the budget | 1,000,000 steps and 16 nested callbacks | See below |
 
 **The machine is one more effect in the vocabulary of HF-1445 (`runtime_abi.toml`).** An operation that touches a file, a process, the network, the environment, the clock or the random source does not run in the judge. So does an operation that can block, such as a wait on a lock, and one that starts a thread. A native with no statement counts as one that touches.
 
 | Who reaches the operation | Result |
 | --- | --- |
 | An expression of the class statement, also deep inside a library function that it calls | The innermost expression of the program that holds the operation becomes a stand-in. `field(default=time.time(), init=False)` keeps `field` and `init=False` |
-| The initializer of a library module, at the start or in a request | A read gives a marked value, and the initializer goes on. `logging` reads the clock at import (`time.time` on 3.12, `time.time_ns` from 3.13), and `asyncio` too. If it cannot go on, the name of the module becomes a stand-in, and `ClassVar[...]` around it stays |
+| The initializer of a library module, at the start or in a request | A read gives a marked value, and the initializer goes on. `logging` reads the clock at import (`time.time` on 3.12, `time.time_ns` from 3.13). If it cannot go on, the name of the module becomes a stand-in, and `ClassVar[...]` around it stays |
 | The library, for its own work on the class: from the call of the decorator, the metaclass or `__set_name__` to its end | The request ends with `Machine` |
 
-**Identity and hash.** `id` and the default hash give a serial number that is equal in each run. Only its digits in a text carry a mark, so `repr(object())` does. Strings hash with a fixed seed. Without this rule each class with `slots=True` refuses: `inspect.unwrap` calls `id` 2 to 20 times for it, on all four versions. `ClassVar[Optional[List[int]]]` calls `hash` too.
+**Identity, hash and order.** The judge gives one answer to `id`, to a hash and to the order of a set, and each run of the program can give another. `id` and the default hash are a serial number, and strings hash with a fixed seed. The result carries a mark:
 
-**The order of a set** depends on an address or on the seed, so the judge cannot know the order that the program will see. A walk over a set of two or more such elements marks the request. The judge then runs a marked request a second time and walks each such set backwards.
+- a hash, an `id`, and each value computed from one;
+- a sequence or a dict that a walk over a set made, or a sort by a marked key, for its order.
 
-- The texts differ: the request ends with **`SetOrder`**. The report names the walk. Input: `make_dataclass("M", [(k, int) for k in {"a", "b", "c"}])`.
-- The texts are equal: the text stays, and the report has a `MayDiffer` row for the walk.
+`len`, `in`, the set operations and `sorted` without a key remove the mark of an order. The library may branch on a marked value for its own work: `inspect.unwrap` keeps `id` values in a dict for each class with `slots=True`. **If a mark reaches the text, or a branch or an order inside an expression of the program, the request ends with `RunDependent`,** with one row in the report.
 
-By reading, `dataclasses` asks its sets only with `in`, on all four versions. A probe with three seeds on 3.12.16 and 3.15.2 agrees: `Union` of two user classes, an abstract base with three methods, and slots give equal texts, and only the `make_dataclass` above differs.
+So `sorted(names, key=hash)` and `field(kw_only=hash("a") % 2 == 0)` refuse. `field(default=repr(object()))` stays, because the text does not hold the digits.
+
+**What the library does with a set of the program.** `namedtuple("P", {"a", "b"})` and `make_dataclass("M", {("a", int), ("b", int)})` walk it, and the order reaches the text: `RunDependent`. `__slots__ = {"a", "b"}` in a base only answers `in`, so the texts stay equal.
 
 **The target.** The judge answers for the target, not for its host. `field(repr=sys.maxsize > 2**32)`, built for wasm32, is False.
 
@@ -3565,12 +3565,11 @@ By reading, `dataclasses` asks its sets only with `in`, on all four versions. A 
 
 A native that needs a host fact with no answer in the record counts as one that touches the machine. A missing row costs a text and never gives the host's answer.
 
-**Budget.** One request has 1,000,000 steps. A native is charged by the size of its result before it runs, so `list(range(10**9))` ends as `Steps`. The memory of a child has a cap with the same cause. `Steps` in an expression replaces the innermost expression, as for the machine. The initializers have a budget of their own: they need about 200,000 to 240,000 bytecodes, and one bytecode can be five steps.
+**Budget.** One request has 1,000,000 steps. A native is charged by the size of its result before it runs, so `list(range(10**9))` ends as `Steps`. The memory of a child has a cap with the same cause. The result of `sum(range(10**12))` is small and the call runs for hours, so a child also has a limit on processor time, with the cause `Time`: 100 times what a full step budget takes in slice 3. The machine decides this one, so the build does not keep the answer. `Steps` in an expression replaces the innermost expression, as for the machine. The initializers have a budget of their own: they need about 200,000 to 240,000 bytecodes, and one bytecode can be five steps.
 
-**The start state** holds `re`, `dataclasses`, `typing` and `inspect`. The initializers run with no variables, no arguments, an empty `sys.path` and isolated `sys.flags`. The program does its own initialization, so this environment never reaches it.
+**The start state** holds `re`, `dataclasses`, `typing` and `inspect`. The initializers run with no variables, no arguments, an empty `sys.path` and isolated `sys.flags`.
 
 **One parent process runs the initializers, and each request runs in a child made by `fork`.** The build starts the parent at the first request that has no kept answer. Its input is a pipe from the build. When the build ends, the pipe closes and the parent ends. The parent has one thread. Windows has no `fork`: there each request runs the initializers.
-A saved image in place of `fork` needs an arena, relocation and a list of all statics (about 377 lines, by a search). It was refused on 2026-12-25.
 
 ### The cost
 
@@ -3582,14 +3581,12 @@ CPython bytecodes, `-I -S -B`, macOS arm64, 2026-12-26. TIR steps and time are n
 | One request, five string annotations | 6,975 | 7,116 | 8,139 | 11,571 |
 | The same class as the second in one process | 6,919 | 7,060 | 8,078 | 4,276 |
 | 100 requests | 0.70 M | 0.71 M | 0.81 M | 1.16 M |
-| 1,000 requests | 7.0 M | 7.1 M | 8.1 M | 11.6 M |
-
-Each child pays for a first class, because it starts before the library compiles `_MODULE_IDENTIFIER_RE` (3.15). Add the bases that several classes share.
 
 **The library document is the largest cost, and it is not measured.**
 
 - **Its roots** are the modules of the start state and the library modules that the class statements name. Their import closure joins them.
 - **It is a set of sealed modules, not one image.** The key of each is its source digest, the target record, the Python minor and the compiler build. A new import adds a module and drops no answer.
+- **No fact of another module enters a sealed module.** It reads each import, each global of another module and each builtin live. With such facts in the key, one new import would change many keys and drop the answers. The judge runs a module for a moment, so slower code costs little there.
 - **The compiler builds it** at the first request with no kept answer, and keeps it in the store of its compiled modules. The owner, the bound and the end are those of that store.
 - One set exists for each Python minor and each target record.
 
@@ -3600,7 +3597,7 @@ Each child pays for a first class, because it starts before the library compiles
 ### The experiments
 
 **First, the stand-in rule on CPython.** `dataclass_standin_run.py` builds each class again with stand-ins and compares the texts. It is in `logs/agents/flagship-20261206/handoff-20261208/`, SHA-256 `88267b60c063…`. Result, CPython 3.15.2, 2026-12-25: 839 classes, **838 equal, 1 different**, 0 refused. The one is `ProcessSample` in `src/molt/process_model.py`, whose defaults have a `__get__` that raises. It ends with `UnknownValue` by the rule above.
-Not in that run: the machine, the marks, and the rules for a known name. On 2026-12-26 I ran 25 more classes on all four versions, with the substitutions made by hand. The new rules give the real text where the old ones did not: the innermost expression, and the import through a program module.
+Not in that run: the machine, the marks, and the rules for a known name. 25 more classes on the four versions, with the substitutions made by hand, gave the real text on 2026-12-26.
 
 **Second, the judge.** In the test host, take a program that imports `dataclasses` and states the 50 Lib classes, on each of the four versions. Compare the texts with CPython.
 
@@ -3612,9 +3609,9 @@ Not in that run: the machine, the marks, and the rules for a known name. On 2026
 | Two orders of the requests give two texts | The restore does not work. C stops until it does |
 | The cold library document and all requests cost more than the program's own cold compile, or one request more than the compile of the module that states the class | C needs another way to keep the library. The integrator rules |
 
-The last limit has this basis: this stage must not become the largest cost of a build. The run prints the time and the size of the library document, the steps and the time of the initializers and of each request, the depth of callbacks, and each native that a request reaches.
+The run prints the time and the size of the library document, the steps and the time of the initializers and of each request, the depth of callbacks, and each native that a request reaches.
 
-**Prediction:** 50 of 50. I have no basis for a prediction of the time.
+**Prediction:** 50 of 50. None for the time.
 
 ### Slices
 
@@ -3633,34 +3630,47 @@ Code objects from `compile` are HF-1546, after slice 5.
 
 ### Slice 2: a literal text over a module's globals
 
-**The producer exists, and only the runtime refuses.** `ProgramTexts::extend` (`closed_world/program_texts.rs`) takes each literal text of a module, `lower_text` compiles it, and the table holds it. The arguments play no part there. Then `find_text` (`text_calls.rs`) raises `ModuleNamespace` or `SeparateLocals`. Both refusals go.
-
-**The clients.** No file of the pinned Lib (634 parsed), `bench/`, `examples/`, `tools/` or `src/` has such a call with a literal. Seven differential programs have nine: four with locals of their own and five with no arguments. The library's own calls compute the text: `dataclasses.py` (both refusals), `hashlib.py:291` on 3.15 (own locals) and `turtle.py:4080` (a module's globals). So this slice makes the mapping that slice 4 needs, and few programs gain from it alone.
+**The build already compiles each literal text,** whatever its namespaces are (`ProgramTexts::extend`, `closed_world/program_texts.rs`). Then `find_text` (`text_calls.rs`) refuses it with `ModuleNamespace` or `SeparateLocals`. Those two go. Three build misses stay: `InheritedFuture` (the module of the call has the future import), `InText` (the call is inside a text), and a star import in the text. **Clients:** no file of the pinned Lib (634 parsed), `bench/`, `examples/`, `tools/` or `src/` has such a call with a literal. Seven differential programs have nine: four with locals of their own and five with no arguments. So few programs gain from this slice alone. It makes the mapping that slice 4 needs.
 
 **The mapping,** as CPython has it on all four versions:
 
-- A name at the top of the text is read in the locals, then the globals, then the builtins. A store and `del` go to the locals. A `global` name goes to the globals. The locals can be any mapping, and only `KeyError` means "absent".
-- A function, a class body and a generator in the text read the globals and the builtins only. An inlined list comprehension reads as the top does.
-- With no arguments the globals are those of the calling frame, and the locals are what `locals()` gives there. So a store in a function does not change its variable, and a store in a class body makes an attribute.
+- A name at the top of the text is read in the locals, then the globals, then the builtins. Each binding and `del` goes to the locals. Any mapping can be the locals, so a read or a store can run code of the program. Only `KeyError` means "absent".
+- **A name is global in the whole top if the top declares it `global`, or if a walrus binds it inside a comprehension or a generator of the top.** Then its reads skip the locals, and each binding and `del` goes to the globals: `exec("K = 4\n[K := i for i in (9,)]", g, l)` never touches `l`. A plain walrus goes to the locals.
+- A function, a class body and a generator read the globals and the builtins only, and a `global` name in them is a write to the globals. An inlined comprehension reads as the top does.
+- With no arguments the globals are those of the calling frame, and the locals are what `locals()` gives there. In a comprehension at module or class level that is a copy.
 - `locals()` in the text is the mapping itself. The functions of the text have the module as `__globals__`.
+- **One body serves every call.** The top uses the lowering of a class body, `NamespaceGet` and then the globals, with the locals in the place of the class namespace. The runtime passes them as it passes the globals.
 
-**One body serves every call.** The emitter already reads a class body through `NamespaceGet` and then the globals. The top of a text uses the same lowering, with the locals in the place of the class namespace. The runtime passes them as it passes the globals. No second body exists for "locals equal globals".
+**The write fact. It must land with the runtime change: without it the program is wrong.** The site publishes its globals and its locals, each as `Fresh` (a dict display), `Module(M)` (`globals()` or no argument in `M`, `m.__dict__` and `vars(m)` of a known module) or `Unknown`. The text publishes three sets of names:
 
-**The fact that the solver needs: which module a text writes.** The site publishes its globals as `Fresh` (a dict display), `Module(M)` (no argument, or `globals()` in `M`) or `Unknown`. The text publishes the names that it can store there: the `global` names, and all top names when the locals are or may be the globals. For `Module(M)` each is a foreign write of that name in `M`. For `Unknown` it is a foreign write of that name in every module. The same row says that the text reads `M` by name, so no store of `M` is dead. **This must land with the runtime change.** Without it a text changes a global that the solver holds as constant, and the program is wrong.
+| Set | Names | Written in |
+| --- | --- | --- |
+| Top | Each name that the top binds or deletes and that is not global. That includes an import, `except ... as` (a store and a delete), a `match` capture, `type`, `def`, `class`, `for`, `with`, `__doc__`, and for an annotation `__annotations__` to 3.13, `__annotate__` and `__conditional_annotations__` from 3.14 | The locals |
+| Global | The global names of the top and of each nested scope, and `__builtins__`, which `exec` itself inserts when it is absent | The globals |
+| Own namespace | What the rule for module code gives for `globals()`, `locals()` and `vars()` in the text | Both, because that rule does not tell them apart |
 
-**Files.** `text_calls.rs`; `source_bodies/module_initializer/text.rs` and `class.rs`; `closed_world/program_texts.rs` and `transfer/` (the site's globals and the write rows); `owner_scans/program/filesystem/text_bodies.rs`; the text of HF-1408 above. Nothing under `src/molt/frontend`.
+- `Module(M)`: a foreign write of each name in `M`. If `M` is `builtins`, it sets `foreign_writes_builtins`.
+- `Unknown`: a foreign write of each name in every module, `foreign_writes_builtins`, and a store of that member on every object, because `p.__dict__` can be the mapping. `exec("x = 'text'", {}, p.__dict__)` changes the field `x` of `p`.
+- The text also reads both mappings by name, so no store of `M` is dead.
 
-**Test programs.** `eval_locals_scope`, `exec_locals_mapping`, `exec_locals_shadowing`, `exec_class_body_locals`, `exec_class_scope` and `exec_in_function_locals` in `tests/differential/basic` are expected failures today. They lose that mark. `exec_eval_compile_capability_errors` keeps it, because it also prints a code object of `compile`. One new program covers what they do not: `exec("def f(): return g", globals(), ns)`; a `global` store that a compiled function of the module then reads; the same store through `m.__dict__` and through a dict that the build does not know; a mapping with `__missing__` and one that raises `ValueError`; `len` in the locals; a comprehension beside a generator.
+**Module code has the rule for a read of its own namespace, and a text uses it.** `namespace_builtin_use` and `own_namespace_use` (`namespace_summary.rs:2249` and `:3069`): a mapping that is only read writes nothing, a literal key writes that key, and a mapping that escapes writes every name. `__globals__` and `f_globals` have their rule in the same file (`:2231`). **One rule there is right only because of today's refusal, and must change in this slice:** `call_write_dependencies` (`:930`) says that `eval` and `exec` only read a mapping that they receive. So `exec("K = 2", globals())` gives no write row today. The call must give the rows above, and every name when the build has no text for it.
 
-**Kill lines.** One lost namespace premise in a program with no such call. More than 0 bytes in hello. A second lookup on a hit costs more than 5 % of the 1,450 ns that `eval` of a literal costs today.
+**Files.** `text_calls.rs`; `source_bodies/module_initializer/text.rs` and `class.rs`; `namespace_summary.rs`; `closed_world/program_texts.rs` and `transfer/`; `owner_scans/program/filesystem/text_bodies.rs`; the text of HF-1408 above. Nothing under `src/molt/frontend`. **Kill lines:** one lost namespace premise in a program with no such call; more than 0 bytes in hello; more than 5 % on the 1,450 ns that `eval` of a literal costs today.
+
+**Test programs.** `eval_locals_scope`, `exec_locals_mapping`, `exec_locals_shadowing`, `exec_class_body_locals`, `exec_class_scope` and `exec_in_function_locals` in `tests/differential/basic` lose the mark of an expected failure. `exec_eval_compile_capability_errors` keeps it, because it also prints a code object of `compile`. One new program has a compiled function that reads `K` after each of these, and prints it:
+
+- `exec("K = 2", {}, m.__dict__)`; the same through a dict that the build does not know; `exec("global K\ndel K", globals(), {})`.
+- `exec("[K := i for i in range(3)]", globals(), {})`, the same with `eval`, and with a generator; `K` at the top beside such a walrus.
+- `exec("globals()['K'] = 2", globals(), {})` and `exec("locals().update(K=2)", globals())`.
+- `exec("len = lambda x: 7", vars(builtins))`, then `len(())`; `exec("x = 'text'", {}, p.__dict__)`, then `p.x`.
+- `except ... as K`, `import os as K`, `type K = int`, a class body with `global K`, and `K: int = 2`, each over `globals()`; `exec("def f(): return K", globals(), ns)`; a mapping with `__missing__`; one that raises `ValueError`; `len` in the locals.
 
 ### The text of a class at its site
 
 - **Two entry states.** The entry state of the locals is unknown. The entry state of the globals is the solved state of that module when the caller proves it, and unknown when it does not.
-- **Writes.** The write set of the site is the union over its texts, because another text raises before it runs. The texts of `dataclass` write no global.
+- **Writes.** The write set of the site is the union over its texts, because another text raises before it runs.
 - **A body that uses solved globals has the module in its key.** Modules `ma` and `mb` each state a frozen `P` with `x: int`, and `mb` binds `hash`. The texts are equal. On CPython 3.15.2 the hashes are -6644214454873602895 and 7.
 - **Inside one module** two classes with equal texts have one body. The body states no fact about its locals that only one class proves. Each run makes new functions with their own cells.
-- **The place** is the call in the library and the text, as contract 0216 says.
 
 ### A code object from `compile` (HF-1546)
 
@@ -3673,7 +3683,7 @@ Code objects from `compile` are HF-1546, after slice 5.
 
 ### Which package may run at build
 
-Each source has an origin that the provider gives: `SourceOrigin::PinnedLibrary` or `Program` (`transfer/mod.rs`). The build may run a body only if its origin is the pinned library. One function beside the provider answers this, and the front end, the stand-in rule and the judge ask it. None of them compares a package name.
+Each source has an origin that the provider gives: `SourceOrigin::PinnedLibrary` or `Program` (`transfer/mod.rs`). The build may run a body only if its origin is the pinned library. One function beside the provider answers this, and the front end, the stand-in rule and the judge ask it.
 A package from outside is `Program`, by contract. A decorator of `attrs` refuses with `ProgramFunction`. A standard `@dataclass` inside such a package is a class statement like one of the program.
 
 ### What refuses
@@ -3687,12 +3697,13 @@ Each is a case of `MissCause`, with its source range. The site raises at run tim
 | `UnknownModule`, new | `__module__` names a module that the judge does not hold |
 | `NotAClassStatement`, new | `make_dataclass(...)` with arguments that a program computes, and a user function that calls `dataclass` |
 | `Machine`, new | The library itself touched the machine to make the text, or reached a native with no statement |
-| `SetOrder`, new | The text depends on the order of a set |
+| `RunDependent`, new | A value that can differ between two runs reached the text or decided an expression |
+| `Time`, new | The limit on processor time ended |
 | `Steps` | The budget or the memory ended |
 
 ### What the solver owns
 
-The solver sees the bodies of the texts and the `setattr` that installs them. When it proves that no writer exists, the site has no test. This page adds no record of the finished class, no version and no guard.
+When the solver proves that no writer exists, the site has no test. This page adds no record of the finished class, no version and no guard.
 
 | Fact at `Point(i, 2)` | From |
 | --- | --- |
@@ -3700,15 +3711,22 @@ The solver sees the bodies of the texts and the `setattr` that installs them. Wh
 | `__init__` is this body, with these cells and defaults | The writers of the class cell, of `__defaults__` and of each closure cell |
 | The metaclass is `type`; `__new__` is `object.__new__`; no `__setattr__`; no data descriptor on a field name | Lookup in the cells of the class and its bases, and of the class of each default |
 | The place of each field | The stores of `self.x` in the bodies of the texts |
-| `slots=True` makes a second class | A second abstract class at the `type(cls)(...)` call |
 
-**One store in a loop keeps each name with its function.** The library has one writer for all classes: `setattr(cls, name, fn)` in `for name, fn in zip(self.names, fns)`. `call_anatomy.md` calls it `computed_member_store`. A solver that joins the classes there learns nothing.
+**The stores of the library serve all classes, so the solver must keep the classes apart** (`computed_member_store` in `call_anatomy.md`).
 
-- **The fact: `AnsweredRequest`.** The build publishes each request that it answered: the call that began it, and for each text site that it reached the text, its body and the calls between the two. The set is closed, because the build made it. It holds for every request of this page, for a `namedtuple` too, and it names no library function.
-- **How the solver uses it.** Each answered request is one context for the library bodies on that path. In that context `cls` is one class, `self.names` is one list that this call filled, and `fns` is the tuple that this one text returns. So the pair at index *i* is a known name and a known body, and the store is one member store for each pair.
-- **It is a context and not a proof.** The solver proves the list, the tuple and `zip` with its ordinary rules. Where it cannot, the class stays open, and the program is slow and right.
+| | 3.12 | 3.13 to 3.15 |
+| --- | --- | --- |
+| Texts of a class | One for each method. `_create_fn` returns one function | One. It returns a tuple of functions |
+| Store of a method | `_set_new_attribute(cls, "__init__", fn)`, once for each method. The name is a literal at most calls, and the `setattr` is in the callee | `for name, fn in zip(self.names, fns)`, then the same callee (3.15: `:517`, `:920`). The `setattr` in the loop itself serves only `__hash__` |
+| Store of a default | `setattr(cls, f.name, f.default)` in a loop over the fields | The same |
+| `slots=True` | One `type(cls)(...)` call in `_add_slots` makes each second class, after the texts | The same (3.15: `:1378`) |
+
+- **The fact: `AnsweredRequest`.** The build publishes each request that it answered: the statement or call that began it, each text site that it reached, and the text and body there. The set is closed, because the build made it. It names no library function.
+- **How the solver uses it.** One answered request is one context for **every library call from its start to its end**. In that context `cls` is one class, the second class of `_add_slots` is one class, `self.names` is one list, and `fns` is the tuple of one text. So each store has a known name and a known body.
+- **A statement that runs more than once,** as in a function that makes classes, gives a summary of many classes. It proves nothing about one of them.
+- **It is a context and not a proof.** Where the solver cannot prove the list, the tuple or `zip` with its ordinary rules, the class stays open: slow and right.
 - **Consumer: the solver. Holder: HF-1188.**
-- **Experiment,** before slice 6: one data class, then 100 in one module. Pass: each class has its own `__init__` body at each construct site, and the solver's work for 100 is at most 100 times the work for one. Fail: the classes join, or the work grows faster.
+- **Experiment,** before slice 6, on 3.12 and 3.15: one data class, then 100 in one module, with and without `slots=True`. Pass: each class has its own `__init__` body at each construct site, and the solver's work for 100 is at most 100 times the work for one.
 
 **No other speed mechanism is new.** Three designs serve a data class as they serve a class that a person wrote.
 
@@ -3741,18 +3759,12 @@ The last four take with them `frontend/dataclass_init.py`, `InitPlan` in `code_a
 
 ### Options
 
-| | A. The tree evaluator of HF-1408, with objects | B. A child process runs the compiled library | **C. The judge over the library's TIR** | D. Recognize the decorator |
-| --- | --- | --- | --- | --- |
-| Second meaning of Python | Yes, about 20 native rules | No | No | A second meaning of `dataclass` |
-| Works with no target machine | Yes | On the host only | Yes. Texts hold no target layout | Yes |
-| What it waits for | Nothing | A closed process on each host | A library document, and a host outside the tests | Nothing |
-
-**C, by ruling.** A is refused: the library's own TIR states the same thing once. D is what 6997c9ea0d removed from the library.
+The judge over the library's TIR, by ruling. Refused: the tree evaluator of HF-1408 with objects, and recognition of the decorator, because each is a second meaning of Python; a child process that runs the compiled library, because it needs the target's machine.
 
 ### The programs
 
 **Must run,** native and WASM, equal to CPython on 3.12 to 3.15: `dataclasses_parity.py`, `dataclass_full.py`, `dataclass_slots.py`, `dataclass_kwstar_opts.py`, a module that binds `hash` before a frozen class, `x: ClassVar[int]` and `x: InitVar[int]` with and without the future import, `field(default=time.time(), init=False)`, `log: ClassVar[logging.Logger]`, `ClassVar` through a program module, a base with `__init_subclass__`, and an identity
-decorator under `@dataclass`. **Must refuse, with a named row at build:** a class body with an undecided branch, an option that a user function returns, a base with a store from outside, and `make_dataclass` over a set of names.
+decorator under `@dataclass`. **Must refuse, with a named row at build:** a class body with an undecided branch, an option that a user function returns, a base with a store from outside, and `make_dataclass` over a set.
 
 ## Porting method
 
