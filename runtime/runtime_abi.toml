@@ -236,8 +236,8 @@ kinds = [
 ]
 
 [type_expression_storage]
-generic_alias = ["origin", "args"]
-union_type = ["args"]
+generic_alias = ["origin", "args", "unpacked"]
+union_type = ["args", "hashable", "unhashable"]
 
 [context_trie_storage]
 branch_bits = 5
@@ -11675,6 +11675,14 @@ name = "generic_alias_subclasscheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_subclasscheck"
 
 [[runtime_callable]]
+name = "generic_alias_reduce"
+path = "crate::builtins::types::descriptor_objects::generic_alias_reduce"
+
+[[runtime_callable]]
+name = "generic_alias_iterator_reduce"
+path = "crate::object::ops_iter::generic_alias_iterator_reduce"
+
+[[runtime_callable]]
 name = "hash_iterator_length_hint"
 path = "crate::object::ops_iter::hash_iterator_length_hint"
 
@@ -15052,12 +15060,20 @@ name = "sentinel_delete"
 path = "crate::builtins::types::sentinel::sentinel_delete"
 
 [[runtime_callable]]
-name = "sentinel_or"
-path = "crate::builtins::types::sentinel::sentinel_or"
+name = "union_or"
+path = "crate::builtins::types::union_type::union_or"
 
 [[runtime_callable]]
-name = "sentinel_ror"
-path = "crate::builtins::types::sentinel::sentinel_ror"
+name = "union_ror"
+path = "crate::builtins::types::union_type::union_ror"
+
+[[runtime_callable]]
+name = "type_expression_repr"
+path = "crate::builtins::types::union_type::type_expression_repr"
+
+[[runtime_callable]]
+name = "type_expression_hash"
+path = "crate::builtins::types::union_type::type_expression_hash"
 
 [[runtime_callable]]
 name = "template_new"

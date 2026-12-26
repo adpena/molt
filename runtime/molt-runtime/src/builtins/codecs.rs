@@ -88,7 +88,7 @@ pub(super) fn buffer<'a, 'py>(
     object: u64,
 ) -> Result<ScopedBuffer<'a, 'py>, Pending> {
     ScopedBuffer::simple(py, object).map_err(|error| {
-        let found = type_name(py, obj_from_bits(object));
+        let found = crate::object::ops::protocol_type_name(py, object, 100);
         error.raise(
             py,
             &format!("a bytes-like object is required, not '{found}'"),

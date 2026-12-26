@@ -309,7 +309,7 @@ fn chunk<'a>(py: &PyToken<'_>, value: &'a OwnedRuntimeValue<'_>, method: &str) -
         .as_ptr()
         .filter(|&pointer| unsafe { object_type_id(pointer) == TYPE_ID_BYTES })
     else {
-        let found = type_name(py, obj_from_bits(value.bits()));
+        let found = crate::object::ops::protocol_type_name(py, value.bits(), 200);
         let message = format!("{method}() should have returned a bytes object, not '{found}'");
         let _ = raise_exception::<u64>(py, BuiltinExc::OSError, &message);
         return None;

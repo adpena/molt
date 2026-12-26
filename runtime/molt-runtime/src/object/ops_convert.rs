@@ -640,7 +640,7 @@ fn float_value_bits_or_descriptor_error(
     if as_float_extended(obj).is_some() {
         return Some(self_bits);
     }
-    let type_label = class_name_for_error(type_of_bits(_py, self_bits));
+    let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
     let msg = format!(
         "descriptor '{}' for 'float' objects doesn't apply to a '{type_label}' object",
         method.as_str()
@@ -1147,7 +1147,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
             } else {
                 format!(
                     "complex() first argument must be a string or a number, not '{}'",
-                    class_name_for_error(type_of_bits(py, real_bits))
+                    crate::object::ops::protocol_type_name(py, real_bits, 200)
                 )
             };
             return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
@@ -1166,7 +1166,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
             } else {
                 format!(
                     "complex() second argument must be a number, not '{}'",
-                    class_name_for_error(type_of_bits(py, imag_bits))
+                    crate::object::ops::protocol_type_name(py, imag_bits, 200)
                 )
             };
             return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
@@ -1379,7 +1379,7 @@ pub(crate) fn molt_int_int_attached_body(_py: &crate::PyToken<'_>, self_bits: u6
         if let Some(value) = crate::builtins::numbers::exact_integer_from_storage(_py, self_bits) {
             return value;
         }
-        let type_label = class_name_for_error(type_of_bits(_py, self_bits));
+        let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
         let msg = format!(
             "descriptor '__int__' requires a 'int' object but received '{}'",
             type_label
@@ -1393,7 +1393,7 @@ pub(crate) fn molt_int_index_attached_body(_py: &crate::PyToken<'_>, self_bits: 
         if let Some(value) = crate::builtins::numbers::exact_integer_from_storage(_py, self_bits) {
             return value;
         }
-        let type_label = class_name_for_error(type_of_bits(_py, self_bits));
+        let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
         let msg = format!(
             "descriptor '__index__' requires a 'int' object but received '{}'",
             type_label
@@ -1406,7 +1406,7 @@ pub(crate) fn molt_int_bit_length_attached_body(_py: &crate::PyToken<'_>, self_b
     crate::with_attached_entry_nopanic!(_py, _py, {
         let obj = obj_from_bits(self_bits);
         let Some(value) = to_bigint(obj) else {
-            let type_label = class_name_for_error(type_of_bits(_py, self_bits));
+            let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
             let msg = format!(
                 "descriptor 'bit_length' requires a 'int' object but received '{}'",
                 type_label
@@ -1444,7 +1444,7 @@ pub(in crate::object) fn int_method_value_bits_or_error(
     if let Some(bits) = int_subclass_value_bits_raw(self_bits) {
         return Some(bits);
     }
-    let type_label = class_name_for_error(type_of_bits(_py, self_bits));
+    let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
     let msg = format!(
         "descriptor '{}' requires a 'int' object but received '{}'",
         method.as_str(),

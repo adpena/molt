@@ -139,7 +139,7 @@ pub(crate) fn molt_memoryview_from_flags_attached_body(
     flags_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let flag_type = class_name_for_error(type_of_bits(_py, flags_bits));
+        let flag_type = crate::object::ops::protocol_type_name(_py, flags_bits, 200);
         let err = format!("'{flag_type}' object cannot be interpreted as an integer");
         let Some(flags) = index_bigint_from_obj(_py, flags_bits, &err) else {
             return MoltObject::none().bits();

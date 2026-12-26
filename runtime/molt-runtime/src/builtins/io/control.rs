@@ -1430,7 +1430,7 @@ pub(crate) fn molt_file_next_attached_body(_py: &crate::PyToken<'_>, handle_bits
         {
             let message = format!(
                 "readline() should have returned a bytes object, not '{}'",
-                type_name(_py, line_obj)
+                crate::object::ops::protocol_type_name(_py, line_bits, 200)
             );
             dec_ref_bits(_py, line_bits);
             return raise_exception(_py, BuiltinExc::OSError, &message);

@@ -58,31 +58,49 @@ pub(crate) fn molt_native_callable_reduce_attached_body(
         let receiver = unsafe {
             molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), receiver)
         };
-        let getattr = match super::lookup_builtin_name(py, "getattr") {
-            Ok(Some(bits)) => bits,
-            Ok(None) => return raise_exception::<u64>(py, BuiltinExc::AttributeError, "getattr"),
-            Err(()) => return MoltObject::none().bits(),
-        };
-        let getattr = unsafe {
-            molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), getattr)
-        };
-        let args = alloc_tuple(py, &[receiver.bits(), name_owner.bits()]);
-        if args.is_null() {
-            return MoltObject::none().bits();
-        }
-        let args = unsafe {
-            molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(
-                py.core_token(),
-                MoltObject::from_ptr(args).bits(),
-            )
-        };
-        let result = alloc_tuple(py, &[getattr.bits(), args.bits()]);
-        if result.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(result).bits()
-        }
+        builtin_call_reduction(
+            py,
+            crate::NameId::Getattr,
+            &[receiver.bits(), name_owner.bits()],
+        )
     })
+}
+
+/// The `__reduce__` result that calls the builtin function `name`.
+pub(crate) fn builtin_call_reduction(
+    py: &PyToken<'_>,
+    name: crate::NameId,
+    arguments: &[u64],
+) -> u64 {
+    let function = match super::lookup_builtin_name(py, name.as_str()) {
+        Ok(Some(bits)) => bits,
+        Ok(None) => return raise_exception::<u64>(py, BuiltinExc::AttributeError, name.as_str()),
+        Err(()) => return MoltObject::none().bits(),
+    };
+    let function = unsafe {
+        molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), function)
+    };
+    call_reduction(py, function.bits(), arguments)
+}
+
+/// The `__reduce__` result `(function, arguments)`.
+pub(crate) fn call_reduction(py: &PyToken<'_>, function: u64, arguments: &[u64]) -> u64 {
+    let arguments = alloc_tuple(py, arguments);
+    if arguments.is_null() {
+        return MoltObject::none().bits();
+    }
+    let arguments = unsafe {
+        molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(
+            py.core_token(),
+            MoltObject::from_ptr(arguments).bits(),
+        )
+    };
+    let result = alloc_tuple(py, &[function, arguments.bits()]);
+    if result.is_null() {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_ptr(result).bits()
+    }
 }
 
 impl CallableMetadata {

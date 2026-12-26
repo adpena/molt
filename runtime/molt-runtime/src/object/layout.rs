@@ -429,8 +429,20 @@ pub(crate) unsafe fn generic_alias_args_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<GenericAliasPayload>()).args }
 }
 
+/// Whether the alias is the starred form, `*list[int]`.
+pub(crate) unsafe fn generic_alias_is_unpacked(ptr: *mut u8) -> bool {
+    unsafe { (*ptr.cast::<GenericAliasPayload>()).unpacked == MoltObject::from_bool(true).bits() }
+}
+
 pub(crate) unsafe fn union_type_args_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<UnionPayload>()).args }
+}
+
+/// The frozenset of the members that have a hash, and the tuple of the others.
+/// Both are None before 3.14, where the union is hashed from its arguments.
+pub(crate) unsafe fn union_type_member_sets(ptr: *mut u8) -> [u64; 2] {
+    let union = unsafe { &*ptr.cast::<UnionPayload>() };
+    [union.hashable, union.unhashable]
 }
 
 /// Nullable tuple caches are owned edges, with explicit publication across

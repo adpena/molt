@@ -406,6 +406,40 @@ pub(crate) fn molt_generic_alias_mro_entries_attached_body(
     })
 }
 
+/// CPython's `ga_reduce`: `(type, (origin, args))`, and for the starred form
+/// `(next, (iter(alias),))`.
+pub(crate) extern "C" fn generic_alias_reduce(context: u64, alias: u64) -> u64 {
+    use crate::builtins::functions::native_callable::{builtin_call_reduction, call_reduction};
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(py, py, {
+        let Some(ptr) = obj_from_bits(alias).as_ptr() else {
+            return MoltObject::none().bits();
+        };
+        let owned = |bits| unsafe {
+            molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(py.core_token(), bits)
+        };
+        let [origin, args] = unsafe {
+            [
+                generic_alias_origin_bits(ptr),
+                crate::generic_alias_args_bits(ptr),
+            ]
+        };
+        if !unsafe { crate::object::layout::generic_alias_is_unpacked(ptr) } {
+            return call_reduction(py, type_of_bits(py, alias), &[origin, args]);
+        }
+        let plain = alloc_generic_alias(py, origin, args);
+        if plain.is_null() {
+            return MoltObject::none().bits();
+        }
+        let plain = owned(MoltObject::from_ptr(plain).bits());
+        let iterator = owned(molt_iter_attached_body(py, plain.bits()));
+        if exception_pending(py) {
+            return MoltObject::none().bits();
+        }
+        builtin_call_reduction(py, crate::NameId::Next, &[iterator.bits()])
+    })
+}
+
 /// `GenericAlias.__instancecheck__` and `__subclasscheck__`: a parameterized
 /// generic is never class information, as CPython's `ga_instancecheck` and
 /// `ga_subclasscheck` refuse it. Tuple and union traversal reach these in

@@ -594,6 +594,9 @@ fn format_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
         let none_type_as_none = super::ops_sys::runtime_target_at_least(_py, 3, 14);
         let render_arg = |arg_bits: u64| format_typing_argument(_py, arg_bits, none_type_as_none);
         let mut out = FormatBuffer::new();
+        if super::layout::generic_alias_is_unpacked(ptr) {
+            out.push('*');
+        }
         out.push_output(_py, render_arg(origin_bits));
         if exception_pending(_py) {
             return out.into();
@@ -661,6 +664,26 @@ pub(crate) unsafe fn string_storage<'a>(bits: u64) -> Option<&'a [u8]> {
         (object_type_id(ptr) == TYPE_ID_STRING)
             .then(|| std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)))
     }
+}
+
+/// The native text of a class, a generic alias or a union. It never asks a
+/// subclass, so the `__repr__` slots of these classes use it too.
+pub(crate) fn format_type_expression(py: &PyToken<'_>, ptr: *mut u8) -> Option<FormatOutput> {
+    let type_id = unsafe { object_type_id(ptr) };
+    if type_id == TYPE_ID_TYPE {
+        return Some(type_repr_contents(py, ptr));
+    }
+    if !matches!(type_id, TYPE_ID_GENERIC_ALIAS | TYPE_ID_UNION) {
+        return None;
+    }
+    let guard = ReprGuard::new(py, ptr);
+    Some(if !guard.active() {
+        "...".into()
+    } else if type_id == TYPE_ID_UNION {
+        format_union_type(py, ptr)
+    } else {
+        format_generic_alias(py, ptr)
+    })
 }
 
 /// Read Python string storage without allocating or imposing Rust's Unicode
@@ -892,6 +915,7 @@ fn native_format_base(py: &PyToken<'_>, obj: MoltObject) -> Option<u64> {
         TYPE_ID_FROZENSET => classes.frozenset,
         TYPE_ID_MODULE => classes.module,
         TYPE_ID_TYPE => classes.type_obj,
+        TYPE_ID_GENERIC_ALIAS => classes.generic_alias,
         _ => return None,
     })
 }
@@ -1572,19 +1596,8 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 )
                 .into();
             }
-            if type_id == TYPE_ID_GENERIC_ALIAS {
-                let guard = ReprGuard::new(_py, ptr);
-                if !guard.active() {
-                    return "...".into();
-                }
-                return format_generic_alias(_py, ptr);
-            }
-            if type_id == TYPE_ID_UNION {
-                let guard = ReprGuard::new(_py, ptr);
-                if !guard.active() {
-                    return "...".into();
-                }
-                return format_union_type(_py, ptr);
+            if let Some(text) = format_type_expression(_py, ptr) {
+                return text;
             }
             if type_id == TYPE_ID_NOT_IMPLEMENTED {
                 return "NotImplemented".into();
@@ -1644,9 +1657,6 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             }
             if type_id == TYPE_ID_MODULE {
                 return format_module_default(_py, ptr);
-            }
-            if type_id == TYPE_ID_TYPE {
-                return type_repr_contents(_py, ptr);
             }
             if type_id == crate::TYPE_ID_NATIVE_DESCRIPTOR {
                 let result = crate::builtins::types::native_descriptor_repr(

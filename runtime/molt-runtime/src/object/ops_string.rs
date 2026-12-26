@@ -134,7 +134,7 @@ pub(super) fn validate_string_receiver(
         &format!(
             "descriptor '{}' for 'str' objects doesn't apply to a '{}' object",
             method.as_str(),
-            class_name_for_error(type_of_bits(py, hay_bits))
+            crate::object::ops::protocol_type_name(py, hay_bits, 100)
         ),
     );
     None

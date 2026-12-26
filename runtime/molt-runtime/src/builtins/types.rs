@@ -48,6 +48,7 @@ mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
 pub(crate) mod template;
 pub(crate) mod typing;
+pub(crate) mod union_type;
 pub use typing::{
     molt_generic_base, molt_type_alias, molt_type_parameter, molt_typing_idfunc, molt_typing_types,
 };

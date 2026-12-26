@@ -945,33 +945,6 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         inc_ref_bits(_py, iter_bits);
                         return iter_bits;
                     }
-                    // GenericAlias (e.g. list[int]): iterate over __args__ tuple,
-                    // matching CPython's types.GenericAlias.__iter__ semantics.
-                    if type_id == TYPE_ID_GENERIC_ALIAS {
-                        let args_bits = generic_alias_args_bits(ptr);
-                        if let Some(args_ptr) = obj_from_bits(args_bits).as_ptr()
-                            && object_type_id(args_ptr) == TYPE_ID_TUPLE
-                        {
-                            let total = std::mem::size_of::<MoltHeader>() + ITER_PAYLOAD_BYTES;
-                            let iter_ptr = super::alloc_object_zeroed_unpublished_with_aux(
-                                _py,
-                                total,
-                                TYPE_ID_ITER,
-                                ObjectAuxPreselection::ClassInline,
-                            );
-                            if iter_ptr.is_null() {
-                                return MoltObject::none().bits();
-                            }
-                            inc_ref_bits(_py, args_bits);
-                            iter_set_target_bits(iter_ptr, args_bits);
-                            iter_set_index(iter_ptr, 0);
-                            iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
-                            if !publish_native_iterator(_py, iter_ptr) {
-                                return MoltObject::none().bits();
-                            }
-                            return MoltObject::from_ptr(iter_ptr).bits();
-                        }
-                    }
                     if type_id == TYPE_ID_LIST
                         || type_id == TYPE_ID_LIST_INT
                         || type_id == TYPE_ID_LIST_BOOL
@@ -984,6 +957,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         || type_id == TYPE_ID_BYTEARRAY
                         || type_id == TYPE_ID_RANGE
                         || type_id == TYPE_ID_MEMORYVIEW
+                        || type_id == TYPE_ID_GENERIC_ALIAS
                     {
                         if type_id == TYPE_ID_MEMORYVIEW
                             && memoryview_prepare_iter(_py, ptr).is_none()
@@ -1761,6 +1735,39 @@ pub(crate) unsafe fn resolve_deferred_iterator_class(py: &PyToken<'_>, ptr: *mut
         ));
         class
     }
+}
+
+/// `iter(alias)` again, or `iter(())` after the one item.
+pub(crate) extern "C" fn generic_alias_iterator_reduce(context: u64, bits: u64) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(py, py, {
+        let target = obj_from_bits(bits)
+            .as_ptr()
+            .map_or(MoltObject::none().bits(), |ptr| unsafe {
+                iter_target_bits(ptr)
+            });
+        let empty;
+        let source = if obj_from_bits(target).is_none() {
+            let ptr = alloc_tuple(py, &[]);
+            if ptr.is_null() {
+                return MoltObject::none().bits();
+            }
+            empty = unsafe {
+                molt_runtime_core::ProtectedRuntimeValue::from_owned_bits(
+                    py.core_token(),
+                    MoltObject::from_ptr(ptr).bits(),
+                )
+            };
+            empty.bits()
+        } else {
+            target
+        };
+        crate::builtins::functions::native_callable::builtin_call_reduction(
+            py,
+            crate::NameId::Iter,
+            &[source],
+        )
+    })
 }
 
 pub(crate) extern "C" fn list_iterator_length_hint(__context: u64, bits: u64) -> u64 {
@@ -2664,6 +2671,18 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                 };
                 iter_set_index(ptr, idx + 1);
                 Ok(SpecialIterationStep::Item(item.into_bits()))
+            }
+            // One item, the starred alias. The step that gives it ends the
+            // iterator, as CPython's `ga_iternext` drops its alias.
+            TYPE_ID_GENERIC_ALIAS => {
+                let starred = crate::object::builders::alloc_unpacked_alias(py, target_ptr);
+                if starred.is_null() {
+                    return Err(());
+                }
+                iter_finish(py, ptr);
+                Ok(SpecialIterationStep::Item(
+                    MoltObject::from_ptr(starred).bits(),
+                ))
             }
             TYPE_ID_TUPLE => {
                 let len = crate::object::seq_access::len(target_ptr);

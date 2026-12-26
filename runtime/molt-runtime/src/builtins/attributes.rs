@@ -824,7 +824,18 @@ unsafe fn attr_lookup_ptr_default_inner(
                     return generic_parameters::alias_parameters(_py, obj_ptr).map(Some);
                 }
                 crate::NameId::DunderUnpacked => {
-                    return Ok(Some(MoltObject::from_bool(false).bits()));
+                    let unpacked = crate::object::layout::generic_alias_is_unpacked(obj_ptr);
+                    return Ok(Some(MoltObject::from_bool(unpacked).bits()));
+                }
+                crate::NameId::DunderTypingUnpackedTupleArgs => {
+                    if !crate::object::layout::generic_alias_is_unpacked(obj_ptr)
+                        || generic_alias_origin_bits(obj_ptr) != builtin_classes(_py).tuple
+                    {
+                        return Ok(Some(MoltObject::none().bits()));
+                    }
+                    let bits = generic_alias_args_bits(obj_ptr);
+                    inc_ref_bits(_py, bits);
+                    return Ok(Some(bits));
                 }
                 _ => {}
             }
@@ -2851,7 +2862,12 @@ mod tests {
             let arguments = crate::alloc_tuple(py, &[parameter, parameter]);
             assert!(!arguments.is_null());
             let arguments = MoltObject::from_ptr(arguments).bits();
-            let union = crate::alloc_union_type(py, arguments);
+            let union = crate::alloc_union_type(
+                py,
+                arguments,
+                MoltObject::none().bits(),
+                MoltObject::none().bits(),
+            );
             assert!(!union.is_null());
             let union_bits = MoltObject::from_ptr(union).bits();
             let name = string_bits(py, b"__parameters__");

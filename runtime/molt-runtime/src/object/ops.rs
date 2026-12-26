@@ -2005,7 +2005,7 @@ pub(crate) fn protocol_type_name(py: &PyToken<'_>, bits: u64, precision: usize) 
             molt_cpython_abi::api::typeobj::object_type_name_with_precision(native, precision)
         };
     }
-    let name = crate::object::ops_format::format_class_name_bytes(type_of_bits(py, bits));
+    let name = crate::builtins::classes::class_tp_name(py, type_of_bits(py, bits));
     molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&name, precision)
 }
 

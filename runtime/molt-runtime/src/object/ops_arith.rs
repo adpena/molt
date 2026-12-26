@@ -2105,147 +2105,6 @@ pub(super) fn binary_type_error(
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
 
-pub(crate) fn is_union_operand(_py: &PyToken<'_>, obj: MoltObject) -> bool {
-    if obj.is_none() {
-        return true;
-    }
-    let Some(ptr) = obj.as_ptr() else {
-        return false;
-    };
-    unsafe {
-        matches!(
-            object_type_id(ptr),
-            TYPE_ID_TYPE | TYPE_ID_GENERIC_ALIAS | TYPE_ID_UNION
-        ) || crate::builtins::types::sentinel::is_sentinel(ptr)
-            || crate::builtins::types::typing::is_alias(ptr)
-    }
-}
-
-pub(crate) fn union_slot_result(py: &PyToken<'_>, lhs: u64, rhs: u64) -> u64 {
-    let lhs = obj_from_bits(lhs);
-    let rhs = obj_from_bits(rhs);
-    if is_union_operand(py, lhs) && is_union_operand(py, rhs) {
-        build_union_type(py, lhs, rhs)
-    } else {
-        not_implemented_bits(py)
-    }
-}
-
-pub(crate) fn build_union_type(py: &PyToken<'_>, lhs: MoltObject, rhs: MoltObject) -> u64 {
-    use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
-    use crate::object::seq_access::pin_tuple;
-
-    // Published union tuples are immutable. Retain their storage through all
-    // alias callbacks without allocating snapshots or pinning every argument.
-    let normalize = |obj: MoltObject| {
-        if obj.is_none() {
-            builtin_classes(py).none_type
-        } else {
-            obj.bits()
-        }
-    };
-    let left = normalize(lhs);
-    let right = normalize(rhs);
-    let arguments = |bits| unsafe {
-        let ptr = obj_from_bits(bits).as_ptr()?;
-        if object_type_id(ptr) != TYPE_ID_UNION {
-            return None;
-        }
-        pin_tuple(py, obj_from_bits(union_type_args_bits(ptr)).as_ptr()?)
-    };
-    let left_owner = arguments(left);
-    let right_owner = arguments(right);
-    let left_args = left_owner.as_deref().unwrap_or(std::slice::from_ref(&left));
-    let right_args = right_owner
-        .as_deref()
-        .unwrap_or(std::slice::from_ref(&right));
-    let Some(capacity) = left_args.len().checked_add(right_args.len()) else {
-        return {
-            crate::record_memory_error_without_allocation(py);
-            crate::builtins::exceptions::ExceptionSentinel::exception_sentinel()
-        };
-    };
-    let mut merged: Option<crate::object::backing::TrackedVecOwner<u64>> = None;
-    for &candidate in right_args {
-        let mut duplicate = false;
-        for &existing in left_args {
-            if existing == candidate {
-                duplicate = true;
-                break;
-            }
-            // CPython's union merge uses identity for types and rich equality
-            // only for two GenericAlias operands; metaclass __eq__ is irrelevant.
-            let both_aliases = [existing, candidate].into_iter().all(|bits| {
-                obj_from_bits(bits)
-                    .as_ptr()
-                    .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_GENERIC_ALIAS })
-            });
-            if both_aliases {
-                match compare_object_eq_bool(py, obj_from_bits(existing), obj_from_bits(candidate))
-                {
-                    CompareBoolOutcome::True => {
-                        duplicate = true;
-                        break;
-                    }
-                    CompareBoolOutcome::False => {}
-                    CompareBoolOutcome::Error | CompareBoolOutcome::NotComparable => {
-                        return MoltObject::none().bits();
-                    }
-                }
-            }
-        }
-        if duplicate {
-            continue;
-        }
-        if merged.is_none() {
-            let Some(ptr) = crate::object::backing::tracked_vec_box_from_slice(left_args, capacity)
-            else {
-                return {
-                    crate::record_memory_error_without_allocation(py);
-                    crate::builtins::exceptions::ExceptionSentinel::exception_sentinel()
-                };
-            };
-            merged = Some(unsafe { crate::object::backing::tracked_vec_box_from_raw(ptr) });
-        }
-        merged
-            .as_mut()
-            .expect("initialized union arguments")
-            .push(candidate);
-    }
-    let Some(merged) = merged else {
-        // Every right argument is already on the left. Through 3.13 the left
-        // operand is the result; from 3.14 a union operand always yields a
-        // new union object over a new argument tuple, while a single type
-        // still yields itself.
-        if left_owner.is_none() || !crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-            inc_ref_bits(py, left);
-            return left;
-        }
-        let tuple_ptr = alloc_tuple(py, left_args);
-        if tuple_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        let args_bits = MoltObject::from_ptr(tuple_ptr).bits();
-        let union_ptr = alloc_union_type(py, args_bits);
-        dec_ref_bits(py, args_bits);
-        if union_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        return MoltObject::from_ptr(union_ptr).bits();
-    };
-    let tuple_ptr = alloc_tuple(py, merged.as_slice());
-    if tuple_ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    let args_bits = MoltObject::from_ptr(tuple_ptr).bits();
-    let union_ptr = alloc_union_type(py, args_bits);
-    dec_ref_bits(py, args_bits);
-    if union_ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    MoltObject::from_ptr(union_ptr).bits()
-}
-
 /// Numeric part of the binary bitwise protocol, after subclass dispatch.
 /// Set, mapping, union and reflected slots keep their operator-specific order.
 #[inline]
@@ -2293,21 +2152,8 @@ fn bit_or_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
     if let Some(result) = bitwise_numbers(_py, Bitwise::Or, lhs, rhs) {
         return result;
     }
-    if is_union_operand(_py, lhs) && is_union_operand(_py, rhs) {
-        let metatype = builtin_classes(_py).type_obj;
-        let custom_type_operand = |operand: MoltObject| {
-            operand.as_ptr().is_some_and(|ptr| unsafe {
-                object_type_id(ptr) == TYPE_ID_TYPE && object_class_bits(ptr) != metatype
-            })
-        };
-        if custom_type_operand(lhs) || custom_type_operand(rhs) {
-            let forward = crate::NameId::DunderOr.bits(_py);
-            let reflected = crate::NameId::DunderRor.bits(_py);
-            if let Some(result) = unsafe { call_binary_dunder(_py, a, b, forward, reflected) } {
-                return result;
-            }
-        }
-        return build_union_type(_py, lhs, rhs);
+    if crate::builtins::types::union_type::native_slots_answer(_py, lhs, rhs) {
+        return crate::builtins::types::union_type::join(_py, a, b);
     }
     if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
         unsafe {
@@ -2617,7 +2463,7 @@ pub(crate) fn molt_neg_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, -value.re, -value.im);
         }
-        let type_name = class_name_for_error(type_of_bits(_py, val));
+        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
         let msg = format!("bad operand type for unary -: '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -2642,7 +2488,7 @@ pub(crate) fn molt_pos_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, value.re, value.im);
         }
-        let type_name = class_name_for_error(type_of_bits(_py, val));
+        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
         let msg = format!("bad operand type for unary +: '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })

@@ -1113,7 +1113,7 @@ pub(super) fn importlib_transaction_string_items(
         let item_bits = item.bits();
         let item_obj = obj_from_bits(item_bits);
         let Some(text) = string_obj_to_owned(item_obj) else {
-            let item_type = class_name_for_error(type_of_bits(_py, item_bits));
+            let item_type = crate::object::ops::protocol_type_name(_py, item_bits, 200);
             let message = match &context {
                 ImportlibTransactionStringItemsContext::FromList => {
                     format!("Item in ``from list'' must be str, not {item_type}")

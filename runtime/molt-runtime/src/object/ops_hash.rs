@@ -693,36 +693,12 @@ fn hash_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
     acc.finish_tuple(2)
 }
 
-/// CPython's `union_hash`: `hash(frozenset(self.__args__))`, so argument order
-/// never changes the hash and an equal `typing.Union` alias hashes the same.
-fn hash_union_type(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
-    let args_bits = unsafe { union_type_args_bits(ptr) };
-    let Some(args_ptr) = obj_from_bits(args_bits).as_ptr() else {
-        return hash_bits_signed(_py, args_bits);
-    };
-    // The union owns its argument tuple, and construction keeps the
-    // arguments distinct, as the frozenset would.
-    let member_hashes = unsafe {
-        crate::object::seq_access::with_immutable_tuple_slice(args_ptr, |args| {
-            let mut hashes = Vec::with_capacity(args.len());
-            for &arg in args {
-                // -1 is never a hash; it reports a raised exception.
-                let hash = hash_bits_signed(_py, arg);
-                if hash == -1 {
-                    return None;
-                }
-                hashes.push(hash as Py_uhash_t);
-            }
-            Some(hashes)
-        })
-    };
-    match member_hashes {
-        Some(Some(hashes)) => {
-            let len = hashes.len();
-            frozenset_hash_from_member_hashes(hashes, len)
-        }
-        Some(None) => -1,
-        None => hash_bits_signed(_py, args_bits),
+/// The native hash of a generic alias or a union, without any subclass method.
+pub(crate) fn hash_type_expression(py: &PyToken<'_>, ptr: *mut u8) -> Option<i64> {
+    match unsafe { object_type_id(ptr) } {
+        TYPE_ID_GENERIC_ALIAS => Some(hash_generic_alias(py, ptr)),
+        TYPE_ID_UNION => Some(crate::builtins::types::union_type::hash(py, ptr)),
+        _ => None,
     }
 }
 
@@ -1068,11 +1044,8 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
             if type_id == TYPE_ID_TYPE {
                 return hash_pointer(ptr as u64);
             }
-            if type_id == TYPE_ID_GENERIC_ALIAS {
-                return hash_generic_alias(_py, ptr);
-            }
-            if type_id == TYPE_ID_UNION {
-                return hash_union_type(_py, ptr);
+            if let Some(hash) = hash_type_expression(_py, ptr) {
+                return hash;
             }
             if type_id == TYPE_ID_SLICE {
                 let start_bits = slice_start_bits(ptr);
@@ -1176,7 +1149,7 @@ pub(crate) fn hash_bits(_py: &PyToken<'_>, bits: u64) -> u64 {
 }
 
 fn hash_descriptor_type_error(_py: &PyToken<'_>, self_bits: u64, expected: &str) -> u64 {
-    let type_label = class_name_for_error(type_of_bits(_py, self_bits));
+    let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
     let msg = format!(
         "descriptor '__hash__' requires a '{}' object but received '{}'",
         expected, type_label

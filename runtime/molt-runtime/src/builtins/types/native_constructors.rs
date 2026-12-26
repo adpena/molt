@@ -120,6 +120,7 @@ builtin_constructors! {
     dict_reverseitemiterator => None, Inspect;
     list_iterator => None, Inspect;
     list_reverseiterator => None, Inspect;
+    generic_alias_iterator => None, Inspect;
     range_iterator => None, Inspect;
     longrange_iterator => None, Inspect;
     set_iterator => None, Inspect;

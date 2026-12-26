@@ -744,9 +744,7 @@ pub(crate) fn raise_not_iterable<T: ExceptionSentinel>(_py: &PyToken<'_>, bits: 
     } else {
         format!(
             "'{}' object is not iterable",
-            crate::builtins::classes::c_message_name(
-                type_name(_py, obj_from_bits(bits)).as_bytes()
-            )
+            crate::object::ops::protocol_type_name(_py, bits, 200)
         )
     };
     raise_exception::<T>(_py, BuiltinExc::TypeError, &msg)
@@ -1307,7 +1305,7 @@ fn typed_py_ssize_raw_from_bits(
     } else {
         format!(
             "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(value_bits))
+            crate::object::ops::protocol_type_name(_py, value_bits, 200)
         )
     };
     let value = if matches!(
@@ -1342,7 +1340,7 @@ fn typed_py_ssize_raw_from_bits(
                 "Python int too large to convert to C ssize_t",
             );
         } else {
-            let value_type = class_name_for_error(type_of_bits(_py, value_bits));
+            let value_type = crate::object::ops::protocol_type_name(_py, value_bits, 200);
             let _ = raise_exception::<u64>(
                 _py,
                 BuiltinExc::ValueError,
@@ -4780,7 +4778,7 @@ pub(crate) fn molt_exception_init_owned_attached_body(
                 return MoltObject::none().bits();
             }
             let owner_name = class_name_for_error(owner_bits);
-            let received = class_name_for_error(type_of_bits(py, self_bits));
+            let received = crate::object::ops::protocol_type_name(py, self_bits, 100);
             let message = format!(
                 "descriptor '__init__' requires a '{owner_name}' object but received a '{received}'"
             );
