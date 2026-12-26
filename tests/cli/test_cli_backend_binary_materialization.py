@@ -106,6 +106,7 @@ def _ensure(
     features: tuple[str, ...],
     *,
     profile: str = "dev-fast",
+    rust_cpu: RustCpuPolicy = RustCpuPolicy.BASELINE,
     **kwargs,
 ):
     return cli_backend_binary._ensure_backend_binary(
@@ -115,7 +116,7 @@ def _ensure(
         cargo_profile=profile,
         project_root=project_root,
         backend_features=features,
-        rust_cpu=RustCpuPolicy.BASELINE,
+        rust_cpu=rust_cpu,
         **kwargs,
     )
 
@@ -211,8 +212,8 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
     )
     coordinate = cli_backend_execution._backend_bin_path(root, "dev-fast", ())
 
-    def publish(expected: str) -> Path:
-        result = _ensure(coordinate, root, (), cargo_timeout=90)
+    def publish(expected: str, cpu: RustCpuPolicy = RustCpuPolicy.BASELINE) -> Path:
+        result = _ensure(coordinate, root, (), cargo_timeout=90, rust_cpu=cpu)
         assert result and result.binary, result.message
         execution = run_guarded_test_process([str(result.binary)], cwd=root, check=True)
         assert execution.stdout.strip() == expected
@@ -284,32 +285,36 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
     dated(root / "value", "other")
     publish("B 29 other 1")
     dated(vendor / "src/lib.rs", "pub const VALUE: u32 = 2;")
-    final = publish("B 29 other 2")
-    assert first != final
-    assert not attempts[-1]["vendor_probe"]
-    # A new store can promote the identical Cargo Fresh result with the last
-    # successful admission. The next exact hit requires no Cargo at all.
+    baseline = publish("B 29 other 2")
+    assert first != baseline and not attempts[-1]["vendor_probe"]
+    native = publish("B 29 other 2", RustCpuPolicy.NATIVE)
+    # A shared baseline hit must leave local native Cargo evidence intact.
+    assert publish("B 29 other 2") == baseline and len(attempts) == 5
     new_store = ProductStore(root / "replacement-store")
     monkeypatch.setattr(cli_backend_binary, "host_tool_store", lambda _root: new_store)
-    promoted = publish("B 29 other 2")
-    assert promoted != final and promoted.read_bytes() == final.read_bytes()
-    assert len(attempts) == 5 and all(attempts[-1].values())
+    promoted = publish("B 29 other 2", RustCpuPolicy.NATIVE)
+    assert promoted != native and promoted.read_bytes() == native.read_bytes()
+    assert len(attempts) == 6 and all(attempts[-1].values())
     monkeypatch.setenv("MOLT_SKIP_RUNTIME_REBUILD", "1")
-    assert publish("B 29 other 2") == promoted
-    assert len(attempts) == 5
+    assert publish("B 29 other 2", RustCpuPolicy.NATIVE) == promoted
+    assert len(attempts) == 6
+    monkeypatch.delenv("MOLT_SKIP_RUNTIME_REBUILD")
+    restored = publish("B 29 other 2")
+    assert restored != baseline and len(attempts) == 7
+    if attempts[-1]["molt-backend"]:
+        assert restored.read_bytes() == baseline.read_bytes()
 
     # The first attempt sees a transient leaf while a watched input forces
     # a real rebuild. Refusing that publication must also prevent the next
     # Cargo invocation from reusing the poisoned intermediate.
-    monkeypatch.delenv("MOLT_SKIP_RUNTIME_REBUILD")
     dated(root / "value", "again")
     transient = True
     refused = _ensure(coordinate, root, (), cargo_timeout=90)
     assert not refused and refused.phase == "backend_source_identity"
-    assert len(attempts) == 6 and not attempts[-1]["leaf"]
+    assert len(attempts) == 8 and not attempts[-1]["leaf"]
     transient = False
     publish("B 29 again 2")
-    assert len(attempts) == 7 and not attempts[-1]["leaf"]
+    assert len(attempts) == 9 and not attempts[-1]["leaf"]
 
     # A test session and the following farm gate share Cargo's target
     # but have independent ownership of their compiler products and memos.
@@ -321,7 +326,7 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
         cli_backend_binary, "host_tool_store", lambda _root: other_store
     )
     publish("B 29 again 2")
-    assert len(attempts) == 8 and attempts[-1]["leaf"]
+    assert len(attempts) == 10 and attempts[-1]["leaf"]
     assert not attempts[-1]["molt-backend"]
 
 
@@ -794,12 +799,13 @@ def test_a_stored_product_wins_and_a_miss_always_runs_cargo(
         cargo_output.write_bytes(new_bytes)
     if mutation in {"in-place", "replacement"}:
         os.utime(cargo_output, ns=(stale_mtime, stale_mtime))
+    memo = _receipt(tmp_path, backend_bin)
     if mutation != "unattested":
         candidate_fingerprint = dict(fingerprint)
         if mutation == "wrong-source":
             candidate_fingerprint["hash"] = canonical_json_sha256("other-source")
         cli_runtime_fingerprints._write_runtime_fingerprint(
-            _receipt(tmp_path, cargo_output),
+            memo,
             candidate_fingerprint,
             artifact=cargo_output,
             cargo_environment=compiler_environment_inputs(),
@@ -830,6 +836,11 @@ def test_a_stored_product_wins_and_a_miss_always_runs_cargo(
     assert result.binary is not None
     assert result.binary.read_bytes() == old_bytes
     assert result.binary.samefile(_generation(tmp_path, backend_bin, old_bytes))
+    # Neither probing the shared generation nor a later validated hit can
+    # attest to the executable Cargo left in this checkout.
+    assert _ensure(backend_bin, tmp_path, ("probe-backend",))
+    assert "artifact_content_identity" not in json.loads(memo.read_bytes())
+    assert not any(memo.parent.glob("*.cargo-fresh"))
     if old_generation is not None:
         # The stored product and what a build captured of it did not change.
         verify_stable_regular_file_identity(held, label="held backend")
@@ -1360,8 +1371,9 @@ def test_backend_build_publishes_provenance_only_after_successful_probe(
         assert selection[0].generation.samefile(generation)
 
 
+@pytest.mark.parametrize("failure", ["replaced", "local-proof"])
 def test_generation_replaced_during_selection_cannot_acquire_provenance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     write_compiler_source(tmp_path)
     stub_compiler_admission(monkeypatch)
@@ -1375,7 +1387,9 @@ def test_generation_replaced_during_selection_cannot_acquire_provenance(
     write_receipt = cli_backend_binary.atomic_write_bytes
 
     def replace_before_selection(path: Path, data: bytes, **kwargs: object) -> None:
-        if path == selection_receipt:
+        if failure == "local-proof" and path.suffix == ".cargo-fresh":
+            raise OSError("local Cargo proof refused")
+        if failure == "replaced" and path == selection_receipt:
             metadata = generation.stat()
             replacement = generation.with_name("replacement")
             replacement.write_bytes(b"backend-v2")
@@ -1409,6 +1423,10 @@ def test_generation_replaced_during_selection_cannot_acquire_provenance(
     result = _ensure(backend_bin, tmp_path, ("native-backend",))
     assert not result
     assert result.phase == "backend_artifact_publication"
+    if failure == "local-proof":
+        assert "local Cargo proof refused" in result.message
+        assert not selection_receipt.exists()
+        return
     # The receipt names the bytes it saw, which were then replaced: the next
     # reader finds a corrupt entry and fails loud, never admitting them.
     with pytest.raises(ProductStoreError, match="differs from its receipt"):
