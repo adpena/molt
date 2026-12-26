@@ -1007,6 +1007,12 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_get_cpu_count_config",
         "sys",
     ),
+    "molt_ast_is_abstract": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_is_abstract",
+        "_is_abstract",
+        "_ast",
+    ),
     "molt_os_setsid": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "setsid", "setsid", "posix"
     ),
@@ -1426,6 +1432,7 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "posix.pipe": "molt_os_pipe",
     "posix.cpu_count": "molt_os_cpu_count",
     "sys._get_cpu_count_config": "molt_sys_get_cpu_count_config",
+    "_ast._is_abstract": "molt_ast_is_abstract",
     "posix.setsid": "molt_os_setsid",
     "posix.setpgrp": "molt_os_setpgrp",
     "posix._create_environ": "molt_os_create_environ",

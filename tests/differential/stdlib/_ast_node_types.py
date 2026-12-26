@@ -37,7 +37,8 @@ for name in names:
         print("   ", field, getattr(value, field, None), field in vars(value))
     print("   ", sorted(k for k, v in vars(value).items() if v is None))
 
-print(_ast.Name.__annotations__ is _ast.Name._field_types)
+if sys.version_info >= (3, 13):
+    print(_ast.Name.__annotations__ is _ast.Name._field_types)
 # HF-1420 owns `__weakrefoffset__`.
 print(_ast.AST.__flags__ & (1 << 8 | 1 << 10))
 
@@ -48,18 +49,31 @@ attempt("too many", lambda: _ast.Name("x", _ast.Load(), 3))
 attempt("no fields", lambda: _ast.Pass(1))
 attempt("unknown", lambda: _ast.Name("x", other=1))
 attempt("missing one", lambda: _ast.Attribute(_ast.Name("x")))
-attempt("missing two", lambda: _ast.BinOp(_ast.Name("x")))
-attempt("missing three", lambda: _ast.BinOp())
+if sys.version_info >= (3, 15):
+    attempt("missing two", lambda: _ast.BinOp(_ast.Name("x")))
+    attempt("missing three", lambda: _ast.BinOp())
+else:
+    # CPython warns for the absent fields in the order of a set of strings.
+    # The first warning ends the call, so its field can be any absent field.
+    for absent, action in (
+        (("op", "right"), lambda: _ast.BinOp(_ast.Name("x"))),
+        (("left", "op", "right"), lambda: _ast.BinOp()),
+    ):
+        try:
+            print("missing", type(action()).__name__)
+        except DeprecationWarning as error:
+            print("missing", {str(error).replace(repr(name), "a field") for name in absent if repr(name) in str(error)})
 attempt("abstract", lambda: _ast.expr())
 attempt("base", lambda: _ast.AST())
 attempt("lists", lambda: _ast.Module())
 
 name = _ast.Name("x")
-print(name.ctx is _ast.Name("y").ctx, type(name.ctx), name.__dict__.keys())
 call = _ast.Call(name)
-print(call.args, call.keywords, call.args is _ast.Call(name).args)
 function = _ast.FunctionDef("f", _ast.arguments())
-print(function.returns, "returns" in vars(function), function.type_params)
+print(vars(name).keys(), vars(call).keys(), vars(function).keys(), function.returns)
+if sys.version_info >= (3, 13):
+    print(name.ctx is _ast.Name("y").ctx, type(name.ctx))
+    print(call.args, call.keywords, call.args is _ast.Call(name).args, function.type_params)
 try:
     name.lineno
 except AttributeError as error:
@@ -113,6 +127,36 @@ if sys.version_info >= (3, 14):
     attempt("replace field", lambda: copy.replace(tree, right=_ast.Constant(2)))
     attempt("replace unknown", lambda: copy.replace(tree, other=2))
     attempt("replace positional", lambda: tree.__replace__(1))
+    attempt("replace base", lambda: _ast.AST().__replace__(other=2))
+
+    def without(node, *names):
+        for name in names:
+            delattr(node, name)
+        return node
+
+    def plus():
+        return _ast.BinOp(_ast.Name("x"), _ast.Add(), _ast.Name("y"))
+
+    def call():
+        return _ast.Call(_ast.Name("f"), [], [])
+
+    class Both(_ast.AST):
+        _fields = ("z", "k", "m")
+        _attributes = ("k",)
+        _field_types = {"z": int, "k": int, "m": int | None}
+
+    for label, action in (
+        ("one", lambda: without(plus(), "left").__replace__()),
+        ("two", lambda: without(plus(), "op", "left").__replace__()),
+        ("two, one given", lambda: without(plus(), "op", "left").__replace__(op=None)),
+        ("one and unknown", lambda: without(plus(), "left").__replace__(other=1)),
+        ("list", lambda: without(call(), "args", "func").__replace__()),
+        ("context", lambda: without(_ast.Name("x"), "ctx").__replace__()),
+        ("optional", lambda: _ast.arg("n").__replace__(annotation=plus())),
+        ("attribute", lambda: _ast.Pass().__replace__(lineno=3)),
+        ("field and attribute", lambda: Both(z=1, k=2).__replace__(z=3)),
+    ):
+        attempt("replace " + label, lambda action=action: sorted(vars(action())))
     items = [_ast.Constant(value) for value in range(4)]
     for count in range(5):
         print(_ast.List(items[:count]))
@@ -126,6 +170,7 @@ if sys.version_info >= (3, 14):
     print(loop)
 if sys.version_info >= (3, 15):
     print(_ast._is_abstract(_ast.expr), _ast._is_abstract(_ast.Name), _ast._is_abstract(3))
+    print(_ast._is_abstract, _ast._is_abstract.__module__)
 
 match _ast.Name("found"):
     case _ast.Name(id):

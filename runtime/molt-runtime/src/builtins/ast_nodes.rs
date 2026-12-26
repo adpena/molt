@@ -670,18 +670,25 @@ fn replace<'a>(py: &'a PyToken<'_>, args: u64, kwargs: u64) -> Option<Owned<'a>>
     let payload = object(py, alloc_dict_with_pairs(py, &[]))?;
     let target = obj_from_bits(payload.bits()).as_ptr()?;
     let state = optional(py, node, NameId::DunderDict)?;
-    for names in [NameId::PrivateFields, NameId::PrivateAttributes] {
-        let names = optional(py, class, names)?;
-        let (Some(names), Some(state)) = (names, &state) else {
+    let state = state
+        .as_ref()
+        .and_then(|state| obj_from_bits(state.bits()).as_ptr());
+    let mut declared = [Vec::new(), Vec::new()];
+    for (names, declared) in [NameId::PrivateFields, NameId::PrivateAttributes]
+        .into_iter()
+        .zip(&mut declared)
+    {
+        let Some(names) = optional(py, class, names)? else {
             continue;
         };
-        let state = obj_from_bits(state.bits()).as_ptr()?;
         for &name in items(py, names.bits())?.iter() {
-            if let Some(value) = entry(py, state, name)?
+            if let Some(state) = state
+                && let Some(value) = entry(py, state, name)?
                 && !unsafe { crate::object::ops::dict_set_in_place(py, target, name, value) }
             {
                 return None;
             }
+            declared.push(name);
         }
     }
     for (key, value) in call.keyword_pairs() {
@@ -689,7 +696,64 @@ fn replace<'a>(py: &'a PyToken<'_>, args: u64, kwargs: u64) -> Option<Owned<'a>>
             return None;
         }
     }
+    if runtime_target_minor(py) < 15 {
+        let [fields, attributes] = &declared;
+        let keywords: Vec<u64> = call.keyword_pairs().map(|(key, _)| key).collect();
+        check_replacement(py, class, fields, attributes, &keywords, target)?;
+    }
     owned(py, call_with_kwargs(py, class, &[], payload.bits()))
+}
+
+/// Python 3.14 checks the names itself. Python 3.15 leaves that to `__init__`.
+fn check_replacement(
+    py: &PyToken<'_>,
+    class: u64,
+    fields: &[u64],
+    attributes: &[u64],
+    keywords: &[u64],
+    payload: *mut u8,
+) -> Option<()> {
+    let owner = class_name_for_error(class);
+    for &key in keywords {
+        if position(py, fields, key)?.is_none() && position(py, attributes, key)?.is_none() {
+            let key = string_obj_to_owned(obj_from_bits(key))?;
+            return type_error(
+                py,
+                &format!("{owner}.__replace__ got an unexpected keyword argument '{key}'."),
+            );
+        }
+    }
+    let types = optional(py, class, NameId::PrivateFieldTypes)?;
+    let types = types
+        .as_ref()
+        .and_then(|types| obj_from_bits(types.bits()).as_ptr())
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_DICT);
+    let mut missing = std::collections::BTreeSet::new();
+    for &name in fields {
+        if entry(py, payload, name)?.is_some() || position(py, attributes, name)?.is_some() {
+            continue;
+        }
+        let kind = match types {
+            Some(types) => entry(py, types, name)?,
+            None => None,
+        };
+        // Only a field whose type holds None can stay absent.
+        if kind.is_none_or(|kind| type_of_bits(py, kind) != builtin_classes(py).union_type) {
+            missing.insert(format!("'{}'", string_obj_to_owned(obj_from_bits(name))?));
+        }
+    }
+    if missing.is_empty() {
+        return Some(());
+    }
+    let count = missing.len();
+    let list = missing.into_iter().collect::<Vec<_>>().join(", ");
+    type_error(
+        py,
+        &format!(
+            "{owner}.__replace__ missing {count} keyword argument{}: {list}.",
+            plural(count)
+        ),
+    )
 }
 
 attached!(ast_repr, py, (node), {

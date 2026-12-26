@@ -2203,6 +2203,14 @@ module = "sys"
 bindings = ["sys._get_cpu_count_config"]
 min_python_minor = 13
 
+[object.molt_ast_is_abstract]
+kind = "builtin_function_or_method"
+name = "_is_abstract"
+qualname = "_is_abstract"
+module = "_ast"
+bindings = ["_ast._is_abstract"]
+min_python_minor = 15
+
 [object.molt_os_setsid]
 kind = "builtin_function_or_method"
 name = "setsid"
