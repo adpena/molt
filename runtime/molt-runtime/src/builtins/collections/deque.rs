@@ -18,7 +18,7 @@ use crate::builtins::types::{
     configure_runtime_class_methods, init_cached_runtime_class_configured,
 };
 use crate::object::ObjectShapeId;
-use crate::object::class_storage::class_install_pattern_flags;
+use crate::object::class_storage::{class_declare_native_protocols, class_install_pattern_flags};
 use crate::object::iterable::OwnedIterator;
 use crate::object::ops_arith::native_slots::SequenceConcatKind;
 use crate::object::ops_compare::{
@@ -413,7 +413,12 @@ fn delete(py: &PyToken<'_>, deque: *mut Deque, position: usize) {
 }
 
 /// The position of a subscript, or `None` with the error raised.
-fn position(py: &PyToken<'_>, deque: *mut Deque, key: u64) -> Option<usize> {
+fn position(
+    py: &PyToken<'_>,
+    deque: *mut Deque,
+    key: u64,
+    normalize_negative: bool,
+) -> Option<usize> {
     let error = crate::builtins::numbers::LazyMessage(|| {
         format!(
             "sequence index must be integer, not '{}'",
@@ -422,11 +427,33 @@ fn position(py: &PyToken<'_>, deque: *mut Deque, key: u64) -> Option<usize> {
     });
     let index = sequence_index_i64_with_type_error(py, key, error)?;
     let len = unsafe { (*deque).len() };
-    let index = if index < 0 { index + len as i64 } else { index };
+    let index = if index < 0 && normalize_negative {
+        index + len as i64
+    } else {
+        index
+    };
     usize::try_from(index)
         .ok()
         .filter(|&index| index < len)
         .or_else(|| raise_exception(py, BuiltinExc::IndexError, "deque index out of range"))
+}
+
+/// `deque_item` on native storage: None when the receiver is no deque.
+pub(crate) fn native_item(
+    py: &PyToken<'_>,
+    bits: u64,
+    key: u64,
+    normalize_negative: bool,
+) -> Option<Result<u64, ()>> {
+    let deque = deque_ptr(bits)?;
+    let item = position(py, deque, key, normalize_negative)
+        .and_then(|position| unsafe { (*deque).get(position) });
+    Some(item.ok_or(()).inspect(|&item| inc_ref_bits(py, item)))
+}
+
+/// `deque_len` on native storage: None when the receiver is no deque.
+pub(crate) fn native_len(bits: u64) -> Option<usize> {
+    deque_ptr(bits).map(|deque| unsafe { (*deque).len() })
 }
 
 pub(crate) fn class(py: &PyToken<'_>) -> u64 {
@@ -495,7 +522,23 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
         |owner, dict| {
             // CPython sets Py_TPFLAGS_SEQUENCE, so `case [a, b]` accepts a deque.
             if let Some(class) = obj_from_bits(owner).as_ptr() {
-                unsafe { class_install_pattern_flags(class, Py_TPFLAGS_SEQUENCE) };
+                use molt_cpython_abi::hooks::NativeProtocolSlot as P;
+                unsafe {
+                    class_install_pattern_flags(class, Py_TPFLAGS_SEQUENCE);
+                    class_declare_native_protocols(
+                        class,
+                        &[
+                            P::SequenceLength,
+                            P::SequenceConcat,
+                            P::SequenceRepeat,
+                            P::SequenceItem,
+                            P::SequenceAssignItem,
+                            P::SequenceContains,
+                            P::SequenceInPlaceConcat,
+                            P::SequenceInPlaceRepeat,
+                        ],
+                    );
+                }
             }
             configure_runtime_class_methods(py, owner, dict, &methods())
                 && publish_getter(py, owner, dict, NameId::Maxlen, fn_ref!(deque_maxlen))
@@ -618,7 +661,7 @@ attached!(deque_getitem, py, (bits, key), {
         return none();
     };
     let Some(item) =
-        position(py, deque, key).and_then(|position| unsafe { (*deque).get(position) })
+        position(py, deque, key, true).and_then(|position| unsafe { (*deque).get(position) })
     else {
         return none();
     };
@@ -630,7 +673,7 @@ attached!(deque_setitem, py, (bits, key, value), {
     let Some(deque) = receiver(py, bits) else {
         return none();
     };
-    let Some(position) = position(py, deque, key) else {
+    let Some(position) = position(py, deque, key, true) else {
         return none();
     };
     let slot = unsafe { (*deque).items.as_mut() }.and_then(|items| items.get_mut(position));

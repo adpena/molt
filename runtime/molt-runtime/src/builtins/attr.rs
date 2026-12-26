@@ -1045,6 +1045,11 @@ unsafe fn cached_class_namespace_mro(
         {
             return Ok(value);
         }
+        // The hash and equality of a name can run code that drops the class.
+        let _class = molt_runtime_core::ProtectedRuntimeValue::retain(
+            py.core_token(),
+            MoltObject::from_ptr(class).bits(),
+        );
         let (value, complete) = match resolve_class_namespace_mro(py, class, name)? {
             MroResolution::Complete(value) => (value, true),
             MroResolution::Uncacheable(value) => (value, false),

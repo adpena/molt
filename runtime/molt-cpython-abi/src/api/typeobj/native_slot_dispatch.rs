@@ -167,6 +167,30 @@ unsafe fn special<const SLOT: c_int>(
     unsafe { object::lookup_type_special(receiver, key.as_ptr()) }
 }
 
+/// `special` for `__iter__` and `__contains__`, whose slots go on without a
+/// method. From 3.14 an `AttributeError` from the method's descriptor means
+/// that there is none. Before, `slot_tp_iter` cleared every error of its
+/// lookup and `slot_sq_contains` cleared none.
+unsafe fn optional_special<const SLOT: c_int>(
+    receiver: *mut PyObject,
+) -> Result<Option<OwnedPyObject>, crate::ErrorIndicatorSet> {
+    unsafe {
+        let found = special::<SLOT>(receiver, 0);
+        if found.is_err() {
+            let absent = if crate::hooks::target_python_version().at_least(3, 14) {
+                errors::PyErr_ExceptionMatches((&raw mut PyExc_AttributeError).cast()) != 0
+            } else {
+                SLOT == ts::Py_tp_iter.as_abi()
+            };
+            if absent {
+                errors::PyErr_Clear();
+                return Ok(None);
+            }
+        }
+        found
+    }
+}
+
 unsafe fn invoke<const SLOT: c_int>(
     receiver: *mut PyObject,
     variant: usize,
@@ -572,7 +596,7 @@ unsafe extern "C" fn setitem_index(
 }
 unsafe extern "C" fn contains(receiver: *mut PyObject, value: *mut PyObject) -> c_int {
     unsafe {
-        let method = match special::<{ ts::Py_sq_contains.as_abi() }>(receiver, 0) {
+        let method = match optional_special::<{ ts::Py_sq_contains.as_abi() }>(receiver) {
             Err(crate::ErrorIndicatorSet) => return -1,
             Ok(None) => {
                 return crate::api::abstract_sequence::iter_search(
@@ -662,7 +686,8 @@ unsafe fn not_iterable(receiver: *mut PyObject) -> *mut PyObject {
 }
 unsafe extern "C" fn iter(receiver: *mut PyObject) -> *mut PyObject {
     unsafe {
-        match special::<{ ts::Py_tp_iter.as_abi() }>(receiver, 0) {
+        match optional_special::<{ ts::Py_tp_iter.as_abi() }>(receiver) {
+            Err(crate::ErrorIndicatorSet) => ptr::null_mut(),
             Ok(Some(method)) if method.as_ptr() != &raw mut Py_None => {
                 let method = method.into_ptr();
                 let result = object::PyObject_CallNoArgs(method);
@@ -670,18 +695,13 @@ unsafe extern "C" fn iter(receiver: *mut PyObject) -> *mut PyObject {
                 result
             }
             Ok(Some(_)) => not_iterable(receiver),
-            Err(crate::ErrorIndicatorSet) | Ok(None) => {
-                // slot_tp_iter clears a failed __iter__ lookup before trying
-                // the sequence protocol, including descriptor lookup errors.
-                errors::PyErr_Clear();
-                match special::<{ ts::Py_sq_item.as_abi() }>(receiver, 0) {
-                    Ok(Some(method)) => {
-                        crate::api::refcount::Py_DECREF(method.into_ptr());
-                        object::PySeqIter_New(receiver)
-                    }
-                    Err(crate::ErrorIndicatorSet) | Ok(None) => not_iterable(receiver),
+            Ok(None) => match special::<{ ts::Py_sq_item.as_abi() }>(receiver, 0) {
+                Ok(Some(method)) => {
+                    crate::api::refcount::Py_DECREF(method.into_ptr());
+                    object::PySeqIter_New(receiver)
                 }
-            }
+                Err(crate::ErrorIndicatorSet) | Ok(None) => not_iterable(receiver),
+            },
         }
     }
 }

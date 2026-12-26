@@ -1001,13 +1001,11 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                     }
                 }
                 if !builtin_only
-                    && let Some(call_bits) = match crate::builtins::attr::lookup_special_method(
+                    && let Some(call_bits) = match crate::object::iterable::optional_slot_method(
                         _py,
                         iter_bits,
                         crate::NameId::DunderIter,
-                    )
-                    .into_result()
-                    {
+                    ) {
                         Ok(value) => value,
                         Err(()) => return MoltObject::none().bits(),
                     }
@@ -1041,11 +1039,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                     return res;
                 }
                 if !builtin_only
-                    && match crate::builtins::attr::has_special_method(
-                        _py,
-                        iter_bits,
-                        crate::NameId::DunderGetitem,
-                    ) {
+                    && match reads_as_sequence(_py, iter_bits) {
                         Ok(present) => present,
                         Err(()) => return MoltObject::none().bits(),
                     }
@@ -1073,6 +1067,21 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
         }
         MoltObject::none().bits()
     })
+}
+
+/// Whether an object that gave no iterator is read by index. `slot_tp_iter`
+/// takes any `__getitem__` when the class has an `__iter__` that is absent on
+/// the object. A class without `__iter__` needs the sequence slot.
+fn reads_as_sequence(py: &PyToken<'_>, receiver: u64) -> Result<bool, ()> {
+    use crate::builtins::attr::has_special_method;
+    if unsafe { has_special_method(py, receiver, crate::NameId::DunderIter) }? {
+        return unsafe { has_special_method(py, receiver, crate::NameId::DunderGetitem) };
+    }
+    let sequence = crate::object::ops::sequence_check_bits(py, receiver) != 0;
+    if exception_pending(py) {
+        return Err(());
+    }
+    Ok(sequence)
 }
 
 pub(super) fn iter_checked(_py: &PyToken<'_>, iter_bits: u64) -> u64 {

@@ -984,7 +984,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | V. Object reduction and serialization protocol | semantics | - | Pickle and copy restate CPython's reduce protocol privately (two pickle VMs, the encoder's own default reduce, globals written outside save_global, copy arms that return the original object) instead of consuming one object-model `__reduce_ex__` | HF-570, HF-643, HF-644, HF-645, HF-649, HF-952, HF-1537 |
 | W. Startup and build-time initialization | engine | empty/startup | Every start reruns runtime setup and every module body; nothing evaluates deterministic initialization at build time or emits its objects as static data | HF-673, HF-737, HF-747, HF-750, HF-856, HF-869, HF-984, HF-997 |
 | X. Object model compilation | engine | isinstance/per_op, type_dispatch/per_op, getattr_miss/per_op, memo_get/per_op, memo_set/per_op, plain_construction/per_op, new_and_update/per_op, reduce_ex/per_op, descriptor_property/per_op, struct_point/per_op | Compile methods, attributes, type tests, fixed layouts and construction on proven types; a lookup miss creates no exception | HF-680, HF-681, HF-685, HF-815, HF-907, HF-927, HF-1082, HF-1109, HF-1221, HF-1227, HF-1171, HF-1188, HF-1192, HF-1194, HF-1199, HF-1387, HF-1476, HF-1489 |
-| Y. Calls and frames | engine | recursion/per_op, dynamic_call/per_op, raise_user/per_op, raise_runtime/per_op, generator_chain/per_op, exception_heavy/per_op | Native register or stack-array calls, lazy frames, static locations, exception propagation and inlining | HF-261, HF-561, HF-669, HF-670, HF-683, HF-817, HF-824, HF-842, HF-871, HF-880, HF-928, HF-1021, HF-1025, HF-1067, HF-1223, HF-1226, HF-1299, HF-1301, HF-1193, HF-1196 |
+| Y. Calls and frames | engine | recursion/per_op, dynamic_call/per_op, raise_user/per_op, raise_runtime/per_op, generator_chain/per_op, exception_heavy/per_op | Native register or stack-array calls, lazy frames, static locations, exception propagation and inlining | HF-261, HF-561, HF-669, HF-670, HF-683, HF-817, HF-824, HF-842, HF-871, HF-880, HF-928, HF-1021, HF-1025, HF-1067, HF-1223, HF-1226, HF-1299, HF-1301, HF-1193, HF-1196, HF-1554 |
 | Z. Memory and allocation | engine | tuple_unpack/per_op, loop/per_op, gc_pressure/per_op, stdlib_deque/per_op | Inline refcounts, eliminate scalar reference counting and short-lived allocations, and use typed suspension slots | HF-205, HF-229, HF-682, HF-808, HF-816, HF-915, HF-983, HF-1020, HF-1023, HF-1062, HF-1065, HF-1300, HF-1302, HF-1303, HF-1304, HF-1197, HF-1440, HF-1441 |
 
 | Row | V1 class |
@@ -1893,6 +1893,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1541 | release_blocking |
 | HF-1542 | release_blocking |
 | HF-1534 | release_blocking |
+| HF-1554 | post_1_0 |
 
 | Row | v0.1 class |
 |---|---|
@@ -2483,10 +2484,10 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1481 | v0_1_blocking |
 | HF-1485 | tier2 |
 | HF-1491 | post_v0_1 |
-| HF-1494 | post_v0_1 |
-| HF-1495 | post_v0_1 |
 | HF-1492 | post_v0_1 |
 | HF-1493 | post_v0_1 |
+| HF-1494 | post_v0_1 |
+| HF-1495 | post_v0_1 |
 | HF-1496 | post_v0_1 |
 | HF-1498 | post_v0_1 |
 | HF-1499 | tier2 |
@@ -2513,19 +2514,20 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1526 | post_v0_1 |
 | HF-1527 | tier2 |
 | HF-1529 | post_v0_1 |
-| HF-1535 | tier2 |
-| HF-1540 | tier2 |
-| HF-1536 | post_v0_1 |
-| HF-1537 | post_v0_1 |
-| HF-1538 | post_v0_1 |
-| HF-1539 | post_v0_1 |
-| HF-1541 | tier2 |
-| HF-1542 | tier2 |
 | HF-1530 | post_v0_1 |
 | HF-1531 | post_v0_1 |
 | HF-1532 | post_v0_1 |
 | HF-1533 | post_v0_1 |
 | HF-1534 | v0_1_blocking |
+| HF-1535 | tier2 |
+| HF-1536 | post_v0_1 |
+| HF-1537 | post_v0_1 |
+| HF-1538 | post_v0_1 |
+| HF-1539 | post_v0_1 |
+| HF-1540 | tier2 |
+| HF-1541 | tier2 |
+| HF-1542 | tier2 |
+| HF-1554 | tier2 |
 | V1-01 | post_v0_1 |
 | V1-02 | tier2 |
 | V1-03 | post_v0_1 |
@@ -2790,6 +2792,7 @@ none is accepted as release debt or as a reason to weaken the declared matrix.
 
 | ID | Finding | Evidence | Next step |
 |----|---------|----------|-----------|
+| HF-1554 | A native entry that takes `**kwargs` gets a rebuilt keyword dictionary, so each keyword name is hashed again. `node.__replace__(**{Counted("p"): 1})` on an `ast` node hashes the name three times more than CPython on 3.14 and 3.15. | Farm run of `tests/differential/stdlib/_ast_live_names.py` at 13061ed231, native 3.15. The two `hash: replace` lines left that program with this row; `lane/struct-native` f79cfe2f71 holds the repair and its judge `tests/differential/basic/native_keyword_mapping.py`. | Prove the lane on the farm, add the two lines back, land. Owner: the provider worker. |
 | HF-1519 | Every executing import ends the proof of a literal `__all__`, even when the provider is pure. The result is sound and not precise. | Read on main 28aaf007e7 on 2026-12-24; no run. `namespace_effects` (`runtime/molt-discovery/src/closed_world/transfer/mod.rs:2224`) counts each `EffectKind::Import` as an observation of the importer's namespace, and `closed_world/exports.rs:85` reads it. Cost measured on 2026-12-18 on two programs of the c20 lane: 0 star-import sites, 0 more modules, 0 more bodies. First recorded as HF-1329 on `lane/land-c20-hello`. | Owner: nobody. Do nothing until a program pays for it. Then give each import a certificate that its initializer cannot reach the importer. |
 | HF-1518 | Nobody has measured whether Molt's `_abc` provider should stay. | Read on main 28aaf007e7 on 2026-12-24; no run. `src/molt/stdlib/_abc.py` is an intrinsic shim, and `abc.py` falls back to `_py_abc` when `_abc` is absent. The rule prefers upstream Python for an optional accelerator, but every isinstance check against a `collections.abc` class runs through this module. First recorded as HF-1328 on `lane/string-set-keys-on-rust-front`. | Owner: nobody. Measure both against CPython 3.15.2: hello's module count and discovery time, and retired instructions of an isinstance-on-ABC loop. Keep or delete the provider by the result. |
 | HF-1517 | The `_decimal` and `_functools` providers are not the C modules. | Read on main 28aaf007e7 on 2026-12-24; no run. Owner ruling of 2026-12-19: "Twin now, C semantics to close". `src/molt/stdlib/_decimal.py` re-exports from `decimal`, and HF-1336 names that pair as a cycle. `src/molt/stdlib/_functools.py` has `cmp_to_key`, `partial`, `reduce` and `Placeholder` and no `_lru_cache_wrapper`, which the pinned `functools.py:738` reads. Written work for the C sources is unlanded: 0b609d2407 on `lane/diff-build-bound` adds the opt-in fetch of the pinned mpdecimal 4.0.0 source, which the owner approved; main has no mention of mpdecimal. No gate ran on it. First recorded as HF-1324 on `lane/land-c20-hello`; HF-1251 holds the `_warnings` half. | Owner: nobody. Record every measured difference from the C modules here. The two halves close separately, each with C semantics: `_functools` from the pinned CPython source, `_decimal` over mpdecimal. The row closes with the second. |

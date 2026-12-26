@@ -1080,6 +1080,11 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
                         |len| int_bits_from_i64(_py, len as i64),
                     );
                 }
+                if builtin_only
+                    && let Some(len) = crate::builtins::collections::deque::native_len(val)
+                {
+                    return int_bits_from_i64(_py, len as i64);
+                }
                 if builtin_only || crate::object::iterable::builtin_receiver(_py, ptr) {
                     if type_id == TYPE_ID_STRING {
                         let bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));

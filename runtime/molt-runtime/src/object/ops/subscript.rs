@@ -286,6 +286,16 @@ pub(crate) fn index_impl(
                             .unwrap();
                     return tuple.getitem(key_bits, normalize_negative);
                 }
+                if builtin_only
+                    && let Some(item) = crate::builtins::collections::deque::native_item(
+                        _py,
+                        obj_bits,
+                        key_bits,
+                        normalize_negative,
+                    )
+                {
+                    return item;
+                }
                 // list_int: flat i64 storage — delegate to specialized getitem
                 let tid = object_type_id(obj_ptr);
                 if tid == TYPE_ID_LIST_INT {
@@ -2337,7 +2347,7 @@ fn iterable_contains(_py: &PyToken<'_>, container_bits: u64, item_bits: u64) -> 
 fn call_contains(py: &PyToken<'_>, container: u64, method: u64, item: u64) -> u64 {
     if obj_from_bits(method).is_none() {
         let class = type_of_bits(py, container);
-        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        let name = crate::builtins::classes::class_c_message_name(py, class);
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
@@ -2376,13 +2386,11 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                 if !builtin_only
                     && (object_type_id(ptr) == crate::TYPE_ID_FOREIGN
                         || !crate::object::iterable::builtin_receiver(_py, ptr))
-                    && let Some(method) = match crate::builtins::attr::lookup_special_method(
+                    && let Some(method) = match crate::object::iterable::optional_slot_method(
                         _py,
                         container_bits,
                         crate::NameId::DunderContains,
-                    )
-                    .into_result()
-                    {
+                    ) {
                         Ok(value) => value,
                         Err(()) => return MoltObject::none().bits(),
                     }
@@ -2480,13 +2488,11 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                     }
                     _ => {}
                 }
-                if let Some(call_bits) = match crate::builtins::attr::lookup_special_method(
+                if let Some(call_bits) = match crate::object::iterable::optional_slot_method(
                     _py,
                     container_bits,
                     crate::NameId::DunderContains,
-                )
-                .into_result()
-                {
+                ) {
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 } {

@@ -172,3 +172,52 @@ for search in (operator.contains, operator.countOf, operator.indexOf):
             print(search.__name__, type(value).__name__, search(value, 1))
         except Exception as error:
             print(search.__name__, type(value).__name__, type(error).__name__, error)
+
+
+# A slot whose descriptor fails. The version decides which errors mean "absent".
+class TypeErrorSubclass(TypeError):
+    pass
+
+
+def failing(error):
+    def read(self):
+        raise error
+
+    return property(read)
+
+
+for error in (AttributeError("a"), ValueError("v"), TypeErrorSubclass("t")):
+
+    class FailingContains:
+        __contains__ = failing(error)
+
+        def __iter__(self):
+            return iter([1])
+
+    class FailingIter:
+        __iter__ = failing(error)
+
+    class FailingIterWithItems(FailingIter):
+        def __getitem__(self, index):
+            return (1,)[index]
+
+    class FailingNext:
+        def __iter__(self):
+            return self
+
+        __next__ = failing(error)
+
+    for value in (FailingContains(), FailingIter(), FailingIterWithItems(), FailingNext()):
+        for label, read in (("in", lambda: 1 in value), ("iter", lambda: list(value))):
+            try:
+                print(type(value).__name__, label, read())
+            except Exception as raised:
+                print(type(value).__name__, label, type(raised).__name__, raised)
+
+# CPython cuts the name of the class at 200 bytes here.
+long_name = type("L" * 250, (), {"__contains__": None})()
+for search in (operator.contains, operator.countOf):
+    try:
+        search(long_name, 1)
+    except TypeError as raised:
+        print(len(str(raised)))
