@@ -13,7 +13,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::files::{refresh_cache_entry_recency, sha256_file_hex};
-use super::lock::with_shared_stdlib_cache_publish_lock;
+use super::lock::{with_shared_stdlib_cache_producer_lock, with_shared_stdlib_cache_publish_lock};
 use super::paths::{
     NATIVE_STDLIB_OBJECT_DIRECTORY, native_stdlib_archive_entry_path, stdlib_archive_cache_root,
 };
@@ -26,6 +26,50 @@ const MAGIC: &[u8; 8] = b"MOLTNO02";
 const HEADER_SIZE: usize = 8 + 32 + 32 + 8 + 8;
 // The worker transport admits at most 16 KiB for its complete origin.
 const MAX_ORIGIN_BYTES: usize = 16_384;
+
+/// Both sources own their mapped bytes through archive assembly.
+pub(crate) enum Constituent {
+    Reused(MappedObject, NativeWorkerOrigin),
+    Emitted(MappedObject, NativeWorkerOrigin),
+}
+
+impl Constituent {
+    pub(crate) fn into_parts(self) -> (MappedObject, NativeWorkerOrigin) {
+        match self {
+            Self::Reused(object, origin) | Self::Emitted(object, origin) => (object, origin),
+        }
+    }
+
+    /// On a cold key only the elected producer needs a compiler worker.
+    /// Failed producers leave no promise for waiters. A follower re-admits
+    /// the exact object and its origin or takes over if still missing.
+    pub(crate) fn materialize(
+        input: Option<(&NativeObjectCache, &[u8; 32])>,
+        output: &Path,
+        emit: impl FnOnce() -> io::Result<NativeWorkerOrigin>,
+    ) -> io::Result<Self> {
+        let build = || {
+            let origin = emit()?;
+            let object = MappedObject::file(output)?;
+            let origin = match input {
+                Some((cache, key)) => cache.publish(key, object.as_ref(), &origin)?,
+                None => origin,
+            };
+            Ok(Self::Emitted(object, origin))
+        };
+        let Some((cache, key)) = input else {
+            return build();
+        };
+        // A warm hit must not queue behind an unrelated cold stripe peer.
+        if let Some((object, origin)) = cache.admit(key)? {
+            return Ok(Self::Reused(object, origin));
+        }
+        with_shared_stdlib_cache_producer_lock(&cache.path(key), || match cache.admit(key)? {
+            Some((object, origin)) => Ok(Self::Reused(object, origin)),
+            None => build(),
+        })
+    }
+}
 
 pub(crate) struct NativeObjectCache {
     /// Only constituent objects can outlive the run that links them.
@@ -429,19 +473,17 @@ impl NativeObjectCache {
         })
     }
 
-    pub(crate) fn publish(
+    fn publish(
         &self,
         key: &[u8; 32],
-        output: &Path,
+        object: &[u8],
         origin: &NativeWorkerOrigin,
     ) -> io::Result<NativeWorkerOrigin> {
         if !self.executable_unchanged()? {
             return Ok(origin.clone());
         }
-        let file = File::open(output)?;
-        let object = unsafe { memmap2::MmapOptions::new().map(&file) }?;
-        validate_native_object_bytes(&object)?;
-        let output_digest: [u8; 32] = Sha256::digest(&object).into();
+        validate_native_object_bytes(object)?;
+        let output_digest: [u8; 32] = Sha256::digest(object).into();
         validate_origin_output(origin, &output_digest, object.len())?;
         let encoded = serde_json::to_vec(origin).map_err(io::Error::other)?;
         if encoded.len() > MAX_ORIGIN_BYTES {
@@ -456,7 +498,7 @@ impl NativeObjectCache {
                     let bytes = unsafe { memmap2::MmapOptions::new().map(&existing) }?;
                     if bytes.starts_with(MAGIC) {
                         let (offset, winner) = admitted_object(&bytes, key)?;
-                        if &bytes[offset..] != object.as_ref() {
+                        if &bytes[offset..] != object {
                             let previous = &bytes[offset..];
                             let first_difference = previous
                                 .iter()
@@ -474,7 +516,7 @@ impl NativeObjectCache {
                                 .map_or(Ok(()), std::fs::create_dir_all)
                                 .and_then(|()| {
                                     molt_artifact_publish::write_atomically(&refused, |writer| {
-                                        writer.write_all(&object)
+                                        writer.write_all(object)
                                     })
                                 });
                             return Err(invalid(&format!(
@@ -513,7 +555,7 @@ impl NativeObjectCache {
                 writer.write_all(&(object.len() as u64).to_le_bytes())?;
                 writer.write_all(&(encoded.len() as u64).to_le_bytes())?;
                 writer.write_all(&encoded)?;
-                writer.write_all(&object)
+                writer.write_all(object)
             })?;
             Ok(origin.clone())
         })

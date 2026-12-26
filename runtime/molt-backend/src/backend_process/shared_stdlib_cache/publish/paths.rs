@@ -196,29 +196,17 @@ pub(crate) fn validate_required_stdlib_output(
     Ok(())
 }
 
-/// The producer stripe for a canonical shared stdlib cache entry
-/// (`<root>/shared-stdlib/<key>/stdlib.a`). Builds that need one entry take it
-/// before they compile, so one compiles and the rest hydrate its archive.
-/// Another path has no cross-build identity and no producer. Like the
-/// publication lock, it stripes by the key's first byte: at most 256 lock
-/// files, and concurrent misses of two different entries share a stripe one
-/// time in 256.
+/// The archive producer may request a constituent while holding its own
+/// stripe. Separate those two families and keep both distinct from the
+/// short publication locks used by readers and eviction. A stripe orders
+/// producers only. Admission always checks the complete input key.
 pub(super) fn stdlib_cache_producer_lock_path(path: &Path) -> io::Result<Option<PathBuf>> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let namespace = parent.parent();
-    let shared = path.file_name() == Some(OsStr::new("stdlib.a"))
-        && namespace.and_then(Path::file_name) == Some(OsStr::new(SHARED_STDLIB_DIRECTORY));
-    if !shared {
-        return Ok(None);
+    match CacheEntryFamily::of(path) {
+        Some(family @ (CacheEntryFamily::SharedStdlib | CacheEntryFamily::NativeStdlibObject)) => {
+            family.stripe(path, "-producer").map(Some)
+        }
+        _ => Ok(None),
     }
-    let key = exact_cache_key(parent)?;
-    let cache_root = namespace
-        .and_then(Path::parent)
-        .unwrap_or_else(|| Path::new("."));
-    Ok(Some(cache_root.join("locks").join(format!(
-        "shared-stdlib-producer.{}.lock",
-        &key[..2]
-    ))))
 }
 
 /// Cross-language namespace contract owned on the CLI side by
@@ -270,6 +258,18 @@ impl CacheEntryFamily {
         }
     }
 
+    fn stripe(self, path: &Path, purpose: &str) -> io::Result<PathBuf> {
+        let entry = path.parent().expect("canonical entry");
+        let key = exact_cache_key(entry)?;
+        let root = entry
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new("."));
+        Ok(root
+            .join("locks")
+            .join(format!("{}{purpose}.{}.lock", self.lock_stem(), &key[..2])))
+    }
+
     /// The family of a cache entry leaf, or `None` for any other path.
     fn of(path: &Path) -> Option<Self> {
         let leaf = path.file_name()?;
@@ -310,25 +310,15 @@ pub(super) fn native_stdlib_archive_entry_path(cache_root: &Path, key: &str) -> 
 }
 
 pub(super) fn stdlib_cache_publish_lock_path(path: &Path) -> io::Result<PathBuf> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let namespace = parent.parent();
     if let Some(family) = CacheEntryFamily::of(path) {
-        let key = exact_cache_key(parent)?;
-        let cache_root = namespace
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new("."));
-        return Ok(cache_root.join("locks").join(format!(
-            "{}.{}.lock",
-            family.lock_stem(),
-            &key[..2]
-        )));
+        return family.stripe(path, "");
     }
     let mut name = path
         .file_name()
         .unwrap_or_else(|| OsStr::new("stdlib_shared"))
         .to_os_string();
     name.push(".publish.lock");
-    Ok(parent.join(name))
+    Ok(path.parent().unwrap_or_else(|| Path::new(".")).join(name))
 }
 
 #[cfg(test)]
@@ -461,6 +451,14 @@ mod tests {
         assert_eq!(
             stdlib_cache_publish_lock_path(&object).unwrap(),
             cache.join("locks/native-stdlib-object.ab.lock")
+        );
+        assert_eq!(
+            stdlib_cache_producer_lock_path(&archive).unwrap(),
+            Some(cache.join("locks/shared-stdlib-producer.ab.lock"))
+        );
+        assert_eq!(
+            stdlib_cache_producer_lock_path(&object).unwrap(),
+            Some(cache.join("locks/native-stdlib-object-producer.ab.lock"))
         );
         let content = native_stdlib_archive_entry_path(cache, &key);
         assert_eq!(
