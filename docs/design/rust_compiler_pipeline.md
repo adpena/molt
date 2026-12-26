@@ -3415,217 +3415,169 @@ builds the text is shaken out. The compare stays as the fallback for every other
 **A text that is not valid Python.** It raises `NotImplementedError` today, where CPython raises `SyntaxError`. The runtime's parser cannot decide this: its grammar is older than the
 targets, so it also rejects valid text (HF-1416). When that parser is the target's own, a miss is parsed after the compare, and an invalid text raises `SyntaxError`.
 
-## A class that the library completes (HF-1479, design, no code)
+## A class that the library completes (HF-1479, design)
 
-Owner: w2, 2026-12-25. Three critics read this page. The first refused it. The second and the third said "build with named changes", and this version has the changes of both. The owner approved the five answers on 2026-12-25; the contract text is not final. The integrator ruled: no record of the finished class, no version test at a site,
-one semantics of Python, and no product code yet.
+Owner: w2, 2026-12-26. Three critics read this page. The first refused it. The second and the third said "build with named changes", and their changes are in the text.
+**The contract is final:** contract 0216, "Source texts that the build compiled", at c73d88753a. It states the behaviour. This page owns the rules that the build follows.
 
-**Answer.** The build runs what the pinned library does to a class statement, in the judge, on the TIR of the library itself. At the call of `exec` it
-keeps the text, compiles it, and runs on to the end of the statement. The text becomes an ordinary compiled body. The program compares the whole text before it uses the body. The solver owns each fact about the class. Nothing here names `dataclass`.
-**After that, a data class is an ordinary class.** This page adds no mechanism for its speed.
+**Answer.** The build runs what the pinned library does to a class statement, in the judge, on the TIR of the library itself. At each call of `exec` it
+keeps the text, compiles it, and runs on to the end of the statement. Each text becomes an ordinary compiled body. The program compares the whole text before it uses the body. The solver owns each fact about the class. Nothing here names `dataclass`.
 
-**The finding that changed this page.** The first version said that an evaluator over TIR waits for object-level bodies of native operations (HF-1445). For texts it does not. The boxed judge
-(`runtime/molt-runtime/src/tir_reference.rs`) holds real objects and calls the runtime's own entry for each native operation. It needs no second rule for `getattr` or for a list. What it waits for stands under "Can C serve the 50 texts".
+The boxed judge (`runtime/molt-runtime/src/tir_reference.rs`) holds real objects and calls the runtime's own entry for each native operation. So it needs no second rule for `getattr` or for a list.
 
 ### Why a data class is slow, or fails
 
 | # | Cause | Evidence | Who removes it |
 | ---: | --- | --- | --- |
-| 1 | `import dataclasses` does not finish. `_ast` imports its names from `ast`, and `ast` imports `_ast` | ARM, native, 3.15.2, run d93c64c4 on 3c9cfaed72, 2026-12-23: `ImportError` for `AST`. `src/molt/stdlib/_ast.py` is the same on main d0459755e3 | HF-1336, on `lane/native-typing-ast-3` |
-| 2 | `dataclasses.py:499` calls `exec` on a text made from the fields. The globals belong to a module, and the locals are separate. The runtime refuses both (`ModuleNamespace`, `SeparateLocals` in `text_calls.rs`), and the build has no text | Read, not run | This page |
+| 1 | `import dataclasses` does not finish. `_ast` imports its names from `ast`, and `ast` imports `_ast` | ARM, native, 3.15.2, run d93c64c4 on 3c9cfaed72, 2026-12-23: `ImportError` for `AST` | HF-1336, on `lane/native-typing-ast-3` |
+| 2 | The library calls `exec` on a text made from the fields. The globals belong to a module, and the locals are separate. The runtime refuses both, and the build has no text | Read, not run | Slices 2, 4 and 5 |
 | 3 | The constructor site refuses a data class by name (`visitors/classes.py:196`), and each decorated class | `call_anatomy.md` 4.5 | The solver |
-| 4 | The Rust bodies lack the class facts that the fast path needs. They emit a generic call and a generic attribute operation, and decline `FieldLayout` and `CallTarget` (`source_bodies.rs:2494`, `module_initializer.rs:798`) | HF-1188. The compiled path existed. Whole programs, 2026-12-17, macOS arm64, Cranelift, lowered by Python and then by Rust: `bench_attr_access` 124.2 M to 617.5 M instructions, `bench_class_hierarchy` 5.49 G to 13.93 G | The solver |
+| 4 | The Rust bodies lack the class facts that the fast path needs | HF-1188. Whole programs, 2026-12-17, macOS arm64, Cranelift, lowered by Python and then by Rust: `bench_attr_access` 124.2 M to 617.5 M instructions, `bench_class_hierarchy` 5.49 G to 13.93 G | The solver |
 
-**Not measured:** main d0459755e3 today. The numbers of 2026-12-17 compare two trees of that day, and the slice that made the difference was then reverted. What main lowers through Rust today, and what it costs, needs a new run. I found no recorded run of a data class of the library, because of cause 1.
+The numbers of 2026-12-17 compare two trees of that day. Main today is not measured, and no run of a data class of the library exists, because of cause 1.
 
 ### The clients
 
 A class statement ends with calls: `metaclass(name, bases, namespace)`, then each decorator. A client is a call that can reach a call of `exec` or `eval` whose text is not a literal. The build looks for that, and for no name.
 
-| Client | Pinned Lib | `src/molt`, held as a program | Texts |
+| Client | Pinned Lib | `src/molt` | Texts of a class |
 | --- | ---: | ---: | --- |
-| `dataclass` | 36 | 788 | One for each class |
+| `dataclass` | 36 | 788 | 3.12: one for each method (`dataclasses.py:473`). A plain class has 3, and a frozen ordered class has 10. From 3.13: one |
 | `typing.NamedTuple`, as a base | 4 | 59 | One, through `namedtuple` |
-| `Enum` (18 and 126), `_simple_enum` (12 and 0), `total_ordering` (4 and 0), `ABCMeta` (22 and 0) | | | None. They belong to the solver alone |
+| `Enum`, `_simple_enum`, `total_ordering`, `ABCMeta` | 56 | 126 | None. They belong to the solver alone |
 
-I counted the sources with a parser, by name. The Lib numbers are lower bounds: 30 of 613 files do not parse under 3.12. `src/molt` is Molt's own compiler, so 788 says nothing about applications.
-CPython evaluates 50 texts at `dataclasses.py:499` when it imports the Lib (HF-1408 census).
+I counted the sources with a parser, by name. 30 of 613 Lib files do not parse under 3.12. `src/molt` is Molt's own compiler, so 788 says nothing about applications. Before slice 5, count the shapes of "What a stand-in gets wrong" over the pinned program corpus.
 
-### What the texts need, under C
+### The request
 
-I read the functions that run before `exec`, in the pinned 3.15.2 sources. `dataclass`: 22 functions, 814 lines, 13 kinds of statement. `namedtuple`: 178 lines. `typing`: 5 functions, 135 lines. The judge has no list of statements: it runs TIR.
+The front end lowers the class statement to one TIR body, with the lowering that the program's own class body uses. The judge runs that body. No other evaluator exists: not for `field(...)`, not for an annotation, not for an option. Two substitutions come first:
 
-**The native operations.** "Solver" says whether the class or one of its methods reaches the operation. If it does, the solver needs a body for it (HF-1445), or the class stays open. A text never needs one.
-
-| Operation | `dataclass` | `NamedTuple` | Solver |
-| --- | --- | --- | --- |
-| `getattr`, `setattr` | yes | `setattr` | **yes** |
-| `hasattr`, `delattr` | yes | | **yes** |
-| `isinstance`, one class or a tuple of classes | yes | yes | **yes** |
-| `type(x)`; reads of `__class__`, `__mro__`, `__dict__`, `__module__`, `__hash__` | yes | `type(x)`, `__bases__` | **yes** |
-| Make an instance; load and store of a slot (`Field`, `_DataclassParams`, `_FuncBuilder`) | yes | | **yes** |
-| `dict`: display, load, store, `in`, `get`, `items`, `values`, `keys`, `update`, `dict(d)` | yes | display, `in`, `items`, `values` | **yes**: the globals of the factories and `namespace` pass through |
-| Read-only view of a class dictionary: `in`, `get`, `items` | yes | | **yes** |
-| `sys.modules`: `in`, `get`, `[]` | yes | | **yes** |
-| `list`: display, `append`, `+`, `+=`; `list(x)` | yes | yes | **yes**: `Field` objects are in it |
-| `tuple`: display, `tuple(x)`, slice with step -1 | yes | yes | **yes**: the MRO and the bases |
-| `exec`, `eval`, and the call of the function that the text makes | yes | yes | **yes**: a call of its texts, not unseen code |
-| `zip`, `reversed` (`dataclass` uses them after `exec`) | later | yes | **yes** |
-| `classmethod`, `__set_name__` (after `eval`) | | later | **yes** |
-| `is`, `not`, truth, `len`, `bool`, equality and hash of a tuple of bools | yes | yes | no: the result is a bool or a number |
-| `MappingProxyType(metadata)` | yes | | no |
-| `set()`, `set.add`, `in` a frozenset | | yes | no: strings only |
-| `str`: `join`, `+`, format, `repr` | yes | yes | no |
-| `str`: `split`, `strip` | string annotations | string of names | no |
-| `str`: `replace`, `isidentifier`, `startswith`; `map(str, x)`, `sys.intern` | | yes | no |
-| `re.compile`, `Pattern.prefixmatch`, `Match[1]` | string annotations | | no |
-
-The table is not complete. A trace on CPython 3.15.2 also reaches `_sre.compile`, `bytearray.find`, `ord`, `min`, `range`, `dict.pop`, `object.__setattr__` and `super`. By reading, `callable` and the wrapper of `lru_cache` are missing too. The table has 20 rows. The solver needs a body for 13 of them. The other seven take or give only strings, numbers, bools, metadata and patterns. The rows come from reading; the experiment below gives the list that a run reaches.
-
-**The request.** The front end lowers the class statement to one TIR body, with the lowering that the program's own class body uses. The judge runs that body. No other evaluator exists: not for `field(...)`, not for an annotation, not for an option. Two substitutions come before the lowering:
-
-- **One stand-in for each maximal subexpression that is not library-only.** An operation of the library stays. An operation of anything else becomes one stand-in, with all that is inside it. `field(default=load(PATH))` keeps the call of `field` and gets one stand-in. `list[G[int]]` with a user class `G` keeps `list[...]`.
+- **A stand-in replaces each expression that is not library-only, and nothing around it.** `field(default=load(PATH))` keeps the call of `field` and gets one stand-in. `list[G[int]]` with a user class `G` keeps `list[...]`.
 - **Each function of the class body is empty.** A library decorator on it still runs: `property`, `cached_property`, `abstractmethod`.
 
-A name counts as library-only when it has one binding in its module, and that binding is an import of the library or a library-only expression. So `@dataclass(**SLOTS)` with a constant dict works, as do `partial(dataclass, frozen=True)` and an alias of `ClassVar`. A user `TypeVar("T")` is a real type variable. A module-level `if` on
-`TYPE_CHECKING` or `sys.version_info` is decided. A name with two bindings is a stand-in.
+**When a name is known.** All five must hold. Else the name is a stand-in.
 
-**What a stand-in answers.** In a type position it is a new empty class. In a value position it is an object that answers identity, `isinstance`, its class and its hash. Each other question stops the operation that asks it:
+1. It has one binding in its module, and that binding comes before the class statement runs. An alias of `ClassVar` that is bound after the class is not known.
+2. The binding is a constant, a library-only expression, or an import that ends in the library. The build follows an import through modules of the program while each link has one binding: `from compat import CV` works.
+3. A mutable object is known only if each use of it is a read. After `KW["kw_only"] = True`, `KW` is unknown.
+4. A module-level `if` on `TYPE_CHECKING` or `sys.version_info` is decided. So is a `try` whose first arm imports a name that the pinned library has: the import cannot fail, and the handler is dead.
+5. A base is known only if it is a class statement with one binding, and the build sees no store into it from outside, such as `B.x = 5`.
+
+An unknown option of the decorator, or an unknown base, ends the request with `UnknownValue`. The build never puts an empty class in the place of a base.
+
+**What a stand-in answers.** In a type position it is a new empty class. In a value position it answers identity, `isinstance`, its class and its hash. Each other question stops the operation that asks:
 
 - Inside an expression, that operation gives a stand-in. A failed call of the library on a stand-in does the same.
-- Inside the decorator, the request ends with `UnknownValue`. The library asks for the truth of `init=`, `repr=`, `hash=`, `compare=` and `kw_only=`, so an unknown one refuses at build and is never guessed.
-- **A read of the machine gives a stand-in,** like a value of the program. `pid: int = os.getpid()` and `x: float = field(default=time.time())` are library-only, but the text does not depend on the value. CPython makes the same text for `3`, for `os.getpid()` and for an enum member. The operation does not run. The item "The machine" below states the rule.
-- **`repr` and format of a stand-in give a real string with a mark in it.** The mark is a text that no program can spell by accident: the digest of the request and a number. Each string operation carries it along. If the text at `exec` holds a mark, the request ends with `UnknownValue`. If an operation loses the mark, the text differs from the real one, and the program refuses. The
-  library asks for this `repr` on 3.12 to 3.14: the docstring of a class is `str(inspect.signature(cls))` (`dataclasses.py` 1134, 1164 and 1222), which takes the `repr` of each default. The docstring is no text at `exec`, so the request goes on, and the program computes the docstring itself. On 3.15 the library does this only when code reads `__doc__`.
-- `MappingProxyType(metadata)` only asks for a mapping, and the text does not read it. An unknown mapping stands as one with no entries.
+- Inside the decorator, the request ends with `UnknownValue`. The library asks for the truth of `init=`, `repr=`, `hash=`, `compare=` and `kw_only=`, so an unknown one is never guessed.
+- `repr` and format give a real string with a mark in it: the digest of the request and a number. If the text at `exec` holds a mark, the request ends with `UnknownValue`. If an operation loses the mark, the text differs from the real one, and the program refuses.
+- `MappingProxyType(metadata)` only asks for a mapping. An unknown mapping stands as one with no entries.
 
-**What a stand-in gets wrong.** Each case below gives a text that differs from the real one. The program then compares, and refuses. No case gives a wrong result.
+**What a stand-in gets wrong.** Each case gives a text that can differ. The program then compares, and refuses. No case gives a wrong result. The report names each class and the line of the code that can change it, as a row `MayDiffer`:
 
-| The user's code | The real library | With a stand-in |
+| The program's code | The real library | The build takes |
 | --- | --- | --- |
-| A default whose `__get__` raises `AttributeError`, of a class that the build cannot see | No default | A default |
-| A default whose `__set_name__` deletes the attribute | No default | A default |
-| A base whose `__init_subclass__` changes the class, or a user metaclass or decorator that does | The changed class | The class as the statement states it |
-| A call that returns a data class as a base, or a `Field` as a default | The fields of it | None |
+| A default whose class has `__set_name__`, which can delete the attribute | No default | A default |
+| A metaclass, a base with `__init_subclass__`, or a decorator below the library's | The changed class | The class as the statement states it |
+| A default that a function of the program returns: it can be a `Field` | The options of that `Field` | A plain default |
 
-**The build says what it can about these cases.** They refuse at run time, so a report at build is the only warning. The report has a second kind of row, `MayDiffer`: *this class has a text, and code of the program runs between its body and the library call.* It names that code and its line:
+A default whose class has `__get__` ends the request with `UnknownValue`, because the library reads it through the class. If the build cannot see the class of a default, the row is `MayDiffer`. An identity decorator gets a row too. The row goes when the solver shows that the code stores nothing in the class.
 
-- a decorator of the program below the library's decorator;
-- a metaclass of the program, or a base of the program with `__init_subclass__`;
-- a default whose class is in the program and has `__get__` or `__set_name__`.
+A library error before `exec`, as for `x: list = []`, needs no report. The program runs the same library code and raises the same `ValueError`.
 
-The first two come from the class statement and its bases, the third from the class of the default expression when the build can see it. A row is no refusal: an identity decorator gets one too. Once the solver shows that this code stores nothing in the class, the row goes. **Not reported:** a class that code changes through a path that the build does not see, such as a default whose class comes
-from a call. The program still refuses there, and never runs a wrong text.
+**Annotations.** The input holds the annotation *expressions*, not their names. With `from __future__ import annotations` each one is a string. The library runs its regular expression on it and looks the name up in the module of the class, so the build makes that module object by the same rules. This path needs `re`, `_sre` (HF-1350) and `functools`. 784 of the 788 classes of `src/molt` take it.
 
-Two more are harmless: a default that is not hashable, or with a false `__class__`, makes the real library raise before `exec`.
+**The module of a text is the one that the library selected in the judge.** `__module__ = "pkg"` in a class body moves the globals to `pkg`. If the judge does not hold that module, the request ends with `UnknownModule`.
 
-**Annotations.** The input holds the annotation *expressions*, not their names. With `from __future__ import annotations` each one is a string. The library runs its regular expression on it and looks the name up in the module of the class. So the build makes that module object from the same names and the same rule. String forms of `ClassVar`,
-`InitVar` and `KW_ONLY` need no special rule. This path needs `re`, `_sre` (HF-1350) and `functools`, whose import calls `eval` in `namedtuple`. 784 of the 788 classes of `src/molt` take it. It is the main path.
+**A base ends first.** A request runs the request of each user base to its end, `_add_slots` included, with its text compiled. `_add_slots` removes class attributes, so a base that stops at `exec` gives a wrong subclass.
 
-**A base ends first.** A request runs the request of each user base to its end, `_add_slots` included, with its text compiled. A base that stops at `exec` gives a wrong subclass: after `@dataclass(slots=True) class A: x: int = 1`, a subclass that states `x: int` has no default for `x`, because `_add_slots` removed the class attribute.
-There is one path for each class, so the limit of 256 paths does not apply.
-
-### What must change in the judge
-
-The judge runs programs today. At `abf7a1cfd6` it brought 399 of 400 programs to a result: 138 agreed with CPython, and 261 differed from it in the same way as the native program. On `lane/image-bind` (0bdb1836d8, not on main) it judged `print("hello")` from the Rust image, with no Python between the request and the document.
+### The judge
 
 | # | Subject | Today | Needed |
 | ---: | --- | --- | --- |
-| 1 | Unknown values | None. Each word is a real object | A class of object whose operations stop the request or the expression |
-| 2 | Mutable list and dictionary | Real objects of the runtime. The limit that HF-1408's critic named is in the scalar host, whose `ConstVal` has no list | Nothing |
-| 3 | Before the seal | It runs a closed document | **A second document.** The library is an image of its own, with the library modules as roots. It seals first. No program body is in it, so the order of the seal does not change |
-| 4 | Entry | It starts at the main module and ends at exit | Run the initializers, then take requests: run this class statement body. Each request starts from the state after the initializers |
-| 5 | The call of `exec` or `eval` | The runtime refuses a text that has no body | The front end compiles the text. The body joins the end of the function table, in a request and in an initializer. `Program` borrows a fixed table today, so this is new work |
-| 6 | Where it lives | `#[cfg(test)]` in `molt-runtime`. Its hooks in `object/mod.rs`, `module_table.rs`, `frames/activation.rs` and `lifecycle.rs` are test code too | A build of the runtime with these hooks that the compiler can start. The product runtime keeps none of them |
-| 7 | The machine | No trap. The 21 effects of `python_effects.toml` have no name for it, and `require_operation` does not cover all reads | An operation that touches a file, a process, the network, the environment, the clock, the random source or an address does not run. See below |
-| 7a | The target | The runtime of the judge answers for its own host | An operation that reads a host fact gets the target's answer. See below |
-| 8 | Budget | 1,000,000 steps for each observation, and 16 nested callbacks of the host (`tir_reference.rs:595`) | The same budget, with its own cause. Imports nest 4 deep here; the full depth is not measured |
+| 1 | Unknown values | Each word is a real object | A class of object whose operations stop the request or the expression |
+| 2 | Before the seal | It runs a closed document | A second document that holds only the library. It seals first. No program body is in it |
+| 3 | Entry | It starts at the main module and ends at exit | Run the initializers, then take requests. Each request starts from the state after the initializers |
+| 4 | The call of `exec` or `eval` | The runtime refuses a text that has no body | The front end compiles the text, and the body joins the end of the function table. `Program` borrows a fixed table today |
+| 5 | Where it lives | `#[cfg(test)]` in `molt-runtime`, with test hooks in `object/mod.rs`, `module_table.rs`, `frames/activation.rs` and `lifecycle.rs` | A build of the runtime with these hooks that the compiler can start. The product runtime keeps none |
+| 6 | The machine, the target, identity, budget | None, but for 1,000,000 steps and 16 nested callbacks | See below |
 
-Items 3, 4 and 5 are the real work.
+Items 2, 3 and 4 are the real work.
 
-**Item 7 is one more effect in the vocabulary that HF-1445 owns (`runtime_abi.toml`): "touches the machine".** There is no second registry. It covers reads and writes, because the build now *calls* library functions that a class body names: an annotation can call `os.system`, and each name in it is a library name.
-A native with no statement counts as one that touches. By reading, none of the rows above touches the machine. What follows depends on who asked:
+**The machine is one more effect in the vocabulary of HF-1445 (`runtime_abi.toml`).** An operation that touches a file, a process, the network, the environment, the clock or the random source does not run in the judge. So does an operation that can block, such as a wait on a lock, and one that starts a thread. A native with no statement counts as one that touches.
 
 | Who reaches the operation | Result |
 | --- | --- |
-| An expression of the class statement, also deep inside a library function that it calls | The operation does not run. The maximal expression of the program that holds the call becomes one stand-in |
+| An expression of the class statement, also deep inside a library function that it calls | The innermost expression of the program that holds the operation becomes a stand-in. `field(default=time.time(), init=False)` keeps `field` and `init=False` |
+| The initializer of a library module, at the start or in a request | A read gives a marked value, and the initializer goes on. `logging` reads the clock at import (`time.time` on 3.12, `time.time_ns` from 3.13), and `asyncio` too. If it cannot go on, the name of the module becomes a stand-in, and `ClassVar[...]` around it stays |
 | The library, for its own work on the class: from the call of the decorator, the metaclass or `__set_name__` to its end | The request ends with `Machine` |
-| The library's initializers, before the first request | The start state fails, and the build reports it. No class gets a text |
 
-An address is a machine value too. The default `repr` of an object shows one, and the order of a set can depend on one. So `repr(object())` gives a string with a mark, by the rule for stand-ins.
-`Steps` works in the same way for an expression: a default that runs too long becomes a stand-in.
+**Identity and hash.** `id` and the default hash give a serial number that is equal in each run. Only its digits in a text carry a mark, so `repr(object())` does. Strings hash with a fixed seed. Without this rule each class with `slots=True` refuses: `inspect.unwrap` calls `id` 2 to 20 times for it, on all four versions. `ClassVar[Optional[List[int]]]` calls `hash` too.
 
-**Item 7a, the target.** The judge runs on the host and must answer for the target. `field(repr=sys.maxsize > 2**32)`, built for wasm32 on a 64-bit host, has the answer False. The operations that read a host fact are a closed set, and each has a column in the same table:
+**The order of a set** depends on an address or on the seed, so the judge cannot know the order that the program will see. A walk over a set of two or more such elements marks the request. The judge then runs a marked request a second time and walks each such set backwards.
 
-| Host fact | Operations | Who answers |
-| --- | --- | --- |
-| Platform and version | `sys.platform`, `sys.version_info`, `sys.implementation`, `sys.byteorder`, `sys.builtin_module_names`, `os.name`, and the module that `os` selects | The target record that the program's own build uses. The judge fills `sys` from it before the first initializer |
-| Widths | `sys.maxsize`, `sys.hash_info`, `sys.float_info`, `sys.int_info`; native sizes in `struct`, `array` and `ctypes`; the largest index | The same record |
-| Hashes | The hash of a number, when the target has another word width | The record, by its width |
-| Facts of the running program | The hash of a string, which depends on the seed; `sys.argv`, `sys.path`, `sys.executable`, `sys.flags`, the file system encoding, the locale, the number of processors | Nobody at build. They count as reads of the machine |
+- The texts differ: the request ends with **`SetOrder`**. The report names the walk. Input: `make_dataclass("M", [(k, int) for k in {"a", "b", "c"}])`.
+- The texts are equal: the text stays, and the report has a `MayDiffer` row for the walk.
 
-A native that needs a host fact with no answer in the record counts as one that touches the machine. So a missing row costs a text and never gives the host's answer. The list comes from reading the names, and the second experiment prints each such operation that a request reaches. It runs once for a target with another word width.
+By reading, `dataclasses` asks its sets only with `in`, on all four versions. A probe with three seeds on 3.12.16 and 3.15.2 agrees: `Union` of two user classes, an abstract base with three methods, and slots give equal texts, and only the `make_dataclass` above differs.
 
-**What the start state may read.** The initializers run in a fixed environment: no variables, no arguments, an empty `sys.path`, `sys.flags` as in an isolated start. It holds `re`, `dataclasses`, `typing` **and `inspect`**. On 3.15.2 one class with `slots=True` imports `inspect`, because its `__repr__` has `__wrapped__`: 19 modules and 81,360 bytecodes, against 2,411 without
-`repr`. On 3.12 to 3.14 `dataclasses` imports `inspect` itself. `os` is in both, and its initializer copies the environment: it copies the empty one. The program does its own initialization at its own start, so this empty environment never reaches it. An initializer that needs more than this fails the start state. A module that a request imports later runs in the request, under the rule for the library.
+**The target.** The judge answers for the target, not for its host. `field(repr=sys.maxsize > 2**32)`, built for wasm32, is False.
 
-**The state between requests.** One request can change what the next one reads: `sys.modules`, `_MODULE_IDENTIFIER_RE`, the caches of `typing`. So one parent process runs the initializers, and each request runs in a child made by `fork`. The child ends with the request. **The parent is itself a child of the build.** The build starts it at the first request that has no kept answer, and owns it. Its input is a pipe from the build. When the build ends, for any reason, the pipe closes and the parent ends. No process waits for another build. The parent has one thread, so
-`fork` is safe there. The operating system restores the state, and no code of ours lists what to restore. A request that needs a base runs the base in the same child.
-
-| Cost | Estimate, not measured |
+| Host fact | Who answers |
 | --- | --- |
-| Start of the parent | About 124,000 CPython bytecodes for `re`, `dataclasses` and `typing`, and about 79,000 more for `inspect` on 3.15, before their growth in TIR. Once for each build that has a request with no kept answer |
-| One request | One `fork`, the copied pages, and about 4,246 bytecodes for a class with five string fields |
-| 788 classes | About 3.3 million bytecodes, and more for a base that several classes share, because each child runs it again. The children run in parallel within the shared slots |
-| Windows, which has no `fork` | A new process and all initializers for each request, about 48 times the bytecodes of a small request. The answers are the same. The processes run in parallel within the shared slots, and the kept answers mean that an edit pays for its own classes. A cold build of many classes is slow there, and the build says so |
+| Platform and version: `sys.platform`, `sys.version_info`, `sys.implementation`, `sys.byteorder`, `sys.builtin_module_names`, `os.name` | The target record of the program's own build |
+| Widths: `sys.maxsize`, `sys.hash_info`, `sys.float_info`, `sys.int_info`, native sizes in `struct`, `array` and `ctypes`, the hash of a number | The same record |
+| Facts of the running program: `sys.argv`, `sys.path`, `sys.executable`, `sys.flags`, the encoding, the locale, the number of processors | Nobody. They are reads of the machine |
 
-**Why no saved image.** A mapped file in place of `fork` was considered and refused on 2026-12-25. The start state cannot be mapped today: the objects sit in the same allocator as all Rust memory; values hold absolute addresses; the pointer registry and the interned names are keyed by address; each function object holds a raw code address; the runtime state holds locks and pointers to the Rust heap; and about 377
-lines of statics and 100 thread-local blocks (a count by search) sit outside any heap. A file would need an arena, relocation and a list of all statics. That is an image writer. `fork` keeps all of it with no list. A byte copy of the host's judge would also give nothing to an image heap for programs, which needs the target's layout.
+A native that needs a host fact with no answer in the record counts as one that touches the machine. A missing row costs a text and never gives the host's answer.
 
-**The key of a request.** The digest of the library image; the whole target record; the build of the judge; the class statement; the options of its decorators; the key of each base; and the import bindings and constants that the statement uses. The answer is the list of texts, or the cause. An unchanged build starts no judge. An edit
-of one class runs that class and its subclasses, and no other.
+**Budget.** One request has 1,000,000 steps. A native is charged by the size of its result before it runs, so `list(range(10**9))` ends as `Steps`. The memory of a child has a cap with the same cause. `Steps` in an expression replaces the innermost expression, as for the machine. The initializers have a budget of their own: they need about 200,000 to 240,000 bytecodes, and one bytecode can be five steps.
 
-**A failure of C.** The judge and the program share one runtime. A defect in `dict.items` gives the same wrong text in both, and the compare passes. The program would make that wrong text by itself too, so C adds no wrong result. CPython is the oracle for that defect.
+**The start state** holds `re`, `dataclasses`, `typing` and `inspect`. The initializers run with no variables, no arguments, an empty `sys.path` and isolated `sys.flags`. The program does its own initialization, so this environment never reaches it.
 
-### Can C serve the 50 texts in reasonable slices?
+**One parent process runs the initializers, and each request runs in a child made by `fork`.** The build starts the parent at the first request that has no kept answer. Its input is a pipe from the build. When the build ends, the pipe closes and the parent ends. The parent has one thread. Windows has no `fork`: there each request runs the initializers.
+A saved image in place of `fork` needs an arena, relocation and a list of all statics (about 377 lines, by a search). It was refused on 2026-12-25.
 
-**Yes, in principle. It is not measured.** It waits for four things:
+### The cost
 
-- the import of `dataclasses` (cause 1);
-- a document of the library;
-- `_sre`, which has no provider on main (HF-1350). `lane/pinned-sre` holds one and is too slow to ship. 784 of 788 classes need it, so natives do block the main path;
-- the statement "does not touch the machine" for each native that a request reaches.
+CPython bytecodes, `-I -S -B`, macOS arm64, 2026-12-26. TIR steps and time are not measured.
 
-- **The final source of that document** is the Rust image (steps 3 and 4 of the switch). Its solver is not on main, and it seals about 388 modules when a program imports `functools`.
-- **The document that exists today** comes from the present driver. The judge reads the same form from both, so the host does not change at the switch. One join leaves with the driver.
+| | 3.12.16 | 3.13.18 | 3.14.10 | 3.15.2 |
+| --- | ---: | ---: | ---: | ---: |
+| Start state | 225,636 | 228,946 | 238,739 | 202,320 |
+| One request, five string annotations | 6,975 | 7,116 | 8,139 | 11,571 |
+| The same class as the second in one process | 6,919 | 7,060 | 8,078 | 4,276 |
+| 100 requests | 0.70 M | 0.71 M | 0.81 M | 1.16 M |
+| 1,000 requests | 7.0 M | 7.1 M | 8.1 M | 11.6 M |
 
-**First, the stand-in rule on CPython itself.** `dataclass_standin_run.py` takes the real text of each class that `src/molt` and the Lib complete at import, builds the class again with stand-ins, and compares the two texts. It needs no judge, no Molt program and no farm. It also runs 23 cases of the critic and mine.
+Each child pays for a first class, because it starts before the library compiles `_MODULE_IDENTIFIER_RE` (3.15). Add the bases that several classes share.
 
-| Result, written before the run | What follows |
-| --- | --- |
-| 1 kill or more. A kill is a different text, while the table holds the real text from another class of the module | The rule is refuted |
-| 8 or more classes different or raised (1 % of 788), or 40 or more refused, or one case that goes another way than predicted | The rule is refuted as written |
-| 1 to 7 different or raised | Each one gets a cause. The integrator rules |
-| Fewer than 700 classes compared | Nothing is decided |
+**The library document is the largest cost, and it is not measured.**
 
-**Prediction:** no kill, none different, none raised, at most 3 refused.
+- **Its roots** are the modules of the start state and the library modules that the class statements name. Their import closure joins them.
+- **It is a set of sealed modules, not one image.** The key of each is its source digest, the target record, the Python minor and the compiler build. A new import adds a module and drops no answer.
+- **The compiler builds it** at the first request with no kept answer, and keeps it in the store of its compiled modules. The owner, the bound and the end are those of that store.
+- One set exists for each Python minor and each target record.
 
-**Result** (integrator, CPython 3.15.2, 2026-12-25, 4.6 s): 839 classes compared, 788 of `src/molt` and 51 of the Lib. **838 equal, 1 different,** 0 refused, 0 raised, 0 kills. All 23 cases went as predicted. The prediction "none different" was wrong. The one is `ProcessSample` in `src/molt/process_model.py`: three of its defaults are objects of `_BoundOnRead`, whose `__get__` raises
-`AttributeError` for the class. The real library then sees no default. **Ruling:** the rule stands, and this shape gets no mechanism. The build sees the class of that default, so the request ends with `UnknownValue`, and the report names it.
+**The key of a request:** the class statement; the options; the key of each base; the import bindings and constants that it used; the `__future__` flags; the enclosing scopes; the value of `cls.__module__`; the target record; the build of the judge; the sealed library modules that it read; and each lookup that found nothing. The answer is the list of texts, or the cause. An unchanged build starts no judge. An edit of one class runs that class and its subclasses.
 
-The run used the stand-in rule before the two additions above: a read of the machine, and `repr` with a mark. No case of the run tests them apart. The script needs these cases before the second experiment: `os.getpid()`, `time.time()`, `object()` and a user `__repr__` as defaults, on 3.12 to 3.15.
+**A failure of C.** The judge and the program share one runtime. A defect in `dict.items` gives the same wrong text in both. The program would make that text by itself too, so C adds no wrong result. CPython is the oracle for that defect.
 
-**Second, the judge.** In the test host, take the driver's document of a program that imports `dataclasses` and states the 50 Lib classes with stand-ins. Compare the texts with those of CPython 3.15.2.
+### The experiments
+
+**First, the stand-in rule on CPython.** `dataclass_standin_run.py` builds each class again with stand-ins and compares the texts. It is in `logs/agents/flagship-20261206/handoff-20261208/`, SHA-256 `88267b60c063…`. Result, CPython 3.15.2, 2026-12-25: 839 classes, **838 equal, 1 different**, 0 refused. The one is `ProcessSample` in `src/molt/process_model.py`, whose defaults have a `__get__` that raises. It ends with `UnknownValue` by the rule above.
+Not in that run: the machine, the marks, and the rules for a known name. On 2026-12-26 I ran 25 more classes on all four versions, with the substitutions made by hand. The new rules give the real text where the old ones did not: the innermost expression, and the import through a program module.
+
+**Second, the judge.** In the test host, take a program that imports `dataclasses` and states the 50 Lib classes, on each of the four versions. Compare the texts with CPython.
 
 | Result | What follows |
 | --- | --- |
-| 50 of 50 texts equal | C is right. Write slice 2 |
+| 50 of 50 texts equal | C is right |
 | 47 to 49 | Name each cause. The integrator rules |
-| Fewer than 47, or a new rule for one library function is needed | C is refuted for texts |
+| Fewer than 47, or a new rule for one library function | C is refuted |
 | Two orders of the requests give two texts | The restore does not work. C stops until it does |
-| More than 1 s on one core for 788 classes, cold, or more than 10 ms for the edit of one class after the start of the parent | C needs a kept heap for the library, which is another design. The integrator rules |
+| The cold library document and all requests cost more than the program's own cold compile, or one request more than the compile of the module that states the class | C needs another way to keep the library. The integrator rules |
 
-The Lib classes hardly test `ClassVar`, `InitVar`, user generics and a slots base from another module, so the 23 cases run here too. It also prints: the steps and the time of the initializers and of each class, the string path apart; the greatest depth of host callbacks; the cost of one `fork`; the start of the parent, which each build with a new request pays; and each native that a request reaches, with its machine and host statements.
+The last limit has this basis: this stage must not become the largest cost of a build. The run prints the time and the size of the library document, the steps and the time of the initializers and of each request, the depth of callbacks, and each native that a request reaches.
 
 **Prediction:** 50 of 50. I have no basis for a prediction of the time.
 
@@ -3633,77 +3585,56 @@ The Lib classes hardly test `ClassVar`, `InitVar`, user generics and a slots bas
 
 | Slice | Needs | Ends when |
 | --- | --- | --- |
-| **0. The two experiments** | The first has run: 838 of 839. The second: `lane/native-typing-ast-3` and a provider of `_sre` on main (HF-1350), and the farm host | Both tables above have a row |
-| **1. A text over the globals of a module with locals of its own, and 2. the texts of class statements.** One landing, with `make_dataclass` of constant arguments | Slice 0; items 1 and 3 to 8 | A data class of a program and one of the Lib equal CPython on native and WASM. HF-1479 closes |
-| **3. The evaluator of HF-1408 leaves.** Its table of 6 native operations and its rules for statements go. The same requests go to the judge | 2 | `evaluated_text.rs` (1,190 lines) holds no meaning of Python |
-| **4. Code objects from `compile`.** See "A code object from `compile`" | 2, and the text values that reach `compile` | `typing.get_type_hints` and `singledispatch.register` with string annotations equal CPython |
+| **1. Delete the dead intrinsics.** See "What goes" | Nothing | The ten with no producer are gone |
+| **2. A literal text over the globals of a module, with locals of its own** | Nothing | `exec("def f(): return g", globals(), ns)` equals CPython on the four versions, native and WASM |
+| **3. The judge experiment** on the 50 Lib classes | `lane/native-typing-ast-3`, a provider of `_sre` (HF-1350), items 2 to 4 of the judge in the test host, the farm | The table above has a row |
+| **4. Class statements that are library-only,** and `make_dataclass` and `namedtuple` of known arguments | 2 and 3; item 5; the native statements | A data class of the Lib equals CPython on each version |
+| **5. Stand-ins, the machine, the target and the reports.** The evaluator of HF-1408 (`evaluated_text.rs`, 1,190 lines) leaves in the same landing | 4 | A data class of a program equals CPython on each version. HF-1479 closes |
+| **6. The speed of a data class.** Owner: the holder of HF-1188 | 5, and the solver | The acceptance under "What the solver owns" |
 
-**Slice 3 has no owner and no date today.** Slice 4 is HF-1546 and has no date. Until slice 3 lands, two evaluators of Python stay in the build: the tree evaluator and the judge.
+Code objects from `compile` are HF-1546, after slice 5.
 
-**The start cost stays after slice 2.** The program still runs all of `_process_class` for each class when it starts: about 73 µs for each class on CPython 3.15.2, which is 58 ms for 788 classes. Molt's cost is not measured. The image heap ends it: the finished class is then data in the image
-(`discovery_value_flow.md`, "Sound build-time initialization", eight conditions). It can hold a class only when no user code runs in its statement. No slice of this page does it, and it has no date.
+**The start cost stays.** The program still runs all of `_process_class` for each class: 100.5, 97.9, 99.5 and 75.8 µs on 3.12 to 3.15 of CPython. Molt's cost is not measured. No design removes it today: the sheet for a heap that the build makes was refused and shelved on 2026-12-23 (`discovery_value_flow.md`, "Sound build-time initialization").
 
-There is no slice for the constructor site here. The solver owns it.
+### The text of a class at its site
 
-### The text at its site
+- **Two entry states.** The entry state of the locals is unknown. The entry state of the globals is the solved state of that module when the caller proves it, and unknown when it does not.
+- **Writes.** The write set of the site is the union over its texts, because another text raises before it runs. The texts of `dataclass` write no global.
+- **A body that uses solved globals has the module in its key.** Modules `ma` and `mb` each state a frozen `P` with `x: int`, and `mb` binds `hash`. The texts are equal. On CPython 3.15.2 the hashes are -6644214454873602895 and 7.
+- **Inside one module** two classes with equal texts have one body. The body states no fact about its locals that only one class proves. Each run makes new functions with their own cells.
+- **The place** is the call in the library and the text, as contract 0216 says.
 
-- **Mapping.** The globals are the namespace of the module of the class. The locals are a separate exact dict. The text stores `__create_fn__` in the locals. It reads `hash`, `type`, `super` and `NotImplemented` in the module first, then in the builtins. So a module that binds `hash` gives its own `hash` to `__hash__`, as in CPython.
-- **Two namespaces, two entry states.** A store at the top of the text goes to the locals, and a `global` statement goes to the module. The entry state of the locals is unknown. The entry state of the globals is the solved state of that module when the caller proves it, and unknown when it does not.
-- **Writes.** The write set of the site is the union over its texts, because another text raises before it runs. These texts write no global.
-- **The key of the text holds the module:** file, position, mode, module and text. Without the module a shared body is wrong. Modules `ma` and `mb` each state a frozen `P` with `x: int`, and `mb` binds `hash`. The texts are equal. On CPython 3.15.2 the hashes are -6644214454873602895 and 7. A body that uses the solved globals of `ma` gives the
-  first number in `mb`. No rule here joins bodies by their text. If two finished bodies are equal after their facts are applied, the ordinary equality of bodies may join them.
-- **Inside one module** two classes with equal texts have one body. The body states no fact about its locals that only one class proves. Each run makes new functions with their own cells, so `__qualname__`, the defaults and the factories stay apart.
-- **The place** is the call at `dataclasses.py:499` and the text, as contract 0216 says.
+### A code object from `compile` (HF-1546)
 
-### A code object from `compile`
+`typing.get_type_hints` and `singledispatch.register` with a string annotation call `compile(text, "<string>", "eval")` and later `eval` on the code object. The runtime refuses each code object today (`NotText`). This is open work, not an exclusion.
 
-`typing.get_type_hints` and `singledispatch.register` with a string annotation do not give a text to `eval`. The library calls `compile(text, "<string>", "eval")` and keeps the code object (`annotationlib.py:302` on 3.15, `typing.py:904` on 3.12). Later it calls `eval` on that object. The runtime refuses each code object today (`NotText` in `text_calls.rs`). **This is open work (HF-1546), not an exclusion.**
-
-The same mechanism covers it with one move: **the text enters at `compile`.**
-
-- `compile` is a site like `exec` and `eval`: its place, its mode and the whole text are the key, and the table gives the code object. A text that the table does not have refuses there, with the same cause.
-- That code object holds the identity of the compiled text. It is the table's own object, as for `exec` of a text.
-- `eval` or `exec` on it asks for no text again. It runs the body over the globals and locals of *its* call, with the same rules for namespaces. The two calls can be far apart, and the site of `eval` needs no row.
-- The body can assume nothing about its namespaces, because the site of `compile` does not know them. A name is read in the locals, then the globals, then the builtins.
-- A code object of a function has no such identity as a text. `exec(f.__code__)` is another question and stays open.
-
-**Where the texts come from.** A string annotation is a literal of the program, or the compiler makes it under `from __future__ import annotations`. The library changes it first (`_rewrite_star_unpack`), so the build runs that library code on the known text, as a request with constant arguments. The build finds the pairs of text and site by the values that reach `compile` in live code. `singledispatch` reaches the site through the annotations of one function, so its text is known when the solver knows that function. A
-text that arrives from an unknown object refuses.
+- `compile` is a site like `exec` and `eval`: its place, its mode and the whole text are the key, and the table gives the code object. A text that the table does not have refuses there.
+- `eval` or `exec` on that object runs the body over the globals and locals of *its* call. The body assumes nothing about them.
+- The library changes the text first (`_rewrite_star_unpack`), so the build runs that code as a request with constant arguments.
+- `exec(f.__code__)` is another question and stays open.
 
 ### Which package may run at build
 
-**One fact, one owner.** Each source has an origin that the provider gives when it admits the source: the pinned library of the target, the program, or a package from outside. The build may run a body if the origin of its source is the pinned library. The type is there: `SourceOrigin`, `PinnedLibrary` or `Program` (`transfer/mod.rs`). A package from outside is `Program` today, which is right while the answer is no. The provider owns the origin, one function beside it answers "may this run at build", and the front end, the stand-in rule and the judge ask that function. None of them compares a package name.
+Each source has an origin that the provider gives: `SourceOrigin::PinnedLibrary` or `Program` (`transfer/mod.rs`). The build may run a body only if its origin is the pinned library. One function beside the provider answers this, and the front end, the stand-in rule and the judge ask it. None of them compares a package name.
+A package from outside is `Program`, by contract. A decorator of `attrs` refuses with `ProgramFunction`. A standard `@dataclass` inside such a package is a class statement like one of the program.
 
-The owner said "not yet" for packages from outside. A later yes adds one origin and changes that one function. It adds no list and no build option. Until then, a decorator from outside, such as the one of `attrs`, refuses with `ProgramFunction`. A standard `@dataclass` *inside* a package from outside is a class statement like one of the program: the library completes it, and the stand-in rule reads its body in the same way.
+### What refuses
 
-### Where the rules live
-
-The contract states behaviour. These rules leave it, and this page owns them:
-
-| Rule | Where on this page |
-| --- | --- |
-| The machine: what a request may not touch, and what follows | "What must change in the judge", item 7 |
-| The step limit | The same table, item 8, and the text under item 7 |
-| The answer for the target | Item 7a |
-| Which expressions of a class body run at build | "The request": one stand-in for each maximal subexpression that is not library-only |
-| Library objects as arguments, as `int` in `make_dataclass("P", [("x", int)])` | "The request": a name bound once to an import of the library is library-only, and so is a builtin type that no scope rebinds |
-| Whose code may run at build | "Which package may run at build" |
-
-**What refuses.** Each is a case of `MissCause`, with its source range. The site raises at run time as today.
+Each is a case of `MissCause`, with its source range. The site raises at run time as today.
 
 | Cause | Program |
 | --- | --- |
 | `ClassBody`, new | The names depend on a branch that the build cannot decide, or on `exec` in the body |
-| `UnknownValue` | `@dataclass(**OPTIONS)` or `field(repr=FLAG)`, when the build does not know the option |
-| `NotAClassStatement`, new | `make_dataclass(...)` with arguments that a program computes, and a user function that calls `dataclass`. The report names both at build |
+| `UnknownValue` | An option, a base or a mark that the build does not know |
+| `UnknownModule`, new | `__module__` names a module that the judge does not hold |
+| `NotAClassStatement`, new | `make_dataclass(...)` with arguments that a program computes, and a user function that calls `dataclass` |
 | `Machine`, new | The library itself touched the machine to make the text, or reached a native with no statement |
-| `Steps` | The budget ended |
-
-A stand-in can also be wrong with no cause at build. The table under "What a stand-in gets wrong" lists the cases. Then the text differs, and the site refuses at run time.
+| `SetOrder`, new | The text depends on the order of a set |
+| `Steps` | The budget or the memory ended |
 
 ### What the solver owns
 
-The solver sees the bodies of the texts and the `setattr` that installs them. These are its facts. When it proves that no writer exists, the site has no test. This page adds no record, no version and no guard.
+The solver sees the bodies of the texts and the `setattr` that installs them. When it proves that no writer exists, the site has no test. This page adds no record of the finished class, no version and no guard.
 
 | Fact at `Point(i, 2)` | From |
 | --- | --- |
@@ -3713,80 +3644,57 @@ The solver sees the bodies of the texts and the `setattr` that installs them. Th
 | The place of each field | The stores of `self.x` in the bodies of the texts |
 | `slots=True` makes a second class | A second abstract class at the `type(cls)(...)` call |
 
-**No speed mechanism is new.** Three designs that exist serve a data class as they serve a class that a person wrote. Their class facts come from the solver, and the same facts close HF-1188.
+**One store in a loop keeps each name with its function.** The library has one writer for all classes: `setattr(cls, name, fn)` in `for name, fn in zip(self.names, fns)`. `call_anatomy.md` calls it `computed_member_store`. A solver that joins the classes there learns nothing.
+
+- **The fact: `AnsweredRequest`.** The build publishes each request that it answered: the call that began it, and for each text site that it reached the text, its body and the calls between the two. The set is closed, because the build made it. It holds for every request of this page, for a `namedtuple` too, and it names no library function.
+- **How the solver uses it.** Each answered request is one context for the library bodies on that path. In that context `cls` is one class, `self.names` is one list that this call filled, and `fns` is the tuple that this one text returns. So the pair at index *i* is a known name and a known body, and the store is one member store for each pair.
+- **It is a context and not a proof.** The solver proves the list, the tuple and `zip` with its ordinary rules. Where it cannot, the class stays open, and the program is slow and right.
+- **Consumer: the solver. Holder: HF-1188.**
+- **Experiment,** before slice 6: one data class, then 100 in one module. Pass: each class has its own `__init__` body at each construct site, and the solver's work for 100 is at most 100 times the work for one. Fail: the classes join, or the work grows faster.
+
+**No other speed mechanism is new.** Three designs serve a data class as they serve a class that a person wrote.
 
 | Site | Design | Facts it needs |
 | --- | --- | --- |
-| Construct | `call_anatomy.md`, "Proven instance layouts through a loop" (HF-1476). The site of HF-847 refuses decorated classes, data classes and `__slots__` today | The class value, `type.__call__`, the selected `__new__` and `__init__`, the result class, the defaults, the fixed layout |
-| Read | The same section | The exact class of the receiver; the offset and the representation of the field; the slot has a value; no data descriptor and no `__getattribute__` before it. A default is a class attribute of the same name, and the slot of the instance comes first |
-| Virtual object | `79_virtual_objects.md` (HF-682). `struct_point`, arm64, 3.15, instructions for each iteration: LLVM 373.74 to 9.26, then 10.70 with publication tracking; Cranelift 553.44 to 17.93, then 19.46; CPython 1,718 | Construct has made the allocation and its stores visible, and the release runs no code |
+| Construct | `call_anatomy.md`, "Proven instance layouts through a loop" (HF-1476) | The class value, `type.__call__`, the selected `__new__` and `__init__`, the result class, the defaults, the fixed layout |
+| Read | The same section | The exact class of the receiver; the offset and the representation of the field; the slot has a value; no data descriptor and no `__getattribute__` before it |
+| Virtual object | `79_virtual_objects.md` (HF-682) | Construct has made the allocation and its stores visible, and the release runs no code |
 
-These products of the solver stand next to the module set: **class layout, constructor target, exact receiver.** HF-1188 is their first client. Donors, not on main: `40ed6e43ed` (exact class across call edges), `2d5665aea0` (instance eligibility and C3), `8d2eea9dd2` (escape and finalizer obligations), `6de248f638` (demand along call edges).
-HF-1476 says to derive the second one again from the solver. `object_layout_contract.md` (HF-1082) and "Class of an object" in the verified subset contract bind the layout and the class of an object.
+Donors, not on main: `40ed6e43ed` (exact class across call edges), `2d5665aea0` (instance eligibility and C3), `8d2eea9dd2` (escape and finalizer obligations), `6de248f638` (demand along call edges). `object_layout_contract.md` (HF-1082) binds the layout.
 
-**A frozen class needs one general rule.** Its text calls `object.__setattr__(self, "x", x)`, where `object` comes from a closure cell. A call of `object.__setattr__` with a constant name, on a receiver that is proven fresh and of a known class, is the store of that field, when the lookup of the name finds no data descriptor or finds the slot's own.
-A class that a person writes in this way gets the same store. `type_flow/fields.rs` counts each such call today as a writer that it cannot attribute, and the class then keeps no fact. With the rule, the call names one field.
+**A frozen class needs one general rule.** Its text calls `object.__setattr__(self, "x", x)`, where `object` comes from a closure cell. Such a call with a constant name, on a receiver that is proven fresh and of a known class, is the store of that field, when the lookup finds no data descriptor or finds the slot's own. A class that a person writes in this way gets the same store.
 
-**Acceptance.** A data class and the same class written by hand retire equal instructions for each iteration at a proven site, on LLVM and on Cranelift. Four shapes: plain, `frozen=True`, `slots=True`, and with a default. The bar for both stays the same loop in C with `clang -O2`. The loop builds and reads `Point(i, 2)`.
+**Acceptance of slice 6, on each Python minor.** A data class and the same class written by hand retire equal instructions for each iteration at a proven site, on LLVM and on Cranelift. Four shapes: plain, `frozen=True`, `slots=True`, and with a default. The bar for both stays the same loop in C with `clang -O2`. The loop builds and reads `Point(i, 2)`.
 
-**The classification of the fields is the library's own (HF-962).** The Python projection takes `InitVar`, `KW_ONLY` and `ClassVar` for plain fields. `_is_classvar`, `_is_initvar` and `_is_kw_only` in the pinned library decide it, in the judge and in the program. The red test is
-`test_dataclass_projection_survives_cache_and_inherited_projection[transient: InitVar[int] = 4]`. It tests the projection, so it leaves with it. HF-962 closes when a program with all three forms equals CPython.
+**The classification of the fields is the library's own (HF-962).** `_is_classvar`, `_is_initvar` and `_is_kw_only` decide it, in the judge and in the program. HF-962 closes when a program with all three forms equals CPython.
 
 ### What goes
 
-**14 intrinsics, 2,468 lines** in `types/dataclasses.rs` and `types/dataclasses/`. I searched each name, with and without `molt_`, in every tracked file that is not generated or a document.
+14 intrinsics in `types/dataclasses.rs` and `types/dataclasses/`, 2,468 lines, are left from before 6997c9ea0d. I searched each name in every tracked file.
 
-| Intrinsics | Who still names them |
-| --- | --- |
-| `make_dataclass`, `is_dataclass`, `fields`, `asdict`, `astuple`, `replace`, `set_field_metadata`, `eq`, `hash_fn`, `repr` | The runtime and the manifest. One runtime unit test calls `eq` |
-| `init_globals` | The identity catalog and two tests |
-| `set_init_template`, `init` | **The Python front end emits both** (`visitors/classes.py:1714` and `:1745`), after it recognizes the decorator |
-| `init_trampoline` | `initializer.rs` alone |
+| Intrinsics | Who still makes a call | When |
+| --- | --- | --- |
+| `make_dataclass`, `is_dataclass`, `fields`, `asdict`, `astuple`, `replace`, `set_field_metadata`, `eq`, `hash_fn`, `repr` | Nobody | Slice 1, with the outcomes `DataclassReplaceInitFalse` and `DataclassReplaceMissingInitVar` |
+| `set_init_template`, `init` | The Python front end emits both (`visitors/classes.py:1714` and `:1745`), and no library file reads the result | With those lines |
+| `init_trampoline` | `init` makes a function on it (`initializer.rs:408`) | With `init` |
+| `init_globals` | No program. The identity catalog has a row for it, and two binding tests read it | With that row |
 
-No Python library file names one. The front end makes a template that no code reads: its reader was the library file that 6997c9ea0d deleted. So all 14 can go now, with the lines that emit them. With them go `frontend/dataclass_init.py` (294 lines), the layout guess for data classes, `InitPlan` in `code_auxiliary.rs`,
-the class slot `DataclassInitTemplate`, two compatibility outcomes, one exception kind, one runtime name, and the rows in the catalog and the ABI tables. Eight test files name them or that module. Each passing test that leaves needs its row on main first.
-
-**`InitPlan` and `InitStore` go too.** HF-1476 wanted their effects as a source of facts. The compiled text of `__init__` is the initializer, and the solver reads its stores, so a second statement of them has no client. `call_anatomy.md` says the same now.
-
-**The deletion removes a layout guess.** It gives a data class fixed fields. No 3.15.2 program can use it today, because of cause 1. When cause 1 lands, measure before the deletion.
+The last four take with them `frontend/dataclass_init.py`, `InitPlan` in `code_auxiliary.rs`, the class slot `DataclassInitTemplate` and the layout guess for data classes. The compiled text of `__init__` is the initializer, so `InitPlan` has no client. Passing tests name these four, and each such test needs its row on main first. They leave with the Python front end at the latest.
 
 ### Options
 
-| | A. The tree evaluator of HF-1408, with objects | B. A child process runs the compiled library | **C. The judge over the library's TIR** | D. Recognize the decorator | E. An image heap for the library |
-| --- | --- | --- | --- | --- | --- |
-| Second meaning of Python | Yes, about 20 native rules | No | No | A second meaning of `dataclass` | No |
-| Texts of user classes | Yes | Yes | Yes | Yes | No: it holds library classes only |
-| Works with no target machine | Yes | On the host only | Yes. Texts hold no target layout | Yes | Needs the target |
-| What it waits for | Nothing | A closed process on each host | A library document, and a host outside the tests | Nothing | Eight conditions (`discovery_value_flow.md`, "Sound build-time initialization") |
+| | A. The tree evaluator of HF-1408, with objects | B. A child process runs the compiled library | **C. The judge over the library's TIR** | D. Recognize the decorator |
+| --- | --- | --- | --- | --- |
+| Second meaning of Python | Yes, about 20 native rules | No | No | A second meaning of `dataclass` |
+| Works with no target machine | Yes | On the host only | Yes. Texts hold no target layout | Yes |
+| What it waits for | Nothing | A closed process on each host | A library document, and a host outside the tests | Nothing |
 
-**C, by ruling.** Its row is HF-1479. A is refused: the library's own TIR states the same thing once. D is what 6997c9ea0d removed from the library.
+**C, by ruling.** A is refused: the library's own TIR states the same thing once. D is what 6997c9ea0d removed from the library.
 
-**When an image heap comes,** the judge stays, and so do the text at its site, the site table, the compiled bodies, the requests, and the solver's class facts. The initializer run in the judge goes, because the image holds its result.
+### The programs
 
-### Today, on main
-
-No run on main d0459755e3 exists. From a clean checkout, on ARM, native, 3.15.2, dev:
-
-```sh
-python -B tests/molt_diff.py --compiler-profile dev --build-profile dev --stdlib-profile full --jobs 1 \
-  --python-version 3.15 --target native tests/differential/basic/dataclasses_parity.py
-```
-
-**Prediction:** the build passes and the program stops at `import dataclasses` with an `ImportError` for `AST`. With `lane/native-typing-ast-3` merged it stops at the first `@dataclass`, with `NotImplementedError: ... The globals belong to a module.` I do not know whether another import stops it first.
-
-**Must run,** native and WASM, equal to CPython 3.15.2: `dataclasses_parity.py`, `dataclass_full.py`, `dataclass_slots.py`, `dataclass_kwstar_opts.py`, a module that binds `hash` before a frozen class, `x: ClassVar[int]` and `x: InitVar[int]` with and without the future import, a base with `__init_subclass__`, and an identity
-decorator under `@dataclass`. **Must refuse:** a class body with an undecided branch, and an option that a user function returns.
-
-### For the owner
-
-The owner approved all five on 2026-12-25. The words of the contract are not final, and no product code starts before them.
-
-1. The build *calls* library functions that a user's class body names, as in `x: list[int] = field(default_factory=list)`. No user function runs. The text for contract 0216 on `lane/contract-0216-compiled-texts` says that the build computes a text "from a pinned library function and constant arguments". This design needs more sources: the facts that a class statement states, the options of the decorator, the facts of its bases, and the state of library modules, such as
-   `sys.modules.get("typing")`. The words are the owner's.
-2. (Answered: not yet.) May the build evaluate an admitted package, such as `attrs`? It makes its methods the same way. The rule of 2026-12-23 allows library code only. Until then its site refuses with `ProgramFunction`.
-3. A text that user code changed refuses. The changes are: a default whose `__get__` or `__set_name__` hides it, a base, a metaclass or a decorator that changes the class, and a user function that wraps `dataclass`. The program refuses at run time with `NotImplementedError`. CPython runs it. Is this refusal acceptable under 0216?
-4. Contract 0216 says that `dataclasses.replace` and the generated method share `molt_dataclasses_replace`. That is false since 6997c9ea0d. The deletion above needs that sentence to go.
-5. May the shipped compiler hold an interpreter of TIR and a runtime for the host? The judge is test code today. This design makes both a part of the product.
+**Must run,** native and WASM, equal to CPython on 3.12 to 3.15: `dataclasses_parity.py`, `dataclass_full.py`, `dataclass_slots.py`, `dataclass_kwstar_opts.py`, a module that binds `hash` before a frozen class, `x: ClassVar[int]` and `x: InitVar[int]` with and without the future import, `field(default=time.time(), init=False)`, `log: ClassVar[logging.Logger]`, `ClassVar` through a program module, a base with `__init_subclass__`, and an identity
+decorator under `@dataclass`. **Must refuse, with a named row at build:** a class body with an undecided branch, an option that a user function returns, a base with a store from outside, and `make_dataclass` over a set of names.
 
 ## Porting method
 
