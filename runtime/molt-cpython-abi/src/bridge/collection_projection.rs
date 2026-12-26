@@ -1288,7 +1288,10 @@ impl ObjectBridge {
             if !stored {
                 unsafe { crate::api::errors::PyErr_NoMemory() };
             }
-            for &pointer in added.iter().take_while(|_| stored) {
+            for &pointer in &added {
+                if !stored {
+                    break;
+                }
                 match self.acquire_direct_list_value(pointer) {
                     Some(value) => values.push(value),
                     None => stored = false,

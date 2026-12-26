@@ -1268,3 +1268,25 @@ fn direct_c_length_and_slot_writes_move_no_reference_count() {
         assert!(errors::PyErr_Occurred().is_null());
     });
 }
+
+/// C can free an integer that it took out of a slot. The next integer can then
+/// have the same address, and the list must still see the new value.
+#[test]
+fn direct_c_replacement_of_a_freed_integer_publishes_the_new_value() {
+    use molt_cpython_abi::abi_types::PyListObject;
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    assert!(super::register_cpython_hooks());
+    crate::concurrency::gil::with_gil(|_py| unsafe {
+        let list = sequences::PyList_New(1);
+        let slot = || (*list.cast::<PyListObject>()).ob_item;
+        *slot() = numbers::PyLong_FromLong(1_000_000);
+        assert_values(list, &[1_000_000]);
+        for value in 1_000_001..1_000_020 {
+            refcount::Py_DECREF(slot().replace(std::ptr::null_mut()));
+            *slot() = numbers::PyLong_FromLong(value);
+            assert_values(list, &[value]);
+        }
+        refcount::Py_DECREF(list);
+        assert!(errors::PyErr_Occurred().is_null());
+    });
+}
