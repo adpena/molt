@@ -32,15 +32,13 @@ fn a_backend_replaced_after_its_key_was_bound_publishes_nothing() {
     cache.stamp = ExecutableStamp::of(&executable).unwrap();
     cache.executable = executable.clone();
     let key = cache.input_key(&job()).unwrap();
-    let source = cache.cache_root.join("source.o");
     let bytes = object_bytes("original");
-    std::fs::write(&source, &bytes).unwrap();
     let origin = worker_origin(&bytes, 101);
     // A rebuild writes a new file at the same path.
     std::fs::remove_file(&executable).unwrap();
     std::fs::write(&executable, b"binary b, rebuilt").unwrap();
     assert!(!cache.executable_unchanged().unwrap());
-    assert_eq!(cache.publish(&key, &source, &origin).unwrap(), origin);
+    assert_eq!(cache.publish(&key, &bytes, &origin).unwrap(), origin);
     assert!(cache.admit(&key).unwrap().is_none(), "nothing was cached");
     std::fs::remove_dir_all(cache.cache_root).unwrap();
 }
@@ -237,17 +235,55 @@ fn worker_origin(bytes: &[u8], process_id: u32) -> NativeWorkerOrigin {
     }
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn cold_requests_share_one_worker_and_its_verified_origin() {
+    use super::super::paths::stdlib_cache_producer_lock_path;
+    let cache = cache();
+    let key = cache.input_key(&job()).unwrap();
+    let stripe = stdlib_cache_producer_lock_path(&cache.path(&key))
+        .unwrap()
+        .unwrap();
+    let bytes = object_bytes("shared");
+    let start = std::sync::Barrier::new(4);
+    let emissions = AtomicU64::new(0);
+    let request = |id| {
+        let output = cache.cache_root.join(format!("worker-{id}.o"));
+        start.wait();
+        let member = Constituent::materialize(Some((&cache, &key)), &output, || {
+            // Check actual custody during emission even on a serial test host.
+            let probe = File::options().read(true).write(true).open(&stripe)?;
+            assert!(matches!(
+                probe.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            emissions.fetch_add(1, Ordering::SeqCst);
+            std::fs::write(&output, &bytes)?;
+            Ok(worker_origin(&bytes, id))
+        })
+        .unwrap();
+        let (object, origin) = member.into_parts();
+        assert_eq!(object.as_ref(), bytes);
+        origin
+    };
+    std::thread::scope(|scope| {
+        let pending: Vec<_> = (1..=4).map(|id| scope.spawn(move || request(id))).collect();
+        let results: Vec<_> = pending.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(emissions.load(Ordering::SeqCst), 1);
+        assert!(results.iter().all(|origin| origin == &results[0]));
+    });
+    std::fs::remove_dir_all(cache.cache_root).unwrap();
+}
+
 #[test]
 fn constituent_publication_roundtrips_rejects_corruption_and_preserves_prior_generation() {
     let cache = cache();
     std::fs::create_dir_all(&cache.cache_root).unwrap();
-    let source = cache.cache_root.join("source.o");
     let key = cache.input_key(&job()).unwrap();
     assert!(cache.admit(&key).unwrap().is_none());
     let bytes = object_bytes("original");
-    std::fs::write(&source, &bytes).unwrap();
     let origin = worker_origin(&bytes, 101);
-    assert_eq!(cache.publish(&key, &source, &origin).unwrap(), origin);
+    assert_eq!(cache.publish(&key, &bytes, &origin).unwrap(), origin);
     let entry = cache.path(&key);
     let owner = entry.parent().unwrap();
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86400);
@@ -298,10 +334,9 @@ fn constituent_publication_roundtrips_rejects_corruption_and_preserves_prior_gen
     directory.set_modified(old).unwrap();
     let stored = std::fs::read(cache.path(&key)).unwrap();
     let different = object_bytes("different");
-    std::fs::write(&source, &different).unwrap();
     let changed_origin = worker_origin(&different, 505);
     let disagreement = cache
-        .publish(&key, &source, &changed_origin)
+        .publish(&key, &different, &changed_origin)
         .unwrap_err()
         .to_string();
     assert!(disagreement.contains("different output"));
@@ -315,8 +350,7 @@ fn constituent_publication_roundtrips_rejects_corruption_and_preserves_prior_gen
     assert!(disagreement.contains(&refused.display().to_string()));
     assert_eq!(std::fs::read(&refused).unwrap(), different);
     assert_eq!(std::fs::read(cache.path(&key)).unwrap(), stored);
-    std::fs::write(&source, b"invalid object").unwrap();
-    assert!(cache.publish(&key, &source, &origin).is_err());
+    assert!(cache.publish(&key, b"invalid object", &origin).is_err());
     assert_eq!(std::fs::read(cache.path(&key)).unwrap(), stored);
     let mut corrupt = stored;
     *corrupt.last_mut().unwrap() ^= 1;
@@ -439,16 +473,14 @@ fn constituent_key_binds_actual_emitter_and_presence_gated_pass_inputs() {
 fn identical_constituent_publication_retains_original_worker_and_scope() {
     let cache = cache();
     std::fs::create_dir_all(&cache.cache_root).unwrap();
-    let source = cache.cache_root.join("source.o");
     let bytes = object_bytes("same");
-    std::fs::write(&source, &bytes).unwrap();
     let key = cache.input_key(&job()).unwrap();
     let first = worker_origin(&bytes, 101);
     let mut later = worker_origin(&bytes, 202);
     later.scope = Some("b".repeat(64));
-    assert_eq!(cache.publish(&key, &source, &first).unwrap(), first);
+    assert_eq!(cache.publish(&key, &bytes, &first).unwrap(), first);
     let before = std::fs::read(cache.path(&key)).unwrap();
-    assert_eq!(cache.publish(&key, &source, &later).unwrap(), first);
+    assert_eq!(cache.publish(&key, &bytes, &later).unwrap(), first);
     assert_eq!(std::fs::read(cache.path(&key)).unwrap(), before);
     let (mapped, retained) = cache.admit(&key).unwrap().unwrap();
     assert_eq!(mapped.as_ref(), bytes.as_slice());
@@ -461,9 +493,7 @@ fn identical_constituent_publication_retains_original_worker_and_scope() {
 fn unsupported_constituent_generation_is_replaced_without_relabeling_old_bytes() {
     let cache = cache();
     std::fs::create_dir_all(&cache.cache_root).unwrap();
-    let source = cache.cache_root.join("source.o");
     let bytes = object_bytes("replacement");
-    std::fs::write(&source, &bytes).unwrap();
     let key = cache.input_key(&job()).unwrap();
     let path = cache.path(&key);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -472,7 +502,7 @@ fn unsupported_constituent_generation_is_replaced_without_relabeling_old_bytes()
     assert!(cache.admit(&key).unwrap().is_none());
     assert_eq!(std::fs::read(&path).unwrap(), old);
     let origin = worker_origin(&bytes, 303);
-    assert_eq!(cache.publish(&key, &source, &origin).unwrap(), origin);
+    assert_eq!(cache.publish(&key, &bytes, &origin).unwrap(), origin);
     let (mapped, retained) = cache.admit(&key).unwrap().unwrap();
     assert_eq!(mapped.as_ref(), bytes.as_slice());
     assert_eq!(retained, origin);
@@ -484,15 +514,13 @@ fn unsupported_constituent_generation_is_replaced_without_relabeling_old_bytes()
 fn constituent_origin_substitution_and_unbounded_extent_are_refused() {
     let cache = cache();
     std::fs::create_dir_all(&cache.cache_root).unwrap();
-    let source = cache.cache_root.join("source.o");
     let bytes = object_bytes("original");
-    std::fs::write(&source, &bytes).unwrap();
     let key = cache.input_key(&job()).unwrap();
     let origin = worker_origin(&bytes, 404);
     let wrong = worker_origin(&object_bytes("other"), 404);
-    assert!(cache.publish(&key, &source, &wrong).is_err());
+    assert!(cache.publish(&key, &bytes, &wrong).is_err());
     assert!(!cache.path(&key).exists());
-    cache.publish(&key, &source, &origin).unwrap();
+    cache.publish(&key, &bytes, &origin).unwrap();
     let original = std::fs::read(cache.path(&key)).unwrap();
     let mut mutated = original.clone();
     mutated[80..88].copy_from_slice(&u64::MAX.to_le_bytes());

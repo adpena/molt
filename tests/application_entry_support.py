@@ -10,12 +10,27 @@ from molt.backend_protocol_generated import (
     ProgramApplicationEntries,
     ProgramInitializerBody,
 )
+from molt.cli.app_export_contract import build_app_export_contract
 from molt.cli.function_records import (
     FunctionWireSeed,
     encode_function_body,
     function_body_digest,
 )
 from molt.cli.source_body_publication import read_application_entries
+
+
+def empty_app_export_contract(tmp_path: Path, entry: str) -> Path:
+    symbol = f"pyinit.{entry}"
+    contract = build_app_export_contract(
+        entry_module=entry,
+        namespace=None,
+        ir={"functions": [{"name": symbol, "params": [], "ops": []}]},
+        function_metadata={symbol: {"app_callable_bindings": []}},
+        registry_digest="d" * 64,
+    )
+    path = tmp_path / "app_export_contract.json"
+    path.write_text(json.dumps(contract), encoding="utf-8")
+    return path
 
 
 def legacy_application_entries() -> dict:

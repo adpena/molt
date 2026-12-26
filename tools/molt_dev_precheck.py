@@ -560,13 +560,14 @@ def precheck_landing(
         if request is not PrecheckMode.REPAIR or farm_host is None:
             raise DriverError("owner-approved comparison requires the farm")
         profile = molt_dev_policy.LandingMode.PRESUBMIT.backend_cargo_profile
-        trial = molt_dev_policy.red_test_gate(
-            approved_tests, config
-        ).bind_backend_profile(profile)
+        trials = [
+            gate.bind_backend_profile(profile)
+            for gate in molt_dev_policy.red_test_gates(approved_tests, config)
+        ]
         selected = [
             *(gate for gate in gates if gate.static),
             *molt_dev_policy.with_backend_prebuild(
-                [trial], config=config, profile=profile
+                trials, config=config, profile=profile
             ),
         ]
     outside_precheck = tuple(gate for gate in gates if gate not in selected)

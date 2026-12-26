@@ -86,14 +86,13 @@ pub(in crate::backend_process::owner_scans) fn entry_bindings(
     };
     // A live namespace mapping may be obtained by a dynamic call, so its
     // writes need not have a recognizable receiver in the operations below.
-    let mut open = row.own_namespace_line != 0
-        || row.own_names.is_none()
+    let mut open = row.binding_writers.is_none()
         || premise.foreign_writes.is_none()
         || premise.namespace_reflected
         || premise.code_rebinding
         || premise.frame_locals_writer.is_some();
     let writers: BTreeSet<_> = row
-        .own_names
+        .binding_writers
         .iter()
         .flatten()
         .chain(premise.foreign_writes.iter().flatten())

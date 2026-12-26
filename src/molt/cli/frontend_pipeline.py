@@ -315,7 +315,7 @@ def _prepare_frontend_analysis(
         )
         namespace_declarations[module_name] = names
         namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
-            None if row.own_names is None else frozenset(row.own_names),
+            None if row.binding_writers is None else frozenset(row.binding_writers),
             frozenset(
                 (site.line, site.col, site.end_line, site.end_col)
                 for site in row.own_namespace_deletes
@@ -1176,14 +1176,12 @@ def _prepare_frontend_pipeline(
         frontend_layer_execution_context=frontend_layer_execution_context,
         frontend_layer_runtime_hooks=frontend_layer_runtime_hooks,
     )
-    namespace_declarations = (
-        prepared_frontend_analysis.module_source_catalog.namespace_declarations
-    )
+    catalog = prepared_frontend_analysis.module_source_catalog
     premises = import_plan.module_graph_metadata.namespace_premise_by_module
     for row in import_plan.lowering_plan.modules:
-        names = namespace_declarations.get(row.name)
+        names = catalog.namespace_declarations.get(row.name)
         integration_state.module_namespace_facts[row.name] = ModuleNamespaceFacts(
-            None if row.own_names is None else frozenset(row.own_names),
+            catalog.namespace_own_writes[row.name].names,
             premises[row.name],
             row.own_namespace_line,
             names.initializer_bindings if names is not None else frozenset(),

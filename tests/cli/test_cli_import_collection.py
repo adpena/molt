@@ -3,7 +3,10 @@ from __future__ import annotations
 from tests.cli.native_link_test_support import resolve_native_artifact_plan
 from tests.cli.frontend_test_support import prepare_entry_analysis
 from tests.build_record_launcher import reported_launch_products
-from tests.application_entry_support import fixture_application_entries
+from tests.application_entry_support import (
+    empty_app_export_contract,
+    fixture_application_entries,
+)
 
 from molt.backend_protocol_generated import LeaseJobSource, ProbeJobSource
 from molt.compiler_analysis.python_function_kind import FunctionKind
@@ -112,7 +115,6 @@ from molt.cli import source_extension_runtime_imports as cli_runtime_imports
 from molt.cli import source_extensions as cli_source_extensions
 from molt.cli import syntax_facts as cli_syntax_facts
 from molt.cli import wrapper_build as cli_wrapper_build
-from molt.cli.app_export_contract import build_app_export_contract
 from molt.cli.backend_artifact_contract import (
     BackendArtifactContract,
     BackendArtifactKind,
@@ -308,22 +310,6 @@ def native_archives(
         lambda: runtime_fixture_root.path / "symbol-cache",
     )
     return catalog
-
-
-def _empty_app_export_contract(tmp_path: Path) -> Path:
-    path = tmp_path / "app_export_contract.json"
-    path.write_text(
-        json.dumps(
-            build_app_export_contract(
-                entry_module="app",
-                ir={"functions": [{"name": "pyinit.app", "params": [], "ops": []}]},
-                function_metadata={"pyinit.app": {"app_callable_bindings": []}},
-                registry_digest="d" * 64,
-            )
-        ),
-        encoding="utf-8",
-    )
-    return path
 
 
 def _rewrite_preserving_mtime(
@@ -16374,7 +16360,7 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         "split_runtime": False,
         "precompile": False,
         "wasm_facts_scanner": tmp_path / "molt-wasm-facts",
-        "app_export_contract_path": _empty_app_export_contract(tmp_path),
+        "app_export_contract_path": empty_app_export_contract(tmp_path, "app"),
         "stdlib_archive": stdlib_archive,
     }
 
@@ -16752,7 +16738,7 @@ def test_wasm_deployment_interleaving_keeps_producer_bytes_and_policy_together(
         molt_root=tmp_path,
         split_runtime=True,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
     )
     real_exports = cli_non_native_output._app_export_manifest
     generation_type = cli_non_native_output.WasmDeploymentGeneration
@@ -16952,7 +16938,7 @@ def test_prepare_non_native_build_result_keeps_shared_runtime_canonical_for_link
         split_runtime=False,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
     )
 
     assert err is None
@@ -17140,7 +17126,7 @@ def test_prepare_non_native_build_result_split_runtime_reuses_shared_runtime_sur
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
     prepared, err = cli_non_native_output._prepare_non_native_build_result(
@@ -17509,7 +17495,7 @@ def test_prepare_non_native_build_result_split_runtime_relinks_stale_native_app(
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
 
@@ -17666,7 +17652,7 @@ def test_prepare_non_native_build_result_uses_runtime_cpython_abi_provider(
         split_runtime=False,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
 
@@ -17812,7 +17798,7 @@ def test_prepare_non_native_build_result_split_runtime_uses_runtime_cpython_abi(
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
 
@@ -18085,7 +18071,7 @@ def test_prepare_non_native_build_result_split_runtime_rejects_unbacked_native_i
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
     )
 
@@ -18171,7 +18157,7 @@ def test_prepare_non_native_build_result_split_runtime_does_not_export_runtime_t
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
     )
 
     assert err is None
@@ -26771,7 +26757,7 @@ def test_failed_wasm_link_evidence_survives_private_deployment_cleanup(
         molt_root=tmp_path,
         split_runtime=split_runtime,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         resolved_capability_policy=CapabilityManifest().resolve(),
     )
     assert prepared is None and error is not None

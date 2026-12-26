@@ -2514,35 +2514,32 @@ LANDING_TIER = "pre-push"
 BUILD_RESOURCE_CLASS = "compiler-build-resource"
 
 
-def build_bound_commands(commands: Iterable[Mapping]) -> frozenset[str]:
-    """Ids of commands whose tests need a compiler build.
-
-    A build-resource command needs one, and so does every command whose
-    dependency closure reaches one (wasm.host.runner-fixtures runs only after
-    wasm.build.host). A landing's pytest consumers do not provision builds,
-    so these commands' own proof cells run their tests; a landing that ran
-    them would execute whatever binary an earlier build left (2026-11-07: a
-    WASM host five days older than its sources). A dependency the given
-    commands do not name is not provably build-free.
-    """
+def compiler_builds(commands: Iterable[Mapping]) -> dict[str, frozenset[str]]:
+    """Compiler producers needed per command, shared by importer and landing selection."""
     by_id = {str(command["id"]): command for command in commands}
-    bound: dict[str, bool] = {}
+    bound: dict[str, frozenset[str]] = {}
 
-    def needs_build(command_id: str) -> bool:
-        if command_id in bound:
-            return bound[command_id]
-        command = by_id.get(command_id)
-        bound[command_id] = True  # Unknown or cyclic: keep it with its cell.
-        if command is not None:
-            bound[command_id] = command.get(
-                "resource_class"
-            ) == BUILD_RESOURCE_CLASS or any(
-                needs_build(str(dependency))
-                for dependency in command.get("dependencies") or ()
-            )
-        return bound[command_id]
+    def visit(key: str) -> frozenset[str]:
+        if key not in bound:
+            # A missing or cyclic edge cannot establish build independence.
+            bound[key] = frozenset((key,))
+            if command := by_id.get(key):
+                direct = (
+                    bound[key]
+                    if command.get("resource_class") == BUILD_RESOURCE_CLASS
+                    else frozenset()
+                )
+                bound[key] = direct.union(
+                    *(visit(dep) for dep in command.get("dependencies") or ())
+                )
+        return bound[key]
 
-    return frozenset(command_id for command_id in by_id if needs_build(command_id))
+    return {key: visit(key) for key in by_id}
+
+
+def build_bound_commands(commands: Iterable[Mapping]) -> frozenset[str]:
+    """Only the owning cell can supply these builds; a leftover binary is not proof."""
+    return frozenset(key for key, builds in compiler_builds(commands).items() if builds)
 
 
 @dataclass(frozen=True)

@@ -389,13 +389,24 @@ impl DiscoveredSources {
                     .filter(|&line| line != 0)
                     .min()
                     .unwrap_or(0);
+                // Scanning keeps initializer writes ordered. A lowering consumer
+                // without that timeline must invalidate forwarded values for
+                // every key a mapping store could have replaced or removed.
+                let namespace = &source.namespace;
+                let binding_writers = namespace.own_writes.as_ref().and_then(|deferred| {
+                    let mut names: Vec<_> = deferred.iter().map(ToString::to_string).collect();
+                    if !namespace.initializer_writes.is_empty() {
+                        for write in &namespace.initializer_writes {
+                            names.extend(write.names.as_ref()?.iter().map(ToString::to_string));
+                        }
+                        names.sort_unstable();
+                        names.dedup();
+                    }
+                    Some(names)
+                });
                 wire::ProgramLoweringModule {
                     name: module.into(),
-                    own_names: source
-                        .namespace
-                        .own_writes
-                        .as_ref()
-                        .map(|writes| writes.iter().map(ToString::to_string).collect()),
+                    binding_writers,
                     own_namespace_line,
                     own_namespace_deletes: proven
                         .iter()
