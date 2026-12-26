@@ -3549,7 +3549,7 @@ A library error before `exec`, as for `x: list = []`, needs no report. The progr
 - a hash, an `id`, and each value computed from one;
 - a sequence or a dict that a walk over a set made, or a sort by a marked key, for its order.
 
-`len`, `in`, the set operations and `sorted` without a key remove the mark of an order. The library may branch on a marked value for its own work: `inspect.unwrap` keeps `id` values in a dict for each class with `slots=True`. **If a mark reaches the text, or a branch or an order inside an expression of the program, the request ends with `RunDependent`,** with one row in the report.
+`len`, `in` and the set operations remove the mark of an order on the set itself and on a full copy of it. `sorted` without a key removes it for strings and numbers only, because frozensets have no total order. Every other operation makes a marked value of a marked order: `list(s)[:1]`, `enumerate(s)`, `"".join(s)`, `min(s, key=len)`, `next(iter(s))`, `s.pop()`. The library may branch on a marked value for its own work: `inspect.unwrap` keeps `id` values in a dict for each class with `slots=True`. **If a mark reaches the text, or a branch or an order inside an expression of the program, the request ends with `RunDependent`,** with one row in the report.
 
 So `sorted(names, key=hash)` and `field(kw_only=hash("a") % 2 == 0)` refuse. `field(default=repr(object()))` stays, because the text does not hold the digits.
 
@@ -3565,7 +3565,7 @@ So `sorted(names, key=hash)` and `field(kw_only=hash("a") % 2 == 0)` refuse. `fi
 
 A native that needs a host fact with no answer in the record counts as one that touches the machine. A missing row costs a text and never gives the host's answer.
 
-**Budget.** One request has 1,000,000 steps. A native is charged by the size of its result before it runs, so `list(range(10**9))` ends as `Steps`. The memory of a child has a cap with the same cause. The result of `sum(range(10**12))` is small and the call runs for hours, so a child also has a limit on processor time, with the cause `Time`: 100 times what a full step budget takes in slice 3. The machine decides this one, so the build does not keep the answer. `Steps` in an expression replaces the innermost expression, as for the machine. The initializers have a budget of their own: they need about 200,000 to 240,000 bytecodes, and one bytecode can be five steps.
+**Budget.** One request has 1,000,000 steps. A native is charged by the size of its result before it runs, so `list(range(10**9))` ends as `Steps`. The memory of a child has a cap with the same cause. The result of `sum(range(10**12))` is small and the call runs for hours, so a child also has a limit on processor time, with the cause `Time`: 100 times what a full step budget takes in slice 3. **`Time` stops the build with an error that names the class.** The speed of a machine must not decide what a program does. `Steps` in an expression replaces the innermost expression, as for the machine. The initializers have a budget of their own: they need about 200,000 to 240,000 bytecodes, and one bytecode can be five steps.
 
 **The start state** holds `re`, `dataclasses`, `typing` and `inspect`. The initializers run with no variables, no arguments, an empty `sys.path` and isolated `sys.flags`.
 
@@ -3635,13 +3635,13 @@ Code objects from `compile` are HF-1546, after slice 5.
 **The mapping,** as CPython has it on all four versions:
 
 - A name at the top of the text is read in the locals, then the globals, then the builtins. Each binding and `del` goes to the locals. Any mapping can be the locals, so a read or a store can run code of the program. Only `KeyError` means "absent".
-- **A name is global in the whole top if the top declares it `global`, or if a walrus binds it inside a comprehension or a generator of the top.** Then its reads skip the locals, and each binding and `del` goes to the globals: `exec("K = 4\n[K := i for i in (9,)]", g, l)` never touches `l`. A plain walrus goes to the locals.
+- **A name is global in the whole top when the symbol table marks it so in the top block** (`symtable.rs:1489`). That is a `global` at the top, a `global` in any nested scope, also one that never runs, and a walrus inside a comprehension or a generator of the top. Then its reads skip the locals, and each binding and `del` goes to the globals: `exec("K = 4\n[K := i for i in (9,)]", g, l)` never touches `l`. A plain walrus goes to the locals.
 - A function, a class body and a generator read the globals and the builtins only, and a `global` name in them is a write to the globals. An inlined comprehension reads as the top does.
 - With no arguments the globals are those of the calling frame, and the locals are what `locals()` gives there. In a comprehension at module or class level that is a copy.
 - `locals()` in the text is the mapping itself. The functions of the text have the module as `__globals__`.
 - **One body serves every call.** The top uses the lowering of a class body, `NamespaceGet` and then the globals, with the locals in the place of the class namespace. The runtime passes them as it passes the globals.
 
-**The write fact. It must land with the runtime change: without it the program is wrong.** The site publishes its globals and its locals, each as `Fresh` (a dict display), `Module(M)` (`globals()` or no argument in `M`, `m.__dict__` and `vars(m)` of a known module) or `Unknown`. The text publishes three sets of names:
+**The write fact. It must land with the runtime change: without it the program is wrong.** The site publishes its globals and its locals apart, each as `Fresh` (a dict display), `Module(M)` (`globals()`, `m.__dict__` and `vars(m)` of a known module), `Class(C)` or `Unknown`. Globals not given are `Module(M)`, in every frame: `def f(): exec("global K\nK = 3")` changes the module. Globals given without locals: the locals are the globals, also in a function and in a class body. Neither given, or `locals()`: the locals are `Module(M)` at the top of a module and `Class(C)` in a class body. In a function they are `Fresh` from 3.13. On 3.12 they are the one dict that `locals()` gives in that frame, so they are `Unknown` unless the build follows that dict. The site reads keywords too: from 3.13 `exec(text, locals=x)` is legal. A `*args` or `**kwargs` is `Unknown`. The text publishes three sets of names:
 
 | Set | Names | Written in |
 | --- | --- | --- |
@@ -3649,18 +3649,22 @@ Code objects from `compile` are HF-1546, after slice 5.
 | Global | The global names of the top and of each nested scope, and `__builtins__`, which `exec` itself inserts when it is absent | The globals |
 | Own namespace | What the rule for module code gives for `globals()`, `locals()` and `vars()` in the text | Both, because that rule does not tell them apart |
 
+- **Each write is a store or a delete, as the text states it.** A read of a field needs "the slot has a value", so a delete is a fact of its own.
 - `Module(M)`: a foreign write of each name in `M`. If `M` is `builtins`, it sets `foreign_writes_builtins`.
-- `Unknown`: a foreign write of each name in every module, `foreign_writes_builtins`, and a store of that member on every object, because `p.__dict__` can be the mapping. `exec("x = 'text'", {}, p.__dict__)` changes the field `x` of `p`.
+- `Class(C)`: a write of each name in the namespace of `C`, and none in the module. `class C:` with `x = 1` and `exec("x = 2")` gives `C.x == 2`.
+- `Unknown`: a foreign write of each name in every module and class, `foreign_writes_builtins`, a write of that member on every object, and a write of that key in each dict that can be the mapping. `exec("x = 'text'", {}, p.__dict__)` changes the field `x` of `p`, and `exec("K = 2", {}, d)` changes `d["K"]`.
 - The text also reads both mappings by name, so no store of `M` is dead.
 
-**Module code has the rule for a read of its own namespace, and a text uses it.** `namespace_builtin_use` and `own_namespace_use` (`namespace_summary.rs:2249` and `:3069`): a mapping that is only read writes nothing, a literal key writes that key, and a mapping that escapes writes every name. `__globals__` and `f_globals` have their rule in the same file (`:2231`). **One rule there is right only because of today's refusal, and must change in this slice:** `call_write_dependencies` (`:930`) says that `eval` and `exec` only read a mapping that they receive. So `exec("K = 2", globals())` gives no write row today. The call must give the rows above, and every name when the build has no text for it.
+**Module code has the rule for a read of its own namespace, and a text uses it.** `namespace_builtin_use` and `own_namespace_use` (`namespace_summary.rs:2249` and `:3069`): a mapping that is only read writes nothing, a literal key writes that key, and a mapping that escapes writes every name. `__globals__` and `f_globals` have their rule in the same file (`:2231`). **Two rules there must change in this slice.** `module_value_use` (`:2340`) takes `sys.modules[__name__]` for the module of the code. In a text `__name__` comes from the mappings of the call: with `{}` it is `"builtins"`, so that module is `Unknown` in a text. The runtime admits such a text today; whether main gives a wrong result there is not measured. The other rule is right only because of today's refusal: `call_write_dependencies` (`:930`) says that `eval` and `exec` only read a mapping that they receive. So `exec("K = 2", globals())` gives no write row today. The call must give the rows above, and every name when the build has no text for it.
 
 **Files.** `text_calls.rs`; `source_bodies/module_initializer/text.rs` and `class.rs`; `namespace_summary.rs`; `closed_world/program_texts.rs` and `transfer/`; `owner_scans/program/filesystem/text_bodies.rs`; the text of HF-1408 above. Nothing under `src/molt/frontend`. **Kill lines:** one lost namespace premise in a program with no such call; more than 0 bytes in hello; more than 5 % on the 1,450 ns that `eval` of a literal costs today.
 
 **Test programs.** `eval_locals_scope`, `exec_locals_mapping`, `exec_locals_shadowing`, `exec_class_body_locals`, `exec_class_scope` and `exec_in_function_locals` in `tests/differential/basic` lose the mark of an expected failure. `exec_eval_compile_capability_errors` keeps it, because it also prints a code object of `compile`. One new program has a compiled function that reads `K` after each of these, and prints it:
 
 - `exec("K = 2", {}, m.__dict__)`; the same through a dict that the build does not know; `exec("global K\ndel K", globals(), {})`.
-- `exec("[K := i for i in range(3)]", globals(), {})`, the same with `eval`, and with a generator; `K` at the top beside such a walrus.
+- `exec("[K := i for i in range(3)]", globals(), {})`, the same with `eval`, and with a generator; `K` at the top beside such a walrus; `exec("def f():\n global K\nK = 7", globals(), {})`.
+- In a function: `exec("global K\nK = 3")`, `exec("K = 2", globals())`, and `d = locals(); exec("Z = 2"); d.get("Z")`, which is 2 on 3.12 and `None` from 3.13. In a class body: `exec("J = 2", globals())`, which changes the module and not the class.
+- A class with `x = 1`, then `exec("x = 2")`, `exec("del x")` and `exec("x = 2", globals(), locals())`; `exec("del x", {}, p.__dict__)`; `exec("K = 2", locals=m.__dict__)` from 3.13; `exec("import sys\nsys.modules[__name__].len = lambda x: 7", {})`, then `len(())`.
 - `exec("globals()['K'] = 2", globals(), {})` and `exec("locals().update(K=2)", globals())`.
 - `exec("len = lambda x: 7", vars(builtins))`, then `len(())`; `exec("x = 'text'", {}, p.__dict__)`, then `p.x`.
 - `except ... as K`, `import os as K`, `type K = int`, a class body with `global K`, and `K: int = 2`, each over `globals()`; `exec("def f(): return K", globals(), ns)`; a mapping with `__missing__`; one that raises `ValueError`; `len` in the locals.
@@ -3698,7 +3702,7 @@ Each is a case of `MissCause`, with its source range. The site raises at run tim
 | `NotAClassStatement`, new | `make_dataclass(...)` with arguments that a program computes, and a user function that calls `dataclass` |
 | `Machine`, new | The library itself touched the machine to make the text, or reached a native with no statement |
 | `RunDependent`, new | A value that can differ between two runs reached the text or decided an expression |
-| `Time`, new | The limit on processor time ended |
+| `Time`, new | The limit on processor time ended. The build stops |
 | `Steps` | The budget or the memory ended |
 
 ### What the solver owns
