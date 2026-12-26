@@ -13,7 +13,6 @@ import os
 import platform
 import re
 import shutil
-import subprocess
 from collections.abc import Collection
 from pathlib import Path
 
@@ -33,6 +32,7 @@ from molt.cli.cargo_build_reads import (
     uncovered_build_inputs,
 )
 from molt.cli.cargo_execution import _cargo_build_env, _run_resolved_cargo_plan
+from molt.cli.command_runtime import _run_completed_command
 from molt.cli.diagnostic_text import cargo_failure_summary
 from molt.cli.models import PinnedCArchive, PinnedCPlan
 from molt.cli.native_symbol_inspection import _native_archive_global_symbol_facts
@@ -160,12 +160,12 @@ def _system_include_roots(plan: RuntimeCargoPlan) -> tuple[Path, ...]:
         if wasi is None
         else [str(wasi.driver), "--no-default-config", "--sysroot", str(wasi.sysroot)]
     )
-    result = subprocess.run(
+    result = _run_completed_command(
         [*compiler, "-E", "-v", "-x", "c", os.devnull],
         env=plan.environment,
+        cwd=None,
         capture_output=True,
-        text=True,
-        errors="replace",
+        memory_guard_prefix="MOLT_BUILD",
         timeout=60,
     )
     _, found, rest = result.stderr.partition("#include <...> search starts here:\n")
