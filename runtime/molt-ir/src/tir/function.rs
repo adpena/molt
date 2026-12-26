@@ -634,13 +634,12 @@ impl TirModule {
     /// A module whose table is exactly its bodies, in order: `functions[i]`
     /// is row `i`. A document with extern rows uses [`Self::from_document`].
     pub fn with_own_table(name: impl Into<String>, mut functions: Vec<TirFunction>) -> Self {
-        let rows = functions
-            .iter()
-            .map(|function| crate::FunctionIR {
-                name: function.name.clone(),
-                ..crate::FunctionIR::default()
-            })
-            .collect::<Vec<_>>();
+        let table = crate::FunctionTable::from_rows(functions.iter().map(|function| {
+            (
+                function.name.as_str(),
+                crate::function_table::FunctionRowKind::Body,
+            )
+        }));
         let ids = (0..functions.len())
             .map(crate::FunctionId::from_index)
             .collect();
@@ -648,7 +647,7 @@ impl TirModule {
             names: Self::merge_names(&mut functions),
             name: name.into(),
             functions,
-            table: crate::FunctionTable::of(&rows),
+            table,
             ids,
         }
     }
@@ -834,5 +833,11 @@ mod tests {
         let module = TirModule::with_own_table("test_module", vec![f1, f2]);
         assert_eq!(module.name, "test_module");
         assert_eq!(module.functions.len(), 2);
+        assert_eq!(module.table.len(), 2);
+        for id in module.table.ids() {
+            assert!(module.table.defines(id));
+            assert_eq!(module.ids[id.index()], id);
+            assert_eq!(module.table.symbol(id), module.functions[id.index()].name);
+        }
     }
 }

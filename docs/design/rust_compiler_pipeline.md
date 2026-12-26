@@ -1558,8 +1558,14 @@ working build in the red period.
 Open: the switch deletes the hand-off that starts the resident driver. Before
 the switch the owner of whole-image binding must state what starts a build
 miss. That owner names an image builder (admit, bind, seal, judge, publish)
-that the launcher calls. It has no design
-yet.
+that the launcher calls. Two off-main experiments inform that work.
+At `340041a431`, the image prototype reaches native publication but does
+not feed bound answers back into bodies or judge the result. In the
+solver at `fdf31676d7`, `import_for` can return a cached module before
+checking whether the requester may see it. Replay both requester orders,
+including parent packages. Compare site refusals and effects as well as
+admitted modules. Reaching a resource limit must leave the run incomplete.
+Neither experiment establishes the launcher contract.
 
 **Risks.** Poison handling touches every pass. A fact can encode a case
 again under another name. A subtlety the donor handled can surface late,
@@ -1590,6 +1596,37 @@ revalidate the writer set and translate the ID with the owning module before
 sealing. No candidate authorizes host dispatch. Keep the mixed publication
 refusal until the switch. Extending its metadata would create a second
 consumer and would leave the old discovery in the path.
+
+#### Reusing verified fragments and refusals
+
+One corpus invocation fixes the target, platform and pass selection.
+For each imported module, retain the last answer under its held source
+and full initializer context. A verified fragment keeps its bodies for the
+image consumer. Compute its storage counters and index nonempty declines
+once at verification. The profiler and the per-program report share that
+measurement. Building a TIR module now projects body names directly into
+the function table, without constructing a second vector of empty IR
+functions.
+
+A lowering refusal retains only its sites. Count those sites for every
+affected selector and keep the missing lift and verification stages.
+`reused` still counts successful modules. `timings.reused_refusals` counts
+avoided lowering attempts and `footprint_us` accounts for measurement
+separately from verification. Entry modules, invalid bodies and compiler
+faults cannot supply an import answer. A failed publication clears the
+retained set. The source fence still runs on every selector.
+
+On 2026-12-26, eleven alternating pairs of fresh dev-fast compiler
+processes each ran 30 different file selectors per workload. Excluding
+timings, all program rows and both census summaries matched `61dc9c612f`.
+With one refused import containing 30 conditional annotations, lowering
+calls fell from 61 to 32, median lowering time from 10.50 to 3.06 ms and
+retired instructions from 1.62 to 1.48 billion. Median process wall was
+90 vs 80 ms at 10 ms resolution. Importing `bench/pgo_training.py` took
+1.52 vs 1.50 billion instructions. The held-out eight-module mix took
+1.73 vs 1.72 billion and 100 ms both ways. Peak RSS differed by less than
+0.1 MiB on each. These are fragment qualification costs. The experiment
+says nothing about installed build speed or generated code quality.
 
 #### Namespace writes shared by lowering and publication
 
