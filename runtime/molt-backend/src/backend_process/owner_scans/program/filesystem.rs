@@ -21,7 +21,7 @@ use molt_discovery::closed_world::program::{
 };
 use molt_discovery::filesystem::{
     FileEntry, FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch,
-    SearchExtent, SearchPlan,
+    ProviderCheck, ProviderLookups, ProviderPathKind, SearchExtent, SearchPlan,
 };
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::deterministic_hash::HashSet;
@@ -135,6 +135,7 @@ impl DiscoveredSources {
         &self,
         roots: &RootTable,
         selectors: &[wire::ProgramEntrySelector],
+        lookups: ProviderLookups,
     ) -> Result<wire::ProgramFilesystemResult, String> {
         let plan = self
             .lowering
@@ -238,6 +239,24 @@ impl DiscoveredSources {
             })
             .collect::<Result<_, String>>()?;
         Ok(wire::ProgramFilesystemResult {
+            lookups: lookups
+                .into_paths()
+                .map(|(path, check, kind)| {
+                    Ok(wire::ProgramProviderLookup {
+                        exact: check == ProviderCheck::Entry,
+                        path: path
+                            .into_os_string()
+                            .into_string()
+                            .map_err(|_| "non-UTF-8 provider path")?,
+                        kind: match kind {
+                            ProviderPathKind::Unlisted => wire::ProgramLookupKind::Unlisted,
+                            ProviderPathKind::Absent => wire::ProgramLookupKind::Absent,
+                            ProviderPathKind::Directory => wire::ProgramLookupKind::Directory,
+                            ProviderPathKind::File => wire::ProgramLookupKind::File,
+                        },
+                    })
+                })
+                .collect::<Result<_, String>>()?,
             support,
             rejected_entry: None,
             undiagnosed: Vec::new(),
@@ -253,7 +272,17 @@ impl DiscoveredSources {
     /// cold and edited builds alike. A previous build record only proves a
     /// reusable input and cannot validate a changed source as current.
     pub(super) fn validate(&self) -> Result<(), String> {
-        self.validate_providers()?;
+        self.validate_with(None)
+    }
+
+    fn validated_lookups(&self) -> Result<ProviderLookups, String> {
+        let lookups = ProviderLookups::default();
+        self.validate_with(Some(&lookups))?;
+        Ok(lookups)
+    }
+
+    fn validate_with(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
+        self.validate_providers(lookups)?;
         if let Some(root) = &self.sdk_root {
             for (_, portions) in self.namespaces.values() {
                 for path in portions.iter().filter(|path| path.starts_with(root)) {
@@ -479,10 +508,10 @@ impl DiscoveredSources {
         })
     }
 
-    fn validate_providers(&self) -> Result<(), String> {
+    fn validate_providers(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
         let mut fresh =
             FilesystemResolver::new(&self.cwd, self.target).map_err(|error| error.to_string())?;
-        let search = fresh.search_plan(&self.search);
+        let search = fresh.search_plan(&self.search).observing(lookups);
         validate_module_entries(&search, &self.entry_modules)?;
         for (selector, admitted) in &self.entry_files {
             validate_file_entry(
@@ -491,6 +520,7 @@ impl DiscoveredSources {
                 self.stdlib_source_root.as_deref(),
                 selector,
                 admitted,
+                lookups,
             )?;
         }
         for (name, before) in &self.resolved {
@@ -559,9 +589,10 @@ fn validate_file_entry(
     stdlib_root: Option<&Path>,
     selector: &Path,
     admitted: &FileEntry,
+    lookups: Option<&ProviderLookups>,
 ) -> Result<(), String> {
     let current = search
-        .file_entry(cwd, selector, stdlib_root)
+        .file_entry(cwd, selector, stdlib_root, lookups)
         .map_err(|error| error.to_string())?;
     if current != *admitted {
         return Err(format!(
@@ -2351,7 +2382,7 @@ impl OwnerSession {
             && prior.request.as_ref().is_some_and(|(policy, platform)| {
                 policy.as_ref() == input && platform == &request.target_sys_platform
             })
-            && prior.validate().is_ok()
+            && let Ok(lookups) = prior.validated_lookups()
         {
             self.begin(request.operation);
             let held = StagedFilesystemRevision {
@@ -2359,7 +2390,7 @@ impl OwnerSession {
                 base: Some(Arc::clone(&prior)),
                 sources: prior,
             };
-            return self.hold_graph(request, input, target, &roots, held);
+            return self.hold_graph(request, input, target, &roots, held, lookups);
         }
         let mut search = SearchPlan::new(roots.paths(&input.search)?);
         if let Some(policy) = &input.sdk_search {
@@ -2482,6 +2513,7 @@ impl OwnerSession {
                 });
             }
             return Ok(unheld(wire::ProgramFilesystemResult {
+                lookups: Vec::new(),
                 entries,
                 module_names: names,
                 modules,
@@ -2597,6 +2629,7 @@ impl OwnerSession {
                 ..
             }) => {
                 return Ok(unheld(wire::ProgramFilesystemResult {
+                    lookups: Vec::new(),
                     entries: Vec::new(),
                     modules: Vec::new(),
                     module_names: Vec::new(),
@@ -2610,6 +2643,7 @@ impl OwnerSession {
             }
             Err(DiscoveryError::Input(_)) if !undiagnosed.is_empty() => {
                 return Ok(unheld(wire::ProgramFilesystemResult {
+                    lookups: Vec::new(),
                     entries: Vec::new(),
                     modules: Vec::new(),
                     module_names: Vec::new(),
@@ -2626,8 +2660,8 @@ impl OwnerSession {
         let sources =
             Arc::get_mut(&mut staged.sources).ok_or("unpublished graph already shared")?;
         sources.request = Some((Box::new(input.clone()), request.target_sys_platform.clone()));
-        sources.validate()?;
-        self.hold_graph(request, input, target, &roots, staged)
+        let lookups = sources.validated_lookups()?;
+        self.hold_graph(request, input, target, &roots, staged, lookups)
     }
 
     fn hold_graph(
@@ -2637,13 +2671,14 @@ impl OwnerSession {
         target: TargetMinor,
         roots: &RootTable,
         staged: StagedFilesystemRevision,
+        lookups: ProviderLookups,
     ) -> Result<wire::ProgramRevisionResponse, String> {
         let projection = Instant::now();
         let sources = &staged.sources;
         let plan = sources
             .lowering_projection()
             .ok_or("filesystem revision did not settle a lowering plan")?;
-        let selection = sources.selection(roots, &input.selectors)?;
+        let selection = sources.selection(roots, &input.selectors, lookups)?;
         self.program.work.projection_us = projection.elapsed().as_micros() as u64;
         self.program.revision = Some(request.revision);
         self.program.target = Some((target, request.target_sys_platform.clone()));
@@ -3295,6 +3330,7 @@ impl DiscoveryStage<'_> {
                     self.sdk_sources.source_root(),
                     selector,
                     admitted,
+                    None,
                 )?;
             }
             if !rejected.capture.is_current() {
@@ -3472,7 +3508,7 @@ pub(super) fn discover(
         let (source, policy, selection) = match entry {
             DiscoveryEntry::File(selector) => {
                 let selected = plan
-                    .file_entry(&cwd, &selector, stage.sdk_sources.source_root())
+                    .file_entry(&cwd, &selector, stage.sdk_sources.source_root(), None)
                     .map_err(|error| error.to_string())?;
                 let Some(binding) =
                     source_policy(&selected.name, &selected.file, selected.is_package)?

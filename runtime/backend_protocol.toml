@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 61
+version = 62
 
 [[enum]]
 name = "OpenNamespaceWrite"
@@ -1178,12 +1178,27 @@ fields = [
   { name = "refusal", type = "ProgramResolutionRefusal?" },
 ]
 
+[[enum]]
+name = "ProgramLookupKind"
+doc = "A provider candidate observed by the resolver. An unlisted directory precludes reuse."
+variants = ["absent", "file", "directory", "unlisted"]
+
+[[struct]]
+name = "ProgramProviderLookup"
+doc = "An exact lexical lookup that can change the selected provider. Alias siblings and script ancestors can lie outside the module roots."
+fields = [
+  { name = "path", type = "str" },
+  { name = "kind", type = "ProgramLookupKind" },
+  { name = "exact", type = "bool", doc = "The parent listing must match the entry spelling. Initializers use direct metadata." },
+]
+
 [[struct]]
 name = "ProgramFilesystemResult"
 doc = "The held graph for the same operation as the lowering plan. Every module reference is a slot into `module_names`, which serves reflection and messages only."
 fields = [
   { name = "import_redirects", type = "ProgramImportRedirects" },
   { name = "module_names", type = "[str]" },
+  { name = "lookups", type = "[ProgramProviderLookup]", doc = "Sorted provider evidence from this validation, empty for unheld results." },
   { name = "modules", type = "[ProgramFilesystemModule]", doc = "One row per slot of `module_names`." },
   { name = "entries", type = "[ProgramEntryResolution]" },
   { name = "refusals", type = "[ProgramResolutionRefusal]" },

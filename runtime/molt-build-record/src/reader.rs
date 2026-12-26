@@ -5,7 +5,8 @@
 //! Python process starts. A hit needs every row to hold; the lowest changed row
 //! decides the miss, independent of thread timing (I5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -183,6 +184,31 @@ struct RowScratch {
     target: PathScratch,
     digest_buffer: Vec<u8>,
     memo: ProbeMemo,
+    names: EntryNames,
+}
+
+/// Directory names are case-sensitive import facts even on a folding
+/// filesystem. Read each demanded parent at most once per checking worker.
+/// An unsuccessful enumeration cannot certify either presence or absence.
+#[derive(Default)]
+struct EntryNames(BTreeMap<u32, BTreeSet<OsString>>);
+
+impl EntryNames {
+    fn contains(&mut self, parent: u32, path: &Path) -> Option<bool> {
+        use std::collections::btree_map::Entry;
+        let names = match self.0.entry(parent) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let names = fs::read_dir(path.parent()?)
+                    .ok()?
+                    .map(|item| item.map(|child| child.file_name()))
+                    .collect::<io::Result<_>>()
+                    .ok()?;
+                entry.insert(names)
+            }
+        };
+        Some(names.contains(path.file_name()?))
+    }
 }
 
 /// One row of the record, in row-index order.
@@ -253,23 +279,39 @@ impl Row<'_> {
             Row::Directory(row) => (stat_token(path).as_ref() != Some(&row.token))
                 .then_some(MissKind::DirectoryChanged),
             Row::Probe(row) => {
+                let node = &certificate.record.paths[row.path as usize];
                 let current = resolved_probe(
-                    &certificate.record.paths[row.path as usize],
+                    node,
                     path.as_os_str().as_bytes(),
                     cwd.as_os_str().as_bytes(),
                     &mut scratch.memo,
                 );
                 let holds = match (row.kind, current) {
-                    (ProbeKind::Absent, ProbeOutcome::Absent) => true,
+                    (ProbeKind::Absent | ProbeKind::EntryAbsent, ProbeOutcome::Absent) => true,
+                    // A differently spelled sibling can satisfy stat() even
+                    // though the importer's exact entry is still absent.
+                    (ProbeKind::EntryAbsent, ProbeOutcome::Resolved { .. }) => {
+                        scratch.names.contains(node.parent, path) == Some(false)
+                    }
                     (ProbeKind::Failed, ProbeOutcome::Failed(errno)) => row.errno == errno,
-                    (ProbeKind::Resolved, ProbeOutcome::Resolved { path, file_type }) => {
+                    (
+                        ProbeKind::Resolved | ProbeKind::EntryResolved,
+                        ProbeOutcome::Resolved {
+                            path: resolved,
+                            file_type,
+                        },
+                    ) => {
                         row.file_type == file_type
+                            && (row.kind != ProbeKind::EntryResolved
+                                || scratch.names.contains(node.parent, path) == Some(true))
                             && if row.target == row.path {
-                                scratch.path.bytes == path
+                                scratch.path.bytes == resolved
                             } else {
                                 certificate
                                     .expand(row.target, &mut scratch.target)
-                                    .is_some_and(|expected| expected.as_os_str().as_bytes() == path)
+                                    .is_some_and(|expected| {
+                                        expected.as_os_str().as_bytes() == resolved
+                                    })
                             }
                     }
                     _ => false,
@@ -1198,6 +1240,45 @@ mod tests {
         assert_eq!(
             kind(check(&record_path, &key, &scratch.path)),
             Some(MissKind::Unreadable)
+        );
+    }
+
+    #[test]
+    fn exact_names_do_not_follow_case_only_renames() {
+        let scratch = Scratch::new("case-rename");
+        let root = scratch.path.canonicalize().unwrap();
+        let old = root.join("widget.py");
+        let new = root.join("Widget.py");
+        let output = root.join("out");
+        fs::write(&old, b"value = 1").unwrap();
+        fs::write(&output, b"image").unwrap();
+        let mut record = record_for(&root, &output, &old, [7; 32]);
+        let path = record.files[0].path;
+        record.directories.clear();
+        record.probes[0].kind = ProbeKind::EntryAbsent;
+        record.probes.push(ProbeRow {
+            path,
+            kind: ProbeKind::EntryResolved,
+            errno: 0,
+            target: path,
+            file_type: 0o100000, // S_IFREG on both Darwin and Linux
+        });
+        let certificate = BuildInputCertificate {
+            path_lengths: path_lengths(&record.paths).unwrap(),
+            record,
+            publication_sha256: None,
+        };
+        fs::write(root.join("Absent.py"), b"other spelling").unwrap();
+        assert_eq!(certificate.validate(&root), Ok(()));
+        fs::rename(&old, &new).unwrap();
+        let reason = if old.exists() {
+            MissKind::LookupChanged
+        } else {
+            MissKind::FileChanged
+        };
+        assert_eq!(
+            certificate.validate(&root),
+            Err(Miss::at(reason, Some(&old)))
         );
     }
 

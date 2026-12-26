@@ -120,8 +120,8 @@ variants = ["bundle", "environment"]
 
 [[enum]]
 name = "ProbeKind"
-doc = "What one strict lookup (`realpath(strict=True)` and `stat`) found."
-variants = ["absent", "failed", "resolved"]
+doc = "Strict path lookup. Entry probes also require exact directory spelling, even on case-insensitive volumes."
+variants = ["absent", "failed", "resolved", "entry_absent", "entry_resolved"]
 
 [[enum]]
 name = "EntryKind"
@@ -176,7 +176,7 @@ fields = [
 
 [[struct]]
 name = "ProbeRow"
-doc = "A lookup the build made, with its outcome."
+doc = "A lookup the build made, including passed-over import providers, with its observed outcome."
 fields = [
   { name = "path", type = "u32" },
   { name = "kind", type = "ProbeKind" },

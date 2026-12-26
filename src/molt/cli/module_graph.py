@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
@@ -18,6 +19,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
+from molt import input_report
 from molt._python_release_generated import CPYTHON_C_MODULES, CPYTHON_RELEASES
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
@@ -835,6 +837,18 @@ def _prepare_import_plan(
         raise ValueError(f"Syntax error in {filename}: {error}")
     if response.lowering is None or response.lowering.plan is None:
         raise ValueError("the compiler omitted the program's lowering plan")
+    for lookup in selection.lookups:
+        if lookup.kind == "absent":
+            input_report.report_absent(lookup.path, exact=lookup.exact)
+        elif lookup.kind == "unlisted":
+            input_report.refuse(f"incomplete provider listing: {lookup.path}")
+        else:
+            observed = input_report.report_probe(lookup.path, exact=lookup.exact)
+            expected = stat.S_IFREG if lookup.kind == "file" else stat.S_IFDIR
+            if input_report.active() and (
+                observed is None or not observed[0] or observed[1] != expected
+            ):
+                input_report.refuse(f"provider changed during the build: {lookup.path}")
     plan: ProgramLoweringPlan = response.lowering.plan
     if (
         len(selection.entries) != 1

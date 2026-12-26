@@ -4681,10 +4681,13 @@ identities still match. A publication fence that detects a missed change
 discards the database and retains the last accepted graph for the recovery
 build. Record success against the committed output identities.
 
-The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
-lookup under explicit search roots. Its sibling `resolve_real_module` can
-search ancestor directories after a miss. Use the confident query for the
-filesystem question where independent runtime controls agree. Molt's target
+The pinned ty resolver validates search roots and module names. Its
+`resolve_real_module_confident` still lets a partial `py.typed` marker
+extend a regular package in runtime mode. CPython's `PathFinder` stops there.
+Use one component walk over Ruff's retained directory entries for import
+syntax and string requests. A regular package narrows the next component to
+its own directory. Only namespace portions accumulate across roots. Record
+the paths consulted by this walk for early cutoff (HF-1534). Molt's target
 policy supplies the compiled native providers and dynamic import obligations.
 The same resolver admits file, module and configured entries against the
 request's working directory, safe-path policy and ordered roots. A declared

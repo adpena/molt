@@ -245,7 +245,22 @@ conflict:
   external owner establishes process-tree closure; no age-based reclaimer or
   alternate scratch lifecycle is introduced.
 
-**Import lookup scope.** A successful `PythonImportTopology.probe` consumes the
+**Import lookup scope.** The Rust provider fence projects each held graph's
+lookup premises into the same record on cold and retained requests.
+Simple and dotted imports consult the same Ruff database. A module
+filename or package directory requires its exact spelling. CPython checks
+the package initializer by direct metadata, even in a directory with only
+search permission. An absent earlier provider stays
+absent in the record even if it appears between selection and publication.
+The launcher checks the exact path before reusing the binary. When a
+lookup resolves, the reader checks spelling against the parent directory
+once per worker, so a case-only rename cannot keep the previous provider
+alive on a case-insensitive volume. Absent paths need no enumeration when
+the strict lookup still misses. If Ruff could
+not list an admitted directory, the build cannot publish a reusable record
+because restoring access can change the provider (HF-1534).
+
+A successful `PythonImportTopology.probe` consumes the
 selected path's resolved target and file type. Its existing exact probe report
 captures those facts; it does not consume the other entries in the parent.
 Internal directory observations and operation-local validation remain intact.

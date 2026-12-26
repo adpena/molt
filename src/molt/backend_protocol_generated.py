@@ -310,6 +310,9 @@ type ProgramResolutionRefusalKind = Literal[
     "module_not_found_error",
 ]
 
+# A provider candidate observed by the resolver. An unlisted directory precludes reuse.
+type ProgramLookupKind = Literal["absent", "file", "directory", "unlisted"]
+
 # The remaining evidence or runtime protocol required at a lowering site.
 type ProgramLoweringImportRequirement = Literal[
     "resolve_at_runtime", "execute_runtime_protocol", "read_star_exports"
@@ -1382,6 +1385,17 @@ class ProgramEntryResolution(
     refusal: ProgramResolutionRefusal | None
 
 
+class ProgramProviderLookup(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An exact lexical lookup that can change the selected provider. Alias siblings and script ancestors can lie outside the module roots."""
+
+    path: str
+    kind: ProgramLookupKind
+    # The parent listing must match the entry spelling. Initializers use direct metadata.
+    exact: bool
+
+
 class ProgramFilesystemResult(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -1389,6 +1403,8 @@ class ProgramFilesystemResult(
 
     import_redirects: ProgramImportRedirects
     module_names: tuple[str, ...]
+    # Sorted provider evidence from this validation, empty for unheld results.
+    lookups: tuple[ProgramProviderLookup, ...]
     # One row per slot of `module_names`.
     modules: tuple[ProgramFilesystemModule, ...]
     entries: tuple[ProgramEntryResolution, ...]

@@ -196,7 +196,9 @@ class FactSink(Protocol):
 
     def directory(self, path: Path | str, token: StatToken | None) -> None: ...
 
-    def probe(self, path: Path | str, outcome: ProbeOutcome) -> None: ...
+    def probe(
+        self, path: Path | str, outcome: ProbeOutcome, *, exact: bool = False
+    ) -> None: ...
 
     def refuse(self, reason: str) -> None: ...
 
@@ -548,8 +550,10 @@ def _merge_worker_fact(sink: FactSink, entry: list[Any]) -> None:
         _, name, token = entry
         sink.directory(name, None if token is None else StatToken.from_payload(token))
     elif kind is WorkerFactKind.PROBE:
-        _, name, outcome = entry
-        sink.probe(name, None if outcome is None else (outcome[0], outcome[1]))
+        _, name, outcome, exact = entry
+        sink.probe(
+            name, None if outcome is None else (outcome[0], outcome[1]), exact=exact
+        )
     elif kind is WorkerFactKind.REFUSE:
         sink.refuse(entry[1])
     elif kind is WorkerFactKind.BUILD_OUTPUT:
@@ -605,12 +609,14 @@ def _report_file_fact(
         _worker_log([WorkerFactKind.FILE, os.fspath(path), token, sha256])
 
 
-def _report_probe_fact(path: Path | str, outcome: ProbeOutcome) -> None:
+def _report_probe_fact(
+    path: Path | str, outcome: ProbeOutcome, *, exact: bool = False
+) -> None:
     sink = _SINK
     if sink is not None:
-        sink.probe(path, outcome)
+        sink.probe(path, outcome, exact=exact)
     else:
-        _worker_log([WorkerFactKind.PROBE, os.fspath(path), outcome])
+        _worker_log([WorkerFactKind.PROBE, os.fspath(path), outcome, exact])
 
 
 class _ReadCapture:
@@ -912,12 +918,19 @@ def report_directory(path: Path | str) -> None:
         _worker_log([WorkerFactKind.DIRECTORY, os.fspath(path), token])
 
 
-def report_probe(path: Path | str) -> ProbeOutcome:
+def report_absent(path: Path | str, *, exact: bool) -> None:
+    """Retain an observed absence even when a new provider has since appeared."""
+    report_use(path, kind=WorkerFactKind.PROBE)
+    if active():
+        _report_probe_fact(path, None, exact=exact)
+
+
+def report_probe(path: Path | str, *, exact: bool = False) -> ProbeOutcome:
     report_use(path, kind=WorkerFactKind.PROBE)
     if not active():
         return None
     outcome = resolved_probe(path)
-    _report_probe_fact(path, outcome)
+    _report_probe_fact(path, outcome, exact=exact)
     return outcome
 
 

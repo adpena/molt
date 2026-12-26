@@ -387,6 +387,16 @@ pub(crate) enum ProgramResolutionRefusalKind {
     ModuleNotFoundError,
 }
 
+/// A provider candidate observed by the resolver. An unlisted directory precludes reuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramLookupKind {
+    Absent,
+    File,
+    Directory,
+    Unlisted,
+}
+
 /// The remaining evidence or runtime protocol required at a lowering site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1383,12 +1393,24 @@ pub(crate) struct ProgramEntryResolution {
     pub(crate) refusal: Option<ProgramResolutionRefusal>,
 }
 
+/// An exact lexical lookup that can change the selected provider. Alias siblings and script ancestors can lie outside the module roots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramProviderLookup {
+    pub(crate) path: String,
+    pub(crate) kind: ProgramLookupKind,
+    /// The parent listing must match the entry spelling. Initializers use direct metadata.
+    pub(crate) exact: bool,
+}
+
 /// The held graph for the same operation as the lowering plan. Every module reference is a slot into `module_names`, which serves reflection and messages only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramFilesystemResult {
     pub(crate) import_redirects: ProgramImportRedirects,
     pub(crate) module_names: Vec<String>,
+    /// Sorted provider evidence from this validation, empty for unheld results.
+    pub(crate) lookups: Vec<ProgramProviderLookup>,
     /// One row per slot of `module_names`.
     pub(crate) modules: Vec<ProgramFilesystemModule>,
     pub(crate) entries: Vec<ProgramEntryResolution>,
