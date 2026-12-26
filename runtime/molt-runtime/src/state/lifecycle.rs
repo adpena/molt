@@ -577,6 +577,7 @@ fn clear_runtime_callback_roots(
     changed |= modules.drain(state);
     changed |= modules_clear_runtime_state(py, state);
     changed |= crate::object::builders::clear_class_builder(py, state);
+    changed |= state.intrinsic_functions.clear(py);
     changed |= crate::object::gc::gc_clear_api_roots(py);
     changed |= platform_clear_runtime_state(py, state);
     changed |= io_clear_runtime_state(py, state);
@@ -1522,6 +1523,7 @@ fn clear_special_cache(_py: &PyToken<'_>, state: &RuntimeState) -> bool {
     let slots = vec![
         &state.special_cache.awaitable_await,
         &state.special_cache.weakref_callback_descriptor,
+        &state.special_cache.text_table,
         &state.special_cache.instance_dict_descriptor,
         &state.special_cache.instance_weakref_descriptor,
     ];

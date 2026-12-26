@@ -877,6 +877,61 @@ pub(crate) fn molt_class_finish_statement_attached_body(
     })
 }
 
+/// The end of a pinned `class` statement whose class the runtime owns
+/// (`docs/design/foundation/import_native_class_binding.md`). Store what the
+/// body bound on that class and return it.
+pub(crate) fn molt_class_publish_statement_attached_body(
+    py: &PyToken<'_>,
+    class: u64,
+    namespace: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let none = MoltObject::none().bits();
+        let (Some(class_ptr), Some(namespace)) = (
+            obj_from_bits(class)
+                .as_ptr()
+                .filter(|ptr| unsafe { object_type_id(*ptr) == TYPE_ID_TYPE }),
+            obj_from_bits(namespace)
+                .as_ptr()
+                .filter(|ptr| unsafe { object_type_id(*ptr) == TYPE_ID_DICT }),
+        ) else {
+            return raise_exception(py, BuiltinExc::SystemError, "invalid pinned class");
+        };
+        let Some(entries) = (unsafe {
+            crate::object::ops_dict::dict_snapshot(
+                py,
+                namespace,
+                crate::object::ops_dict::DictSnapshotKind::Entries,
+            )
+        }) else {
+            return none;
+        };
+        // The cells close over the class. Every other member is data that the
+        // class has, or a function whose body it waits for.
+        let cells = [
+            (crate::NameId::DunderClasscell, class),
+            (crate::NameId::DunderClassdictcell, unsafe {
+                crate::class_dict_bits(class_ptr)
+            }),
+        ];
+        for &[name, value] in entries.as_chunks::<2>().0 {
+            let id = crate::NameId::from_bits(py, name);
+            if let Some((_, cell_value)) = cells.iter().find(|(cell, _)| id == Some(*cell)) {
+                let Some(cell) = crate::object::cells::cell_ptr_from_bits(value) else {
+                    return raise_exception(py, BuiltinExc::SystemError, "invalid class cell");
+                };
+                unsafe { crate::object::cells::cell_replace_value(py, cell, *cell_value) };
+                continue;
+            }
+            if super::pinned_members::bind_pinned_body(py, value).is_err() {
+                return none;
+            }
+        }
+        inc_ref_bits(py, class);
+        class
+    })
+}
+
 pub(crate) fn molt_class_verify_cell_attached_body(
     py: &PyToken<'_>,
     name: u64,

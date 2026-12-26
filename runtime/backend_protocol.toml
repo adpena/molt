@@ -732,7 +732,6 @@ fields = [
   { name = "filename", type = "str" },
   { name = "mode", type = "ProgramInitializerMode" },
   { name = "requires_app_bindings", type = "bool", doc = "This entry must publish its final host callable binding decisions." },
-  { name = "package_directory", type = "str?" },
   { name = "global_layout", type = "[str]" },
   { name = "import_hook", type = "ProgramImportHook" },
   { name = "frame_locals", type = "ProgramFrameLocals" },
@@ -752,7 +751,7 @@ variants = ["canonical", "observe_frame"]
 [[enum]]
 name = "ProgramInitializerMode"
 doc = "How the admitted module enters the program."
-variants = ["script", "script_unless_spawning", "imported", "main", "main_unless_spawning"]
+variants = ["imported", "main", "main_unless_spawning"]
 
 [[struct]]
 name = "ProgramFixedImport"
@@ -1309,6 +1308,14 @@ fields = [
 ]
 
 [[struct]]
+name = "ProgramTexts"
+doc = "The texts that the build compiled for `eval` and `exec`."
+fields = [
+  { name = "bodies", type = "[ProgramInitializerBody]" },
+  { name = "report", type = "[str]", doc = "One line for each call: how many texts it has, and why it has no more." },
+]
+
+[[struct]]
 name = "ProgramRevisionResponse"
 doc = "The resident program holds complete source coordinates and unresolved observations for each reported entry."
 fields = [
@@ -1316,6 +1323,7 @@ fields = [
   { name = "initializers", type = "[ProgramInitializerResult]" },
   { name = "callables", type = "[ProgramCallableResult]" },
   { name = "application_entries", type = "[ProgramInitializerBody]?" },
+  { name = "texts", type = "ProgramTexts?", doc = "Present with the application entries." },
   { name = "lowering", type = "ProgramLoweringResult?" },
   { name = "filesystem", type = "ProgramFilesystemResult?" },
 ]

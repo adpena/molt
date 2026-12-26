@@ -5,7 +5,7 @@ use crate::object::memoryview::{
     memoryview_adjust_format, memoryview_assign_slice, memoryview_is_index_key,
     memoryview_read_item_at, memoryview_slice, memoryview_write_item_at,
 };
-use crate::object::ops_string::wtf8_step;
+use molt_obj_model::text_storage::step as wtf8_step;
 
 #[cfg(test)]
 mod comparison_consumer_tests;
@@ -240,7 +240,13 @@ pub(crate) fn index_impl(
                         }
                     };
                 }
-                if !builtin_only && !crate::object::iterable::builtin_receiver(_py, obj_ptr) {
+                // Native aliases expose the common parameter substitution
+                // descriptor. They have no dedicated container read below.
+                if matches!(
+                    object_type_id(obj_ptr),
+                    TYPE_ID_UNION | TYPE_ID_GENERIC_ALIAS
+                ) || (!builtin_only && !crate::object::iterable::builtin_receiver(_py, obj_ptr))
+                {
                     if let Some(method) = match crate::builtins::attr::lookup_special_method(
                         _py,
                         obj_bits,

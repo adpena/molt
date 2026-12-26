@@ -491,15 +491,8 @@ pub(crate) unsafe fn construct_regular_class(
 ) -> u64 {
     unsafe {
         let class_bits = MoltObject::from_ptr(class).bits();
-        if crate::builtins::structseq::disallows_instantiation(py, class) {
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                &format!(
-                    "cannot create '{}' instances",
-                    crate::builtins::structseq::native_name(py, class_bits)
-                ),
-            );
+        if crate::object::class_storage::refuse_instantiation(py, class) {
+            return MoltObject::none().bits();
         }
         // The exact class's vectorcall can reuse an immutable input. Calling
         // the declaring __new__ descriptor still performs a fresh allocation.

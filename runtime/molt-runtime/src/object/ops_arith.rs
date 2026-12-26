@@ -2105,7 +2105,7 @@ pub(super) fn binary_type_error(
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
 
-fn is_union_operand(_py: &PyToken<'_>, obj: MoltObject) -> bool {
+pub(crate) fn is_union_operand(_py: &PyToken<'_>, obj: MoltObject) -> bool {
     if obj.is_none() {
         return true;
     }
@@ -2117,6 +2117,7 @@ fn is_union_operand(_py: &PyToken<'_>, obj: MoltObject) -> bool {
             object_type_id(ptr),
             TYPE_ID_TYPE | TYPE_ID_GENERIC_ALIAS | TYPE_ID_UNION
         ) || crate::builtins::types::sentinel::is_sentinel(ptr)
+            || crate::builtins::types::typing::is_alias(ptr)
     }
 }
 
@@ -2130,7 +2131,7 @@ pub(crate) fn union_slot_result(py: &PyToken<'_>, lhs: u64, rhs: u64) -> u64 {
     }
 }
 
-fn build_union_type(py: &PyToken<'_>, lhs: MoltObject, rhs: MoltObject) -> u64 {
+pub(crate) fn build_union_type(py: &PyToken<'_>, lhs: MoltObject, rhs: MoltObject) -> u64 {
     use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
     use crate::object::seq_access::pin_tuple;
 

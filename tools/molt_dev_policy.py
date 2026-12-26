@@ -460,6 +460,7 @@ class PrerequisiteKind(StrEnum):
     TOOLCHAIN = "toolchain"
     PINNED_ASSET = "pinned asset"
     EXECUTION_CELL = "execution cell"
+    EXECUTION_HOST = "answer from host"
 
 
 @dataclass(frozen=True)
@@ -480,6 +481,14 @@ class Deferred:
     command: SelectedGate
     missing: tuple[Prerequisite, ...]
     owner: CellId | None
+
+    @property
+    def unanswered(self) -> bool:
+        """Every host of this gate's cell is silent. Only such a gate may stay
+        unproven in a landing (owner, 2026-12-25)."""
+        return bool(self.missing) and all(
+            item.kind is PrerequisiteKind.EXECUTION_HOST for item in self.missing
+        )
 
     def record(self) -> dict:
         return {

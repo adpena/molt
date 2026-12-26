@@ -208,6 +208,7 @@ extern PyObject *PySys_GetObject(const char *name);
 #define Py_FAILURE -1
 
 #include <_molt_python_version.generated.h>
+#include "shared/_molt_pyc_magic.generated.h"
 /* CPython 3.13 added `with_exceptions`. An earlier target always raises. */
 extern int _PyLong_AsByteArray(PyLongObject *v, unsigned char *bytes, size_t n, int little_endian, int is_signed, int with_exceptions);
 #if PY_VERSION_HEX < 0x030d0000
@@ -2257,8 +2258,9 @@ static inline void _molt_py_set_size(PyObject *obj, Py_ssize_t size) {
  * ======================================================================== */
 
 #ifndef Py_STRINGIFY
-#define Py_STRINGIFY(x) #x
-#define Py_XSTRINGIFY(x) Py_STRINGIFY(x)
+/* CPython pymacro.h: the argument is expanded first. */
+#define _Py_XSTRINGIFY(x) #x
+#define Py_STRINGIFY(x) _Py_XSTRINGIFY(x)
 #endif
 
 #ifndef Py_UNREACHABLE
@@ -2396,12 +2398,14 @@ static inline PyObject *PyImport_ExecCodeModuleWithPathnames(const char *name, P
     return PyImport_ExecCodeModule(name, co);
 }
 
+#ifdef MOLT_PYC_MAGIC_NUMBER_TOKEN
 static inline long PyImport_GetMagicNumber(void) {
-    return 3531;
+    return MOLT_PYC_MAGIC_NUMBER_TOKEN;
 }
+#endif
 
 static inline const char *PyImport_GetMagicTag(void) {
-    return "cpython-312";
+    return "cpython-" Py_STRINGIFY(PY_MAJOR_VERSION) Py_STRINGIFY(PY_MINOR_VERSION);
 }
 
 static inline int PyImport_ImportFrozenModuleObject(PyObject *name) {
@@ -3319,13 +3323,6 @@ static inline void Py_SetPath(const wchar_t *path) {
 #endif
 #ifndef Py_MATH_NAN
 #define Py_MATH_NAN ((double)NAN)
-#endif
-
-/* ---- Py_STRINGIFY ---- */
-
-#ifndef Py_STRINGIFY
-#define _Py_STRINGIFY(x) #x
-#define Py_STRINGIFY(x) _Py_STRINGIFY(x)
 #endif
 
 /* Py_ABS, Py_MIN, Py_MAX, Py_MEMBER_SIZE, Py_ARRAY_LENGTH

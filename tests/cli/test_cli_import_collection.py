@@ -1404,6 +1404,7 @@ def test_backend_ir_isolate_import_is_bounded_by_runtime_dispatch_roots(
             tmp_path, plan, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION.minor
         ),
         entry_module="demo",
+        entry_execution_kind="script",
         module_graph=module_graph,
         logical_source_path_by_module={
             name: str(path) for name, path in module_graph.items()
@@ -1485,6 +1486,7 @@ def test_backend_ir_isolate_import_roots_runtime_support_closure(
             tmp_path, plan, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION.minor
         ),
         entry_module="demo",
+        entry_execution_kind="script",
         module_graph=module_graph,
         logical_source_path_by_module={
             name: str(path) for name, path in module_graph.items()
@@ -1605,6 +1607,7 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
             tmp_path, plan, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION.minor
         ),
         entry_module="demo",
+        entry_execution_kind="script",
         module_graph=module_graph,
         logical_source_path_by_module={
             name: str(path) for name, path in module_graph.items()
@@ -6077,23 +6080,6 @@ def test_compiled_source_init_publishes_before_capture_and_rebinding(
     const_strings = {
         op["out"]: op["s_value"] for op in init_ops if op["kind"] == "const_str"
     }
-    spec_indices = [
-        index
-        for index, op in enumerate(init_ops)
-        if op["kind"] == "call"
-        and op.get("s_value") == "molt_module_initialization_spec"
-    ]
-    assert len(spec_indices) == 1
-    spec_index = spec_indices[0]
-    module_value, spec_value = init_ops[spec_index]["args"]
-    assert module_value == envelope["publication"]["module_value"]
-    spec_constructor = next(op for op in init_ops if op.get("out") == spec_value)
-    assert spec_constructor["kind"] == "call_func"
-    spec_type = next(
-        op for op in init_ops if op.get("out") == spec_constructor["args"][0]
-    )
-    assert spec_type["kind"] == "call"
-    assert spec_type["s_value"] == "molt_importlib_module_spec_type"
     assert not any(
         op["kind"] == "module_set_attr"
         and const_strings.get(op["args"][1]) == "__spec__"
@@ -6102,7 +6088,7 @@ def test_compiled_source_init_publishes_before_capture_and_rebinding(
     enter_index = next(
         index for index, op in enumerate(init_ops) if op["kind"] == "trace_enter_slot"
     )
-    assert enter_index < spec_index < frame_locals_index
+    assert enter_index < frame_locals_index
     provider_symbol = compiled_symbols.module_init_symbol("nativepkg._provider")
     provider_index = next(
         index
@@ -6493,7 +6479,9 @@ def test_entry_source_identity_survives_json_and_explicit_main_registry_alias() 
         for op in function["ops"]
     )
     registry = BACKEND_IR._build_module_registry(
+        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         entry_module="application",
+        entry_execution_kind="script",
         module_graph={"application": Path("/virtual/application.py")},
         logical_source_path_by_module={"application": "/virtual/application.py"},
         namespace_portions_by_module={},

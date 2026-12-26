@@ -13,6 +13,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple, TypedDict
 
+from molt._python_release_generated import CPYTHON_C_MODULES
+from molt.cli.models import ModuleSourceRole
+from molt.target_python import TargetPythonVersion
 from molt._intrinsic_symbols import (
     INTRINSIC_MANIFEST_FINGERPRINT,
     RUNTIME_ROOTS,
@@ -82,9 +85,9 @@ def _optional_row_index(
     return value
 
 
-# Modules whose registry kind is RuntimeBuiltin: the runtime itself
-# participates in their construction (sys populates argv/stdio during
-# publication).  They still initialize through MODULE_INIT_TABLE.
+# The runtime itself participates in the construction of these two (sys
+# populates argv/stdio during publication), so every build initializes them.
+# They still initialize through MODULE_INIT_TABLE.
 RUNTIME_BUILTIN_MODULES = frozenset({"sys", "builtins"})
 
 
@@ -98,6 +101,9 @@ class ModuleRegistryEntry:
     is_stdlib_provider: bool
     init_symbol: str = ""
     alias_of: str = ""
+    # On the `__main__` row of a program that runs a module by name (`-m`):
+    # that module. Its row gives `__main__` its spec. A script has none.
+    runs_module: str = ""
     deps: tuple[str, ...] = ()
     is_package: bool = False
     origin: str = ""
@@ -164,6 +170,10 @@ class ModuleRegistryEntry:
             raise ValueError(
                 f"registry entry '{self.name}' has alias_of but kind '{self.kind}'"
             )
+        if self.runs_module and (self.name != "__main__" or self.kind != "source"):
+            raise ValueError(
+                f"registry entry '{self.name}' cannot run module '{self.runs_module}'"
+            )
 
 
 @dataclass(frozen=True)
@@ -173,6 +183,7 @@ class ModuleRegistryRow:
     kind: ModuleRegistryKind
     kind_code: int
     parent: int | None
+    # The provider of an alias, or the module that `__main__` runs by name.
     alias_target: int | None
     init_symbol: str
     flags: int
@@ -234,7 +245,8 @@ class ModuleRegistry:
         return None if row_id is None else self.rows[row_id]
 
     def _terminal_row(self, row: ModuleRegistryRow) -> ModuleRegistryRow:
-        while row.alias_target is not None:
+        while row.kind == "alias":
+            assert row.alias_target is not None
             row = self.rows[row.alias_target]
         return row
 
@@ -427,6 +439,8 @@ def build_module_registry(
         alias_target: int | None = None
         if entry.kind == "alias":
             alias_target = id_by_name[entry.alias_of]
+        elif entry.runs_module:
+            alias_target = id_by_name[entry.runs_module]
         flags = 0
         if entry.kind == "extension":
             flags |= MODULE_FLAG_REINIT_RESURRECT
@@ -491,8 +505,26 @@ def build_module_registry(
     )
 
 
-def runtime_builtin_kind(name: str) -> ModuleRegistryKind:
-    return "runtime_builtin" if name in RUNTIME_BUILTIN_MODULES else "source"
+def compiled_module_kind(
+    name: str,
+    *,
+    source_role: ModuleSourceRole,
+    has_init: bool,
+    target_python: TargetPythonVersion,
+) -> ModuleRegistryKind:
+    """Kind of a row with a compiled body.
+
+    A provider of a module that CPython implements in C is a built-in module:
+    the runtime gives it `BuiltinImporter`, the origin `built-in` and no
+    `__file__` (HF-1407). A row without a body cannot be imported.
+    """
+    if name in RUNTIME_BUILTIN_MODULES or (
+        has_init
+        and source_role == "stdlib"
+        and name in CPYTHON_C_MODULES[target_python.short]
+    ):
+        return "runtime_builtin"
+    return "source"
 
 
 def check_registry_json_payload(payload: Mapping[str, object]) -> list[str]:

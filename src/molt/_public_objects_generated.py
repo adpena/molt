@@ -152,6 +152,12 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_compile_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "compile", "compile", "builtins"
     ),
+    "molt_eval_builtin": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "eval", "eval", "builtins"
+    ),
+    "molt_exec_builtin": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "exec", "exec", "builtins"
+    ),
     "molt_del_attr_name": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "delattr", "delattr", "builtins"
     ),
@@ -218,23 +224,29 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "__lazy_import__",
         "builtins",
     ),
+    "molt_importlib_builtin_importer_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE, "BuiltinImporter", "BuiltinImporter", "_frozen_importlib"
+    ),
+    "molt_importlib_frozen_importer_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE, "FrozenImporter", "FrozenImporter", "_frozen_importlib"
+    ),
+    "molt_importlib_module_spec_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE, "ModuleSpec", "ModuleSpec", "_frozen_importlib"
+    ),
+    "molt_importlib_path_finder_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE, "PathFinder", "PathFinder", "_frozen_importlib_external"
+    ),
+    "molt_importlib_loader_basics_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE,
+        "_LoaderBasics",
+        "_LoaderBasics",
+        "_frozen_importlib_external",
+    ),
     "molt_importlib_import_transaction": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "__import__",
         "__import__",
         "builtins",
-    ),
-    "molt_importlib_module_from_spec": PublicObjectIdentity(
-        PublicObjectKind.FUNCTION,
-        "module_from_spec",
-        "module_from_spec",
-        "_frozen_importlib",
-    ),
-    "molt_importlib_spec_from_loader": PublicObjectIdentity(
-        PublicObjectKind.FUNCTION,
-        "spec_from_loader",
-        "spec_from_loader",
-        "_frozen_importlib",
     ),
     "molt_isinstance": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
@@ -1187,6 +1199,27 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_path_splitroot_ex",
         "posix",
     ),
+    "molt_typing_idfunc": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "_idfunc", "_idfunc", "_typing"
+    ),
+    "molt_imp_find_frozen": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "find_frozen",
+        "find_frozen",
+        "_imp",
+    ),
+    "molt_imp_override_multi_interp_extensions_check": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_override_multi_interp_extensions_check",
+        "_override_multi_interp_extensions_check",
+        "_imp",
+    ),
+    "molt_imp_set_lazy_attributes": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_set_lazy_attributes",
+        "_set_lazy_attributes",
+        "_imp",
+    ),
 }
 
 # Public bindings whose call with exactly the intrinsic's positional arity is a
@@ -1221,6 +1254,8 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.callable": "molt_callable_builtin",
     "builtins.chr": "molt_chr",
     "builtins.compile": "molt_compile_builtin",
+    "builtins.eval": "molt_eval_builtin",
+    "builtins.exec": "molt_exec_builtin",
     "builtins.delattr": "molt_del_attr_name",
     "builtins.dir": "molt_dir_builtin",
     "builtins.divmod": "molt_divmod_builtin",
@@ -1519,4 +1554,14 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_env_unsetenv": PublicCallSignature(("name",), (), (), (), (), None, None),
     "molt_os_exit": PublicCallSignature((), ("status",), (), (), (), None, None),
     "molt_path_normpath": PublicCallSignature((), ("path",), (), (), (), None, None),
+    "molt_typing_idfunc": PublicCallSignature(("x",), (), (), (), (), None, None),
+    "molt_imp_find_frozen": PublicCallSignature(
+        ("name",), (), (), ("withdata",), ("False",), None, None
+    ),
+    "molt_imp_override_multi_interp_extensions_check": PublicCallSignature(
+        ("override",), (), (), (), (), None, None
+    ),
+    "molt_imp_set_lazy_attributes": PublicCallSignature(
+        ("modobj", "name"), (), (), (), (), None, None
+    ),
 }

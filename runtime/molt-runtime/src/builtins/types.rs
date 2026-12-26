@@ -42,9 +42,12 @@ pub(crate) mod keyword_metadata;
 pub(crate) mod module_spec;
 pub(crate) mod native_constructors;
 pub(crate) mod native_descriptors;
+mod pinned_members;
 #[cfg(test)]
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
+pub(crate) mod typing;
+pub use typing::{molt_typing_idfunc, molt_typing_types};
 pub(crate) mod wrappers;
 
 pub use class_construction::*;
@@ -63,22 +66,22 @@ pub(crate) use dynamic_class_attr::dynamic_class_attribute_class;
 pub use dynamic_class_attr::*;
 pub use keyword_metadata::*;
 pub(crate) use keyword_metadata::{HARD_KEYWORDS, keyword_contains};
-pub(crate) use module_spec::alloc_module_spec;
+pub(crate) use module_spec::module_spec_suffix_value;
 pub(crate) use module_spec::molt_importlib_module_spec_type_attached_body;
-pub(crate) use module_spec::{
-    commit_module_spec_suffix_namespace, module_spec_suffix_value,
-    module_spec_suffix_value_from_namespace, stage_module_spec_suffix_namespace,
-};
+pub(crate) use module_spec::{alloc_module_spec, builtin_module_spec};
 pub use native_descriptors::*;
+pub(crate) use pinned_members::complete_pinned_function;
+pub use pinned_members::{
+    molt_importlib_bootstrap_external_function, molt_importlib_bootstrap_function,
+};
 pub use wrappers::*;
 pub use {
     module_spec::molt_importlib_module_spec_cached_get,
-    module_spec::molt_importlib_module_spec_cached_set,
+    module_spec::molt_importlib_module_spec_cached_set, module_spec::molt_importlib_module_spec_eq,
     module_spec::molt_importlib_module_spec_has_location_get,
     module_spec::molt_importlib_module_spec_has_location_set,
     module_spec::molt_importlib_module_spec_init, module_spec::molt_importlib_module_spec_parent,
     module_spec::molt_importlib_module_spec_repr, module_spec::molt_importlib_module_spec_type,
-    module_spec::molt_importlib_suffixes,
 };
 
 macro_rules! define_types_runtime_state {
@@ -124,6 +127,20 @@ define_types_runtime_state! {
     mappingproxy_class,
     simplenamespace_class,
     sentinel_class,
+    ast_base,
+    ast_load,
+    ast_node_types,
+    typing_typevar,
+    typing_paramspec,
+    typing_typevartuple,
+    typing_args,
+    typing_kwargs,
+    typing_alias,
+    typing_generic,
+    typing_no_default_type,
+    typing_no_default,
+    typing_constevaluator,
+
     stat_result_class,
     capsule_class,
     cell_class,
@@ -141,24 +158,16 @@ define_types_runtime_state! {
     cell_contents_set_fn,
     cell_contents_delete_fn,
     module_spec_class,
-    module_spec_init_fn,
-    module_spec_parent_fn,
-    module_spec_cached_get_fn,
-    module_spec_cached_set_fn,
-    module_spec_has_location_get_fn,
-    module_spec_has_location_set_fn,
-    module_spec_suffix_namespace,
-    module_spec_suffix_bound,
-    compiled_loader_base_class,
     compiled_loader_builtin_class,
     compiled_loader_frozen_class,
     compiled_loader_singleton,
     compiled_extension_loader_class,
     path_finder_class,
-    file_finder_class,
+    loader_basics_class,
+    pinned_functions,
 }
 
-fn types_state(_py: &PyToken<'_>) -> &'static TypesRuntimeState {
+pub(crate) fn types_state(_py: &PyToken<'_>) -> &'static TypesRuntimeState {
     &runtime_state(_py).types
 }
 
@@ -340,7 +349,9 @@ pub(crate) fn init_cached_runtime_class_with_base(
         {
             return runtime_class_init_failed(_py, class_bits, name);
         }
-        if let Some(module) = native_module {
+        let static_module = native_module
+            .filter(|_| semantics.origin() == crate::object::class_storage::ClassOrigin::Static);
+        if let Some(module) = native_module.filter(|_| static_module.is_none()) {
             let key = crate::NameId::DunderModule.owned_bits(_py);
             let value = crate::dynamic_attr_name_bits(_py, module.as_bytes());
             let (Some(key), Some(value)) = (key, value) else {
@@ -365,7 +376,7 @@ pub(crate) fn init_cached_runtime_class_with_base(
             }
         }
         if unsafe { crate::object::class_finish_definition(_py, class_ptr) }.is_err()
-            || !unsafe { semantics.apply(_py, class_ptr) }
+            || !unsafe { semantics.apply_with_static_module(_py, class_ptr, static_module) }
         {
             return runtime_class_init_failed(_py, class_bits, name);
         }

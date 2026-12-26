@@ -238,7 +238,7 @@ mod tests {
     use crate::closed_world::premise::ANY_CALLBACK_WITHOUT_STORES;
     use crate::closed_world::scan::{ModuleContext, ScanUnit, scan_unit};
     use crate::closed_world::tests::tree_of;
-    use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+    use crate::closed_world::transfer::{CodeRebinding, ModuleEvaluation, UnitEntry, UnitPolicy};
 
     #[test]
     fn source_tables_transfer_between_workers_and_share_lazy_ssa() {
@@ -282,7 +282,7 @@ mod tests {
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
-            imported_as: None,
+            entry: UnitEntry::MODULE,
             native_class_preparation: false,
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,

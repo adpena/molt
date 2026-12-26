@@ -6655,7 +6655,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_TRACE_REQUIRE_INTRINSIC",
       "output_neutral": false,
       "owner": "runtime/molt-runtime/src/intrinsics/registry.rs",
-      "summary": "Set to 1 to print molt intrinsic_resolve: and molt require_intrinsic: lines with the requested name, argument type and resolution status on stderr for every runtime intrinsic lookup; read once per process, and unset or any other value prints nothing.",
+      "summary": "Set to 1 to print molt require_intrinsic: lines with the requested name, argument type and resolution status on stderr for every runtime intrinsic lookup; read once per process, and unset or any other value prints nothing.",
       "values": []
     },
     {
@@ -6665,7 +6665,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_TRACE_RUNTIME_INIT",
       "output_neutral": false,
       "owner": "runtime/molt-runtime/src/state/runtime_state.rs",
-      "summary": "Set to 1 to print [molt runtime_init] +<total>us (d<delta>us) <stage> on stderr for every runtime initialization stage (enter, state_allocated, intrinsics_registered, capabilities, ok and the others); tools/cold_start_decompose.py and tools/startup_bench.py set it to 1 to collect per-stage medians, it is read once per process, and unset or any other value prints nothing.",
+      "summary": "Set to 1 to print [molt runtime_init] +<total>us (d<delta>us) <stage> on stderr for every runtime initialization stage (enter, state_allocated, capabilities, ok and the others); tools/cold_start_decompose.py and tools/startup_bench.py set it to 1 to collect per-stage medians, it is read once per process, and unset or any other value prints nothing.",
       "values": []
     },
     {

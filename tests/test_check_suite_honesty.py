@@ -75,7 +75,7 @@ def guard():
 REAL_FAIL_TEST = "tests/differential/basic/classmethod_staticmethod.py"
 REAL_PASS_TEST = "tests/differential/basic/kwonly_method_return.py"
 # A real by-design (too-dynamic) test path.
-REAL_BYDESIGN_TEST = "tests/differential/basic/exec_locals_scope.py"
+REAL_BYDESIGN_TEST = "tests/differential/basic/exec_locals_mapping.py"
 
 
 @pytest.fixture

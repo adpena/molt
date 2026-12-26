@@ -105,6 +105,9 @@ fn ensure_debug_sigtrap_handler() {}
 pub(crate) struct SpecialCache {
     pub(crate) awaitable_await: AtomicU64,
     pub(crate) weakref_callback_descriptor: AtomicU64,
+    /// The code of each text that the build compiled for one `eval` or
+    /// `exec` call (`builtins/functions/text_calls.rs`).
+    pub(crate) text_table: AtomicU64,
     /// CPython 3.15 shares one `__dict__` and one `__weakref__` getset,
     /// declared on `object`, among every heap type that adds the capability.
     pub(crate) instance_dict_descriptor: AtomicU64,
@@ -327,6 +330,7 @@ impl SpecialCache {
         Self {
             awaitable_await: AtomicU64::new(0),
             weakref_callback_descriptor: AtomicU64::new(0),
+            text_table: AtomicU64::new(0),
             instance_dict_descriptor: AtomicU64::new(0),
             instance_weakref_descriptor: AtomicU64::new(0),
         }
@@ -442,7 +446,6 @@ pub(crate) struct RuntimeState {
     /// Unique across the process; never reused, unlike `identity`.
     serial: u64,
     pub(crate) gc: crate::object::gc::GcRuntimeState,
-    pub(crate) gc_running: AtomicBool,
     pub(crate) gc_last_failure: AtomicU8,
     /// CPython's interpreter `finalizing` fact (`sys.is_finalizing()`): set
     /// once the atexit phase has run, before module and root teardown, in
@@ -459,7 +462,7 @@ pub(crate) struct RuntimeState {
     /// Interpreter-owned canonical module dictionary with lazy compiled-module
     /// initialization/transaction metadata. Owned by builtins::module_table.
     pub(crate) module_table: OnceLock<crate::builtins::module_table::ModuleTable>,
-    pub(crate) intrinsic_registry_module: AtomicPtr<u8>,
+    pub(crate) intrinsic_functions: crate::intrinsics::registry::IntrinsicFunctions,
     /// Owned exception classes indexed by `ExcKind` code (slot 0 is invalid).
     pub(crate) exception_kind_slots: [AtomicU64; molt_obj_model::ExcKind::SLOTS],
     pub(crate) exceptions: ExceptionsRuntimeState,
@@ -601,7 +604,6 @@ impl RuntimeState {
             reference_document: OnceLock::new(),
             recursion_limit: AtomicU64::new(super::recursion::DEFAULT_RECURSION_LIMIT as u64),
             gc: crate::object::gc::GcRuntimeState::new(pending_work.clone()),
-            gc_running: AtomicBool::new(false),
             gc_last_failure: AtomicU8::new(0),
             interpreter_finalizing: AtomicBool::new(false),
             builtin_classes: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
@@ -614,7 +616,7 @@ impl RuntimeState {
             interpreter_builtins: crate::builtins::module_table::InterpreterBuiltinsNamespace::new(
             ),
             module_table: OnceLock::new(),
-            intrinsic_registry_module: AtomicPtr::new(std::ptr::null_mut()),
+            intrinsic_functions: crate::intrinsics::registry::IntrinsicFunctions::new(),
             exception_kind_slots: [const { AtomicU64::new(0) }; molt_obj_model::ExcKind::SLOTS],
             exceptions: ExceptionsRuntimeState::new(),
             codec_error_handlers: Mutex::new({
@@ -1907,13 +1909,6 @@ fn initialize_runtime_state(
     runtime_reset_for_init(gil.token(), state);
     trace_runtime_init("runtime_reset_for_init");
 
-    // Register synthetic _intrinsics module so stdlib .py files can import it.
-    {
-        let nested = GilGuard::new();
-        crate::intrinsics::registry::register_intrinsics_module(nested.token());
-    }
-    trace_runtime_init("intrinsics_registered");
-
     #[cfg(feature = "stdlib_serial")]
     molt_runtime_serial::bridge::init_vtable();
     trace_runtime_init("serial_vtable");
@@ -2356,10 +2351,7 @@ pub(crate) fn molt_runtime_reset_for_testing() {
     // `runtime_state_tls()`.
     clear_thread_runtime_state();
 
-    // Clear the intrinsic registry's one-shot flags so the next init can
-    // re-register intrinsics into a fresh builtins module.  Without this,
-    // BUILTINS_MODULE_PTR holds a dangling pointer to the destroyed module
-    // and the manifest publication state prevents re-setting the manifest.
+    // The next runtime registers its own application resolver.
     crate::intrinsics::registry::reset_for_testing();
 }
 

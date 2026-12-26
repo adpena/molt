@@ -3,7 +3,8 @@
 Generate the versioned CPython stdlib top-level union baseline.
 
 This script is the single writer for `tools/stdlib_module_union.py`, its
-per-version siblings and `src/molt/_python_release_generated.py`. It derives
+per-version siblings, `src/molt/_python_release_generated.py` and the runtime's
+`pyc_magic_generated.rs`. It derives
 the data for each supported version from the CPython source revision pinned in
 `config/cpython_regrtest_sources.toml`, never from a host interpreter, whose
 build may drop or add files:
@@ -14,7 +15,9 @@ build may drop or add files:
    where `importlib.util.find_spec(name).submodule_search_locations` points on
    an unmodified install;
 3. `.py` modules and packages: every `.py` file under `Lib/` whose top-level
-   name is a module name; an `__init__.py` names its package.
+   name is a module name; an `__init__.py` names its package;
+4. the pyc magic number token: `Include/internal/pycore_magic_number.h`, in
+   each version whose `Include` tree lists that header.
 
 `config/cpython_stdlib_snapshot.json` holds those inputs with a receipt per
 input (tag, revision, path, git object id, sha256), so `--check` and `--write`
@@ -86,6 +89,11 @@ from molt.target_python_policy import (  # noqa: E402
 
 OUT_PATH = ROOT / "tools" / "stdlib_module_union.py"
 OUT_RELEASE_PATH = ROOT / "src" / "molt" / "_python_release_generated.py"
+OUT_PYC_MAGIC_PATH = (
+    ROOT
+    / "runtime/molt-runtime/src/builtins/platform_importlib_ffi/pyc_magic_generated.rs"
+)
+OUT_PYC_MAGIC_C_PATH = ROOT / "include/molt/shared/_molt_pyc_magic.generated.h"
 SNAPSHOT_PATH = ROOT / "config" / "cpython_stdlib_snapshot.json"
 PINS_PATH = CPYTHON_SOURCES
 # Derived from the single admission policy
@@ -114,6 +122,9 @@ EVIDENCE_PATHS = (
     ("unicode_type_implementation", "Objects/unicodectype.c"),
     ("unicode_database_implementation", "Modules/unicodedata.c"),
 )
+# Headers that only some versions have. The receipted `Include` tree of a version
+# lists the header, with its blob id, exactly when that version must supply it.
+HEADER_EVIDENCE = (("pyc_magic", "internal/pycore_magic_number.h"),)
 HEADER_PATH = "Python/stdlib_module_names.h"
 LIB_PATH = "Lib"
 REFRESH_COMMAND = "python3 tools/gen_stdlib_module_union.py --refresh-sources"
@@ -267,6 +278,40 @@ def derive_python_release(snapshot: SourceSnapshot) -> tuple[int, int, int, str,
 
 
 _TAG_LEVELS = {"alpha": "a", "beta": "b", "candidate": "rc"}
+
+
+def frozen_bootstrap_sources(snapshot: SourceSnapshot) -> dict[str, str]:
+    """The modules CPython runs before any import, each with the Lib module whose
+    source it freezes (`bootstrap_modules` and `aliases` in Python/frozen.c).
+
+    A bootstrap module without an alias freezes the Lib module of its own name.
+    """
+    table = next(item for item in snapshot.inputs if item.role == "frozen_imports")
+
+    def rows(declaration: str) -> str:
+        found = re.findall(
+            rf"^{declaration}\[\] = \{{(.*?)^}};",
+            table.text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        if len(found) != 1:
+            raise ValueError(f"{table.path}: expected one {declaration} table")
+        return found[0]
+
+    aliases = dict(
+        re.findall(
+            r'\{"([\w.]+)", "(<?[\w.]+)"\}',
+            rows("static const struct _module_alias aliases"),
+        )
+    )
+    names = re.findall(
+        r'^\s*\{"([\w.]+)",',
+        rows(r"static const struct _frozen bootstrap_modules"),
+        re.M,
+    )
+    if not names:
+        raise ValueError(f"{table.path}: no bootstrap modules")
+    return {name: aliases[name] for name in names if name in aliases}
 
 
 def _frozen_roots(snapshot: SourceSnapshot, *, include_tests: bool = True) -> set[str]:
@@ -509,6 +554,90 @@ def version_data(snapshot: SourceSnapshot) -> VersionData:
 # ---------------------------------------------------------------------------
 
 
+def header_evidence(include_tree: str) -> tuple[tuple[str, str, str], ...]:
+    """The (role, path, blob id) of each header this `Include` tree lists."""
+    blobs = {}
+    for record in include_tree.splitlines():
+        meta, _, path = record.partition("\t")
+        blobs[path] = meta.rpartition(" ")[2]
+    return tuple(
+        (role, f"Include/{path}", blobs[path])
+        for role, path in HEADER_EVIDENCE
+        if path in blobs
+    )
+
+
+_PYC_MAGIC = re.compile(r"^#define PYC_MAGIC_NUMBER ([1-9][0-9]*)$", re.MULTILINE)
+_PYC_MAGIC_TOKEN = """\
+#define PYC_MAGIC_NUMBER_TOKEN \\
+    ((uint32_t)PYC_MAGIC_NUMBER | ((uint32_t)'\\r' << 16) | ((uint32_t)'\\n' << 24))
+"""
+
+
+def pyc_magic_token(snapshot: SourceSnapshot) -> int | None:
+    """`PYC_MAGIC_NUMBER_TOKEN`, or None where `_imp` does not publish it."""
+    header = next((item for item in snapshot.inputs if item.role == "pyc_magic"), None)
+    if header is None:
+        return None
+    numbers = _PYC_MAGIC.findall(header.text)
+    if len(numbers) != 1 or header.text.count(_PYC_MAGIC_TOKEN) != 1:
+        raise ValueError(f"CPython {snapshot.python}: unknown pyc magic declaration")
+    return int(numbers[0]) | ord("\r") << 16 | ord("\n") << 24
+
+
+def render_pyc_magic(snapshots: Mapping[str, SourceSnapshot]) -> str:
+    rows = []
+    for version in sorted(snapshots, key=_version_key):
+        token = pyc_magic_token(snapshots[version])
+        if token is not None:
+            major, minor = _version_key(version)
+            rows.append(f"        ({major}, {minor}) => Some({token:#010x}),")
+    return "\n".join(
+        (
+            "// @generated by tools/gen_stdlib_module_union.py; do not edit.",
+            "// Source: receipted Include/internal/pycore_magic_number.h in",
+            "// config/cpython_stdlib_snapshot.json.",
+            "",
+            "/// `PYC_MAGIC_NUMBER_TOKEN`; None where CPython's `_imp` has no such name.",
+            "pub(super) const fn pyc_magic_number_token(major: i64, minor: i64) -> Option<i64> {",
+            "    match (major, minor) {",
+            *rows,
+            "        _ => None,",
+            "    }",
+            "}",
+            "",
+        )
+    )
+
+
+def render_pyc_magic_c(snapshots: Mapping[str, SourceSnapshot]) -> str:
+    """The same token for C, by the target that the version header selects."""
+    rows = []
+    for version in sorted(snapshots, key=_version_key):
+        token = pyc_magic_token(snapshots[version])
+        if token is not None:
+            major, minor = _version_key(version)
+            test = f"PY_MAJOR_VERSION == {major} && PY_MINOR_VERSION == {minor}"
+            rows += [
+                f"#{'el' if rows else ''}if {test}",
+                f"#define MOLT_PYC_MAGIC_NUMBER_TOKEN {token:#010x}L",
+            ]
+    return "\n".join(
+        (
+            "/* @generated by tools/gen_stdlib_module_union.py; do not edit.",
+            " * Source: receipted Include/internal/pycore_magic_number.h in",
+            " * config/cpython_stdlib_snapshot.json. No row: that CPython has no such",
+            " * header, and PyImport_GetMagicNumber is not declared for it. */",
+            "#ifndef MOLT_PYC_MAGIC_H",
+            "#define MOLT_PYC_MAGIC_H",
+            *rows,
+            *(["#endif"] if rows else []),
+            "#endif",
+            "",
+        )
+    )
+
+
 def _snapshot_row(snapshot: SourceSnapshot) -> dict[str, object]:
     receipts = snapshot.receipts()
     return {
@@ -587,15 +716,25 @@ def _snapshot_from_row(
     if (
         not isinstance(inputs, list)
         or not inputs
-        or (not refresh_prior and len(inputs) != len(EVIDENCE_PATHS))
+        or (not refresh_prior and len(inputs) < len(EVIDENCE_PATHS))
     ):
         raise ValueError(f"{where}: complete source evidence is required")
+    inputs = [
+        _exact_keys(item, {"role", "path", "git_object", "sha256", "text"}, where)
+        for item in inputs
+    ]
     parsed_inputs = []
-    evidence_paths = iter(EVIDENCE_PATHS)
+    include_trees = [
+        _string(item, "text", where)
+        for item in inputs
+        if item["role"] == "public_headers"
+    ]
+    headers = header_evidence("".join(include_trees))
+    header_objects = {path: blob for _role, path, blob in headers}
+    evidence_paths = iter(
+        (*EVIDENCE_PATHS, *((role, path) for role, path, _blob in headers))
+    )
     for item in inputs:
-        item = _exact_keys(
-            item, {"role", "path", "git_object", "sha256", "text"}, where
-        )
         expected = next(evidence_paths, None)
         # Only refresh may read an older ordered subset. Never normalize away
         # unknown, duplicate or reordered roles, or bypass a retained receipt.
@@ -622,7 +761,13 @@ def _snapshot_from_row(
             and git_blob_id(observed.text.encode("utf-8")) != observed.git_object
         ):
             raise ValueError(f"{where}: source evidence git blob mismatch")
+        if header_objects.get(observed.path, observed.git_object) != (
+            observed.git_object
+        ):
+            raise ValueError(f"{where}: {observed.path} is not the blob Include lists")
         parsed_inputs.append(observed)
+    if not refresh_prior and next(evidence_paths, None) is not None:
+        raise ValueError(f"{where}: complete source evidence is required")
     snapshot = SourceSnapshot(
         python=_string(source, "python", where),
         tag=_string(source, "tag", where),
@@ -875,6 +1020,10 @@ def fetch_pinned_source(pin: CPythonSource) -> SourceSnapshot:
                 payload = git("ls-tree", "-r", object_id)
             else:
                 payload = contents[path]
+            inputs.append(SourceInput(role, path, object_id, payload.decode("utf-8")))
+        include_tree = next(i.text for i in inputs if i.role == "public_headers")
+        for role, path, object_id in header_evidence(include_tree):
+            payload = git("cat-file", "blob", object_id)
             inputs.append(SourceInput(role, path, object_id, payload.decode("utf-8")))
     lines = _header_lines(header)
     return SourceSnapshot(
@@ -1157,6 +1306,8 @@ def generated_outputs() -> dict[Path, str]:
         data={version: version_data(snapshots[version]) for version in versions},
     )
     rendered[OUT_RELEASE_PATH] = render_python_releases(snapshots)
+    rendered[OUT_PYC_MAGIC_PATH] = render_pyc_magic(snapshots)
+    rendered[OUT_PYC_MAGIC_C_PATH] = render_pyc_magic_c(snapshots)
     return rendered
 
 
@@ -1441,24 +1592,28 @@ def source_comparison(base: str, candidate: str) -> dict[str, object]:
         a, b = set(getattr(left, field)), set(getattr(right, field))
         membership[field] = {"added": sorted(b - a), "removed": sorted(a - b)}
     evidence = []
-    for a, b in zip(before.inputs, after.inputs):
-        if a.role != b.role:
-            raise ValueError("source evidence roles disagree")
+    old = {item.role: item for item in before.inputs}
+    new = {item.role: item for item in after.inputs}
+
+    def receipt(item: SourceInput | None) -> dict[str, object] | None:
+        if item is None:
+            return None
+        return {
+            "path": item.path,
+            "git_object": item.git_object,
+            "sha256": item.sha256(),
+        }
+
+    for role in dict.fromkeys((*old, *new)):
+        a, b = old.get(role), new.get(role)
+        texts = (a.text if a else "", b.text if b else "")
         evidence.append(
             {
-                "role": a.role,
-                "before": {
-                    "path": a.path,
-                    "git_object": a.git_object,
-                    "sha256": a.sha256(),
-                },
-                "after": {
-                    "path": b.path,
-                    "git_object": b.git_object,
-                    "sha256": b.sha256(),
-                },
-                "changed": a.text != b.text,
-                "changed_interval": _source_change_detail(a.text, b.text),
+                "role": role,
+                "before": receipt(a),
+                "after": receipt(b),
+                "changed": texts[0] != texts[1],
+                "changed_interval": _source_change_detail(*texts),
             }
         )
     assessment = _prerequisite_assessment(left, right, base=base, candidate=candidate)

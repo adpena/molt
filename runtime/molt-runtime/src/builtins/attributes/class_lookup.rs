@@ -16,23 +16,30 @@ pub(super) enum DefaultGetattribute {
 }
 
 impl DefaultGetattribute {
-    fn bits(self, py: &PyToken<'_>) -> Result<Option<u64>, ()> {
+    /// The runtime function behind the slot. A native class may publish its own
+    /// descriptor over the same function.
+    fn function(self) -> u64 {
         match self {
-            Self::Object => object_method_bits(py, crate::NameId::DunderGetattribute),
-            Self::Module => builtin_class_method_bits(
-                py,
-                builtin_classes(py).module,
-                crate::NameId::DunderGetattribute,
-            ),
-            Self::Type => type_method_bits(py, crate::NameId::DunderGetattribute),
+            Self::Object => fn_key!(molt_object_getattribute),
+            Self::Module => fn_key!(molt_module_getattribute),
+            Self::Type => fn_key!(molt_type_getattribute),
         }
     }
 
     unsafe fn admits(self, py: &PyToken<'_>, owner: *mut u8, candidate: u64) -> Result<bool, ()> {
-        if Some(candidate) == self.bits(py)? {
-            return Ok(true);
-        }
         unsafe {
+            // A bound method over the same function has another receiver.
+            let unbound = obj_from_bits(candidate)
+                .as_ptr()
+                .is_some_and(|pointer| object_type_id(pointer) == TYPE_ID_FUNCTION);
+            if unbound
+                && crate::call::type_policy::callable_matches_runtime_symbol(
+                    Some(candidate),
+                    self.function(),
+                )
+            {
+                return Ok(true);
+            }
             let Some(foreign) = obj_from_bits(candidate)
                 .as_ptr()
                 .filter(|pointer| object_type_id(*pointer) == TYPE_ID_FOREIGN)

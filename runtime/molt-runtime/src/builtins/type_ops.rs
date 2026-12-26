@@ -3,16 +3,18 @@ use crate::builtins::attr::lookup_special_method;
 use crate::object::HEADER_FLAG_COROUTINE;
 use crate::*;
 
-/// Shared admission for the public tp_new wrapper and native allocation.
-/// The display label affects diagnostics only; real MRO ancestry owns subtype
-/// admission and never dispatches an overridable __subclasscheck__ hook.
-pub(crate) fn native_constructor_receiver(
+/// A class that has `declaring` as a real base, or its TypeError. The native
+/// allocator asks no more than this: CPython's `tp_alloc` and its factories
+/// make instances of a type that has no `__new__`. The texts name both classes
+/// by `tp_name`; real MRO ancestry owns subtype admission and never dispatches
+/// an overridable __subclasscheck__ hook.
+pub(crate) fn native_subtype(
     py: &PyToken<'_>,
     declaring: u64,
     receiver: Option<u64>,
-    label: &str,
 ) -> Option<(u64, *mut u8)> {
     let Some(class) = receiver else {
+        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -23,6 +25,7 @@ pub(crate) fn native_constructor_receiver(
         .as_ptr()
         .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
     else {
+        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
@@ -33,12 +36,29 @@ pub(crate) fn native_constructor_receiver(
         );
     };
     if !unsafe { crate::object::class_layout::is_real_subtype(py, class, declaring) } {
-        let name = class_name_for_error(class);
+        let label = crate::builtins::classes::class_tp_name_text(py, declaring);
+        let name = crate::builtins::classes::class_tp_name_text(py, class);
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             &format!("{label}.__new__({name}): {name} is not a subtype of {label}"),
         );
+    }
+    Some((class, ptr))
+}
+
+/// The receiver of a Python-level `declaring.__new__`. CPython's
+/// `tp_new_wrapper` refuses a class that `declaring` cannot make, before the
+/// constructor reads its own arguments. Native code that makes an object never
+/// asks this; it uses `native_subtype`.
+pub(crate) fn native_constructor_receiver(
+    py: &PyToken<'_>,
+    declaring: u64,
+    receiver: Option<u64>,
+) -> Option<(u64, *mut u8)> {
+    let (class, ptr) = native_subtype(py, declaring, receiver)?;
+    if unsafe { crate::object::class_storage::refuse_inherited_new(py, declaring, ptr) } {
+        return None;
     }
     let builtins = builtin_classes(py);
     if declaring == builtins.int && class == builtins.bool {

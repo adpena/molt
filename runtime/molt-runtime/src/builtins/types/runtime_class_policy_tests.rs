@@ -281,7 +281,7 @@ fn cached_types_enforce_native_and_python_namespace_policies() {
                 Some(crate::object::object_payload_size(method)),
             );
         }
-        let module_spec = molt_importlib_module_spec_type_attached_body(py);
+        let module_spec = module_spec::molt_importlib_module_spec_type_attached_body(py);
         let _module_spec = crate::PtrDropGuard::new(
             py,
             obj_from_bits(module_spec)
@@ -290,11 +290,9 @@ fn cached_types_enforce_native_and_python_namespace_policies() {
         );
         let mutable = [
             dynamic_class_attribute_class(py),
-            compiled_loader::compiled_loader_base_class(py),
             compiled_loader::compiled_loader_builtin_class(py),
             compiled_loader::compiled_loader_frozen_class(py),
             compiled_loader::path_finder_class(py),
-            compiled_loader::file_finder_class(py),
             module_spec,
         ];
         for class in mutable {

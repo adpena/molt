@@ -2209,6 +2209,11 @@ const _: () = assert!(::core::mem::size_of::<{kind}>() == {index_bytes});
 
 def render_rust_class_shaped_storage(data: dict) -> str:
     layout = data["class_shaped_storage"]
+    typing_records = (
+        ("TypingParameterPayload", layout["typing_parameter_prefix"]),
+        ("TypingAliasPayload", layout["typing_alias_prefix"]),
+        ("TypingSinglePayload", layout["typing_single_prefix"]),
+    )
     sentinel_fields = layout["sentinel_prefix"]
     getters = layout["operator_getters"]
     getter_records = (
@@ -2245,7 +2250,7 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         ("MappingProxyPayload", layout["mapping_proxy_prefix"], {"mapping": "u64"}),
         *(
             (name, fields, dict.fromkeys(fields, "u64"))
-            for name, fields in getter_records
+            for name, fields in (*getter_records, *typing_records)
         ),
         (
             "FunctoolsPartialPayload",
@@ -2321,6 +2326,7 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         *getter_records,
         ("FunctoolsPartialPayload", partial_fields),
         ("FunctoolsCmpKeyPayload", cmpkey_fields),
+        *typing_records,
     )
     for name, fields in shaped_with_tail:
         lines.extend(_render_rust_owned_class_payload(name, fields))

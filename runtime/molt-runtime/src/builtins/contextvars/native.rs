@@ -587,13 +587,8 @@ pub(crate) fn molt_contextvars_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let declaring = context_class(py);
         if declaring == 0
-            || crate::builtins::type_ops::native_constructor_receiver(
-                py,
-                declaring,
-                Some(class),
-                "Context",
-            )
-            .is_none()
+            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
+                .is_none()
         {
             return none();
         }
@@ -621,13 +616,8 @@ fn unconstructible(
     refusal: Refusal,
 ) -> u64 {
     if declaring == 0
-        || crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            declaring,
-            Some(receiver),
-            label,
-        )
-        .is_none()
+        || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(receiver))
+            .is_none()
     {
         return none();
     }
@@ -735,13 +725,8 @@ pub(crate) fn molt_contextvars_var_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let declaring = variable_class(py);
         if declaring == 0
-            || crate::builtins::type_ops::native_constructor_receiver(
-                py,
-                declaring,
-                Some(class),
-                "ContextVar",
-            )
-            .is_none()
+            || crate::builtins::type_ops::native_constructor_receiver(py, declaring, Some(class))
+                .is_none()
         {
             return none();
         }

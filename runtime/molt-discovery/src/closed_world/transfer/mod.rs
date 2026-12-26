@@ -100,8 +100,8 @@ pub struct UnitPolicy<'p> {
     pub target_minor: u8,
     /// The target `sys.platform`, when the build fixes it.
     pub target_sys_platform: Option<&'p str>,
-    /// Name supplied at module entry for a known import.
-    pub imported_as: Option<&'p str>,
+    /// What the globals hold before the first statement.
+    pub entry: UnitEntry<'p>,
     /// Molt prepares a class with no bases or keywords natively
     /// (`PythonClassPreparation.MOLT_NATIVE`).
     pub native_class_preparation: bool,
@@ -112,6 +112,79 @@ pub struct UnitPolicy<'p> {
     /// Whether code elsewhere may run a function with another globals
     /// mapping (`code_rebinding`).
     pub code_rebinding: CodeRebinding<'p>,
+}
+
+/// Who wrote the source of a module. The build evaluates a function of the
+/// pinned library to predict a text, and never a function of a program
+/// (`docs/design/rust_compiler_pipeline.md`, "Text that a call evaluates").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceOrigin {
+    /// A listed file of the pinned CPython library, admitted by its digest.
+    PinnedLibrary,
+    /// Every other source.
+    Program,
+}
+
+/// The globals a unit's first statement finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitEntry<'p> {
+    /// A new module namespace, with the `__name__` of a known import.
+    Module {
+        imported_as: Option<&'p str>,
+        origin: SourceOrigin,
+    },
+    /// A mapping the caller passes to `eval` or `exec`. Each name may be bound
+    /// or not, to any value, `__builtins__` included.
+    PassedGlobals,
+}
+
+impl UnitEntry<'_> {
+    /// A program's module entered under a name the build does not know.
+    pub const MODULE: Self = Self::Module {
+        imported_as: None,
+        origin: SourceOrigin::Program,
+    };
+
+    pub fn origin(self) -> SourceOrigin {
+        match self {
+            Self::Module { origin, .. } => origin,
+            Self::PassedGlobals => SourceOrigin::Program,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum UnitEntryInputs {
+    Module(Option<Box<str>>, SourceOrigin),
+    PassedGlobals,
+}
+
+impl UnitEntryInputs {
+    fn holds_under(&self, entry: UnitEntry<'_>) -> bool {
+        match (self, entry) {
+            (
+                Self::Module(name, written),
+                UnitEntry::Module {
+                    imported_as,
+                    origin,
+                },
+            ) => name.as_deref() == imported_as && *written == origin,
+            (Self::PassedGlobals, UnitEntry::PassedGlobals) => true,
+            _ => false,
+        }
+    }
+}
+
+impl From<UnitEntry<'_>> for UnitEntryInputs {
+    fn from(entry: UnitEntry<'_>) -> Self {
+        match entry {
+            UnitEntry::Module {
+                imported_as,
+                origin,
+            } => Self::Module(imported_as.map(Into::into), origin),
+            UnitEntry::PassedGlobals => Self::PassedGlobals,
+        }
+    }
 }
 
 /// Non-callback premises of a local solve. Preserve all exact inputs. The
@@ -127,7 +200,7 @@ pub(super) struct UnitPolicyInputs {
     foreign_writes_builtins: bool,
     target_minor: u8,
     target_sys_platform: Option<String>,
-    imported_as: Option<String>,
+    entry: UnitEntryInputs,
     native_class_preparation: bool,
     activation_arguments: Vec<(NodeId, Box<str>)>,
     code_rebinding: CodeRebindingInputs,
@@ -178,7 +251,7 @@ impl UnitPolicyInputs {
             && self.foreign_writes_builtins == policy.foreign_writes_builtins
             && self.target_minor == policy.target_minor
             && self.target_sys_platform.as_deref() == policy.target_sys_platform
-            && self.imported_as.as_deref() == policy.imported_as
+            && self.entry.holds_under(policy.entry)
             && self.native_class_preparation == policy.native_class_preparation
             && self.activation_arguments == policy.activation_arguments
             && code_rebinding_holds
@@ -197,7 +270,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform,
-            imported_as,
+            entry,
             native_class_preparation,
             activation_arguments,
             code_rebinding,
@@ -219,7 +292,7 @@ impl From<&UnitPolicy<'_>> for UnitPolicyInputs {
             foreign_writes_builtins,
             target_minor,
             target_sys_platform: target_sys_platform.map(str::to_owned),
-            imported_as: imported_as.map(str::to_owned),
+            entry: entry.into(),
             native_class_preparation,
             activation_arguments: activation_arguments.to_vec(),
             code_rebinding,
@@ -405,6 +478,25 @@ fn exact_builtin_shape(identities: IdentityMask) -> bool {
         .find(|identity| identity.mask() == identities)
         .and_then(builtin_shape)
         .is_some()
+}
+
+/// Whether a call copies its one operand into a new builtin container.
+fn copies_operand(identities: IdentityMask) -> bool {
+    use crate::catalog_generated::BuiltinShape;
+    PythonIdentity::ALL
+        .into_iter()
+        .find(|identity| identity.mask() == identities)
+        .and_then(builtin_shape)
+        .is_some_and(|shape| {
+            matches!(
+                shape,
+                BuiltinShape::Tuple
+                    | BuiltinShape::List
+                    | BuiltinShape::Set
+                    | BuiltinShape::Frozenset
+                    | BuiltinShape::Dict
+            )
+        })
 }
 
 /// The node an event names.
@@ -643,7 +735,7 @@ struct SolvedScope {
     /// (`_publish_source_attribute`): per site, each member name with the
     /// receivers' source origins.
     attributes: HashMap<SourceKey, std::collections::BTreeMap<Box<str>, Vec<SourceKey>>>,
-    runtime_values: HashSet<(SourceKey, molt_codegen_abi::RuntimeCallable)>,
+    runtime_values: HashSet<(SourceKey, RuntimeValue)>,
     /// The member facts of each class statement this scope (or a class body
     /// it created) executed.
     classes: HashMap<SourceKey, SourceClass>,
@@ -919,6 +1011,7 @@ impl<'a> Evaluator<'a> {
     ) -> Self {
         let module = &table.graphs[ScopeId::MODULE.index()];
         let builtins_rebindable = policy.foreign_writes_builtins
+            || policy.entry == UnitEntry::PassedGlobals
             || module
                 .cfg()
                 .blocks
@@ -1590,6 +1683,26 @@ fn guarded_member_identity(
     } else {
         identity.mask() | OTHER_IDENTITY
     }
+}
+
+/// What a site takes from the runtime's own objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuntimeValue {
+    /// A function whose body stays in a pinned module.
+    Entry(molt_codegen_abi::RuntimeCallable),
+    /// A read of this name can give a native import object.
+    Importers(molt_codegen_abi::NameId),
+    /// The namespace of an object that can hold such functions
+    /// (`x.__dict__`, `vars(x)`).
+    Namespace,
+    /// `x.__getattribute__`: a call selects the member its last argument
+    /// names.
+    Getter,
+    /// The builtin `getattr` as a value: a call selects some member.
+    Reflector,
+    /// A builtin operation copies the contents of this operand into a new
+    /// container. The flow does not follow an element of the copy.
+    Copied(SourceKey),
 }
 
 /// An element of an unknown source value read at `source`
@@ -2781,13 +2894,23 @@ impl<'a> ModuleEvaluation<'a> {
         &self,
         region: Option<SourceKey>,
         scopes: &HashSet<ScopeId>,
-    ) -> Vec<(SourceKey, molt_codegen_abi::RuntimeCallable)> {
+    ) -> Vec<(SourceKey, RuntimeValue)> {
         let mut rows: Vec<_> = self
             .unit_evaluators(scopes)
             .flat_map(|scope| scope.runtime_values.iter().copied())
             .filter(|(site, _)| region.is_none_or(|region| contains(region, *site)))
             .collect();
-        rows.sort_unstable_by_key(|(site, entry)| (*site, entry.key()));
+        rows.sort_unstable_by_key(|(site, value)| {
+            let (kind, entry, copied) = match *value {
+                RuntimeValue::Entry(entry) => (0, Some(entry.key()), None),
+                RuntimeValue::Namespace => (1, None, None),
+                RuntimeValue::Getter => (2, None, None),
+                RuntimeValue::Reflector => (3, None, None),
+                RuntimeValue::Copied(operand) => (4, None, Some(operand)),
+                RuntimeValue::Importers(name) => (5 + name as u64, None, None),
+            };
+            (*site, kind, entry, copied)
+        });
         rows.dedup();
         rows
     }

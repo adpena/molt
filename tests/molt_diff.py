@@ -2690,8 +2690,10 @@ def _run_cpython_owned(
     diff_output_layout.enforce_child(env, repo_root=_repo_root())
     bootstrap = """
 def _molt_diff_execute_script():
+    # CPython holds this module before any script. `import importlib` would
+    # rename it, so the guest would see a module it never imported.
+    import _frozen_importlib_external as _machinery
     import builtins as _builtins
-    import importlib.machinery as _machinery
     import os as _os
     import sys as _sys
 
@@ -2718,13 +2720,14 @@ def _molt_diff_execute_script():
     _main_globals.update(
         __name__="__main__",
         __file__=_script_path,
-        __cached__=None,
         __doc__=None,
         __loader__=_script_loader,
         __package__=None,
         __spec__=None,
         __builtins__=_builtins,
     )
+    if _sys.version_info < (3, 15):
+        _main_globals["__cached__"] = None
     # The helper frame retains everything needed to execute the script.  Drop
     # the sole bootstrap global first so user globals and atexit callbacks see
     # the same persistent __main__ namespace as direct CPython script entry.

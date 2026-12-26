@@ -49,7 +49,7 @@ impl<'a> NativeKeywords<'a> {
         }
     }
 
-    fn names(self) -> impl ExactSizeIterator<Item = u64> + 'a {
+    pub(crate) fn names(self) -> impl ExactSizeIterator<Item = u64> + 'a {
         self.names.iter().step_by(self.stride).copied()
     }
 
@@ -195,7 +195,6 @@ impl<'a, 'py> NativeArguments<'a, 'py> {
             py,
             base,
             self.positional.first().copied(),
-            &class_name_for_error(base),
         )
         .map(|(class, _)| class)
     }

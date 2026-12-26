@@ -280,17 +280,10 @@ pub(crate) fn new_uninitialized(py: &PyToken<'_>, class: u64) -> u64 {
     from_values(py, class, &fields)
 }
 
-/// Exact-class constructor policy; never inherited or inferred from namespace.
-pub(crate) unsafe fn disallows_instantiation(_py: &PyToken<'_>, class: *mut u8) -> bool {
+/// Whether a class with this validated specification has no `__new__`. The
+/// class allocation records the answer as a class declaration.
+pub(crate) fn spec_forbids_instances(bits: u64) -> bool {
     unsafe {
-        if !crate::object::class_storage::class_declares(class, ClassDeclaration::StructSequence) {
-            return false;
-        }
-        let bits = ClassReferenceSlot::StructSequence.load(class);
-        debug_assert!({
-            assert_spec_shape(bits);
-            true
-        });
         crate::object::seq_access::with_immutable_tuple_slice(
             obj_from_bits(bits).as_ptr().unwrap(),
             |items| {
@@ -456,13 +449,6 @@ pub(crate) extern "C" fn structseq_construct(
             return MoltObject::none().bits();
         };
         let label = native_name(py, class);
-        if spec.constructor == StructSequenceConstructor::Forbidden {
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                &format!("cannot create '{label}' instances"),
-            );
-        }
         let Some(bound) = args.named(py, &label, ["sequence", "dict"], 1) else {
             return MoltObject::none().bits();
         };

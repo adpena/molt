@@ -228,6 +228,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_ast_is_abstract",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_ast_iter_child_nodes",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -235,6 +240,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_ast_iter_fields",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_ast_node_types",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -1395,6 +1405,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_class_prepare_statement",
         arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_class_publish_statement",
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -3488,6 +3503,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_eval_builtin",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_event_clear",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -3750,6 +3770,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_exceptiongroup_match",
         arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_exec_builtin",
+        arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -5048,7 +5073,22 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_imp_find_frozen",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_imp_lock_held",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_imp_override_multi_interp_extensions_check",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_imp_pyc_magic_number_token",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -5058,23 +5098,23 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_imp_set_lazy_attributes",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_importlib_bootstrap_payload",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_cache_from_source",
-        arity: 1,
+        symbol: "molt_importlib_builtin_importer_type",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_importlib_coerce_module_name",
         arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_compiled_loader",
-        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -5098,16 +5138,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_compiled_loader_types",
-        arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_decode_source",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_importlib_extension_loader_create_module",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -5123,32 +5153,12 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_file_loader_types_declare",
-        arity: 5,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_find_in_path_package_context",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_importlib_find_spec",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_frozen_external_commit",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_frozen_external_payload",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_frozen_payload",
+        symbol: "molt_importlib_frozen_importer_type",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -5203,6 +5213,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_importlib_loader_basics_type",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_importlib_metadata_dist_paths",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -5243,11 +5258,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_module_from_spec",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_importlib_module_spec_cached_get",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -5269,7 +5279,7 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_importlib_module_spec_init",
-        arity: 5,
+        arity: 6,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -5288,17 +5298,12 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_namespace_path_epoch",
-        arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_importlib_package_root_from_origin",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_path_finder_types",
+        symbol: "molt_importlib_path_finder_type",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -5498,11 +5503,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_importlib_source_from_cache",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_importlib_source_hash",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -5515,21 +5515,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_importlib_sourceless_loader_exec_module",
         arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_spec_from_file_location",
-        arity: 5,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_spec_from_loader",
-        arity: 5,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_importlib_suffixes",
-        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -6909,11 +6894,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_module_init",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_module_initialization_spec",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -11328,13 +11308,18 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_typing_private_payload",
+        symbol: "molt_typing_idfunc",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_typing_type_param",
         arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_typing_types",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -13758,6 +13743,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_get_docstring__molt_context_b975588d9db84349",
         },
+        "molt_ast_is_abstract" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_ast_is_abstract__molt_context_b975588d9db84349",
+        },
         "molt_ast_iter_child_nodes" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_iter_child_nodes__molt_context_b975588d9db84349",
@@ -13765,6 +13754,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_ast_iter_fields" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ast_iter_fields__molt_context_b975588d9db84349",
+        },
+        "molt_ast_node_types" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_ast_node_types__molt_context_b975588d9db84349",
         },
         "molt_ast_parse" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -15713,6 +15706,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_class_prepare_statement" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_class_prepare_statement__molt_context_b975588d9db84349",
+        },
+        "molt_class_publish_statement" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_class_publish_statement__molt_context_b975588d9db84349",
         },
         "molt_class_set_base" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -17790,6 +17787,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_errno_constants__molt_context_b975588d9db84349",
         },
+        "molt_eval_builtin" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_eval_builtin__molt_context_b975588d9db84349",
+        },
         "molt_event_clear" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_event_clear__molt_context_b975588d9db84349",
@@ -18137,6 +18138,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_exceptiongroup_subgroup" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_exceptiongroup_subgroup__molt_context_b975588d9db84349",
+        },
+        "molt_exec_builtin" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_exec_builtin__molt_context_b975588d9db84349",
         },
         "molt_fast_dict_get" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -19858,29 +19863,49 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_imp_acquire_lock__molt_context_b975588d9db84349",
         },
+        "molt_imp_find_frozen" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_imp_find_frozen__molt_context_b975588d9db84349",
+        },
         "molt_imp_lock_held" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_imp_lock_held__molt_context_b975588d9db84349",
+        },
+        "molt_imp_override_multi_interp_extensions_check" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_imp_override_multi_interp_extensions_check__molt_context_b975588d9db84349",
+        },
+        "molt_imp_pyc_magic_number_token" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_imp_pyc_magic_number_token__molt_context_b975588d9db84349",
         },
         "molt_imp_release_lock" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_imp_release_lock__molt_context_b975588d9db84349",
         },
+        "molt_imp_set_lazy_attributes" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_imp_set_lazy_attributes__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_bootstrap_external_function" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_bootstrap_external_function__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_bootstrap_function" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_bootstrap_function__molt_context_b975588d9db84349",
+        },
         "molt_importlib_bootstrap_payload" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_bootstrap_payload__molt_context_b975588d9db84349",
         },
-        "molt_importlib_cache_from_source" => RuntimeExecutionAbi {
+        "molt_importlib_builtin_importer_type" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_cache_from_source__molt_context_b975588d9db84349",
+            physical_symbol: "molt_importlib_builtin_importer_type__molt_context_b975588d9db84349",
         },
         "molt_importlib_coerce_module_name" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_coerce_module_name__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_compiled_loader" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_compiled_loader__molt_context_b975588d9db84349",
         },
         "molt_importlib_compiled_loader_create_module" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -19898,14 +19923,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_compiled_loader_load_module__molt_context_b975588d9db84349",
         },
-        "molt_importlib_compiled_loader_types" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_compiled_loader_types__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_decode_source" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_decode_source__molt_context_b975588d9db84349",
-        },
         "molt_importlib_export_attrs" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_export_attrs__molt_context_b975588d9db84349",
@@ -19922,57 +19939,25 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_extension_loader_payload__molt_context_b975588d9db84349",
         },
-        "molt_importlib_file_finder_find_spec" => RuntimeExecutionAbi {
+        "molt_importlib_file_path_hook" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_file_finder_find_spec__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_file_finder_init" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_file_finder_init__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_file_finder_invalidate_caches" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_file_finder_invalidate_caches__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_file_finder_path_hook" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_file_finder_path_hook__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_file_finder_path_hook_call" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_file_finder_path_hook_call__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_file_finder_repr" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_file_finder_repr__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_file_loader_types_declare" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_file_loader_types_declare__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_find_in_path_package_context" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_find_in_path_package_context__molt_context_b975588d9db84349",
+            physical_symbol: "molt_importlib_file_path_hook__molt_context_b975588d9db84349",
         },
         "molt_importlib_find_spec" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_find_spec__molt_context_b975588d9db84349",
         },
-        "molt_importlib_frozen_external_commit" => RuntimeExecutionAbi {
+        "molt_importlib_frozen_importer_create_module" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_frozen_external_commit__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_frozen_external_payload" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_frozen_external_payload__molt_context_b975588d9db84349",
+            physical_symbol: "molt_importlib_frozen_importer_create_module__molt_context_b975588d9db84349",
         },
         "molt_importlib_frozen_importer_find_spec" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_frozen_importer_find_spec__molt_context_b975588d9db84349",
         },
-        "molt_importlib_frozen_payload" => RuntimeExecutionAbi {
+        "molt_importlib_frozen_importer_type" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_frozen_payload__molt_context_b975588d9db84349",
+            physical_symbol: "molt_importlib_frozen_importer_type__molt_context_b975588d9db84349",
         },
         "molt_importlib_import_module" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -19998,6 +19983,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_import_transaction__molt_context_b975588d9db84349",
         },
+        "molt_importlib_importer_create_module" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_importer_create_module__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_importer_exec_module" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_importer_exec_module__molt_context_b975588d9db84349",
+        },
         "molt_importlib_lazy_import" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_lazy_import__molt_context_b975588d9db84349",
@@ -20013,6 +20006,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_importlib_load_module_shim" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_load_module_shim__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_loader_basics_exec_module" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_loader_basics_exec_module__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_loader_basics_type" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_loader_basics_type__molt_context_b975588d9db84349",
         },
         "molt_importlib_metadata_dist_paths" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -20050,10 +20051,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_metadata_types_payload__molt_context_b975588d9db84349",
         },
-        "molt_importlib_module_from_spec" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_module_from_spec__molt_context_b975588d9db84349",
-        },
         "molt_importlib_module_spec_cached_get" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_module_spec_cached_get__molt_context_b975588d9db84349",
@@ -20061,6 +20058,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_importlib_module_spec_cached_set" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_module_spec_cached_set__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_module_spec_eq" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_module_spec_eq__molt_context_b975588d9db84349",
         },
         "molt_importlib_module_spec_has_location_get" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -20086,14 +20087,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_module_spec_type__molt_context_b975588d9db84349",
         },
-        "molt_importlib_namespace_path_epoch" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_namespace_path_epoch__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_namespace_paths" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_namespace_paths__molt_context_b975588d9db84349",
-        },
         "molt_importlib_package_root_from_origin" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_package_root_from_origin__molt_context_b975588d9db84349",
@@ -20110,9 +20103,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_path_finder_invalidate_caches__molt_context_b975588d9db84349",
         },
-        "molt_importlib_path_finder_types" => RuntimeExecutionAbi {
+        "molt_importlib_path_finder_type" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_path_finder_types__molt_context_b975588d9db84349",
+            physical_symbol: "molt_importlib_path_finder_type__molt_context_b975588d9db84349",
         },
         "molt_importlib_prepare_fromlist" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -20270,14 +20263,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_resources_resource_path_from_package_parts__molt_context_b975588d9db84349",
         },
-        "molt_importlib_search_paths" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_search_paths__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_source_from_cache" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_source_from_cache__molt_context_b975588d9db84349",
-        },
         "molt_importlib_source_hash" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_source_hash__molt_context_b975588d9db84349",
@@ -20294,21 +20279,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_sourceless_loader_exec_module__molt_context_b975588d9db84349",
         },
-        "molt_importlib_spec_from_file_location" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_spec_from_file_location__molt_context_b975588d9db84349",
-        },
         "molt_importlib_spec_from_file_location_payload" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_spec_from_file_location_payload__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_spec_from_loader" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_spec_from_loader__molt_context_b975588d9db84349",
-        },
-        "molt_importlib_suffixes" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_importlib_suffixes__molt_context_b975588d9db84349",
         },
         "molt_importlib_validate_resource_name" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -20589,10 +20562,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_intern_static_name" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_intern_static_name__molt_context_b975588d9db84349",
-        },
-        "molt_intrinsic_resolve" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_intrinsic_resolve__molt_context_b975588d9db84349",
         },
         "molt_invert" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -22221,10 +22190,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_module_init" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_module_init__molt_context_b975588d9db84349",
-        },
-        "molt_module_initialization_spec" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_module_initialization_spec__molt_context_b975588d9db84349",
         },
         "molt_module_new" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -26338,6 +26303,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_text_io_wrapper_new__molt_context_b975588d9db84349",
         },
+        "molt_text_table_install" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_text_table_install__molt_context_b975588d9db84349",
+        },
         "molt_this_payload" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_this_payload__molt_context_b975588d9db84349",
@@ -27126,13 +27095,17 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_typing_get_origin__molt_context_b975588d9db84349",
         },
-        "molt_typing_private_payload" => RuntimeExecutionAbi {
+        "molt_typing_idfunc" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_typing_private_payload__molt_context_b975588d9db84349",
+            physical_symbol: "molt_typing_idfunc__molt_context_b975588d9db84349",
         },
         "molt_typing_type_param" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_typing_type_param__molt_context_b975588d9db84349",
+        },
+        "molt_typing_types" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_typing_types__molt_context_b975588d9db84349",
         },
         "molt_unicodedata_bidirectional" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

@@ -5,7 +5,9 @@ use std::marker::PhantomData;
 mod namespace;
 mod native_support;
 mod qualified;
+mod text_bodies;
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
+use molt_discovery::closed_world::transfer::{SourceOrigin, UnitEntry};
 use molt_discovery::namespace_graph::ImportRedirects;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +17,7 @@ use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
     CatalogAction, CodegenRefusal, LoweringPlan, LoweringStage, MappingWrite, ModuleId,
     ProgramCatalog, ProgramLeafKind, ProgramProviderReads, ProviderSequence, SettledProgram,
-    SourceAdmission, import_ancestors,
+    SolveEvent, SourceAdmission, SourceIdentity, TextId, import_ancestors,
 };
 use molt_discovery::filesystem::{
     FileEntry, FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch,
@@ -26,8 +28,9 @@ use molt_ir::deterministic_hash::HashSet;
 use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_source_capture::SourceCapture;
 
-use crate::backend_process::stdlib_members_generated::{Member, inventory};
+use crate::backend_process::stdlib_members_generated::{Member, frozen_sources, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
+use text_bodies::ProgramTextSources;
 
 use super::{
     Input, OwnerSession, ProgramBinding, ProgramSourceRefusal, SourceAnalysis, SourceInputError,
@@ -50,6 +53,7 @@ pub(super) struct DiscoveredSources {
     voided_premises: BTreeSet<molt_discovery::string_set::SetPremises>,
     lowering: Option<Arc<LoweringPlan>>,
     sources: BTreeMap<String, AdmittedSource>,
+    texts: ProgramTextSources,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, NativeBody)>,
@@ -106,19 +110,19 @@ impl DiscoveredSources {
             source: selected.input.source.clone(),
             namespace: selected.input.namespace.clone(),
             parsed: false,
+            pinned_classes: Arc::clone(&selected.pinned_classes),
         })
     }
 
-    pub(super) fn source_constants(&self) -> Vec<molt_ir::OpIR> {
+    pub(super) fn source_constants(&self, next: &mut usize) -> Vec<molt_ir::OpIR> {
         let plan = self.lowering.as_ref().expect("held lowering plan");
         let mut ops = Vec::new();
-        let mut next = 10;
         for source in self.sources.values() {
             if plan.dependencies.contains_key(&source.input.id) {
                 molt_backend::source_bodies::emit_tuple_constants(
                     &source.input.source,
-                    &source.input.name,
-                    &mut next,
+                    source.input.name(),
+                    next,
                     &mut ops,
                 );
             }
@@ -150,7 +154,7 @@ impl DiscoveredSources {
                 &source.input.premise,
                 self.program.demand().receivers.get(&source.input.id),
             ));
-            rows.insert(source.input.name.as_str(), row);
+            rows.insert(source.input.name(), row);
         }
         for (name, (_, portions)) in &self.namespaces {
             rows.insert(name.as_str(), roots.namespace_location(portions)?);
@@ -283,6 +287,12 @@ impl DiscoveredSources {
             .iter()
             .map(|(name, source)| (source.input.id, name.as_str()))
             .chain(
+                self.texts
+                    .inputs
+                    .values()
+                    .map(|text| (text.id, text.name())),
+            )
+            .chain(
                 self.refused
                     .iter()
                     .map(|(name, provider)| (provider.id, name.as_str())),
@@ -300,10 +310,8 @@ impl DiscoveredSources {
             .collect::<BTreeMap<_, _>>();
         let mappings = builtin_bindings::MappingSites::new(&self.mapping_writes, &names);
         // A writer can be outside the set selected for lowering.
-        let admitted = self
-            .sources
-            .values()
-            .map(|source| source.input.builtin_inputs())
+        let admitted = inputs(&self.sources, &self.texts.inputs)
+            .map(Input::builtin_inputs)
             .collect::<Vec<_>>();
         let name = |id| names[&id];
         let mut read = BTreeMap::<ModuleId, BTreeSet<_>>::new();
@@ -574,14 +582,19 @@ struct AdmittedSource {
     capture: Arc<SourceCapture>,
     view: SourceAcquisition,
     codec_authority: Option<[u8; 32]>,
+    /// The class statements of a pinned Lib member whose class the runtime owns.
+    pinned_classes: super::super::PinnedClasses,
 }
 
 impl AdmittedSource {
     fn package(&self) -> Option<&str> {
         if self.input.package {
-            Some(&self.input.name)
+            Some(self.input.name())
         } else {
-            self.input.name.rsplit_once('.').map(|(package, _)| package)
+            self.input
+                .name()
+                .rsplit_once('.')
+                .map(|(package, _)| package)
         }
     }
 
@@ -981,6 +994,8 @@ struct UpstreamStdlib {
     lib: PathBuf,
     release: &'static str,
     members: &'static [Member],
+    /// Each frozen name and the member whose source it runs.
+    frozen: &'static [(&'static str, &'static str)],
     import_members: Vec<&'static str>,
 }
 
@@ -1023,6 +1038,15 @@ impl UpstreamStdlib {
             .collect();
         ordered.push(lib.to_owned());
         let exact = |name| (name, SearchExtent::Module);
+        // A frozen module runs the source of another Lib module. No Lib path
+        // spells its name.
+        let frozen = frozen_sources(target.minor());
+        for &(name, source) in frozen {
+            let source = lib.join(source.replace('.', "/"));
+            search
+                .alias_package(name, source)
+                .map_err(|error| error.to_string())?;
+        }
         search
             .restrict_packages(startup.into_iter().map(exact), vec![lib.to_owned()])
             .and_then(|()| search.restrict_packages(ordinary.into_iter().map(exact), ordered))
@@ -1033,6 +1057,7 @@ impl UpstreamStdlib {
                 .to_path_buf(),
             release,
             members,
+            frozen,
             import_members: members
                 .iter()
                 .filter(|m| !m.runtime_imports.is_empty())
@@ -1043,17 +1068,27 @@ impl UpstreamStdlib {
 
     /// The generator orders rows by import identity, including packages.
     fn member(&self, name: &str) -> Option<&'static Member> {
+        let name = self
+            .frozen
+            .iter()
+            .find(|&&(frozen, _)| frozen == name)
+            .map_or(name, |&(_, source)| source);
         self.members
             .binary_search_by(|m| m.name.cmp(name))
             .ok()
             .map(|index| &self.members[index])
     }
 
+    /// [`Self::expected`] checked the digest of each source it gives this root.
+    fn owns(&self, source: &AdmittedSource) -> bool {
+        source.capture.root() == Some(self.lib.as_path())
+    }
+
     fn runtime_imports(&self, source: &AdmittedSource) -> &'static [&'static str] {
-        if source.capture.root() != Some(self.lib.as_path()) {
+        if !self.owns(source) {
             return &[];
         }
-        self.member(&source.input.name)
+        self.member(source.input.name())
             .map_or(&[], |member| member.runtime_imports)
     }
 
@@ -1177,11 +1212,23 @@ impl ProviderSelection {
     }
 }
 
+/// Every source of the solve that has a tree.
+fn inputs<'a>(
+    sources: &'a BTreeMap<String, AdmittedSource>,
+    texts: &'a BTreeMap<TextId, Arc<Input>>,
+) -> impl Iterator<Item = &'a Input> {
+    sources
+        .values()
+        .map(|source| &*source.input)
+        .chain(texts.values().map(|text| &**text))
+}
+
 struct DiscoveryStage<'prior> {
     source_reads: usize,
     read_us: u64,
     provider_requests: usize,
     sources: BTreeMap<String, AdmittedSource>,
+    texts: ProgramTextSources,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, NativeBody)>,
@@ -1216,12 +1263,39 @@ impl DiscoveryStage<'_> {
     /// binding supplied by the loader. Subsequent writes use the SSA
     /// clobber and callback premises, even when the key is computed.
     fn loader_name<'a>(&self, input: &'a Input) -> Option<&'a str> {
-        (!self.entry_slots.contains(&input.id)
-            && !self
-                .external_entries
-                .iter()
-                .any(|entry| entry.as_str() == input.name))
-        .then_some(input.name.as_str())
+        input.identity.borrowed().module().filter(|name| {
+            !self.entry_slots.contains(&input.id)
+                && !self
+                    .external_entries
+                    .iter()
+                    .any(|entry| entry.as_str() == *name)
+        })
+    }
+
+    fn entry<'a>(&self, input: &'a Input) -> UnitEntry<'a> {
+        match input.identity {
+            SourceIdentity::Module(_) => UnitEntry::Module {
+                imported_as: self.loader_name(input),
+                origin: self.origin(input),
+            },
+            SourceIdentity::Text(_) => UnitEntry::PassedGlobals,
+        }
+    }
+
+    fn origin(&self, input: &Input) -> SourceOrigin {
+        let pinned = self.admission.upstream.as_ref().is_some_and(|upstream| {
+            input
+                .identity
+                .borrowed()
+                .module()
+                .and_then(|name| self.sources.get(name))
+                .is_some_and(|source| upstream.owns(source))
+        });
+        if pinned {
+            SourceOrigin::PinnedLibrary
+        } else {
+            SourceOrigin::Program
+        }
     }
 
     fn with_catalog<T>(
@@ -1230,17 +1304,8 @@ impl DiscoveryStage<'_> {
         platform: Option<&str>,
         read: impl FnOnce(&ProgramCatalog<'_, '_, '_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let policies = self
-            .sources
-            .values()
-            .map(|source| {
-                (
-                    &source.input,
-                    source
-                        .input
-                        .policy(target, platform, self.loader_name(&source.input)),
-                )
-            })
+        let policies = inputs(&self.sources, &self.texts.inputs)
+            .map(|input| (input, input.policy(target, platform, self.entry(input))))
             .collect::<Vec<_>>();
         let modules = policies
             .iter()
@@ -1295,7 +1360,7 @@ impl DiscoveryStage<'_> {
             .to_str()
             .ok_or_else(|| format!("non-UTF-8 source path {}", path.display()))?;
         let policy = ProgramBinding {
-            name: &name,
+            identity: SourceIdentity::Module(&name),
             resolver_context: Some(&self.context),
             package,
             is_package,
@@ -1314,6 +1379,12 @@ impl DiscoveryStage<'_> {
             Some(upstream) => upstream.expected(&name, &path)?,
             None => None,
         };
+        // The Lib module whose pinned source this is.
+        let pinned_module = upstream
+            .is_some()
+            .then(|| self.admission.upstream.as_ref()?.member(&name))
+            .flatten()
+            .map(|member| member.name);
         let sdk_root = sdk_expected
             .and(self.sdk_sources.root())
             .or(upstream.as_ref().map(|(_, root)| *root));
@@ -1403,6 +1474,7 @@ impl DiscoveryStage<'_> {
                             capture: Arc::clone(&prior.capture),
                             view,
                             codec_authority: prior.codec_authority,
+                            pinned_classes: Arc::clone(&prior.pinned_classes),
                         },
                     );
                     return Ok(SourceAdmission::Admitted(id));
@@ -1475,6 +1547,20 @@ impl DiscoveryStage<'_> {
                     });
                 match input {
                     Ok(input) => {
+                        // Only a pinned Lib file can bind a runtime class. An
+                        // application module of the same name cannot.
+                        let pinned_classes = if let Some(pinned_module) = pinned_module {
+                            molt_discovery::pinned_class::pinned_classes(
+                                input.source.tree(),
+                                captured.text.as_str(),
+                                pinned_module,
+                                target,
+                            )
+                            .map_err(|refusal| refusal.to_string())?
+                            .into()
+                        } else {
+                            super::super::PinnedClasses::default()
+                        };
                         self.sources.insert(
                             name,
                             AdmittedSource {
@@ -1482,6 +1568,7 @@ impl DiscoveryStage<'_> {
                                 capture: Arc::new(capture),
                                 view,
                                 codec_authority,
+                                pinned_classes,
                             },
                         );
                         return Ok(SourceAdmission::Admitted(id));
@@ -1764,7 +1851,7 @@ impl DiscoveryStage<'_> {
                 .ok_or("excluded import lost its source owner")?;
             diagnostics.push(format!(
                 "module {:?} imports {name:?} ({}), which resolves under an external root outside every admitted external package; admit its package {:?} as an external static package or move it under a program root",
-                module.name(), file.display(), name.split('.').next().unwrap_or(name),
+                module.identity().module().unwrap_or("<string>"), file.display(), name.split('.').next().unwrap_or(name),
             ));
         }
         if diagnostics.is_empty() {
@@ -1799,7 +1886,7 @@ impl DiscoveryStage<'_> {
         let upstream_closed = self.admission.upstream.as_ref().is_none_or(|upstream| {
             upstream.import_members.iter().all(|&name| {
                 self.sources.get(name).is_none_or(|source| {
-                    source.capture.root() != Some(upstream.lib.as_path())
+                    !upstream.owns(source)
                         || self.closed_upstream_imports.contains(&source.input.id)
                 })
             })
@@ -1988,16 +2075,16 @@ impl DiscoveryStage<'_> {
         let mut readers = Vec::new();
         while let Some(importer) = self.work.pop_front() {
             if !qualified::suites(&importer).is_empty() {
-                readers.push(importer.name.clone());
+                readers.push(importer.name().to_owned());
             }
-            let policy = importer.policy(target, platform, self.loader_name(&importer));
+            let policy = importer.policy(target, platform, self.entry(&importer));
             for unit in session
                 .filesystem
                 .scans
                 .initializer_units(&importer.module(&policy))
             {
                 self.value_readers
-                    .entry(importer.name.clone())
+                    .entry(importer.name().to_owned())
                     .or_default()
                     .extend(unit.bindings.iter().filter_map(|binding| {
                         match (&binding.member, &*binding.bases) {
@@ -2026,7 +2113,7 @@ impl DiscoveryStage<'_> {
                             && unit.star_modules.contains(base)
                         {
                             self.star_readers
-                                .entry(importer.name.clone())
+                                .entry(importer.name().to_owned())
                                 .or_default()
                                 .push((binding.alias, base.clone()));
                         }
@@ -2062,7 +2149,7 @@ impl DiscoveryStage<'_> {
                 .iter()
                 .filter_map(|(alias, base)| {
                     let provider = &self.sources.get(base)?.input;
-                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let policy = provider.policy(target, platform, self.entry(provider));
                     let scan = session
                         .filesystem
                         .scans
@@ -2115,7 +2202,7 @@ impl DiscoveryStage<'_> {
                         continue;
                     };
                     let provider = &provider.input;
-                    let policy = provider.policy(target, platform, self.loader_name(provider));
+                    let policy = provider.policy(target, platform, self.entry(provider));
                     let module = provider.module(&policy);
                     let Some(unit) = session.filesystem.scans.initializer_units(&module).next()
                     else {
@@ -2200,7 +2287,8 @@ fn needs_spawn(program: &SettledProgram) -> bool {
     program.demand().modules.iter().any(|(&id, module)| {
         program
             .source(id)
-            .is_some_and(|source| is_spawn_family(source.name()))
+            .and_then(|source| source.identity().module())
+            .is_some_and(is_spawn_family)
             || module.candidates().any(|(name, _)| is_spawn_family(name))
     })
 }
@@ -2378,6 +2466,7 @@ impl OwnerSession {
             initializers: Vec::new(),
             callables: Vec::new(),
             application_entries: None,
+            texts: None,
             lowering: None,
             filesystem: Some(result),
         };
@@ -2625,6 +2714,7 @@ impl OwnerSession {
             initializers: Vec::new(),
             callables: Vec::new(),
             application_entries: None,
+            texts: None,
             lowering: Some(wire::ProgramLoweringResult {
                 revision: request.revision,
                 plan: Some(plan),
@@ -3292,12 +3382,15 @@ pub(super) fn discover(
     mut diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
 ) -> Result<DiscoveredSources, DiscoveryError> {
     if let Some(stream) = session.revisions.profile.clone() {
-        session.evaluation.observe_solves(move |solve, elapsed| {
-            use molt_discovery::closed_world::program::SolveEvent;
-            match solve {
-                SolveEvent::Initializer { module, context } => CompilerEvent::new(
+        session
+            .evaluation
+            .observe_solves(move |solve, elapsed| match solve {
+                SolveEvent::Initializer { source, context } => CompilerEvent::new(
                     CompilerStage::Initializer,
-                    Unit::Initializer { module, context },
+                    Unit::Initializer {
+                        module: source.module().unwrap_or("<string>"),
+                        context,
+                    },
                     elapsed,
                     WorkResult::Computed,
                 )
@@ -3325,8 +3418,7 @@ pub(super) fn discover(
                     WorkResult::Computed,
                 )
                 .emit(&stream),
-            }
-        });
+            });
     }
     let DiscoveryRequest {
         plan,
@@ -3395,6 +3487,7 @@ pub(super) fn discover(
         read_us: 0,
         provider_requests: 0,
         sources: BTreeMap::new(),
+        texts: ProgramTextSources::default(),
         refused: BTreeMap::new(),
         namespaces: BTreeMap::new(),
         native_artifacts: BTreeMap::new(),
@@ -3774,7 +3867,7 @@ pub(super) fn discover(
             && !support_roots.contains_key(&SupportRole::ImportMachinery)
             && reached_writes.needs_machinery(
                 &answer,
-                &stage.sources,
+                inputs(&stage.sources, &stage.texts.inputs),
                 support.machinery_implementation,
             )
         {
@@ -3794,12 +3887,18 @@ pub(super) fn discover(
             }
             continue;
         }
+        let texts = stage.admit_texts(answer.demand(), target)?;
+        if !texts.is_empty() {
+            root_slots.extend(texts);
+            continue;
+        }
         let lowering = if plan_lowering {
             let start = Instant::now();
             let selected = answer
                 .demand()
                 .modules
                 .iter()
+                .filter(|(id, _)| !stage.texts.inputs.values().any(|text| text.id == **id))
                 .map(|(&id, module)| (id, module.providers()))
                 .collect();
             let plan = stage.with_catalog(target, platform, |catalog| {
@@ -3881,6 +3980,7 @@ pub(super) fn discover(
             redirects,
             lowering,
             sources: stage.sources,
+            texts: stage.texts,
             refused: stage.refused,
             namespaces: stage.namespaces,
             native_artifacts: stage.native_artifacts,

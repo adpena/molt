@@ -19,6 +19,15 @@ super::native_method_table!(builtin_special_method_bits, publish_special_methods
     )),
     crate::NameId::DunderBuffer => builtin_buffer_method_bits(py, class_bits, false),
     crate::NameId::DunderReleaseBuffer => builtin_buffer_method_bits(py, class_bits, true),
+    crate::NameId::DunderGetitem [if [builtins.union_type, builtins.generic_alias].contains(&class_bits)] => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, class_bits, crate::NameId::DunderGetitem), fn_ref!(typing_specialize), 2,
+    )),
+    crate::NameId::DunderClassGetitem [if class_bits == builtins.union_type && crate::object::ops_sys::runtime_target_at_least(py, 3, 14)] => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, class_bits, crate::NameId::DunderClassGetitem), fn_ref!(typing_union_getitem), 2,
+    )),
+    crate::NameId::DunderMroEntries [if class_bits == builtins.union_type && crate::object::ops_sys::runtime_target_at_least(py, 3, 14)] => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, class_bits, crate::NameId::DunderMroEntries), fn_ref!(typing_union_mro_entries), 2,
+    )),
     crate::NameId::DunderClassGetitem [if [builtins.list, builtins.dict, builtins.frozendict, builtins.tuple, builtins.set, builtins.frozenset, builtins.type_obj].contains(&class_bits) ] => Some(builtin_func_bits(
         py, NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, class_bits, crate::NameId::DunderClassGetitem), fn_ref!(molt_generic_alias_new), 2,
     )),
@@ -28,7 +37,9 @@ super::native_method_table!(builtin_special_method_bits, publish_special_methods
     )),
     crate::NameId::DunderNew => {
         let spec = NativeCallableSpec::constructor(class_bits);
-        if class_bits == builtins.generic_alias {
+        if class_bits == builtins.union_type && crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
+            Some(crate::builtins::methods::builtin_variadic_func_bits(py, spec, fn_ref!(typing_union_new)))
+        } else if class_bits == builtins.generic_alias {
             Some(builtin_func_bits(py, spec, fn_ref!(molt_generic_alias_type_new), 3))
         } else if class_bits == builtins.function {
             Some(crate::builtins::methods::builtin_variadic_func_bits(

@@ -1279,6 +1279,11 @@ mod task_allocation_refusal {
             );
             let class =
                 ExceptionValue::adopt(py, crate::molt_class_new_attached_body(py, name.bits()));
+            crate::molt_class_set_base_attached_body(
+                py,
+                class.bits(),
+                crate::builtin_classes(py).object,
+            );
             let method_name = ExceptionValue::adopt(
                 py,
                 MoltObject::from_ptr(crate::alloc_string(py, b"__anext__")).bits(),

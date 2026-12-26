@@ -288,8 +288,6 @@ pub(crate) enum ProgramImportHook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProgramInitializerMode {
-    Script,
-    ScriptUnlessSpawning,
     Imported,
     Main,
     MainUnlessSpawning,
@@ -966,7 +964,6 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) mode: ProgramInitializerMode,
     /// This entry must publish its final host callable binding decisions.
     pub(crate) requires_app_bindings: bool,
-    pub(crate) package_directory: Option<String>,
     pub(crate) global_layout: Vec<String>,
     pub(crate) import_hook: ProgramImportHook,
     pub(crate) frame_locals: ProgramFrameLocals,
@@ -1526,6 +1523,15 @@ pub(crate) struct ProgramLoweringResult {
     pub(crate) plan: Option<ProgramLoweringPlan>,
 }
 
+/// The texts that the build compiled for `eval` and `exec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramTexts {
+    pub(crate) bodies: Vec<ProgramInitializerBody>,
+    /// One line for each call: how many texts it has, and why it has no more.
+    pub(crate) report: Vec<String>,
+}
+
 /// The resident program holds complete source coordinates and unresolved observations for each reported entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1534,6 +1540,8 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) initializers: Vec<ProgramInitializerResult>,
     pub(crate) callables: Vec<ProgramCallableResult>,
     pub(crate) application_entries: Option<Vec<ProgramInitializerBody>>,
+    /// Present with the application entries.
+    pub(crate) texts: Option<ProgramTexts>,
     pub(crate) lowering: Option<ProgramLoweringResult>,
     pub(crate) filesystem: Option<ProgramFilesystemResult>,
 }

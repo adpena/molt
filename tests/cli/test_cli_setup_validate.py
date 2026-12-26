@@ -237,7 +237,7 @@ def test_cli_validate_check_json_reports_canonical_matrix(
     cli_command_expr = cli_command_step["cmd"][cli_command_step["cmd"].index("-k") + 1]
     assert "test_cli_build_json_binary_executes_for_native_profiles" in cli_command_expr
     assert "test_cli_compare_json" in cli_command_expr
-    assert "test_cli_run_exec_eval_raise_runtime_error" in cli_command_expr
+    assert "test_cli_run_exec_eval_raise_not_implemented_error" in cli_command_expr
     bench_step = next(entry for entry in steps if entry["name"] == "bench-smoke")
     assert bench_step["memory_guard_prefix"] == "MOLT_BENCH"
     assert "--warmup" in bench_step["cmd"]

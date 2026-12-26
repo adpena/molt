@@ -82,11 +82,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket};
 #[cfg(windows)]
-use windows_sys::Win32::{
-    Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE},
-    Networking::WinSock as winsock,
-    System::Threading::GetCurrentProcess,
-};
+use windows_sys::Win32::Networking::WinSock as winsock;
 
 #[derive(Clone, Copy, Debug)]
 struct Limits {

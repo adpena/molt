@@ -491,7 +491,10 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                         class_bits,
                         classes.base_exception,
                     )
-                    || crate::builtins::structseq::disallows_instantiation(_py, call_ptr)
+                    || crate::object::class_storage::class_declares(
+                        call_ptr,
+                        crate::object::class_storage::ClassDeclaration::DisallowInstantiation,
+                    )
                 {
                     trace_call_bind_ic_bypass("type_call", "specialized_class_construction");
                     return None;

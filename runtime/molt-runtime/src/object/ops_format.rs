@@ -557,6 +557,34 @@ fn typing_qualified_name(py: &PyToken<'_>, bits: u64) -> Result<Option<FormatOut
     rendered
 }
 
+/// Constant evaluators use the same type spelling as GenericAlias. A tuple
+/// here represents multiple constraints, including the empty tuple.
+pub(crate) fn format_typing_constant(py: &PyToken<'_>, bits: u64) -> u64 {
+    let Some(ptr) = obj_from_bits(bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TUPLE })
+    else {
+        return format_typing_argument(py, bits, true).into_bits(py);
+    };
+    let mut out = FormatBuffer::new();
+    out.push('(');
+    unsafe {
+        let _ = crate::object::seq_access::with_immutable_tuple_slice(ptr, |items| {
+            for (i, &item) in items.iter().enumerate() {
+                if i != 0 {
+                    out.push_str(", ");
+                }
+                out.push_output(py, format_typing_argument(py, item, true));
+                if exception_pending(py) {
+                    break;
+                }
+            }
+        });
+    }
+    out.push(')');
+    FormatOutput::from(out).into_bits(py)
+}
+
 fn format_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     unsafe {
         let origin_bits = generic_alias_origin_bits(ptr);
@@ -1355,6 +1383,44 @@ unsafe fn try_subclass_str_or_repr_override(
     }
 }
 
+/// `_bootstrap._module_repr_from_spec` for a spec that has an origin but no
+/// location: a built-in module. The origin stands in parentheses.
+unsafe fn module_origin_repr(py: &PyToken<'_>, dictionary: *mut u8) -> Option<FormatOutput> {
+    use crate::builtins::exceptions::ExceptionValue;
+    let failed = || Some("".into());
+    let key = crate::NameId::DunderSpec.bits(py);
+    let spec = match unsafe { dict_get_in_place(py, dictionary, key) } {
+        Ok(Some(spec)) if !obj_from_bits(spec).is_none() => ExceptionValue::pin(py, spec),
+        Ok(_) => return None,
+        Err(()) => return failed(),
+    };
+    let read = |name: crate::NameId| {
+        crate::builtins::attributes::get_attr_name(py, spec.bits(), name.bits(py))
+            .map(|bits| ExceptionValue::adopt(py, bits))
+    };
+    let Ok(origin) = read(crate::NameId::Origin) else {
+        return failed();
+    };
+    if obj_from_bits(origin.bits()).is_none() {
+        return None;
+    }
+    let Ok(located) = read(crate::NameId::HasLocation) else {
+        return failed();
+    };
+    if is_truthy(py, obj_from_bits(located.bits())) {
+        return None;
+    }
+    let Ok(name) = read(crate::NameId::Name) else {
+        return failed();
+    };
+    let mut out = FormatBuffer::from("<module ");
+    out.push_str(&format_obj(py, obj_from_bits(name.bits())));
+    out.push_str(" (");
+    out.push_str(&format_obj_str(py, obj_from_bits(origin.bits())));
+    out.push_str(")>");
+    Some(out.into())
+}
+
 pub(crate) unsafe fn format_module_default(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
     unsafe {
         let Some(dictionary) = obj_from_bits(module_dict_bits(ptr)).as_ptr() else {
@@ -1364,6 +1430,11 @@ pub(crate) unsafe fn format_module_default(py: &PyToken<'_>, ptr: *mut u8) -> Fo
             Ok(name) => name.unwrap_or_else(|| b"?".to_vec()),
             Err(()) => return "".into(),
         };
+        if !exception_pending(py)
+            && let Some(text) = module_origin_repr(py, dictionary)
+        {
+            return text;
+        }
         let mut out = FormatBuffer::from("<module '");
         out.push_bytes(&name);
         out.push('\'');
@@ -3297,7 +3368,7 @@ fn format_text_span(text: &[u8], precision: Option<usize>) -> (&[u8], usize) {
     let mut cursor = 0;
     let mut count = 0;
     while count < limit {
-        let Some((next, _)) = super::ops_string::wtf8_step(text, cursor, false) else {
+        let Some((next, _)) = molt_obj_model::text_storage::step(text, cursor, false) else {
             break;
         };
         cursor = next;

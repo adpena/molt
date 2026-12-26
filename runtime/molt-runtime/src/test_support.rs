@@ -757,9 +757,20 @@ impl RuntimeTestTransaction {
             }
         };
         // Threads the body left waiting resume once the restart owner withdraws.
-        // They finish here, still in custody. A runtime they start stays Ready
-        // like any test's runtime; the next transaction retires it in custody.
-        epilogue(value)
+        // They finish here, still in custody. A runtime they start took this
+        // lifecycle's environment, with its grants and its random hash secret:
+        // it ends here and never becomes the shared runtime of later tests.
+        let value = epilogue(value);
+        if crate::state::runtime_state::runtime_is_initialized() {
+            assert_eq!(
+                crate::state::runtime_state::molt_runtime_shutdown(),
+                1,
+                "runtime lifecycle transaction could not retire its epilogue's runtime"
+            );
+            crate::state::runtime_state::molt_runtime_reset_for_testing();
+            PendingCallTestCustody::enter().reset();
+        }
+        value
     }
 
     fn enter(isolate_gc: bool) -> Self {
@@ -835,16 +846,28 @@ impl Drop for RuntimeTestTransaction {
             );
             return;
         }
-        crate::with_gil_entry_nopanic!(py, {
+        let import_retired = crate::with_gil_entry_nopanic!(py, {
             clear_test_code_slots(py);
+            crate::builtins::platform::import_state_retired(py)
         });
         if let Some(snapshot) = self.interpreter_sys.take() {
             crate::with_gil_entry_nopanic!(py, {
                 snapshot.restore(py);
             });
         }
+        let mut gc_callback_left = false;
         if let Some(snapshot) = self.gc.take() {
             crate::with_gil_entry_nopanic!(_py, {
+                // A callback of this test must not run in a later collection.
+                let callbacks = crate::runtime_state(_py)
+                    .gc
+                    .existing_api_root_bits(_py, true);
+                gc_callback_left =
+                    callbacks != 0 && crate::is_truthy(_py, crate::obj_from_bits(callbacks));
+                if callbacks != 0 {
+                    crate::molt_list_clear_attached_body(_py, callbacks);
+                    crate::dec_ref_bits(_py, callbacks);
+                }
                 let outcome = unsafe { crate::object::gc::collect_cycles(_py) };
                 if !std::thread::panicking() {
                     assert!(
@@ -884,6 +907,15 @@ impl Drop for RuntimeTestTransaction {
             && molt_cpython_abi::api::object::current_thread_has_retained_runtime_state()
         {
             drop(crate::concurrency::execution::RuntimeExecutionGuard::enter_with_worker_cleanup());
+        }
+        // Import retirement is terminal for a runtime, so a test that retires it
+        // owns a whole lifecycle. Every later import in this process would fail.
+        if !std::thread::panicking() {
+            assert!(
+                !import_retired,
+                "this test retired the shared runtime's import state; use a runtime lifecycle"
+            );
+            assert!(!gc_callback_left, "this test left an entry in gc.callbacks");
         }
         // A panicking isolate teardown only logs and retains the isolate, so
         // the test that started it would otherwise pass. Checked last, after

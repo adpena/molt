@@ -18,12 +18,10 @@ outcome request raises `SystemError`; it cannot manufacture a compatible
 before consuming either argument. WASM event-loop restrictions and unrelated
 raw `NotImplementedError` sites remain implementation obligations.
 
-Dataclass replacement uses this same authority for its two field-validation
-errors: `init=False` fields supplied in changes and required `InitVar` fields
-omitted from changes. Both raise `ValueError` on 3.12 and `TypeError` from 3.13.
-The runtime owns that one exception-class transition, together with the exact
-field messages. The public function and 3.13+ `__replace__` method share
-`molt_dataclasses_replace`; there is no Python replacement algorithm.
+Dataclass replacement does not use this authority. The pinned `dataclasses.py` of
+the target raises both field-validation errors: `ValueError` on 3.12 and
+`TypeError` from 3.13. The runtime still holds the two outcomes and
+`molt_dataclasses_replace`, which has no caller; HF-1479 deletes them.
 
 The structural audit validates both complete runtime projections, pinned source
 coordinates, and the presence of the existing differential witnesses. It

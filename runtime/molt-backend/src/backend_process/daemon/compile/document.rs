@@ -167,7 +167,6 @@ mod tests {
                             filename: "provider.py".to_owned(),
                             mode: wire::ProgramInitializerMode::Imported,
                             requires_app_bindings: false,
-                            package_directory: None,
                             global_layout: Vec::new(),
                             import_hook: wire::ProgramImportHook::ObserveFrame,
                             frame_locals: wire::ProgramFrameLocals::MayWrite,

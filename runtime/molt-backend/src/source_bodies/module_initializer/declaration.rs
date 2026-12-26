@@ -2,8 +2,8 @@
 
 use super::task::{TaskLayout, TaskLocals};
 use super::{
-    BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration,
-    ModuleCallableEntry, ModuleInitializerInput, Operand, located_operations,
+    BodyRefusal, CodeSite, Emitter, Lowered, ModuleCallableDeclaration, ModuleCallableEntry,
+    ModuleInitializerInput, Operand,
 };
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::exception_layout::BuiltinExc;
@@ -525,7 +525,7 @@ impl Emitter<'_> {
             scopes: source.lexical_scopes(),
             scope: plan.scope,
             variables: &plan.code.variables,
-            module: input.module,
+            module: input.owner(),
             global_layout: input.global_layout,
             frame: &plan.code.frame,
             captures: &plan.code.captures,
@@ -589,7 +589,7 @@ impl Emitter<'_> {
         }
         let function_body = FunctionIR {
             name: frame.symbol,
-            module: Some(input.module.to_owned()),
+            module: input.owner().map(str::to_owned),
             source_file: Some(input.filename.to_owned()),
             return_abi: FunctionReturnAbi::Value,
             execution_context: ExecutionContextPolicy::Local,
@@ -1005,7 +1005,7 @@ impl Emitter<'_> {
         .map_err(|_| BodyRefusal::CodeEncoding)?;
         let mut emit = Emitter::new(
             source,
-            input.module,
+            input.owner(),
             input.global_layout,
             frame
                 .format
@@ -1099,9 +1099,9 @@ impl Emitter<'_> {
         self.used_global_slots.append(&mut emit.used_global_slots);
         self.used_module_imports
             .append(&mut emit.used_module_imports);
-        let mut locations = FrameLocations::from_body(&emit.ops);
-        let table = locations.code_table(i64::from(location.line));
-        let ops = located_operations(emit.ops, &mut locations);
+        let (ops, table) = super::class::publish_locations(emit.ops, Vec::new(), |_, locations| {
+            locations.code_table(i64::from(location.line))
+        });
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
         let defaults = if has_default {
             let one = self.int(1);
@@ -1158,7 +1158,7 @@ impl Emitter<'_> {
             .functions
             .push(FunctionIR {
                 name: symbol,
-                module: Some(input.module.to_owned()),
+                module: input.owner().map(str::to_owned),
                 source_file: Some(input.filename.to_owned()),
                 return_abi: FunctionReturnAbi::Value,
                 execution_context: ExecutionContextPolicy::Local,

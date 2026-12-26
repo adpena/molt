@@ -22,6 +22,7 @@ import pytest
 from molt.backend_protocol_generated import (
     ProgramApplicationEntries,
     ProgramInitializerBody,
+    ProgramTexts,
 )
 
 from molt.cli.backend_ir import (
@@ -168,15 +169,20 @@ def test_materialization_requests_completed_application_bodies_once(
         version: TargetPythonVersion,
         platform: str | None,
         plan: ProgramApplicationEntries,
-    ) -> tuple[Path, tuple[ProgramInitializerBody, ...]]:
+    ) -> tuple[Path, tuple[ProgramInitializerBody, ...], ProgramTexts]:
         assert version is target and platform == "linux"
         assert plan == msgspec.convert(
             dict(expected["request"], store="", hold_for_link=True),
             type=ProgramApplicationEntries,
         )
         observed.append(plan)
-        return tmp_path, application_entry_receipts(
+        receipts = application_entry_receipts(
             tmp_path, expected["functions"], held=True
+        )
+        return (
+            tmp_path,
+            receipts,
+            ProgramTexts(bodies=(), report=("main.py:1: no text",)),
         )
 
     monkeypatch.setattr(frontend_execution, "_run_frontend_pipeline", lower)
@@ -189,6 +195,7 @@ def test_materialization_requests_completed_application_bodies_once(
                     logical_source_path_by_module={"__main__": "main.py"},
                     namespace_portions_by_module={},
                     module_source_role_by_module={"__main__": "user"},
+                    module_execution_kind_by_module={"__main__": "script"},
                 ),
             ),
         ),
@@ -223,6 +230,7 @@ def test_materialization_requests_completed_application_bodies_once(
     )
     prepared, error = backend_ir.materialize_tir_closure(bundle, **keywords)
     assert prepared is not None and error is None
+    assert "main.py:1: no text" in prepared.binding_diagnostics
     assert backend_ir.materialize_tir_closure(bundle, **keywords)[0] is prepared
     assert len(observed) == 1
     functions = prepared.ir["functions"]
@@ -357,6 +365,7 @@ def test_module_initializers_solely_own_code_and_globals_publication(
         ),
         validate_inputs=lambda: None,
         entry_module=entry_module,
+        entry_execution_kind="script",
         module_graph=module_graph,
         logical_source_path_by_module={
             name: str(path) for name, path in module_graph.items()

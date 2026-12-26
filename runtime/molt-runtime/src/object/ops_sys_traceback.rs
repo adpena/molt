@@ -339,14 +339,14 @@ fn traceback_trim<'a>(data: &molt_obj_model::unicode::UnicodeData, bytes: &'a [u
     let mut start = 0;
     let mut end = bytes.len();
     while start < end {
-        let (next, code) = crate::object::ops_string::wtf8_step(bytes, start, false).unwrap();
+        let (next, code) = molt_obj_model::text_storage::step(bytes, start, false).unwrap();
         if !traceback_whitespace(data, code) {
             break;
         }
         start = next;
     }
     while end > start {
-        let (previous, code) = crate::object::ops_string::wtf8_step(bytes, end, true).unwrap();
+        let (previous, code) = molt_obj_model::text_storage::step(bytes, end, true).unwrap();
         if !traceback_whitespace(data, code) {
             break;
         }
@@ -360,7 +360,7 @@ fn traceback_slice(bytes: &[u8], start: usize, end: usize) -> &[u8] {
     let mut byte_end = 0;
     let mut cursor = 0;
     let mut index = 0;
-    while let Some((next, _)) = crate::object::ops_string::wtf8_step(bytes, cursor, false) {
+    while let Some((next, _)) = molt_obj_model::text_storage::step(bytes, cursor, false) {
         if index < start {
             byte_start = next;
         }

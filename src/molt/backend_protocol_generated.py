@@ -252,9 +252,7 @@ type ProgramFrameLocals = Literal["stable", "may_write"]
 type ProgramImportHook = Literal["canonical", "observe_frame"]
 
 # How the admitted module enters the program.
-type ProgramInitializerMode = Literal[
-    "script", "script_unless_spawning", "imported", "main", "main_unless_spawning"
-]
+type ProgramInitializerMode = Literal["imported", "main", "main_unless_spawning"]
 
 # The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded, native_artifact and pinned_c before lookup; discovery finds namespace and refused_source.
 type ProgramProviderKind = Literal[
@@ -928,7 +926,6 @@ class ProgramInitializerContext(
     mode: ProgramInitializerMode
     # This entry must publish its final host callable binding decisions.
     requires_app_bindings: bool
-    package_directory: str | None
     global_layout: tuple[str, ...]
     import_hook: ProgramImportHook
     frame_locals: ProgramFrameLocals
@@ -1537,6 +1534,16 @@ class ProgramLoweringResult(
     plan: ProgramLoweringPlan | None
 
 
+class ProgramTexts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The texts that the build compiled for `eval` and `exec`."""
+
+    bodies: tuple[ProgramInitializerBody, ...]
+    # One line for each call: how many texts it has, and why it has no more.
+    report: tuple[str, ...]
+
+
 class ProgramRevisionResponse(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -1546,6 +1553,8 @@ class ProgramRevisionResponse(
     initializers: tuple[ProgramInitializerResult, ...]
     callables: tuple[ProgramCallableResult, ...]
     application_entries: tuple[ProgramInitializerBody, ...] | None
+    # Present with the application entries.
+    texts: ProgramTexts | None
     lowering: ProgramLoweringResult | None
     filesystem: ProgramFilesystemResult | None
 

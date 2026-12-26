@@ -1092,7 +1092,7 @@ working in this repo:
 
 ## Intrinsics & Stdlib Lowering (Non-Negotiable)
 - Stdlib behavior may be compiled Python algorithms or runtime primitives. Choose the owner from semantics and measured performance; source classification does not attest target parity.
-- Load intrinsics via `src/molt/stdlib/_intrinsics.py` (module `globals()` first, then `builtins._molt_intrinsics`); do not invent alternative registries or hidden import-time side effects.
+- Load intrinsics via `src/molt/stdlib/_intrinsics.py`, whose one import line the build binds to the runtime's resolver functions; do not invent alternative registries or hidden import-time side effects.
 - Required behavior must use `require_intrinsic` or explicit `RuntimeError`/`ImportError` when missing; optional features must be explicit and capability-gated with clear errors, never silent fallback to host Python.
 - Standardize intrinsic naming and registration through `runtime/molt-runtime/src/intrinsics/manifest.pyi`, and regenerate `src/molt/_intrinsics.pyi` plus `runtime/molt-runtime/src/intrinsics/generated.rs` via `tools/gen_intrinsics.py`.
 - Prefer standardization, performance, and correctness: push hot paths and semantics into Rust, keep Python shims minimal and deterministic, and avoid CPython/host-stdlib dependencies.

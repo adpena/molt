@@ -21,6 +21,8 @@ macro_rules! attached {
     };
 }
 
+pub(crate) use attached;
+
 pub(crate) mod default_dict;
 pub(crate) mod deque;
 mod key_order;

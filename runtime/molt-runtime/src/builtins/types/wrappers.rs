@@ -93,18 +93,6 @@ fn wrapper_receiver(
     raise_exception::<Option<*mut u8>>(py, BuiltinExc::TypeError, &message)
 }
 
-fn wrapper_allocate(py: &PyToken<'_>, kind: WrapperKind, class: Option<u64>) -> u64 {
-    let Some((_, ptr)) = crate::builtins::type_ops::native_constructor_receiver(
-        py,
-        kind.class(py),
-        class,
-        kind.name(),
-    ) else {
-        return MoltObject::none().bits();
-    };
-    unsafe { alloc_instance_for_class(py, ptr) }
-}
-
 fn property_arguments<'guard>(
     py: &'guard PyToken<'guard>,
     args: &[u64],
@@ -256,7 +244,10 @@ pub(crate) fn wrapper_construct(
     args: &[u64],
     keywords: NativeKeywords<'_>,
 ) -> u64 {
-    let instance = wrapper_allocate(py, kind, Some(kind.class(py)));
+    let class = obj_from_bits(kind.class(py))
+        .as_ptr()
+        .expect("wrapper class");
+    let instance = unsafe { alloc_instance_for_class(py, class) };
     if exception_pending(py) || obj_from_bits(instance).as_ptr().is_none() {
         return instance;
     }
@@ -598,7 +589,14 @@ fn wrapper_method(
     let args = &call.positional;
     let keywords = call.keyword_view();
     if matches!(operation, WrapperOperation::New) {
-        let instance = wrapper_allocate(py, kind, args.first().copied());
+        let Some((_, class)) = crate::builtins::type_ops::native_constructor_receiver(
+            py,
+            kind.class(py),
+            args.first().copied(),
+        ) else {
+            return MoltObject::none().bits();
+        };
+        let instance = unsafe { alloc_instance_for_class(py, class) };
         if exception_pending(py)
             || kind == WrapperKind::Property
             || !crate::object::ops_sys::runtime_target_at_least(py, 3, 15)

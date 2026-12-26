@@ -537,8 +537,7 @@ fn absolute_module(name: &str, level: u32, package: Option<&str>) -> Option<Stri
 /// `_literal_module_name`: a `sys.modules` key that names a module.
 fn literal_module_name(tree: &Tree, node: Option<NodeId>, target: TargetMinor) -> Option<Box<str>> {
     let key = literal_string(tree, node)?;
-    let unicode =
-        molt_obj_model::unicode::UnicodeData::for_version((3, i64::from(target.minor())))?;
+    let unicode = target.unicode();
     key.split('.')
         .all(|part| unicode.is_identifier(part.as_bytes()))
         .then(|| key.into())

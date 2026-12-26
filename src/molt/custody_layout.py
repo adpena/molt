@@ -15,6 +15,7 @@ and scratch overrides separately.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
@@ -677,6 +678,34 @@ def checkout_family_state_root(repo_root: Path) -> Path | None:
     """
     directories = git_directories(repo_root)
     return None if directories is None else directories[1] / "molt"
+
+
+CONTROLLER_RECORD_NAME = ".molt-controller.json"
+
+
+def controller_common_dir(root: Path) -> Path | None:
+    """The Git common directory of the repository that published ``root``.
+
+    A controller is an archive of committed source, so it has no Git metadata.
+    Its record names its repository, and its place under ``controllers`` is
+    keyed by the same name. None: ``root`` is not a controller.
+    """
+    try:
+        text = (root / CONTROLLER_RECORD_NAME).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        record = json.loads(text)
+    except ValueError:
+        record = None
+    named = record.get("common_dir") if isinstance(record, dict) else None
+    if (
+        not isinstance(named, str)
+        or not Path(named).is_absolute()
+        or root.parent.name != repository_storage_key(Path(named))
+    ):
+        raise ValueError(f"invalid controller source record: {root}")
+    return Path(named)
 
 
 def enclosing_checkouts(path: str | Path) -> tuple[Path, ...]:

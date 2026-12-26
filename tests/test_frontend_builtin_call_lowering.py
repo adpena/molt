@@ -575,14 +575,11 @@ def test_module_annotation_callables_follow_frame_and_import_metadata(
         for index, op in enumerate(ops)
         if op.kind == "MODULE_SET_ATTR"
     }
-    (spec_admission,) = [
-        index
-        for index, op in enumerate(ops)
-        if op.kind == "CALL" and op.args[0] == "molt_module_initialization_spec"
-    ]
-    assert enter < spec_admission < publication
-    assert ops[spec_admission].args[1] == gen.module_obj
-    assert "__spec__" not in metadata_stores
+    # The runtime gives the module its spec when the body publishes its namespace.
+    assert enter < publication
+    assert not {"__file__", "__package__", "__path__", "__spec__"} & set(
+        metadata_stores
+    )
     assert metadata_stores["__doc__"] > publication
     annotation_functions = [
         index
@@ -4861,11 +4858,7 @@ def test_source_import_statements_use_import_transaction_details() -> None:
 def test_bootstrap_source_imports_keep_internal_module_import_boundary() -> None:
     # Compiler-root bodies (bedrock §13 M9, S4): `builtins`, the runtime
     # roots and the packages that hold them.
-    for module_name in (
-        "builtins",
-        "importlib",
-        "importlib.machinery",
-    ):
+    for module_name in ("builtins", "importlib"):
         gen = SimpleTIRGenerator(
             module_name=module_name,
             module_source_role="stdlib",
@@ -4901,9 +4894,7 @@ def test_a_stdlib_body_outside_the_runtime_roots_imports_through_the_protocol() 
     assert "json" in _importlib_transaction_targets(main_ops)
 
 
-@pytest.mark.parametrize(
-    "module_name", ["builtins", "importlib", "importlib.machinery"]
-)
+@pytest.mark.parametrize("module_name", ["builtins", "importlib"])
 @pytest.mark.parametrize("chunked", [False, True])
 def test_bootstrap_fromlist_prepares_all_children_before_any_binding(
     module_name: str,

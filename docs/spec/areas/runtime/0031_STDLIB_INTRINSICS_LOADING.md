@@ -9,14 +9,19 @@ checklist for new or modified stdlib shims.
 
 ## Loader Contract
 
-- Resolve intrinsics through `src/molt/stdlib/_intrinsics.py` only.
-- Compiled `_intrinsics` exports use the runtime resolver. Python wrappers
-  require an active runtime helper/registry; an arbitrary namespace callable
-  alone is not authority. `tests/test_intrinsics_bootstrap_contract.py` covers
-  wrapper resolution and activation.
+- Import `require_intrinsic` and `load_intrinsic` from `_intrinsics` only.
+- A `from _intrinsics import` binds runtime functions at build and loads no
+  module. `import _intrinsics` runs `src/molt/stdlib/_intrinsics.py`, whose whole
+  body is such an import. A program that does not import it carries no
+  `_intrinsics` entry in `sys.modules`.
+- `src/_intrinsics.py` serves host tests only: it reads the callables a test puts
+  in `builtins._molt_intrinsics`, and
+  `tests/test_intrinsics_bootstrap_contract.py` covers it.
+- No module namespace and no `builtins` entry of a compiled program names the
+  intrinsic machinery.
 - A missing intrinsic cannot be supplied by an ordinary `builtins` attribute,
-  whether named `molt_*` or `_molt_*`. Alias normalization belongs to the
-  runtime registry; a callable with that spelling is not admission evidence.
+  whether named `molt_*` or `_molt_*`: a callable with that spelling is not
+  admission evidence. An intrinsic has one name.
 - Do not create alternative registries, hidden loaders, or import-time side
   effects that bypass the canonical loader.
 - Optional resolution distinguishes an unavailable provider from a raised
@@ -176,44 +181,24 @@ resurrect its binding.
 Executable source-module namespace preparation and constructor capture follow
 [the runtime frame contract](0024_RUNTIME_STATE_LIFECYCLE.md).
 
-## Runtime Registry
+## Shared Functions
 
-One runtime registry dictionary backs intrinsic resolution. The first module
-namespace materializes it (native: one lazy resolver callable; WASM: every
-manifest intrinsic the app resolver admits, under its canonical and `_molt_`
-spellings) and anchors that namespace in runtime state. Every later namespace
-binds the same dictionary as `_molt_intrinsics`; nothing rebuilds or copies it
-per module.
+Runtime state owns one table of shared intrinsic functions, one slot per row of
+the generated `INTRINSICS` list. No Python object holds the table, so a program
+cannot read, replace or delete an entry.
 
-`require_intrinsic`, `load_intrinsic`, the native lookup helper,
-name-dispatched builtin calls and runtime builtin lookup share one resolution.
-Admission never comes from the registry: the canonical spec (canonical name or
-explicit `_molt_` alias), the raw non-callable ABI list and the installed app
-resolver's executable address decide it first. The registry only decides
-reuse. When the canonical spelling and every requested/alias spelling bind one
-exact builtin function with that executable address, the spec arity, the
-positional call ABI, exactly the canonical `__defaults__` and an unmutated
-callable shape, resolution returns it without allocating Molt heap objects or
-writing. Resolver-name handling may still allocate Rust storage. Reuse
-checks the live fields defined by `FunctionBindingField`, including direct
-function-dictionary writes; a setter-only mutation stamp is insufficient.
-Otherwise
-the valid canonical materialization, or a fresh one, is bound under every
-spelling in one bounded transition (`dict_bind_string_entries`): hashing,
-probing (including Python equality of same-hash keys of another kind) and
-capacity reservation precede a commit that neither allocates nor calls Python,
-a failure leaves the registry unchanged, and displaced values are released
-only after the whole binding commits.
+`require_intrinsic`, `load_intrinsic`, name-dispatched builtin calls and runtime
+builtin lookup share one resolution. The row, the raw non-callable ABI list and the installed app resolver
+decide admission first. A request still names its intrinsic by a string: the
+runtime searches the list for the row before it reads the slot (HF-1421). The first request for a shared function builds
+it and fills the slot. Each later request returns that object without
+allocation. A failed build leaves the slot empty, so the next request tries
+again. A filled slot needs no check, because a native function refuses writes to
+its binding metadata. Teardown releases every slot.
 
-Registry edits stay authoritative. Deleting a spelling, binding a non-callable
-or another executable identity, or mutating a materialization's defaults or
-signature leads to republication, never reuse; a replaced value is never
-returned. Unbinding the anchor's registry stops publication and is never
-refilled; namespaces created afterwards materialize their own private registry.
-A resolution that must not publish (compiled `BUILTIN_FUNC`
-materialization, which may attach its own metadata) receives a private
-callable and never reads the registry. Whole-namespace staging remains only
-for the unbounded `builtins` seeding.
+A public Python function always comes from its slot, so it has one identity. An
+internal handle that a compiled body requests is private to that body and never
+fills a slot.
 
 ## Checklist
 

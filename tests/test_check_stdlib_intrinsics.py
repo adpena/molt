@@ -216,6 +216,8 @@ def test_runtime_boundary_is_enforced_for_both_source_roots(
         ("import between", False, "provider-cycles"),
         ("from pair import value", True, None),
         ("def late():\n    import pair", False, None),
+        ("def load():\n    import pair\nload()", False, "provider-cycles"),
+        ("def load():\n    __import__('pair')\nload()", False, "provider-cycles"),
         ("value = 1", True, "stale-provider-cycles"),
     ],
 )
@@ -447,14 +449,14 @@ def _stub_source(name: str) -> str:
 
 
 def _seed_intrinsic_loader(stdlib_root: Path) -> None:
-    # Model the real required-loader boundary: only the injected native lookup
-    # can supply a callable; absent or invalid providers fail closed. These are
+    # Model the real required-loader boundary: only the host registry can
+    # supply a callable; absent or invalid providers fail closed. These are
     # source-policy fixtures, not evidence of native provider execution.
     stdlib_root.mkdir(parents=True, exist_ok=True)
     (stdlib_root / "_intrinsics.py").write_text(
+        "import builtins\n"
         "def require_intrinsic(name, namespace=None):\n"
-        "    lookup = globals().get('_molt_intrinsic_lookup')\n"
-        "    value = lookup(name) if callable(lookup) else None\n"
+        "    value = getattr(builtins, '_molt_intrinsics', {}).get(name)\n"
         "    if not callable(value):\n"
         "        raise RuntimeError('missing required intrinsic: ' + name)\n"
         "    return value\n",

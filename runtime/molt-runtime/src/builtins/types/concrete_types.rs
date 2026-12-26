@@ -1602,6 +1602,21 @@ pub(crate) unsafe fn types_visit_owned_edges(
         crate::object::ObjectShapeId::TypesMappingProxy => {
             visit(unsafe { mappingproxy_mapping_bits(ptr) });
         }
+        crate::object::ObjectShapeId::TypesTypingParameter => unsafe {
+            for bits in (&*ptr.cast::<molt_codegen_abi::TypingParameterPayload>()).owned_values() {
+                visit(bits);
+            }
+        },
+        crate::object::ObjectShapeId::TypesTypingAlias => unsafe {
+            for bits in (&*ptr.cast::<molt_codegen_abi::TypingAliasPayload>()).owned_values() {
+                visit(bits);
+            }
+        },
+        crate::object::ObjectShapeId::TypesTypingSingle => unsafe {
+            for bits in (&*ptr.cast::<molt_codegen_abi::TypingSinglePayload>()).owned_values() {
+                visit(bits);
+            }
+        },
         crate::object::ObjectShapeId::TypesSentinel => unsafe {
             super::sentinel::visit_owned_edges(ptr, visit);
         },
@@ -1627,6 +1642,22 @@ pub(crate) unsafe fn types_detach_owned_edges(
                 MoltObject::none().bits(),
             );
             detach(old);
+        },
+        crate::object::ObjectShapeId::TypesTypingParameter => unsafe {
+            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingParameterPayload>()).owned_slots()
+            {
+                detach(std::mem::take(slot));
+            }
+        },
+        crate::object::ObjectShapeId::TypesTypingAlias => unsafe {
+            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingAliasPayload>()).owned_slots() {
+                detach(std::mem::take(slot));
+            }
+        },
+        crate::object::ObjectShapeId::TypesTypingSingle => unsafe {
+            for slot in (&mut *ptr.cast::<molt_codegen_abi::TypingSinglePayload>()).owned_slots() {
+                detach(std::mem::take(slot));
+            }
         },
         crate::object::ObjectShapeId::TypesSentinel => unsafe {
             super::sentinel::detach_owned_edges(ptr, detach);

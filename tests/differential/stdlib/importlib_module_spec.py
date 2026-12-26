@@ -15,6 +15,7 @@ print(ModuleSpec.__module__)
 assert ModuleSpec.__module__ == "_frozen_importlib"
 print(_frozen_importlib.ModuleSpec is ModuleSpec)
 print(type(json.__spec__) is ModuleSpec)
+print(type(sys.__spec__) is ModuleSpec)
 print(type(importlib.util.find_spec("json")) is ModuleSpec)
 print(type(importlib.util.spec_from_loader("pkg.made", None)) is ModuleSpec)
 

@@ -250,7 +250,16 @@ fn profile_roots_and_reached_spawn_share_the_execution_graph() {
             .demand()
             .modules
             .keys()
-            .map(|id| answer.program.source(*id).unwrap().name().to_owned())
+            .map(|id| {
+                answer
+                    .program
+                    .source(*id)
+                    .unwrap()
+                    .identity()
+                    .module()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect::<BTreeSet<_>>()
     };
     let names = names_in_demand(&cold);
@@ -2926,6 +2935,7 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
     let target = TargetMinor::Py315;
     let mut missed = Vec::new();
     let mut wide = Vec::new();
+    let mut importers = Vec::new();
     for (case, (meta, app), expected) in cases {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
@@ -2940,6 +2950,9 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             ("observed", ""),
             // A call of an unknown value may copy one.
             ("copyreg", ""),
+            ("_frozen_importlib", ""),
+            ("_frozen_importlib_external", ""),
+            ("zipimport", ""),
             ("answers", "def __getattr__(name): import observed\n"),
             (
                 "calls",
@@ -2985,12 +2998,35 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             |_| panic!("valid sources must never need a diagnostic"),
         )
         .unwrap();
+        if [
+            "_frozen_importlib",
+            "_frozen_importlib_external",
+            "zipimport",
+        ]
+        .iter()
+        .any(|module| answer.sources.contains_key(*module))
+        {
+            importers.push(case);
+        }
         match (expected, answer.sources.contains_key("observed")) {
             (Reach::Must, false) => missed.push(case),
             (Reach::MustNot, true) => wide.push(case),
             _ => {}
         }
     }
+    // Each of these reads a computed name of a module, which can be its
+    // `__spec__`, or the path hooks. No other case runs the importer.
+    assert_eq!(
+        importers,
+        [
+            "key of a module mapping",
+            "variables of another module",
+            "mapping of a lost module",
+            "escaped mapping of a lost module",
+            "computed member of a lost module",
+            "hook on the path hooks",
+        ]
+    );
     // ARM c36a281b measured 11 over-approximations. Ratchet down when
     // precision improves. No precision gain can offset a missing edge.
     const MAX_WIDE: usize = 11;
