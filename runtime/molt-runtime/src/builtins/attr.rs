@@ -1267,6 +1267,27 @@ unsafe fn is_method_descriptor(py: &PyToken<'_>, value: u64) -> bool {
     }
 }
 
+/// Prepare the class member `value` for one call of a slot function. A method
+/// descriptor is not bound: its call checks the receiver.
+pub(crate) unsafe fn bind_slot_method(
+    py: &PyToken<'_>,
+    value: u64,
+    owner: u64,
+    receiver: u64,
+    policy: DescriptorCallPolicy,
+) -> Result<Option<u64>, ()> {
+    unsafe {
+        if !is_method_descriptor(py, value) {
+            return bind_descriptor(py, value, Some(owner), Some(receiver), policy);
+        }
+        let callable = crate::alloc_bound_method_obj(py, value, receiver);
+        if callable.is_null() {
+            return Err(());
+        }
+        Ok(Some(MoltObject::from_ptr(callable).bits()))
+    }
+}
+
 /// Special methods bypass instance attributes and use a closed runtime protocol identity.
 /// `slot_lookup` states how each operation treats the descriptor it finds.
 /// Found is distinct from Missing, including a descriptor result of float +0.0.
@@ -1277,10 +1298,8 @@ pub(crate) unsafe fn lookup_special_method(
 ) -> AttributeLookup {
     AttributeLookup::from_result((|| unsafe {
         let policy = DescriptorCallPolicy::of_slot(name);
-        let unbound = || {
-            let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
-            molt_cpython_abi::slot_lookup::calls_unbound(name, modern)
-        };
+        let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+        let unbound = molt_cpython_abi::slot_lookup::calls_unbound(name, modern);
         let name = name.bits(py);
         if name == 0 {
             return Err(());
@@ -1302,7 +1321,7 @@ pub(crate) unsafe fn lookup_special_method(
                 return Err(());
             }
             let found =
-                molt_cpython_abi::api::object::lookup_type_callable(native, c_name, unbound());
+                molt_cpython_abi::api::object::lookup_type_callable(native, c_name, unbound);
             return match found {
                 Ok(Some(method)) => {
                     let method =
@@ -1334,16 +1353,12 @@ pub(crate) unsafe fn lookup_special_method(
         let Some(method) = class_attr_lookup_raw_mro(py, class, name)? else {
             return Ok(None);
         };
-        if is_method_descriptor(py, method) && unbound() {
-            // The call of the descriptor checks this receiver.
-            let callable = crate::alloc_bound_method_obj(py, method, bits);
-            if callable.is_null() {
-                return Err(());
-            }
-            return Ok(Some(MoltObject::from_ptr(callable).bits()));
-        }
         let owner = MoltObject::from_ptr(class).bits();
-        bind_descriptor(py, method, Some(owner), Some(bits), policy)
+        if unbound {
+            bind_slot_method(py, method, owner, bits, policy)
+        } else {
+            bind_descriptor(py, method, Some(owner), Some(bits), policy)
+        }
     })())
 }
 
@@ -1937,7 +1952,7 @@ impl DescriptorArguments {
     }
 }
 
-unsafe fn descriptor_invoke(
+pub(crate) unsafe fn descriptor_invoke(
     py: &PyToken<'_>,
     value: u64,
     owner: *mut u8,

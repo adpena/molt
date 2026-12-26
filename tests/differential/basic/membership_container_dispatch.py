@@ -274,6 +274,11 @@ def enters(value):
         return "entered"
 
 
+class Reflected:
+    def __radd__(self, other):
+        return "reflected"
+
+
 OPERATIONS = [
     ("__bool__", bool, {}),
     ("__bool__", bool, {"__len__": lambda self: 0}),
@@ -325,6 +330,14 @@ OPERATIONS = [
     ("__setitem__", lambda value: operator.setitem(value, 0, 1), {}),
     ("__delitem__", lambda value: operator.delitem(value, 0), {}),
     ("__iadd__", lambda value: operator.iadd(value, 1), {}),
+    ("__iadd__", lambda value: operator.iadd(value, 1), {"__add__": lambda self, other: "add"}),
+    ("__ipow__", lambda value: operator.ipow(value, 1), {}),
+    ("__add__", lambda value: value + 1, {}),
+    ("__add__", lambda value: value + Reflected(), {}),
+    ("__radd__", lambda value: 1 + value, {}),
+    ("__pow__", lambda value: pow(value, 1, 5), {}),
+    ("__rpow__", lambda value: pow(1, value), {}),
+    ("__rpow__", lambda value: pow(1, value, 5), {}),
     ("__getattr__", lambda value: value.missing, {}),
     ("__setattr__", lambda value: setattr(value, "name", 1), {}),
     ("__instancecheck__", lambda value: isinstance(1, value), {}),
@@ -339,6 +352,12 @@ for name, operation, namespace in OPERATIONS:
     ):
         cls = type("Failing", (), {**namespace, name: method})
         print(name, label, outcome(lambda: operation(cls())))
+
+# An exception and a type run `__init__` through paths of their own.
+for base, arguments in ((Exception, ("text",)), (list, ([1],)), (int, (1,))):
+    for method in (failing(AttributeError("descriptor")), str.__mod__):
+        cls = type("Made", (base,), {"__init__": method})
+        print(base.__name__, "__init__", outcome(lambda: type(cls(*arguments)).__name__))
 
 # A method that is absent on the object does not open the storage of its base.
 for base, argument in (
