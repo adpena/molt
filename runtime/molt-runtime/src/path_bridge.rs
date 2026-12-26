@@ -737,6 +737,16 @@ mod path_transport_tests {
     }
 }
 
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_dir_fd"))]
+pub unsafe extern "C" fn __molt_path_dir_fd(__molt_context: u64, bits: u64, out: *mut i32) -> i32 {
+    let py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+    let Some(value) = crate::builtins::numbers::dir_fd_from_obj(py, bits) else {
+        return 0;
+    };
+    unsafe { *out = value };
+    1
+}
+
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_path_index_c_int"))]
 pub unsafe extern "C" fn __molt_path_index_c_int(
     __molt_context: u64,

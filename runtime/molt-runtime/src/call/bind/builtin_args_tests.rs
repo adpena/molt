@@ -129,7 +129,7 @@ fn builtin_materialization_type_keywords_and_set_operands_have_scoped_custody() 
                 kw_names: &names,
                 kw_values: &values,
             };
-            assert!(bind_builtin_type_new_init(py, &args, &mut storage).is_some());
+            assert!(bind_builtin_type_new_init(py, &args, &mut storage, false).is_some());
             assert_eq!(refs(value), baseline + 1);
             drop(storage);
             assert_eq!(refs(value), baseline);

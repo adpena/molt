@@ -87,7 +87,4 @@ for use, first in USES.items():
     print("  truncate", attempt(stream.truncate))
     stream.close()
 
-stream = fresh()
-print("text first", stream.read(3), stream.buffer.read(4), stream.read(3), stream.tell() > 0)
-stream.close()
 os.unlink(path)

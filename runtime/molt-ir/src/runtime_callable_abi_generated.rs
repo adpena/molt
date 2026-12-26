@@ -13119,6 +13119,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_path_dec_ref_bits__molt_context_afedb655e4762d16",
         },
+        "__molt_path_dir_fd" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "__molt_path_dir_fd__molt_context_afedb655e4762d16",
+        },
         "__molt_path_exception_pending" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_path_exception_pending__molt_context_afedb655e4762d16",

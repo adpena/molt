@@ -115,77 +115,32 @@ pub(super) unsafe fn call_type_with_arguments(
             };
         }
         let pos_args = arguments.positional();
-        if class_bits == builtins.type_obj && pos_args.len() == 3 {
-            return build_class_from_args(
-                _py,
-                class_bits,
-                pos_args[0],
-                pos_args[1],
-                pos_args[2],
-                &arguments,
-            );
+        if class_bits == builtins.type_obj && !matches!(pos_args.len(), 1 | 3) {
+            let message = "type() takes 1 or 3 arguments";
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, message);
         }
-        // Custom metaclass (subclass of type) with 3 args:
-        // Meta(name, bases, namespace).  CPython's `type.__call__` dispatches
+        // `type` or a metaclass with 3 args: Meta(name, bases, namespace).  CPython's `type.__call__` dispatches
         // to `Meta.__new__(Meta, name, bases, namespace, **kwds)` and then
         // `Meta.__init__(cls, name, bases, namespace, **kwds)`.  Honor user
         // overrides of either method.
-        if pos_args.len() == 3 && issubclass_bits(class_bits, builtins.type_obj) {
+        if metaclass_call {
             let kwargs_bits = match arguments.keyword_mapping() {
                 Ok(mapping) => mapping,
                 Err(error) => return error,
             };
 
-            // Look up `__new__` on the metaclass.  If the user did not
-            // override it, the lookup resolves to the inherited
-            // `type.__new__` (intrinsic `molt_type_new`); use the fast
-            // path that also runs `__init_subclass__` and class slot
-            // setup inline.  Otherwise dispatch to the user's override.
-            use crate::object::class_storage::ClassConstructor;
-            let (constructor, new_lookup) = match ClassConstructor::sealed(_py, call_ptr)
-                .and_then(|own| Ok((own, own.callable(_py, call_ptr)?)))
-            {
-                Ok(value) => value,
-                Err(()) => {
-                    dec_ref_bits(_py, kwargs_bits);
-                    return MoltObject::none().bits();
-                }
-            };
-            let new_is_default = new_lookup
-                .map(|bits| {
-                    let obj = obj_from_bits(bits);
-                    let Some(p) = obj.as_ptr() else { return true };
-                    if object_type_id(p) != TYPE_ID_FUNCTION {
-                        return false;
-                    }
-                    function_fn_ptr(p) == fn_key!(molt_type_new)
-                })
-                .unwrap_or(true);
-
-            // `class_attr_lookup_raw_mro` returns borrowed bits.  Match
-            // the OLD code path's lifetime contract: never dec-ref the
-            // looked-up function bits.
-            let new_class_bits = if new_is_default {
-                molt_type_new_attached_body(
-                    _py,
-                    class_bits,
-                    pos_args[0],
-                    pos_args[1],
-                    pos_args[2],
-                    kwargs_bits,
-                )
-            } else {
-                let new_bits = new_lookup.expect("non-default __new__ must resolve");
-                // `type.__call__` lends its arguments to each constructor
-                // phase; only receiver insertion promotes its positional span.
-                match arguments.constructor_phase(constructor, class_bits, pos_args) {
-                    Ok(new_arguments) => call_bind_with_arguments(_py, new_bits, new_arguments),
-                    Err(err) => {
-                        dec_ref_bits(_py, kwargs_bits);
-                        return err;
-                    }
-                }
-            };
+            let new_class_bits =
+                match call_overridden_type_new(_py, call_ptr, pos_args, kwargs_bits) {
+                    Some(result) => result,
+                    None => molt_type_new_attached_body(
+                        _py,
+                        class_bits,
+                        pos_args[0],
+                        pos_args[1],
+                        pos_args[2],
+                        kwargs_bits,
+                    ),
+                };
 
             if exception_pending(_py) {
                 dec_ref_bits(_py, new_class_bits);
@@ -441,71 +396,40 @@ pub(crate) unsafe fn call_exact_builtin_class(
     }
 }
 
-unsafe fn build_class_from_args(
-    _py: &PyToken<'_>,
-    metaclass_bits: u64,
-    name_bits: u64,
-    bases_bits: u64,
-    namespace_bits: u64,
-    arguments: &CallArguments<'_, '_>,
-) -> u64 {
+/// Run the `__new__` of `metaclass` on the arguments of `type.__new__`. `None`
+/// says that it is `type.__new__` itself. A failure leaves its error pending.
+pub(crate) unsafe fn call_overridden_type_new(
+    py: &PyToken<'_>,
+    metaclass: *mut u8,
+    operands: &[u64],
+    keywords: u64,
+) -> Option<u64> {
+    use crate::object::class_storage::ClassConstructor;
+    let failed = Some(MoltObject::none().bits());
     unsafe {
-        let Some(bases) = crate::builtins::types::admit_class_arguments(
-            _py,
-            name_bits,
-            bases_bits,
-            namespace_bits,
-        ) else {
-            return MoltObject::none().bits();
+        let Ok(constructor) = ClassConstructor::sealed(py, metaclass) else {
+            return failed;
         };
-
-        let mut winner_bits = metaclass_bits;
-        for base_bits in bases {
-            let base_meta_bits = type_of_bits(_py, base_bits);
-            if issubclass_bits(winner_bits, base_meta_bits) {
-                continue;
-            }
-            if issubclass_bits(base_meta_bits, winner_bits) {
-                winner_bits = base_meta_bits;
-                continue;
-            }
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases",
-            );
-        }
-
-        if winner_bits != metaclass_bits {
-            // The winning metaclass borrows the replacement positional span;
-            // this adapter keeps its borrowed operands.
-            let class_bits =
-                match arguments.constructor_child(None, &[name_bits, bases_bits, namespace_bits]) {
-                    Ok(arguments) => call_bind_with_arguments(_py, winner_bits, arguments),
-                    Err(err) => err,
-                };
-            return class_bits;
-        }
-
-        // Metaclass selection is the adapter's only construction policy.
-        // The canonical type constructor owns namespace copying, metadata cells,
-        // unpublished-class cleanup, slots, and the ordered callback phases.
-        let kwargs_bits = match arguments.keyword_mapping() {
-            Ok(mapping) => mapping,
-            Err(error) => {
-                return error;
-            }
+        let Ok(new) = constructor.callable(py, metaclass) else {
+            return failed;
         };
-        let result = molt_type_new_attached_body(
-            _py,
-            metaclass_bits,
-            name_bits,
-            bases_bits,
-            namespace_bits,
-            kwargs_bits,
-        );
-        dec_ref_bits(_py, kwargs_bits);
-        result
+        let new = new?;
+        let function = obj_from_bits(new).as_ptr()?;
+        if object_type_id(function) == TYPE_ID_FUNCTION
+            && function_fn_ptr(function) == fn_key!(molt_type_new)
+        {
+            return None;
+        }
+        let arguments = match CallArguments::capi(py, None, operands, keywords) {
+            Ok(arguments) => arguments,
+            Err(error) => return Some(error),
+        };
+        // Only receiver insertion promotes the lent positional span.
+        let class = MoltObject::from_ptr(metaclass).bits();
+        match arguments.constructor_phase(constructor, class, operands) {
+            Ok(phase) => Some(call_bind_with_arguments(py, new, phase)),
+            Err(error) => Some(error),
+        }
     }
 }
 
