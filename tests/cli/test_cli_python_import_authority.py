@@ -1642,10 +1642,10 @@ def test_package_support_attests_parents_and_their_imports(
     nested = package / "sub"
     nested.mkdir(parents=True)
     (package / "__init__.py").touch()
-    (package / "loader.py").write_text(f"{statement} pkg.sub.leaf\n")
+    (package / "loader.py").write_text(f"{statement} pkg.sub.leaf\n", encoding="utf-8")
     (nested / "leaf.py").touch()
     parent = nested / "__init__.py"
-    (package / "side.py").write_text("import pkg.loader\n")
+    (package / "side.py").write_text("import pkg.loader\n", encoding="utf-8")
     (package / "other.py").touch()
 
     def seal() -> dict[str, str]:
@@ -1661,7 +1661,7 @@ def test_package_support_attests_parents_and_their_imports(
         assert {"pkg.loader", "pkg.sub.leaf"} <= support.imports
         return {entry.rel_path: entry.sha256 for entry in support.files}
 
-    parent.write_text("import pkg.side\n")
+    parent.write_text("import pkg.side\n", encoding="utf-8")
     first = seal()
     common = {
         "pkg/__init__.py",
@@ -1670,7 +1670,7 @@ def test_package_support_attests_parents_and_their_imports(
         "pkg/sub/leaf.py",
     }
     assert first.keys() == common | {"pkg/side.py"}
-    parent.write_text("import pkg.other\n")
+    parent.write_text("import pkg.other\n", encoding="utf-8")
     second = seal()
     assert second.keys() == common | {"pkg/other.py"}
     assert first["pkg/sub/__init__.py"] != second["pkg/sub/__init__.py"]
@@ -1712,7 +1712,7 @@ def test_native_support_uses_the_package_at_class_definition(
         (call + read, set() if statements_only else {direct}),
         (call + "    " + setup + read, set() if statements_only else {nested}),
     ):
-        provider.write_text(code)
+        provider.write_text(code, encoding="utf-8")
         sources = extension_support.PackageSupportSources(
             _parse_target_python_version("3.12"), statements_only=statements_only
         )

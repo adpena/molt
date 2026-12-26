@@ -225,7 +225,7 @@ def test_lazy_client_cycle_needs_a_read_of_that_alias(
     }
     paths["pkg"].touch()
     paths["pkg.live"].touch()
-    paths["pkg.client"].write_text("from _pair import value\n")
+    paths["pkg.client"].write_text("from _pair import value\n", encoding="utf-8")
     target = audit._parse_target_python_version("3.15")
     for body, expected in (
         ("value = used", False),
@@ -233,19 +233,20 @@ def test_lazy_client_cycle_needs_a_read_of_that_alias(
         ("value = other", True),
     ):
         paths["_pair"].write_text(
-            "lazy from pkg import live as used, client as other\n" + body + "\n"
+            "lazy from pkg import live as used, client as other\n" + body + "\n",
+            encoding="utf-8",
         )
         cycles, unread = audit._provider_cycles(paths, target)
         assert not unread
         assert ("_pair" in cycles) is expected
 
-    paths["_pair"].write_text("import pkg.live\n")
+    paths["_pair"].write_text("import pkg.live\n", encoding="utf-8")
     for body in (
         "if cond: __package__ = 'other'\nelse: __package__ = None\nclass C:\n    from . import client\n",
         "from importlib import import_module\nclass C:\n    x = import_module('.client', __package__)\n",
         "class C:\n    x = [__import__('client', globals(), level=1) for _ in (0,)]\n",
     ):
-        paths["pkg.live"].write_text(body)
+        paths["pkg.live"].write_text(body, encoding="utf-8")
         cycles, unread = audit._provider_cycles(paths, target)
         assert not unread
         assert cycles["_pair"].client == "pkg.client", body

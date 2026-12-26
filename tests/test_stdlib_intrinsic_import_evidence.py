@@ -32,11 +32,12 @@ def test_unknown_graph_writer_absorbs_only_graph_wide_names(tmp_path: Path) -> N
     paths = {name: tmp_path / f"{name}.py" for name in ("first", "second", "writer")}
     for path in paths.values():
         path.write_text(
-            "from typing import TYPE_CHECKING\nif TYPE_CHECKING: import dep\n"
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING: import dep\n",
+            encoding="utf-8",
         )
 
     def inventory(source: str) -> StdlibNamespaceInventory:
-        paths["writer"].write_text(source)
+        paths["writer"].write_text(source, encoding="utf-8")
         return stdlib_namespace_inventory(
             paths, target_python=_DEFAULT_TARGET_PYTHON_VERSION
         )
