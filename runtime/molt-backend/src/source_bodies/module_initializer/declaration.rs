@@ -176,26 +176,9 @@ impl Emitter<'_> {
         if kwonlyargs.len() != kw_defaults.len() {
             return Err(BodyRefusal::ParameterLayout);
         }
-        let mut annotations = Vec::new();
-        let annotated_positional = if source.target().minor() >= 15 {
-            [posonlyargs, args]
-        } else {
-            [args, posonlyargs]
-        };
-        for &parameter in annotated_positional
-            .into_iter()
-            .flatten()
-            .chain(&vararg)
-            .chain(kwonlyargs)
-            .chain(&kwarg)
-        {
-            let Node::Arg { arg, annotation } = tree.node(parameter) else {
-                return Err(BodyRefusal::ParameterLayout);
-            };
-            if let Some(annotation) = annotation {
-                annotations.push((arg.as_ref(), *annotation));
-            }
-        }
+        let mut annotations = plan.arguments.map_or_else(Vec::new, |arguments| {
+            molt_discovery::lexical::parameter_annotations(tree, arguments)
+        });
         if let Some(returns) = plan.returns {
             annotations.push(("return", returns));
         }
@@ -302,6 +285,10 @@ impl Emitter<'_> {
             future_annotations: source.future_annotations(),
             module_scope: false,
             type_parameters: false,
+            nested: source
+                .lexical_scopes()
+                .symbols()
+                .nested_code(layout.frame.id()),
             method: source.target().minor() >= 14 && self.class_namespace.is_some(),
             has_docstring: source.target().minor() >= 14 && doc.is_some(),
             name: plan.name,
@@ -1048,6 +1035,10 @@ impl Emitter<'_> {
             future_annotations: source.future_annotations(),
             module_scope: false,
             type_parameters: false,
+            nested: info
+                .frame
+                .as_ref()
+                .is_some_and(|frame| source.lexical_scopes().symbols().nested_code(frame.id())),
             method: false,
             has_docstring: false,
             name: &info.name,

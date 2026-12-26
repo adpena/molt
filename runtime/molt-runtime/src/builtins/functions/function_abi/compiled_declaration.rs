@@ -8,7 +8,7 @@ use super::{
 };
 use crate::object::backing::{tracked_vec_box_from_raw, tracked_vec_box_with_capacity};
 use crate::object::layout::{
-    CO_FUTURE_ANNOTATIONS, CO_HAS_DOCSTRING, CO_METHOD, CodeScopeKind,
+    CO_FUTURE_ANNOTATIONS, CO_HAS_DOCSTRING, CO_METHOD, CO_NESTED, CodeScopeKind,
     code_declaration_is_published, code_doc_bits, code_name_bits, code_publish_policy,
     code_qualname_bits, function_code_bits, prepare_function_code_bits,
 };
@@ -100,6 +100,9 @@ impl Declaration<'_> {
         }
         if self.has_docstring {
             flags |= CO_HAS_DOCSTRING;
+        }
+        if self.nested {
+            flags |= CO_NESTED;
         }
         flags
     }

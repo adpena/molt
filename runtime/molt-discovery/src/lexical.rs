@@ -126,6 +126,16 @@ pub fn function_annotations(tree: &Tree, function: NodeId) -> Vec<NodeId> {
     let Node::FunctionDef { args, returns, .. } = tree.node(function) else {
         return Vec::new();
     };
+    let mut out: Vec<NodeId> = parameter_annotations(tree, *args)
+        .into_iter()
+        .map(|(_, annotation)| annotation)
+        .collect();
+    out.extend(*returns);
+    out
+}
+
+/// Each annotated parameter with its annotation, in evaluation order.
+pub fn parameter_annotations(tree: &Tree, arguments: NodeId) -> Vec<(&str, NodeId)> {
     let Node::Arguments {
         posonlyargs,
         args,
@@ -133,7 +143,7 @@ pub fn function_annotations(tree: &Tree, function: NodeId) -> Vec<NodeId> {
         kwonlyargs,
         kwarg,
         ..
-    } = tree.node(*args)
+    } = tree.node(arguments)
     else {
         return Vec::new();
     };
@@ -143,7 +153,7 @@ pub fn function_annotations(tree: &Tree, function: NodeId) -> Vec<NodeId> {
     } else {
         [args, posonlyargs]
     };
-    let mut out: Vec<NodeId> = positional
+    positional
         .into_iter()
         .flatten()
         .chain(vararg.iter())
@@ -151,14 +161,12 @@ pub fn function_annotations(tree: &Tree, function: NodeId) -> Vec<NodeId> {
         .chain(kwarg.iter())
         .filter_map(|&arg| match tree.node(arg) {
             Node::Arg {
+                arg,
                 annotation: Some(annotation),
-                ..
-            } => Some(*annotation),
+            } => Some((arg.as_ref(), *annotation)),
             _ => None,
         })
-        .collect();
-    out.extend(*returns);
-    out
+        .collect()
 }
 
 /// `type_parameter_expressions`: each parameter's bound, then its default.

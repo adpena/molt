@@ -642,6 +642,23 @@ impl SymbolTable {
         Some(block)
     }
 
+    /// CPython's `CO_NESTED`: a function's code whose scope lies in another
+    /// function, however many classes are between them. An inlined
+    /// comprehension still counts as a function here.
+    pub fn nested_code(&self, frame: FrameId) -> bool {
+        let function = |block| !matches!(block, Block::Module | Block::Class);
+        let entry = self.entry(frame.0);
+        let mut parent = entry.parent;
+        while let Some(id) = parent {
+            let enclosing = self.entry(id);
+            if function(enclosing.block) {
+                return function(entry.block);
+            }
+            parent = enclosing.parent;
+        }
+        false
+    }
+
     /// A target can borrow only its own code object's frame. An evaluator
     /// emitted in its caller still owns a separate locals layout.
     pub fn home(&self, frame: FrameId, binding: BindingId) -> Option<FrameHome> {

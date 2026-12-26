@@ -19,7 +19,7 @@ def look(tag, value=None):
     frame = sys._getframe(1)
     code = frame.f_code
     print(tag, chain(2))
-    print("  code", code.co_name, code.co_qualname, code.co_firstlineno, code.co_flags & 3)
+    print("  code", code.co_name, code.co_qualname, code.co_firstlineno, code.co_flags & 19)
     print("  arguments", code.co_argcount, code.co_posonlyargcount, code.co_kwonlyargcount)
     print("  local", code.co_varnames)
     print("  cell", code.co_cellvars)
@@ -254,3 +254,45 @@ def handled():
 
 
 print("handled", handled())
+
+
+# CO_NESTED: code whose scope lies in a function-like scope.
+def plain():
+    class Holder:
+        def method(self):
+            return sys._getframe().f_code
+
+        body = sys._getframe().f_code
+
+    return Holder, (lambda: 0), (0 for _ in ())
+
+
+class Flat:
+    def method(self):
+        pass
+
+
+class Generic[T]:
+    def method(self):
+        pass
+
+
+type Lazy = int
+type Bound[T: int] = T
+
+holder, function, generator = plain()
+for tag, code in [
+    ("plain", plain.__code__),
+    ("method", Flat.method.__code__),
+    ("generic method", Generic.method.__code__),
+    ("inner method", holder.method.__code__),
+    ("inner body", holder.body),
+    ("lambda", function.__code__),
+    ("generator", generator.gi_code),
+    ("module lambda", (lambda: 0).__code__),
+    ("comprehension lambda", [lambda: 0 for _ in (0,)][0].__code__),
+]:
+    print("nested", tag, code.co_flags & 16)
+if sys.version_info >= (3, 14):
+    print("nested alias", Lazy.evaluate_value.__code__.co_flags & 16)
+    print("nested generic alias", Bound.evaluate_value.__code__.co_flags & 16)

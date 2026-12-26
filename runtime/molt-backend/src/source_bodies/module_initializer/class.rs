@@ -155,6 +155,7 @@ impl<'t> Emitter<'t> {
             future_annotations: source.future_annotations(),
             module_scope: false,
             type_parameters: false,
+            nested: false,
             method: false,
             has_docstring: false,
             name,
@@ -563,6 +564,10 @@ impl<'t> Emitter<'t> {
             future_annotations: source.future_annotations(),
             module_scope: false,
             type_parameters: true,
+            nested: source
+                .lexical_scopes()
+                .symbols()
+                .nested_code(layout.frame.id()),
             method: false,
             has_docstring: false,
             name: &name,

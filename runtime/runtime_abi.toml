@@ -3313,7 +3313,7 @@ fields = [
   { name = "positional", kind = "u32" },
   { name = "keyword_only", kind = "u32" },
   { name = "execution", kind = "execution_kind" },
-  { name = "flags", kind = "flags", bits = { vararg = 0, varkw = 1, future_annotations = 2, module_scope = 3, method = 4, has_docstring = 5, type_parameters = 6 }, rust_front = ["type_parameters"] },
+  { name = "flags", kind = "flags", bits = { vararg = 0, varkw = 1, future_annotations = 2, module_scope = 3, method = 4, has_docstring = 5, type_parameters = 6, nested = 7 }, rust_front = ["type_parameters", "nested"] },
   { name = "name", kind = "string" },
   { name = "qualname", kind = "string" },
   { name = "filename", kind = "string" },

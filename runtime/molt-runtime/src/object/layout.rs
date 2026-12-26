@@ -1696,6 +1696,7 @@ pub(crate) const CO_OPTIMIZED: u64 = 0x01;
 pub(crate) const CO_NEWLOCALS: u64 = 0x02;
 pub(crate) const CO_VARARGS: u64 = 0x04;
 pub(crate) const CO_VARKEYWORDS: u64 = 0x08;
+pub(crate) const CO_NESTED: u64 = 0x10;
 pub(crate) const CO_GENERATOR: u64 = 0x20;
 pub(crate) const CO_COROUTINE: u64 = 0x80;
 pub(crate) const CO_ITERABLE_COROUTINE: u64 = 0x100;
@@ -1704,7 +1705,7 @@ pub(crate) const CO_FUTURE_ANNOTATIONS: u64 = 0x0100_0000;
 pub(crate) const CO_HAS_DOCSTRING: u64 = 0x0400_0000;
 pub(crate) const CO_METHOD: u64 = 0x0800_0000;
 const CODE_PROTOCOL_FLAGS_MASK: u64 =
-    CO_ITERABLE_COROUTINE | CO_FUTURE_ANNOTATIONS | CO_HAS_DOCSTRING | CO_METHOD;
+    CO_NESTED | CO_ITERABLE_COROUTINE | CO_FUTURE_ANNOTATIONS | CO_HAS_DOCSTRING | CO_METHOD;
 
 #[inline]
 fn published_code_policy(raw: u64) -> (CodeExecutionKind, u64) {

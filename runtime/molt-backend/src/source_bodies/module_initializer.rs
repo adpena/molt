@@ -491,6 +491,7 @@ pub fn lower_module_initializer(
         future_annotations: source.future_annotations(),
         module_scope: true,
         type_parameters: false,
+        nested: false,
         method: false,
         has_docstring: false,
         name: "<module>",
