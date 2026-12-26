@@ -4,6 +4,9 @@
 //! uses the native stack of a target.
 use super::*;
 use crate::builtins::numbers::{index_ssize_from_obj, int_bits_from_i64};
+use crate::object::ops_string::{
+    utf8_byte_to_char_index_cached, utf8_char_to_byte_index_cached, utf8_codepoint_count_cached,
+};
 use crate::object::ops_sys::runtime_target_minor;
 use molt_obj_model::text_storage;
 use std::borrow::Cow;
@@ -27,7 +30,7 @@ type Scan<T> = Result<T, Fault>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Hooks {
-    pub(super) strict: bool,
+    strings: StringRules,
     pub(super) object: Option<u64>,
     pub(super) pairs: Option<u64>,
     pub(super) array: Option<u64>,
@@ -35,6 +38,30 @@ pub(super) struct Hooks {
     pub(super) float: Option<u64>,
     pub(super) int: Option<u64>,
     pub(super) constant: u64,
+}
+
+/// How a string is read.
+#[derive(Clone, Copy)]
+pub(super) struct StringRules {
+    /// A control character is an error.
+    strict: bool,
+    /// CPython 3.13 made a `\u` escape valid at the end of the text, where the
+    /// missing quote is then the error. Before, the escape was the error.
+    escape_at_end: bool,
+}
+
+impl StringRules {
+    fn new(py: &PyToken<'_>, strict: bool) -> Self {
+        Self {
+            strict,
+            escape_at_end: runtime_target_minor(py) >= 13,
+        }
+    }
+
+    /// The four digits at `at` of a `\u` escape.
+    fn code_unit(self, text: &[u8], at: usize) -> Option<u32> {
+        json_parse_hex4(text, at).filter(|_| self.escape_at_end || at + 4 < text.len())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,7 +226,7 @@ impl Scanner<'_, '_> {
                 self.at,
             ));
         }
-        let (name, end) = scan_string(self.text, self.at + 1, self.hooks.strict)?;
+        let (name, end) = scan_string(self.text, self.at + 1, self.hooks.strings)?;
         self.at = end;
         let bits = match self.names.get(name.as_ref()) {
             Some(&bits) => bits,
@@ -271,7 +298,7 @@ impl Scanner<'_, '_> {
         }
         match rest.first() {
             Some(b'"') => {
-                let (value, end) = scan_string(self.text, self.at + 1, self.hooks.strict)?;
+                let (value, end) = scan_string(self.text, self.at + 1, self.hooks.strings)?;
                 self.at = end;
                 self.allocated(alloc_string(self.py, &value))
             }
@@ -328,14 +355,14 @@ impl Scanner<'_, '_> {
 
 /// Read a string whose first quote is before `start`: its text, and the byte
 /// after its last quote.
-fn scan_string(text: &[u8], start: usize, strict: bool) -> Scan<(Cow<'_, [u8]>, usize)> {
+fn scan_string(text: &[u8], start: usize, rules: StringRules) -> Scan<(Cow<'_, [u8]>, usize)> {
     let mut value = Cow::Borrowed(&[][..]);
     let mut at = start;
     loop {
         let run = at;
         while text
             .get(at)
-            .is_some_and(|&byte| byte != b'"' && byte != b'\\' && !(strict && byte < 0x20))
+            .is_some_and(|&byte| byte != b'"' && byte != b'\\' && !(rules.strict && byte < 0x20))
         {
             at += 1;
         }
@@ -361,12 +388,12 @@ fn scan_string(text: &[u8], start: usize, strict: bool) -> Scan<(Cow<'_, [u8]>, 
             b'r' => b'\r',
             b't' => b'\t',
             b'u' => {
-                let Some(high) = json_parse_hex4(text, at + 2) else {
+                let Some(high) = rules.code_unit(text, at + 2) else {
                     return Err(Fault::Decode("Invalid \\uXXXX escape", at + 1));
                 };
                 at += 6;
                 let low = (matches!(high, 0xD800..=0xDBFF) && text[at..].starts_with(b"\\u"))
-                    .then(|| json_parse_hex4(text, at + 2))
+                    .then(|| rules.code_unit(text, at + 2))
                     .flatten()
                     .filter(|low| matches!(low, 0xDC00..=0xDFFF));
                 let code = match low {
@@ -427,8 +454,8 @@ fn stop(py: &PyToken<'_>, position: usize) -> u64 {
 }
 
 /// Raise the exception of `fault`, with positions in characters.
-fn raise_fault(py: &PyToken<'_>, fault: Fault, text: &[u8], document: u64) -> u64 {
-    let character = |byte: usize| byte_index_to_char_index(text, byte);
+fn raise_fault(py: &PyToken<'_>, fault: Fault, text: Source<'_>, document: u64) -> u64 {
+    let character = |byte: usize| text.character(py, byte);
     match fault {
         Fault::Raised => MoltObject::none().bits(),
         Fault::Stop(at) => stop(py, character(at)),
@@ -445,14 +472,34 @@ fn raise_fault(py: &PyToken<'_>, fault: Fault, text: &[u8], document: u64) -> u6
     }
 }
 
-/// The storage of a `str` argument and the index argument, checked as `_json`
-/// checks them.
+/// The storage of a `str` argument. The cached index of the string converts
+/// positions, so a loop over `raw_decode` does not walk the text again.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    bytes: &'a [u8],
+    key: Option<usize>,
+}
+
+impl Source<'_> {
+    /// The byte position of a character, or None after the end of the text.
+    fn byte(self, py: &PyToken<'_>, character: usize) -> Option<usize> {
+        let count = utf8_codepoint_count_cached(py, self.bytes, self.key) as usize;
+        (character <= count)
+            .then(|| utf8_char_to_byte_index_cached(py, self.bytes, character as i64, self.key))
+    }
+
+    fn character(self, py: &PyToken<'_>, byte: usize) -> usize {
+        utf8_byte_to_char_index_cached(py, self.bytes, byte, self.key) as usize
+    }
+}
+
+/// The text and the index argument, checked as `_json` checks them.
 fn text_and_index<'a>(
     py: &PyToken<'_>,
     text: &'a u64,
     index: u64,
     negative: &str,
-) -> Option<(&'a [u8], usize)> {
+) -> Option<(Source<'a>, usize)> {
     // The caller holds the string, and a string never changes.
     let storage = unsafe {
         crate::object::ops_format::with_string_bytes(obj_from_bits(*text), |bytes| {
@@ -471,14 +518,20 @@ fn text_and_index<'a>(
         return raise_exception(py, BuiltinExc::TypeError, &message);
     };
     match usize::try_from(index) {
-        Ok(index) => Some((storage, index)),
+        Ok(index) => Some((
+            Source {
+                bytes: storage,
+                key: obj_from_bits(*text).as_ptr().map(|ptr| ptr as usize),
+            },
+            index,
+        )),
         Err(_) => raise_exception(py, BuiltinExc::ValueError, negative),
     }
 }
 
 /// An owned value and the position after it, as `(value, position)`.
-fn with_position(py: &PyToken<'_>, value: u64, text: &[u8], at: usize) -> u64 {
-    let end = int_bits_from_i64(py, byte_index_to_char_index(text, at) as i64);
+fn with_position(py: &PyToken<'_>, value: u64, text: Source<'_>, at: usize) -> u64 {
+    let end = int_bits_from_i64(py, text.character(py, at) as i64);
     let tuple = alloc_tuple(py, &[value, end]);
     dec_ref_bits(py, value);
     dec_ref_bits(py, end);
@@ -504,10 +557,10 @@ pub(crate) fn molt_json_scanstring_obj_attached_body(
         let Some((text, end)) = text_and_index(_py, &text_bits, end_bits, BOUNDS) else {
             return MoltObject::none().bits();
         };
-        let Some(start) = char_index_to_byte_index(text, end) else {
+        let Some(start) = text.byte(_py, end) else {
             return raise_exception(_py, BuiltinExc::ValueError, BOUNDS);
         };
-        match scan_string(text, start, strict) {
+        match scan_string(text.bytes, start, StringRules::new(_py, strict)) {
             Ok((value, end)) => {
                 let value = alloc_string(_py, &value);
                 if value.is_null() {
@@ -543,17 +596,17 @@ pub(crate) fn molt_json_scan_once_attached_body(
         else {
             return MoltObject::none().bits();
         };
-        let Some(at) = char_index_to_byte_index(text, index) else {
+        let Some(at) = text.byte(_py, index) else {
             return stop(_py, index);
         };
         let optional = |bits: u64| (!obj_from_bits(bits).is_none()).then_some(bits);
         let builtin = builtin_classes(_py);
         let mut scanner = Scanner {
             py: _py,
-            text,
+            text: text.bytes,
             at,
             hooks: Hooks {
-                strict: is_truthy(_py, obj_from_bits(strict_bits)),
+                strings: StringRules::new(_py, is_truthy(_py, obj_from_bits(strict_bits))),
                 object: optional(object_hook_bits),
                 pairs: optional(object_pairs_hook_bits),
                 array: optional(array_hook_bits),

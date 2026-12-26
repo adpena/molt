@@ -33,27 +33,6 @@ pub(crate) unsafe fn molt_json_parse_int_attached_body(
     }
 }
 
-fn char_index_to_byte_index(text: &[u8], char_idx: usize) -> Option<usize> {
-    let mut idx = 0;
-    for _ in 0..char_idx {
-        idx = molt_obj_model::text_storage::step(text, idx, false)?.0;
-    }
-    Some(idx)
-}
-
-fn byte_index_to_char_index(text: &[u8], byte_idx: usize) -> usize {
-    let mut idx = 0;
-    let mut count = 0;
-    while let Some((next, _)) = molt_obj_model::text_storage::step(text, idx, false) {
-        if next > byte_idx {
-            break;
-        }
-        count += 1;
-        idx = next;
-    }
-    count
-}
-
 fn json_hex_value(byte: u8) -> Option<u32> {
     match byte {
         b'0'..=b'9' => Some((byte - b'0') as u32),

@@ -1413,9 +1413,10 @@ impl ObjectBridge {
         self.commit_list_view_inner(bits, true)
     }
 
-    /// Visit independently owned physical C edges in the mixed GC graph.
-    /// Exception members and CFunction.m_module are ordinary C owners. Clean
-    /// list slots mirror runtime edges; only dirty direct C writes add an edge.
+    /// Visit independently owned physical C edges in the mixed GC graph: the
+    /// owned fields that no runtime edge mirrors. The inventory that retires a
+    /// view states them, so a collection sees every reference that the
+    /// retirement will release.
     /// Copy pointers under the parent lock and classify after dropping it so
     /// self/same-shard edges cannot deadlock. Fixed layouts stay on the stack.
     pub fn visit_physical_owned_edges_for_gc(
@@ -1423,44 +1424,29 @@ impl ObjectBridge {
         bits: AbiHandle,
         visit: &mut dyn FnMut(crate::NativeGcEdge),
     ) {
-        enum Fields {
-            Fixed([*mut PyObject; EXCEPTION_VIEW_POINTER_FIELDS]),
-            List(Vec<*mut PyObject>),
-        }
-
-        let fields = {
-            let handle = self.handle_shard(bits).lock();
-            let Some(entry) = handle.to_py.get(&bits) else {
+        let mut fixed = [std::ptr::null_mut(); EXCEPTION_VIEW_POINTER_FIELDS];
+        let mut used = 0;
+        let mut rest = Vec::new();
+        {
+            let mut handle = self.handle_shard(bits).lock();
+            let Some(entry) = handle.to_py.get_mut(&bits) else {
                 return;
             };
-            match &entry.view {
-                ManagedView::Exception(allocation) => {
-                    Fields::Fixed(unsafe { allocation.state().pointers() })
-                }
-                ManagedView::CFunction(object) => {
-                    let mut fields = [std::ptr::null_mut(); EXCEPTION_VIEW_POINTER_FIELDS];
-                    fields[0] = unsafe { (*object.get()).func.m_module };
-                    Fields::Fixed(fields)
-                }
-                ManagedView::List { allocation } => Fields::List(
-                    allocation
-                        .items
-                        .iter()
-                        .copied()
-                        .zip(allocation.shadow.iter().copied())
-                        .filter_map(|(current, shadow)| {
-                            (current != shadow && !current.is_null()).then_some(current)
-                        })
-                        .collect(),
-                ),
-                _ => return,
-            }
-        };
-        let fields: &[*mut PyObject] = match &fields {
-            Fields::Fixed(fields) => fields,
-            Fields::List(fields) => fields,
-        };
-        for &field in fields {
+            entry
+                .view
+                .owned_items_with(false, false, |pointer, mirrored| {
+                    if mirrored || pointer.is_null() {
+                        return;
+                    }
+                    if let Some(slot) = fixed.get_mut(used) {
+                        *slot = pointer;
+                        used += 1;
+                    } else {
+                        rest.push(pointer);
+                    }
+                });
+        }
+        for &field in fixed[..used].iter().chain(&rest) {
             if let Some(edge) = crate::NativeGcEdge::from_pyobj(self, field) {
                 visit(edge);
             }

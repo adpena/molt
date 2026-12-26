@@ -1715,6 +1715,7 @@ tests/differential/stdlib/random_randbytes_basic.py
 tests/differential/stdlib/random_state_basic.py
 tests/differential/stdlib/random_state_roundtrip.py
 tests/differential/stdlib/re_parity.py
+tests/differential/stdlib/re_error_cycles.py
 tests/differential/stdlib/removed_stdlib_modules_version_gate.py
 tests/differential/stdlib/res_pkg/__init__.py
 tests/differential/stdlib/runpy_compiled_fixture.py

@@ -615,7 +615,9 @@ fn fill_table(
         return text_storage::code_points(z)
             .try_for_each(|deleted| set(code(deleted), MoltObject::none().bits()));
     }
-    let source = (type_of_bits(py, x_bits) == builtin_classes(py).dict)
+    let class = type_of_bits(py, x_bits);
+    let classes = builtin_classes(py);
+    let source = (class == classes.dict || class == classes.frozendict)
         .then(|| obj_from_bits(x_bits).as_ptr())
         .flatten();
     let Some(source) = source else {

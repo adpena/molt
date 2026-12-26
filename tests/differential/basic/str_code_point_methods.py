@@ -1,5 +1,7 @@
 """Compare the str methods that build a new text: lone surrogates, tables, fills, widths and errors."""
 
+import sys
+
 
 class Upper(str):
     pass
@@ -71,6 +73,12 @@ for arguments in (
     (), ("a", "b", "c", "d"),
 ):
     attempt(f"maketrans {ascii(arguments)[:60]}", lambda: str.maketrans(*arguments))
+if sys.version_info >= (3, 15):
+    class Frozen(frozendict):
+        pass
+
+    for table in (frozendict({"a": 1, HIGH: 2, 98: "c"}), frozendict({"ab": 1}), frozendict({1.5: 1}), Frozen(a=1)):
+        attempt(f"maketrans {type(table).__name__} {len(table)}", lambda: str.maketrans(table))
 for size in (3, True, 1.5, "3", None, 2**40, -(2**40), Index()):
     label = "Index" if isinstance(size, Index) else ascii(size)
     attempt(f"tabsize {label}", lambda: "a\tb".expandtabs(size) if not isinstance(size, int) or size < 10 else "".expandtabs(size))

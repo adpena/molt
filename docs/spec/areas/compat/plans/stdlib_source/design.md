@@ -493,7 +493,7 @@ already has. Its inputs, and where each one is captured today:
 | Compiler, its content, sysroot, linker tools | The toolchain content manifest |
 | `CFLAGS` and the other names that `cc` reads | `ambient_c_build_environment` |
 | Target, profile, features | The family configuration |
-| Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target that reaches the module stops with a message that names the module and the release |
+| Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target has no archive, so the import raises `ModuleNotFoundError`, as in every cell that is not qualified |
 | libc | The target triple and the sysroot content on WASM. New on native: the libc name and its floor. The floor is the highest `GLIBC_` version that the archive's undefined symbols need, read from the build host's libc. A shipped archive states it, and a link against an older libc is refused with both versions |
 | Bridge exports | New: the digest of the generated export list |
 
