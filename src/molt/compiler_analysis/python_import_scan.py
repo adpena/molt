@@ -861,7 +861,6 @@ def _collect_imports(
     _validate_import_scan_mode(import_scan_mode)
     imports: list[str] = []
     needs_typing = False
-    needs_string_templatelib = False
     base_import_context = ModuleImportContext(
         module_name,
         is_package,
@@ -2268,7 +2267,7 @@ def _collect_imports(
             )
 
     def _visit(node: ast.AST, owner: PythonSourceKey | None) -> None:
-        nonlocal needs_string_templatelib, needs_typing, uses_runtime_import_protocol
+        nonlocal needs_typing, uses_runtime_import_protocol
         if isinstance(node, (ast.stmt, ast.Call)) and not import_flow.may_execute(node):
             return
         held_cache_store = False
