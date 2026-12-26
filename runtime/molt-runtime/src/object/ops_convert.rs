@@ -1188,7 +1188,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
                 }
                 && !crate::builtins::warnings_ext::emit_deprecation_warning(
                     py,
-                    &format!(
+                    format!(
                         "complex() argument 'real' must be a real number, not {}",
                         complex_argument_type_name(py, val_bits)
                     ),
@@ -1200,7 +1200,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
                 && complex_ptr_from_bits(imag_bits).is_some()
                 && !crate::builtins::warnings_ext::emit_deprecation_warning(
                     py,
-                    &format!(
+                    format!(
                         "complex() argument 'imag' must be a real number, not {}",
                         complex_argument_type_name(py, imag_bits)
                     ),
