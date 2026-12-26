@@ -1483,6 +1483,7 @@ tests/differential/stdlib/json_object_pairs_hook.py
 tests/differential/stdlib/json_parse_hooks.py
 tests/differential/stdlib/json_raw_decode_idx_semantics.py
 tests/differential/stdlib/json_raw_decode_out_of_range_linecol.py
+tests/differential/stdlib/json_scanner_contract.py
 tests/differential/stdlib/json_strict_kwarg_and_bom.py
 tests/differential/stdlib/json_trailing_comma_diagnostics.py
 tests/differential/stdlib/linecache_basic.py

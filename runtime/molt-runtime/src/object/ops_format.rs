@@ -1541,7 +1541,8 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
             if type_id == TYPE_ID_BYTEARRAY {
                 let len = bytes_len(ptr);
                 let bytes = std::slice::from_raw_parts(bytes_data(ptr), len);
-                return format!("bytearray({})", format_bytes(bytes)).into();
+                let name = class_name_for_error(type_of_bits(_py, obj.bits()));
+                return format!("{name}({})", format_bytes(bytes)).into();
             }
             if type_id == TYPE_ID_RANGE {
                 if let Some((start, stop, step)) = range_components_bigint(ptr) {

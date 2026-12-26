@@ -9572,36 +9572,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_itertools_zip_longest_type),
     },
     IntrinsicSpec {
-        name: "molt_json_calc_lineno_col",
-        symbol: "molt_json_calc_lineno_col",
-        arity: 2,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_calc_lineno_col),
-    },
-    IntrinsicSpec {
-        name: "molt_json_coerce_text",
-        symbol: "molt_json_coerce_text",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_coerce_text),
-    },
-    IntrinsicSpec {
         name: "molt_json_default_separators",
         symbol: "molt_json_default_separators",
         arity: 1,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_default_separators),
-    },
-    IntrinsicSpec {
-        name: "molt_json_dumps",
-        symbol: "molt_json_dumps",
-        arity: 4,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_dumps),
     },
     IntrinsicSpec {
         name: "molt_json_dumps_ex",
@@ -9628,30 +9604,6 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_encode_basestring_obj),
     },
     IntrinsicSpec {
-        name: "molt_json_format_decode_error",
-        symbol: "molt_json_format_decode_error",
-        arity: 3,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_format_decode_error),
-    },
-    IntrinsicSpec {
-        name: "molt_json_loads_ex",
-        symbol: "molt_json_loads_ex",
-        arity: 7,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_loads_ex),
-    },
-    IntrinsicSpec {
-        name: "molt_json_parse_error_msg",
-        symbol: "molt_json_parse_error_msg",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_parse_error_msg),
-    },
-    IntrinsicSpec {
         name: "molt_json_parse_scalar",
         symbol: "molt_json_parse_scalar",
         arity: 3,
@@ -9668,12 +9620,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_parse_scalar_obj),
     },
     IntrinsicSpec {
-        name: "molt_json_raw_decode_ex",
-        symbol: "molt_json_raw_decode_ex",
-        arity: 8,
+        name: "molt_json_scan_once",
+        symbol: "molt_json_scan_once",
+        arity: 9,
         defaults: &[],
         public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_raw_decode_ex),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_json_scan_once),
     },
     IntrinsicSpec {
         name: "molt_json_scanstring_obj",
@@ -18917,4 +18869,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x33e934e8259829ce;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xf9c04394ddba13a9;

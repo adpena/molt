@@ -1,6 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
-use num_bigint::{BigInt, Sign};
+use crate::builtins::numbers::{index_c_int_from_obj, index_ssize_from_obj};
+use crate::object::ops_sys::runtime_target_minor;
+use molt_obj_model::text_storage;
 use num_traits::ToPrimitive;
 use std::collections::HashSet;
 
@@ -38,7 +40,7 @@ fn string_strip_impl(
             };
             let chars_bytes =
                 std::slice::from_raw_parts(string_bytes(chars_ptr), string_len(chars_ptr));
-            Some(molt_obj_model::text_storage::code_points(chars_bytes).collect())
+            Some(text_storage::code_points(chars_bytes).collect())
         };
         let data = crate::object::ops::unicode_data_for_bytes(_py, hay_bytes);
         let contains = |code| match &strip_chars {
@@ -48,9 +50,7 @@ fn string_strip_impl(
         let mut start = 0;
         let mut end = hay_bytes.len();
         if left {
-            while let Some((next, code)) =
-                molt_obj_model::text_storage::step(hay_bytes, start, false)
-            {
+            while let Some((next, code)) = text_storage::step(hay_bytes, start, false) {
                 if !contains(code) {
                     break;
                 }
@@ -59,8 +59,7 @@ fn string_strip_impl(
         }
         if right {
             while end > start {
-                let (next, code) =
-                    molt_obj_model::text_storage::step(hay_bytes, end, true).unwrap();
+                let (next, code) = text_storage::step(hay_bytes, end, true).unwrap();
                 if !contains(code) {
                     break;
                 }
@@ -218,87 +217,50 @@ pub(crate) fn molt_string_rstrip_attached_body(
     })
 }
 
-fn parse_string_fillchar_arg(_py: &PyToken<'_>, fill_bits: u64) -> Result<char, u64> {
-    if fill_bits == missing_bits(_py) {
-        return Ok(' ');
-    }
-    let fill_obj = obj_from_bits(fill_bits);
-    let Some(fill_ptr) = fill_obj.as_ptr() else {
-        let msg = format!(
-            "The fill character must be a unicode character, not {}",
-            type_name(_py, fill_obj)
-        );
-        return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
-    };
+/// The storage of a `str` method's receiver.
+///
+/// # Safety
+/// The caller holds a reference to the receiver as long as it reads the storage.
+unsafe fn receiver<'a>(py: &PyToken<'_>, bits: u64, method: NameId) -> Option<&'a [u8]> {
+    let ptr = validate_string_receiver(py, bits, method)?;
+    Some(unsafe { std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)) })
+}
+
+/// The storage of a `str`, or None for any other object.
+///
+/// # Safety
+/// The caller holds a reference to the object as long as it reads the storage.
+unsafe fn string_storage<'a>(bits: u64) -> Option<&'a [u8]> {
+    let ptr = obj_from_bits(bits).as_ptr()?;
     unsafe {
-        if object_type_id(fill_ptr) != TYPE_ID_STRING {
-            let msg = format!(
-                "The fill character must be a unicode character, not {}",
-                type_name(_py, fill_obj)
-            );
-            return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
-        }
-        let fill_bytes = std::slice::from_raw_parts(string_bytes(fill_ptr), string_len(fill_ptr));
-        let Ok(fill_str) = std::str::from_utf8(fill_bytes) else {
-            return Err(MoltObject::none().bits());
-        };
-        let mut chars = fill_str.chars();
-        let Some(fill_char) = chars.next() else {
-            return Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "The fill character must be exactly one character long",
-            ));
-        };
-        if chars.next().is_some() {
-            return Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "The fill character must be exactly one character long",
-            ));
-        }
-        Ok(fill_char)
+        (object_type_id(ptr) == TYPE_ID_STRING)
+            .then(|| std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)))
     }
 }
 
-fn align_string_with_fill(
-    hay_str: &str,
-    fill_char: char,
-    left_pad: usize,
-    right_pad: usize,
-) -> String {
-    let extra = (left_pad.saturating_add(right_pad)).saturating_mul(fill_char.len_utf8());
-    let mut out = String::with_capacity(hay_str.len().saturating_add(extra));
-    for _ in 0..left_pad {
-        out.push(fill_char);
-    }
-    out.push_str(hay_str);
-    for _ in 0..right_pad {
-        out.push(fill_char);
-    }
-    out
+/// The storage of a `str` argument, or the refusal of `_PyArg_BadArgument`.
+///
+/// # Safety
+/// The caller holds a reference to the argument as long as it reads the storage.
+unsafe fn string_argument<'a>(py: &PyToken<'_>, bits: u64, label: &str) -> Result<&'a [u8], u64> {
+    unsafe { string_storage(bits) }.ok_or_else(|| bad_argument(py, label, "str", bits))
 }
 
-fn string_char_count(text: &str) -> usize {
-    text.chars().count()
+fn new_string(py: &PyToken<'_>, text: &[u8]) -> u64 {
+    let ptr = alloc_string(py, text);
+    if ptr.is_null() {
+        return MoltObject::none().bits();
+    }
+    MoltObject::from_ptr(ptr).bits()
 }
 
-fn exception_is_lookup_error(_py: &PyToken<'_>, exc_bits: u64) -> bool {
-    let exc_obj = obj_from_bits(exc_bits);
-    let Some(exc_ptr) = exc_obj.as_ptr() else {
-        return false;
-    };
-    unsafe {
-        if object_type_id(exc_ptr) != TYPE_ID_EXCEPTION {
-            return false;
-        }
-        let class_bits = object_class_bits(exc_ptr);
-        if class_bits == 0 {
-            return false;
-        }
-        let lookup_error_bits = exception_class_bits(_py, BuiltinExc::LookupError);
-        lookup_error_bits != 0 && issubclass_bits(class_bits, lookup_error_bits)
+/// `text`, a part of the receiver. A `str` that kept all its text is returned itself.
+fn part_of_receiver(py: &PyToken<'_>, hay_bits: u64, hay: &[u8], text: &[u8]) -> u64 {
+    if text.len() == hay.len() && type_of_bits(py, hay_bits) == builtin_classes(py).str {
+        inc_ref_bits(py, hay_bits);
+        return hay_bits;
     }
+    new_string(py, text)
 }
 
 pub(crate) fn molt_string_removeprefix_attached_body(
@@ -307,51 +269,15 @@ pub(crate) fn molt_string_removeprefix_attached_body(
     prefix_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let prefix = obj_from_bits(prefix_bits);
-        let Some(hay_ptr) = hay.as_ptr() else {
+        let Some(hay) = (unsafe { receiver(_py, hay_bits, NameId::Removeprefix) }) else {
             return MoltObject::none().bits();
         };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
+        match unsafe { string_argument(_py, prefix_bits, "removeprefix() argument") } {
+            Ok(prefix) => {
+                let rest = hay.strip_prefix(prefix).unwrap_or(hay);
+                part_of_receiver(_py, hay_bits, hay, rest)
             }
-            let prefix_ptr = match prefix.as_ptr() {
-                Some(ptr) => ptr,
-                None => {
-                    let msg = format!(
-                        "removeprefix() argument must be str, not {}",
-                        type_name(_py, prefix)
-                    );
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-            };
-            if object_type_id(prefix_ptr) != TYPE_ID_STRING {
-                let msg = format!(
-                    "removeprefix() argument must be str, not {}",
-                    type_name(_py, prefix)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let prefix_bytes =
-                std::slice::from_raw_parts(string_bytes(prefix_ptr), string_len(prefix_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let Ok(prefix_str) = std::str::from_utf8(prefix_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let out = if let Some(stripped) = hay_str.strip_prefix(prefix_str) {
-                stripped
-            } else {
-                hay_str
-            };
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
+            Err(raised) => raised,
         }
     })
 }
@@ -362,49 +288,92 @@ pub(crate) fn molt_string_removesuffix_attached_body(
     suffix_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let suffix = obj_from_bits(suffix_bits);
-        let Some(hay_ptr) = hay.as_ptr() else {
+        let Some(hay) = (unsafe { receiver(_py, hay_bits, NameId::Removesuffix) }) else {
             return MoltObject::none().bits();
         };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
+        match unsafe { string_argument(_py, suffix_bits, "removesuffix() argument") } {
+            Ok(suffix) => {
+                let rest = hay.strip_suffix(suffix).unwrap_or(hay);
+                part_of_receiver(_py, hay_bits, hay, rest)
             }
-            let suffix_ptr = match suffix.as_ptr() {
-                Some(ptr) => ptr,
-                None => {
-                    let msg = format!(
-                        "removesuffix() argument must be str, not {}",
-                        type_name(_py, suffix)
-                    );
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-            };
-            if object_type_id(suffix_ptr) != TYPE_ID_STRING {
-                let msg = format!(
-                    "removesuffix() argument must be str, not {}",
-                    type_name(_py, suffix)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let suffix_bytes =
-                std::slice::from_raw_parts(string_bytes(suffix_ptr), string_len(suffix_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let Ok(suffix_str) = std::str::from_utf8(suffix_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let out = hay_str.strip_suffix(suffix_str).unwrap_or(hay_str);
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
+            Err(raised) => raised,
         }
     })
+}
+
+/// The one code point of a fill argument, as storage.
+///
+/// # Safety
+/// The caller holds a reference to the argument as long as it reads the storage.
+unsafe fn fill_argument<'a>(py: &PyToken<'_>, fill_bits: u64) -> Option<&'a [u8]> {
+    if fill_bits == missing_bits(py) {
+        return Some(b" ");
+    }
+    let message = match unsafe { string_storage(fill_bits) } {
+        Some(fill) if text_storage::code_points(fill).take(2).count() == 1 => return Some(fill),
+        Some(_) => "The fill character must be exactly one character long".to_owned(),
+        None => format!(
+            "The fill character must be a unicode character, not {}",
+            class_name_for_error(type_of_bits(py, fill_bits))
+        ),
+    };
+    raise_exception(py, BuiltinExc::TypeError, &message)
+}
+
+/// `head`, `left` fills, `body` and `right` fills.
+fn padded(
+    py: &PyToken<'_>,
+    (head, body): (&[u8], &[u8]),
+    fill: &[u8],
+    (left, right): (usize, usize),
+) -> u64 {
+    let mut out = Vec::new();
+    let size = left
+        .checked_add(right)
+        .and_then(|count| count.checked_mul(fill.len()))
+        .and_then(|size| size.checked_add(head.len() + body.len()));
+    if size.is_none_or(|size| out.try_reserve_exact(size).is_err()) {
+        return raise_exception(py, BuiltinExc::MemoryError, "");
+    }
+    let pad = |out: &mut Vec<u8>, count: usize| match fill {
+        [byte] => out.resize(out.len() + count, *byte),
+        _ => (0..count).for_each(|_| out.extend_from_slice(fill)),
+    };
+    out.extend_from_slice(head);
+    pad(&mut out, left);
+    out.extend_from_slice(body);
+    pad(&mut out, right);
+    new_string(py, &out)
+}
+
+/// Pad the receiver to `width` code points. `left` gives the fills before the
+/// text from the number of fills and the width.
+fn align(
+    py: &PyToken<'_>,
+    hay_bits: u64,
+    width_bits: u64,
+    fill_bits: u64,
+    method: NameId,
+    left: impl FnOnce(usize, usize) -> usize,
+) -> u64 {
+    let none = MoltObject::none().bits();
+    let Some(hay) = (unsafe { receiver(py, hay_bits, method) }) else {
+        return none;
+    };
+    let width = index_ssize_from_obj(py, width_bits);
+    if exception_pending(py) {
+        return none;
+    }
+    let Some(fill) = (unsafe { fill_argument(py, fill_bits) }) else {
+        return none;
+    };
+    let width = width.max(0) as usize;
+    let pad = width.saturating_sub(utf8_codepoint_count_cached(py, hay, None) as usize);
+    if pad == 0 {
+        return part_of_receiver(py, hay_bits, hay, hay);
+    }
+    let left = left(pad, width);
+    padded(py, (&[], hay), fill, (left, pad - left))
 }
 
 pub(crate) fn molt_string_zfill_attached_body(
@@ -413,53 +382,21 @@ pub(crate) fn molt_string_zfill_attached_body(
     width_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let width_err = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(width_bits))
-        );
-        let width = index_i64_from_obj(_py, width_bits, &width_err);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
+        let none = MoltObject::none().bits();
+        let Some(hay) = (unsafe { receiver(_py, hay_bits, NameId::Zfill) }) else {
+            return none;
         };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
-            }
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let hay_len = string_char_count(hay_str) as i64;
-            let out = if width <= hay_len {
-                hay_str.to_string()
-            } else {
-                let width_usize = match usize::try_from(width) {
-                    Ok(val) => val,
-                    Err(_) => usize::MAX,
-                };
-                let pad = width_usize.saturating_sub(string_char_count(hay_str));
-                let (sign, rest) = match hay_str.chars().next() {
-                    Some('+') | Some('-') => (&hay_str[..1], &hay_str[1..]),
-                    _ => ("", hay_str),
-                };
-                let mut out = String::with_capacity(hay_str.len().saturating_add(pad));
-                out.push_str(sign);
-                for _ in 0..pad {
-                    out.push('0');
-                }
-                out.push_str(rest);
-                out
-            };
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
+        let width = index_ssize_from_obj(_py, width_bits);
+        if exception_pending(_py) {
+            return none;
         }
+        let pad = (width.max(0) as usize)
+            .saturating_sub(utf8_codepoint_count_cached(_py, hay, None) as usize);
+        if pad == 0 {
+            return part_of_receiver(_py, hay_bits, hay, hay);
+        }
+        let sign = usize::from(matches!(hay.first(), Some(b'+' | b'-')));
+        padded(_py, hay.split_at(sign), b"0", (pad, 0))
     })
 }
 
@@ -470,53 +407,16 @@ pub(crate) fn molt_string_center_attached_body(
     fill_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let width_err = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(width_bits))
-        );
-        let width = index_i64_from_obj(_py, width_bits, &width_err);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let fill_char = match parse_string_fillchar_arg(_py, fill_bits) {
-            Ok(ch) => ch,
-            Err(err_bits) => return err_bits,
-        };
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
-            }
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let hay_len = string_char_count(hay_str) as i64;
-            let out = if width <= hay_len {
-                hay_str.to_string()
-            } else {
-                let width_usize = match usize::try_from(width) {
-                    Ok(val) => val,
-                    Err(_) => usize::MAX,
-                };
-                let pad = width_usize.saturating_sub(string_char_count(hay_str));
-                // CPython `str.center` (Objects/stringlib/transmogrify.h,
-                // stringlib_center): `left = marg / 2 + (marg & width & 1)`,
-                // i.e. the extra fill goes on the right unless BOTH the total
-                // padding and the target width are odd.
-                let left = pad / 2 + (pad & width_usize & 1);
-                let right = pad - left;
-                align_string_with_fill(hay_str, fill_char, left, right)
-            };
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
-        }
+        // The odd fill goes to the right, unless the width is odd too
+        // (Objects/unicodeobject.c, unicode_center_impl).
+        align(
+            _py,
+            hay_bits,
+            width_bits,
+            fill_bits,
+            NameId::Center,
+            |pad, width| pad / 2 + (pad & width & 1),
+        )
     })
 }
 
@@ -527,47 +427,14 @@ pub(crate) fn molt_string_ljust_attached_body(
     fill_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let width_err = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(width_bits))
-        );
-        let width = index_i64_from_obj(_py, width_bits, &width_err);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let fill_char = match parse_string_fillchar_arg(_py, fill_bits) {
-            Ok(ch) => ch,
-            Err(err_bits) => return err_bits,
-        };
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
-            }
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let hay_len = string_char_count(hay_str) as i64;
-            let out = if width <= hay_len {
-                hay_str.to_string()
-            } else {
-                let width_usize = match usize::try_from(width) {
-                    Ok(val) => val,
-                    Err(_) => usize::MAX,
-                };
-                let pad = width_usize.saturating_sub(string_char_count(hay_str));
-                align_string_with_fill(hay_str, fill_char, 0, pad)
-            };
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
-        }
+        align(
+            _py,
+            hay_bits,
+            width_bits,
+            fill_bits,
+            NameId::Ljust,
+            |_, _| 0,
+        )
     })
 }
 
@@ -578,47 +445,14 @@ pub(crate) fn molt_string_rjust_attached_body(
     fill_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let width_err = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(width_bits))
-        );
-        let width = index_i64_from_obj(_py, width_bits, &width_err);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let fill_char = match parse_string_fillchar_arg(_py, fill_bits) {
-            Ok(ch) => ch,
-            Err(err_bits) => return err_bits,
-        };
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
-            }
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let hay_len = string_char_count(hay_str) as i64;
-            let out = if width <= hay_len {
-                hay_str.to_string()
-            } else {
-                let width_usize = match usize::try_from(width) {
-                    Ok(val) => val,
-                    Err(_) => usize::MAX,
-                };
-                let pad = width_usize.saturating_sub(string_char_count(hay_str));
-                align_string_with_fill(hay_str, fill_char, pad, 0)
-            };
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
-        }
+        align(
+            _py,
+            hay_bits,
+            width_bits,
+            fill_bits,
+            NameId::Rjust,
+            |pad, _| pad,
+        )
     })
 }
 
@@ -628,62 +462,75 @@ pub(crate) fn molt_string_expandtabs_attached_body(
     tabsize_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
+        let none = MoltObject::none().bits();
+        let Some(hay) = (unsafe { receiver(_py, hay_bits, NameId::Expandtabs) }) else {
+            return none;
+        };
         let tabsize = if tabsize_bits == missing_bits(_py) {
             8
         } else {
-            let tab_err = format!(
-                "'{}' object cannot be interpreted as an integer",
-                type_name(_py, obj_from_bits(tabsize_bits))
-            );
-            index_i64_from_obj(_py, tabsize_bits, &tab_err)
-        };
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let tabsize = tabsize.max(0) as usize;
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
+            match index_c_int_from_obj(_py, tabsize_bits) {
+                Some(size) => size.max(0) as usize,
+                None => return none,
             }
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let mut out = String::with_capacity(hay_str.len());
-            let mut col = 0usize;
-            for ch in hay_str.chars() {
-                match ch {
-                    '\t' => {
-                        if tabsize == 0 {
-                            continue;
-                        }
-                        let spaces = tabsize - (col % tabsize);
-                        for _ in 0..spaces {
-                            out.push(' ');
-                        }
-                        col = col.saturating_add(spaces);
-                    }
-                    '\n' | '\r' => {
-                        out.push(ch);
-                        col = 0;
-                    }
-                    _ => {
-                        out.push(ch);
-                        col = col.saturating_add(1);
-                    }
+        };
+        if !hay.contains(&b'\t') {
+            return part_of_receiver(_py, hay_bits, hay, hay);
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(hay.len());
+        let mut column = 0;
+        // Each part but the first follows a tab.
+        for (index, part) in hay.split(|&byte| byte == b'\t').enumerate() {
+            if index > 0 && tabsize > 0 {
+                let spaces = tabsize - column % tabsize;
+                if out.try_reserve(spaces).is_err() {
+                    return raise_exception(_py, BuiltinExc::MemoryError, "");
                 }
+                out.resize(out.len() + spaces, b' ');
+                column = 0;
             }
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
+            out.extend_from_slice(part);
+            let line = part
+                .iter()
+                .rposition(|byte| matches!(byte, b'\n' | b'\r'))
+                .map_or(0, |end| {
+                    column = 0;
+                    end + 1
+                });
+            column += utf8_codepoint_count_cached(_py, &part[line..], None) as usize;
         }
+        new_string(_py, &out)
     })
+}
+
+/// Append what a translate table gave for one character.
+fn push_mapping(py: &PyToken<'_>, out: &mut Vec<u8>, mapped_bits: u64) -> Option<()> {
+    let mapped = obj_from_bits(mapped_bits);
+    if mapped.is_none() {
+        return Some(());
+    }
+    if let Some(text) = unsafe { string_storage(mapped_bits) } {
+        out.extend_from_slice(text);
+        return Some(());
+    }
+    let Some(code) = to_bigint(mapped) else {
+        return raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            "character mapping must return integer, None or str",
+        );
+    };
+    match code.to_u32().filter(|&code| code <= 0x10_FFFF) {
+        Some(code) => {
+            text_storage::push_code_point(out, code);
+            Some(())
+        }
+        None => raise_exception(
+            py,
+            BuiltinExc::ValueError,
+            "character mapping must be in range(0x110000)",
+        ),
+    }
 }
 
 pub(crate) fn molt_string_translate_attached_body(
@@ -692,165 +539,145 @@ pub(crate) fn molt_string_translate_attached_body(
     table_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let table = obj_from_bits(table_bits);
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
+        let none = MoltObject::none().bits();
+        let Some(hay) = (unsafe { receiver(_py, hay_bits, NameId::Translate) }) else {
+            return none;
         };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_STRING {
-                return MoltObject::none().bits();
-            }
-            let backing = match crate::object::ops::dict_backing_bits(_py, table.bits()) {
-                Ok(backing) => backing,
-                Err(()) => return MoltObject::none().bits(),
-            };
-            let dict_ptr_opt = backing
-                .and_then(|bits| obj_from_bits(bits).as_ptr())
-                .filter(|ptr| object_type_id(*ptr) == TYPE_ID_DICT);
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let mut out = String::with_capacity(hay_str.len());
-            for ch in hay_str.chars() {
-                let key_bits = MoltObject::from_int(ch as i64).bits();
-                let (mapped, mapped_owned) = if let Some(dict_ptr) = dict_ptr_opt {
-                    (
-                        match dict_get_in_place(_py, dict_ptr, key_bits) {
-                            Ok(value) => value,
-                            Err(()) => return MoltObject::none().bits(),
-                        },
-                        false,
-                    )
+        // A dict subclass can answer for itself.
+        let dict = (type_of_bits(_py, table_bits) == builtin_classes(_py).dict)
+            .then(|| obj_from_bits(table_bits).as_ptr())
+            .flatten();
+        let mut out = Vec::with_capacity(hay.len());
+        for code in text_storage::code_points(hay) {
+            let key_bits = MoltObject::from_int(i64::from(code)).bits();
+            let mapped = if let Some(dict) = dict {
+                match unsafe { dict_get_in_place(_py, dict, key_bits) } {
+                    Ok(Some(mapped)) => {
+                        inc_ref_bits(_py, mapped);
+                        Some(mapped)
+                    }
+                    Ok(None) => None,
+                    Err(()) => return none,
+                }
+            } else {
+                let mapped = molt_getitem_method_attached_body(_py, table_bits, key_bits);
+                if !exception_pending(_py) {
+                    Some(mapped)
+                } else if crate::builtins::exceptions::take_pending_kind(
+                    _py,
+                    BuiltinExc::LookupError,
+                ) {
+                    None
                 } else {
-                    let mapped_bits = molt_getitem_method_attached_body(_py, table_bits, key_bits);
-                    if exception_pending(_py) {
-                        let exc_bits = molt_exception_last_pending_attached_body(_py);
-                        let is_lookup = exception_is_lookup_error(_py, exc_bits);
-                        dec_ref_bits(_py, exc_bits);
-                        if is_lookup {
-                            clear_exception(_py);
-                            out.push(ch);
-                            continue;
-                        }
-                        return MoltObject::none().bits();
-                    }
-                    (Some(mapped_bits), true)
-                };
-                let Some(mapped_bits) = mapped else {
-                    out.push(ch);
-                    continue;
-                };
-                let mapped_obj = obj_from_bits(mapped_bits);
-                if mapped_obj.is_none() {
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    continue;
+                    return none;
                 }
-                // Handle inline integers (codepoints) directly — they have
-                // no heap pointer, so check before the as_ptr() gate.
-                if mapped_obj.is_int() {
-                    let code = mapped_obj.as_int_unchecked();
-                    if !(0..=0x10FFFF).contains(&code) {
-                        if mapped_owned {
-                            dec_ref_bits(_py, mapped_bits);
-                        }
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::ValueError,
-                            "character mapping must be in range(0x110000)",
-                        );
-                    }
-                    if let Some(c) = char::from_u32(code as u32) {
-                        out.push(c);
-                    }
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    continue;
-                }
-                let Some(mapped_ptr) = mapped_obj.as_ptr() else {
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "character mapping must return integer, None or str",
-                    );
-                };
-                if object_type_id(mapped_ptr) == TYPE_ID_STRING {
-                    let mapped_bytes = std::slice::from_raw_parts(
-                        string_bytes(mapped_ptr),
-                        string_len(mapped_ptr),
-                    );
-                    let Ok(mapped_str) = std::str::from_utf8(mapped_bytes) else {
-                        if mapped_owned {
-                            dec_ref_bits(_py, mapped_bits);
-                        }
-                        return MoltObject::none().bits();
-                    };
-                    out.push_str(mapped_str);
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    continue;
-                }
-                let Some(mapped_int) = to_bigint(mapped_obj) else {
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "character mapping must return integer, None or str",
-                    );
-                };
-                let max_code = BigInt::from(0x110000u32);
-                if mapped_int.sign() == Sign::Minus || mapped_int >= max_code {
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "character mapping must be in range(0x110000)",
-                    );
-                }
-                let Some(code) = mapped_int.to_u32() else {
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "character mapping must be in range(0x110000)",
-                    );
-                };
-                let Some(mapped_ch) = char::from_u32(code) else {
-                    if mapped_owned {
-                        dec_ref_bits(_py, mapped_bits);
-                    }
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "character mapping must be in range(0x110000)",
-                    );
-                };
-                out.push(mapped_ch);
-                if mapped_owned {
-                    dec_ref_bits(_py, mapped_bits);
-                }
+            };
+            let Some(mapped) = mapped else {
+                text_storage::push_code_point(&mut out, code);
+                continue;
+            };
+            let pushed = push_mapping(_py, &mut out, mapped);
+            dec_ref_bits(_py, mapped);
+            if pushed.is_none() {
+                return none;
             }
-            let ptr = alloc_string(_py, out.as_bytes());
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(ptr).bits()
         }
+        new_string(_py, &out)
     })
+}
+
+/// Fill a new translate table from the arguments of `maketrans`.
+fn fill_table(
+    py: &PyToken<'_>,
+    table: *mut u8,
+    x_bits: u64,
+    y_bits: u64,
+    z_bits: u64,
+) -> Option<()> {
+    let set = |key: u64, value: u64| {
+        let stored = unsafe { dict_set_in_place(py, table, key, value) };
+        (stored && !exception_pending(py)).then_some(())
+    };
+    let code = |code: u32| MoltObject::from_int(i64::from(code)).bits();
+    if y_bits != missing_bits(py) {
+        let y = unsafe { string_argument(py, y_bits, "maketrans() argument 2") }.ok()?;
+        let z = if z_bits == missing_bits(py) {
+            &[][..]
+        } else {
+            unsafe { string_argument(py, z_bits, "maketrans() argument 3") }.ok()?
+        };
+        let Some(x) = (unsafe { string_storage(x_bits) }) else {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                "first maketrans argument must be a string if there is a second argument",
+            );
+        };
+        if text_storage::code_points(x).count() != text_storage::code_points(y).count() {
+            return raise_exception(
+                py,
+                BuiltinExc::ValueError,
+                "the first two maketrans arguments must have equal length",
+            );
+        }
+        for (from, to) in text_storage::code_points(x).zip(text_storage::code_points(y)) {
+            set(code(from), code(to))?;
+        }
+        return text_storage::code_points(z)
+            .try_for_each(|deleted| set(code(deleted), MoltObject::none().bits()));
+    }
+    let source = (type_of_bits(py, x_bits) == builtin_classes(py).dict)
+        .then(|| obj_from_bits(x_bits).as_ptr())
+        .flatten();
+    let Some(source) = source else {
+        return raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            "if you give only one argument to maketrans it must be a dict",
+        );
+    };
+    // CPython 3.14 lost a space in each message.
+    let since_3_14 = runtime_target_minor(py) >= 14;
+    let pairs = unsafe {
+        crate::object::ops_dict::dict_snapshot(
+            py,
+            source,
+            crate::object::ops_dict::DictSnapshotKind::Entries,
+        )
+    }?;
+    for &[key, value] in pairs.as_chunks::<2>().0 {
+        let key = match unsafe { string_storage(key) } {
+            Some(text) => {
+                let mut points = text_storage::code_points(text);
+                let (Some(point), None) = (points.next(), points.next()) else {
+                    return raise_exception(
+                        py,
+                        BuiltinExc::ValueError,
+                        if since_3_14 {
+                            "string keys in translatetable must be of length 1"
+                        } else {
+                            "string keys in translate table must be of length 1"
+                        },
+                    );
+                };
+                code(point)
+            }
+            None if to_bigint(obj_from_bits(key)).is_some() => key,
+            None => {
+                return raise_exception(
+                    py,
+                    BuiltinExc::TypeError,
+                    if since_3_14 {
+                        "keys in translate table mustbe strings or integers"
+                    } else {
+                        "keys in translate table must be strings or integers"
+                    },
+                );
+            }
+        };
+        set(key, value)?;
+    }
+    Some(())
 }
 
 pub(crate) fn molt_string_maketrans_attached_body(
@@ -860,208 +687,16 @@ pub(crate) fn molt_string_maketrans_attached_body(
     z_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let x_obj = obj_from_bits(x_bits);
-        let y_obj = obj_from_bits(y_bits);
-        let z_obj = obj_from_bits(z_bits);
-
-        if y_obj.is_none() && z_obj.is_none() {
-            let Some(x_ptr) = x_obj.as_ptr() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "if you give only one argument to maketrans it must be a dict",
-                );
-            };
-            unsafe {
-                if object_type_id(x_ptr) != TYPE_ID_DICT {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "if you give only one argument to maketrans it must be a dict",
-                    );
-                }
-                let out_ptr = alloc_dict_with_pairs(_py, &[]);
-                if out_ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                let out_bits = MoltObject::from_ptr(out_ptr).bits();
-                let Some(pairs) = crate::object::ops_dict::dict_snapshot(
-                    _py,
-                    x_ptr,
-                    crate::object::ops_dict::DictSnapshotKind::Entries,
-                ) else {
-                    dec_ref_bits(_py, out_bits);
-                    return MoltObject::none().bits();
-                };
-                for pair in pairs.as_chunks::<2>().0 {
-                    let key_bits = pair[0];
-                    let value_bits = pair[1];
-                    let key_obj = obj_from_bits(key_bits);
-                    let mapped_key_bits = if let Some(key_ptr) = key_obj.as_ptr() {
-                        if object_type_id(key_ptr) == TYPE_ID_STRING {
-                            let key_bytes = std::slice::from_raw_parts(
-                                string_bytes(key_ptr),
-                                string_len(key_ptr),
-                            );
-                            let Ok(key_str) = std::str::from_utf8(key_bytes) else {
-                                dec_ref_bits(_py, out_bits);
-                                return MoltObject::none().bits();
-                            };
-                            let mut chars = key_str.chars();
-                            let Some(ch) = chars.next() else {
-                                dec_ref_bits(_py, out_bits);
-                                return raise_exception::<_>(
-                                    _py,
-                                    BuiltinExc::ValueError,
-                                    "string keys in translate table must be of length 1",
-                                );
-                            };
-                            if chars.next().is_some() {
-                                dec_ref_bits(_py, out_bits);
-                                return raise_exception::<_>(
-                                    _py,
-                                    BuiltinExc::ValueError,
-                                    "string keys in translate table must be of length 1",
-                                );
-                            }
-                            MoltObject::from_int(ch as i64).bits()
-                        } else if to_bigint(key_obj).is_some() {
-                            key_bits
-                        } else {
-                            dec_ref_bits(_py, out_bits);
-                            return raise_exception::<_>(
-                                _py,
-                                BuiltinExc::TypeError,
-                                "keys in translate table must be strings or integers",
-                            );
-                        }
-                    } else if to_bigint(key_obj).is_some() {
-                        key_bits
-                    } else {
-                        dec_ref_bits(_py, out_bits);
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "keys in translate table must be strings or integers",
-                        );
-                    };
-                    if !dict_set_in_place(_py, out_ptr, mapped_key_bits, value_bits) {
-                        dec_ref_bits(_py, out_bits);
-                        return MoltObject::none().bits();
-                    }
-                }
-                return out_bits;
-            }
+        let table = alloc_dict_with_pairs(_py, &[]);
+        if table.is_null() {
+            return MoltObject::none().bits();
         }
-
-        let x_ptr = match x_obj.as_ptr() {
-            Some(ptr) => ptr,
-            None => {
-                let msg = format!(
-                    "maketrans() argument 1 must be str, not {}",
-                    type_name(_py, x_obj)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-        };
-        let y_ptr = match y_obj.as_ptr() {
-            Some(ptr) => ptr,
-            None => {
-                let msg = format!(
-                    "maketrans() argument 2 must be str, not {}",
-                    type_name(_py, y_obj)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-        };
-        let z_ptr_opt = z_obj.as_ptr();
-        unsafe {
-            if object_type_id(x_ptr) != TYPE_ID_STRING {
-                let msg = format!(
-                    "maketrans() argument 1 must be str, not {}",
-                    type_name(_py, x_obj)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            if object_type_id(y_ptr) != TYPE_ID_STRING {
-                let msg = format!(
-                    "maketrans() argument 2 must be str, not {}",
-                    type_name(_py, y_obj)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            if !z_obj.is_none() {
-                let Some(z_ptr) = z_ptr_opt else {
-                    let msg = format!(
-                        "maketrans() argument 3 must be str, not {}",
-                        type_name(_py, z_obj)
-                    );
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                };
-                if object_type_id(z_ptr) != TYPE_ID_STRING {
-                    let msg = format!(
-                        "maketrans() argument 3 must be str, not {}",
-                        type_name(_py, z_obj)
-                    );
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-            }
-            let x_bytes = std::slice::from_raw_parts(string_bytes(x_ptr), string_len(x_ptr));
-            let y_bytes = std::slice::from_raw_parts(string_bytes(y_ptr), string_len(y_ptr));
-            let Ok(x_str) = std::str::from_utf8(x_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let Ok(y_str) = std::str::from_utf8(y_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let x_len = string_char_count(x_str);
-            let y_len = string_char_count(y_str);
-            if x_len != y_len {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "the first two maketrans arguments must have equal length",
-                );
-            }
-            let out_ptr = alloc_dict_with_pairs(_py, &[]);
-            if out_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            let out_bits = MoltObject::from_ptr(out_ptr).bits();
-            for (from_ch, to_ch) in x_str.chars().zip(y_str.chars()) {
-                let key_bits = MoltObject::from_int(from_ch as i64).bits();
-                let value_bits = MoltObject::from_int(to_ch as i64).bits();
-                if !dict_set_in_place(_py, out_ptr, key_bits, value_bits) {
-                    dec_ref_bits(_py, out_bits);
-                    return MoltObject::none().bits();
-                }
-            }
-            if !z_obj.is_none() {
-                let z_ptr = z_ptr_opt.unwrap_or(std::ptr::null_mut());
-                if z_ptr.is_null() {
-                    dec_ref_bits(_py, out_bits);
-                    let msg = format!(
-                        "maketrans() argument 3 must be str, not {}",
-                        type_name(_py, z_obj)
-                    );
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-                let z_bytes = std::slice::from_raw_parts(string_bytes(z_ptr), string_len(z_ptr));
-                let Ok(z_str) = std::str::from_utf8(z_bytes) else {
-                    dec_ref_bits(_py, out_bits);
-                    return MoltObject::none().bits();
-                };
-                let none_bits = MoltObject::none().bits();
-                for ch in z_str.chars() {
-                    let key_bits = MoltObject::from_int(ch as i64).bits();
-                    if !dict_set_in_place(_py, out_ptr, key_bits, none_bits) {
-                        dec_ref_bits(_py, out_bits);
-                        return MoltObject::none().bits();
-                    }
-                }
-            }
-            out_bits
+        let table_bits = MoltObject::from_ptr(table).bits();
+        if fill_table(_py, table, x_bits, y_bits, z_bits).is_none() {
+            dec_ref_bits(_py, table_bits);
+            return MoltObject::none().bits();
         }
+        table_bits
     })
 }
 

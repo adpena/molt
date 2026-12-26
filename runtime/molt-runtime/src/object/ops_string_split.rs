@@ -83,10 +83,7 @@ pub(crate) fn molt_string_splitlines_attached_body(
                 return MoltObject::none().bits();
             }
             let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
-            let Ok(hay_str) = std::str::from_utf8(hay_bytes) else {
-                return MoltObject::none().bits();
-            };
-            let list_bits = splitlines_string_to_list(_py, hay_str, keepends);
+            let list_bits = splitlines_string_to_list(_py, hay_bytes, keepends);
             list_bits.unwrap_or_else(|| MoltObject::none().bits())
         }
     })

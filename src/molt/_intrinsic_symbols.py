@@ -1775,11 +1775,9 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_ipaddress_v6_packed": ("molt_ipaddress_v6_packed", 1),
     "molt_ipaddress_v6_str": ("molt_ipaddress_v6_str", 1),
     "molt_ipaddress_v6_version": ("molt_ipaddress_v6_version", 1),
-    "molt_json_dumps": ("molt_json_dumps", 4),
     "molt_json_dumps_ex": ("molt_json_dumps_ex", 10),
-    "molt_json_loads_ex": ("molt_json_loads_ex", 7),
     "molt_json_parse_scalar": ("molt_json_parse_scalar", 3),
-    "molt_json_raw_decode_ex": ("molt_json_raw_decode_ex", 8),
+    "molt_json_scan_once": ("molt_json_scan_once", 9),
     "molt_lzma_check_crc32": ("molt_lzma_check_crc32", 0),
     "molt_lzma_check_crc64": ("molt_lzma_check_crc64", 0),
     "molt_lzma_check_none": ("molt_lzma_check_none", 0),
@@ -2246,8 +2244,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_datetime_time_repr": ("molt_datetime_time_repr", 4),
     "molt_datetime_timetuple": ("molt_datetime_timetuple", 9),
     "molt_enum_is_descriptor": ("molt_enum_is_descriptor", 1),
-    "molt_json_calc_lineno_col": ("molt_json_calc_lineno_col", 2),
-    "molt_json_coerce_text": ("molt_json_coerce_text", 1),
     "molt_logging_filter_check": ("molt_logging_filter_check", 2),
     "molt_lzma_file_close": ("molt_lzma_file_close", 2),
     "molt_lzma_file_open": ("molt_lzma_file_open", 6),
@@ -2279,8 +2275,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_dataclasses_init_globals": ("molt_dataclasses_init_globals", 1),
     "molt_dataclasses_init_trampoline": ("molt_dataclasses_init_trampoline", 3),
     "molt_json_default_separators": ("molt_json_default_separators", 1),
-    "molt_json_format_decode_error": ("molt_json_format_decode_error", 3),
-    "molt_json_parse_error_msg": ("molt_json_parse_error_msg", 1),
     "molt_random_binomialvariate": ("molt_random_binomialvariate", 3),
     "molt_fcntl": ("molt_fcntl", 3),
     "molt_fcntl_f_getfl": ("molt_fcntl_f_getfl", 0),
@@ -2423,7 +2417,7 @@ INTRINSICS_WITH_ARGUMENT_BINDERS = frozenset({
 
 
 # The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).
-RUNTIME_ROOTS: tuple[str, ...] = ("_frozen_importlib", "_frozen_importlib_external", "_imp", "_thread", "_warnings", "_weakref", "asyncio.futures", "copyreg", "datetime", "encodings", "encodings.ascii", "encodings.latin_1", "encodings.raw_unicode_escape", "encodings.unicode_escape", "encodings.utf_16", "encodings.utf_16_be", "encodings.utf_16_le", "encodings.utf_32", "encodings.utf_32_be", "encodings.utf_32_le", "encodings.utf_7", "encodings.utf_8", "encodings.utf_8_sig", "importlib.util", "molt.gpu.tensor", "select", "socketserver", "sys", "typing", "zipimport")
+RUNTIME_ROOTS: tuple[str, ...] = ("_frozen_importlib", "_frozen_importlib_external", "_imp", "_thread", "_warnings", "_weakref", "asyncio.futures", "copyreg", "datetime", "encodings", "encodings.ascii", "encodings.latin_1", "encodings.raw_unicode_escape", "encodings.unicode_escape", "encodings.utf_16", "encodings.utf_16_be", "encodings.utf_16_le", "encodings.utf_32", "encodings.utf_32_be", "encodings.utf_32_le", "encodings.utf_7", "encodings.utf_8", "encodings.utf_8_sig", "importlib.util", "json.decoder", "molt.gpu.tensor", "select", "socketserver", "sys", "typing", "zipimport")
 # The roots each declaring runtime entry's Rust body imports.
 INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_await_iterator_poll": ("asyncio.futures",),
@@ -2442,6 +2436,8 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_importlib_path_finder_get_spec": ("_frozen_importlib_external",),
     "molt_importlib_path_finder_invalidate_caches": ("_frozen_importlib_external",),
     "molt_importlib_zip_path_hook": ("zipimport",),
+    "molt_json_scan_once": ("json.decoder",),
+    "molt_json_scanstring_obj": ("json.decoder",),
     "molt_object_reduce": ("copyreg",),
     "molt_object_reduce_ex": ("copyreg",),
     "molt_runpy_run_module": ("importlib.util",),
@@ -2451,8 +2447,8 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0xd173743aaa7c58a0
-INTRINSIC_MANIFEST_FINGERPRINT = 0x33e934e8259829ce
+RUNTIME_ROOTS_FINGERPRINT = 0xb5753498d7d24ae7
+INTRINSIC_MANIFEST_FINGERPRINT = 0xf9c04394ddba13a9
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

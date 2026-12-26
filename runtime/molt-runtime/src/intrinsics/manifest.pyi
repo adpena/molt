@@ -4419,9 +4419,6 @@ def molt_ipaddress_v6_str(handle_bits: Any) -> Any: ...
 
 # cfg: feature = "stdlib_ipaddress"
 def molt_ipaddress_v6_version(handle_bits: Any) -> Any: ...
-def molt_json_dumps(
-    obj_bits: Any, indent_bits: Any, sort_keys_bits: Any, ensure_ascii_bits: Any
-) -> Any: ...
 def molt_json_dumps_ex(
     obj_bits: Any,
     skipkeys_bits: Any,
@@ -4434,25 +4431,17 @@ def molt_json_dumps_ex(
     key_separator_bits: Any,
     default_fn_bits: Any,
 ) -> Any: ...
-def molt_json_loads_ex(
-    text_bits: Any,
-    parse_float_bits: Any,
-    parse_int_bits: Any,
-    parse_constant_bits: Any,
-    object_hook_bits: Any,
-    object_pairs_hook_bits: Any,
-    strict_bits: Any,
-) -> Any: ...
 def molt_json_parse_scalar(ptr: Any, len_bits: Any, out: Any) -> Any: ...
-def molt_json_raw_decode_ex(
-    text_bits: Any,
-    idx_bits: Any,
-    parse_float_bits: Any,
-    parse_int_bits: Any,
-    parse_constant_bits: Any,
-    object_hook_bits: Any,
-    object_pairs_hook_bits: Any,
-    strict_bits: Any,
+def molt_json_scan_once(
+    text: Any,
+    idx: Any,
+    strict: Any,
+    object_hook: Any,
+    object_pairs_hook: Any,
+    array_hook: Any,
+    parse_float: Any,
+    parse_int: Any,
+    parse_constant: Any,
 ) -> Any: ...
 
 # cfg: feature = "stdlib_compression"
@@ -5500,8 +5489,6 @@ def molt_datetime_timetuple(
     dst_flag: Any,
 ) -> Any: ...
 def molt_enum_is_descriptor(obj: Any) -> Any: ...
-def molt_json_calc_lineno_col(doc: Any, pos: Any) -> Any: ...
-def molt_json_coerce_text(payload: Any) -> Any: ...
 def molt_logging_filter_check(filter_name: Any, record_name: Any) -> Any: ...
 
 # cfg: feature = "stdlib_compression"
@@ -5599,8 +5586,6 @@ def molt_dataclasses_init(cls: Any, schema: Any, spec: Any) -> Any: ...
 def molt_dataclasses_init_globals(module: Any) -> dict[str, Any]: ...
 def molt_dataclasses_init_trampoline(closure: Any, argv: int, argc: int) -> None: ...
 def molt_json_default_separators(ensure_ascii_bits: Any) -> Any: ...
-def molt_json_format_decode_error(msg_bits: Any, s_bits: Any, pos_bits: Any) -> Any: ...
-def molt_json_parse_error_msg(msg_bits: Any) -> Any: ...
 
 # cfg: feature = "stdlib_math"
 def molt_random_binomialvariate(n_bits: Any, p_bits: Any, rng_bits: Any) -> Any: ...

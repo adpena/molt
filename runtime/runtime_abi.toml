@@ -11623,6 +11623,14 @@ name = "generic_alias_instancecheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_instancecheck"
 
 [[runtime_callable]]
+name = "molt_json_scan_once"
+runtime_roots = ["json.decoder"]
+
+[[runtime_callable]]
+name = "molt_json_scanstring_obj"
+runtime_roots = ["json.decoder"]
+
+[[runtime_callable]]
 name = "molt_lazy_import_resolve"
 path = "crate::molt_lazy_import_resolve"
 

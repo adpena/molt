@@ -6153,23 +6153,8 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_json_calc_lineno_col",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_json_coerce_text",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_json_default_separators",
         arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_json_dumps",
-        arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -6188,28 +6173,13 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_json_format_decode_error",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_json_loads_ex",
-        arity: 7,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_json_parse_error_msg",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_json_parse_scalar_obj",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_json_raw_decode_ex",
-        arity: 8,
+        symbol: "molt_json_scan_once",
+        arity: 9,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -21290,21 +21260,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_itertools_zip_longest_type__molt_context_b975588d9db84349",
         },
-        "molt_json_calc_lineno_col" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_calc_lineno_col__molt_context_b975588d9db84349",
-        },
-        "molt_json_coerce_text" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_coerce_text__molt_context_b975588d9db84349",
-        },
         "molt_json_default_separators" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_json_default_separators__molt_context_b975588d9db84349",
-        },
-        "molt_json_dumps" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_dumps__molt_context_b975588d9db84349",
         },
         "molt_json_dumps_ex" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -21318,18 +21276,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_json_encode_basestring_obj__molt_context_b975588d9db84349",
         },
-        "molt_json_format_decode_error" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_format_decode_error__molt_context_b975588d9db84349",
-        },
-        "molt_json_loads_ex" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_loads_ex__molt_context_b975588d9db84349",
-        },
-        "molt_json_parse_error_msg" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_parse_error_msg__molt_context_b975588d9db84349",
-        },
         "molt_json_parse_int" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_json_parse_int__molt_context_b975588d9db84349",
@@ -21342,9 +21288,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_json_parse_scalar_obj__molt_context_b975588d9db84349",
         },
-        "molt_json_raw_decode_ex" => RuntimeExecutionAbi {
+        "molt_json_scan_once" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_raw_decode_ex__molt_context_b975588d9db84349",
+            physical_symbol: "molt_json_scan_once__molt_context_b975588d9db84349",
         },
         "molt_json_scanstring_obj" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

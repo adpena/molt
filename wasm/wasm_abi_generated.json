@@ -10772,21 +10772,9 @@
       "context": "Attached",
       "physical_symbol": "molt_itertools_zip_longest_type__molt_context_b975588d9db84349"
     },
-    "molt_json_calc_lineno_col": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_calc_lineno_col__molt_context_b975588d9db84349"
-    },
-    "molt_json_coerce_text": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_coerce_text__molt_context_b975588d9db84349"
-    },
     "molt_json_default_separators": {
       "context": "Attached",
       "physical_symbol": "molt_json_default_separators__molt_context_b975588d9db84349"
-    },
-    "molt_json_dumps": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_dumps__molt_context_b975588d9db84349"
     },
     "molt_json_dumps_ex": {
       "context": "Attached",
@@ -10800,18 +10788,6 @@
       "context": "Attached",
       "physical_symbol": "molt_json_encode_basestring_obj__molt_context_b975588d9db84349"
     },
-    "molt_json_format_decode_error": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_format_decode_error__molt_context_b975588d9db84349"
-    },
-    "molt_json_loads_ex": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_loads_ex__molt_context_b975588d9db84349"
-    },
-    "molt_json_parse_error_msg": {
-      "context": "Attached",
-      "physical_symbol": "molt_json_parse_error_msg__molt_context_b975588d9db84349"
-    },
     "molt_json_parse_int": {
       "context": "Attached",
       "physical_symbol": "molt_json_parse_int__molt_context_b975588d9db84349"
@@ -10824,9 +10800,9 @@
       "context": "Attached",
       "physical_symbol": "molt_json_parse_scalar_obj__molt_context_b975588d9db84349"
     },
-    "molt_json_raw_decode_ex": {
+    "molt_json_scan_once": {
       "context": "Attached",
-      "physical_symbol": "molt_json_raw_decode_ex__molt_context_b975588d9db84349"
+      "physical_symbol": "molt_json_scan_once__molt_context_b975588d9db84349"
     },
     "molt_json_scanstring_obj": {
       "context": "Attached",
@@ -20127,19 +20103,13 @@
     "itertools_tee": "molt_itertools_tee__molt_context_b975588d9db84349",
     "itertools_zip_longest_new": "molt_itertools_zip_longest_new__molt_context_b975588d9db84349",
     "itertools_zip_longest_type": "molt_itertools_zip_longest_type__molt_context_b975588d9db84349",
-    "json_calc_lineno_col": "molt_json_calc_lineno_col__molt_context_b975588d9db84349",
-    "json_coerce_text": "molt_json_coerce_text__molt_context_b975588d9db84349",
     "json_default_separators": "molt_json_default_separators__molt_context_b975588d9db84349",
-    "json_dumps": "molt_json_dumps__molt_context_b975588d9db84349",
     "json_dumps_ex": "molt_json_dumps_ex__molt_context_b975588d9db84349",
     "json_encode_basestring_ascii_obj": "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349",
     "json_encode_basestring_obj": "molt_json_encode_basestring_obj__molt_context_b975588d9db84349",
-    "json_format_decode_error": "molt_json_format_decode_error__molt_context_b975588d9db84349",
-    "json_loads_ex": "molt_json_loads_ex__molt_context_b975588d9db84349",
-    "json_parse_error_msg": "molt_json_parse_error_msg__molt_context_b975588d9db84349",
     "json_parse_scalar": "molt_json_parse_scalar__molt_context_b975588d9db84349",
     "json_parse_scalar_obj": "molt_json_parse_scalar_obj__molt_context_b975588d9db84349",
-    "json_raw_decode_ex": "molt_json_raw_decode_ex__molt_context_b975588d9db84349",
+    "json_scan_once": "molt_json_scan_once__molt_context_b975588d9db84349",
     "json_scanstring_obj": "molt_json_scanstring_obj__molt_context_b975588d9db84349",
     "keyword_iskeyword": "molt_keyword_iskeyword__molt_context_b975588d9db84349",
     "keyword_issoftkeyword": "molt_keyword_issoftkeyword__molt_context_b975588d9db84349",
@@ -23191,20 +23161,14 @@
     "molt_itertools_zip_longest_new__molt_context_b975588d9db84349": "molt_itertools_zip_longest_new__molt_context_b975588d9db84349",
     "molt_itertools_zip_longest_next__molt_context_b975588d9db84349": "molt_itertools_zip_longest_next__molt_context_b975588d9db84349",
     "molt_itertools_zip_longest_type__molt_context_b975588d9db84349": "molt_itertools_zip_longest_type__molt_context_b975588d9db84349",
-    "molt_json_calc_lineno_col__molt_context_b975588d9db84349": "molt_json_calc_lineno_col__molt_context_b975588d9db84349",
-    "molt_json_coerce_text__molt_context_b975588d9db84349": "molt_json_coerce_text__molt_context_b975588d9db84349",
     "molt_json_default_separators__molt_context_b975588d9db84349": "molt_json_default_separators__molt_context_b975588d9db84349",
-    "molt_json_dumps__molt_context_b975588d9db84349": "molt_json_dumps__molt_context_b975588d9db84349",
     "molt_json_dumps_ex__molt_context_b975588d9db84349": "molt_json_dumps_ex__molt_context_b975588d9db84349",
     "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349": "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349",
     "molt_json_encode_basestring_obj__molt_context_b975588d9db84349": "molt_json_encode_basestring_obj__molt_context_b975588d9db84349",
-    "molt_json_format_decode_error__molt_context_b975588d9db84349": "molt_json_format_decode_error__molt_context_b975588d9db84349",
-    "molt_json_loads_ex__molt_context_b975588d9db84349": "molt_json_loads_ex__molt_context_b975588d9db84349",
-    "molt_json_parse_error_msg__molt_context_b975588d9db84349": "molt_json_parse_error_msg__molt_context_b975588d9db84349",
     "molt_json_parse_int__molt_context_b975588d9db84349": "molt_json_parse_int__molt_context_b975588d9db84349",
     "molt_json_parse_scalar__molt_context_b975588d9db84349": "molt_json_parse_scalar__molt_context_b975588d9db84349",
     "molt_json_parse_scalar_obj__molt_context_b975588d9db84349": "molt_json_parse_scalar_obj__molt_context_b975588d9db84349",
-    "molt_json_raw_decode_ex__molt_context_b975588d9db84349": "molt_json_raw_decode_ex__molt_context_b975588d9db84349",
+    "molt_json_scan_once__molt_context_b975588d9db84349": "molt_json_scan_once__molt_context_b975588d9db84349",
     "molt_json_scanstring_obj__molt_context_b975588d9db84349": "molt_json_scanstring_obj__molt_context_b975588d9db84349",
     "molt_keyword_iskeyword__molt_context_b975588d9db84349": "molt_keyword_iskeyword__molt_context_b975588d9db84349",
     "molt_keyword_issoftkeyword__molt_context_b975588d9db84349": "molt_keyword_issoftkeyword__molt_context_b975588d9db84349",

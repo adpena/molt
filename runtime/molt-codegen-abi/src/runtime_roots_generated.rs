@@ -32,12 +32,13 @@ pub enum RuntimeRoot {
     EncodingsUtf8 = 21,
     EncodingsUtf8Sig = 22,
     ImportlibUtil = 23,
-    MoltGpuTensor = 24,
-    Select = 25,
-    Socketserver = 26,
-    Sys = 27,
-    Typing = 28,
-    Zipimport = 29,
+    JsonDecoder = 24,
+    MoltGpuTensor = 25,
+    Select = 26,
+    Socketserver = 27,
+    Sys = 28,
+    Typing = 29,
+    Zipimport = 30,
 }
 
 /// One step the runtime takes when the body of a pinned module completes.
@@ -68,7 +69,7 @@ impl CompletionStep {
 }
 
 impl RuntimeRoot {
-    pub const COUNT: usize = 30;
+    pub const COUNT: usize = 31;
     pub const ALL: [RuntimeRoot; Self::COUNT] = [
         RuntimeRoot::PrivateFrozenImportlib,
         RuntimeRoot::PrivateFrozenImportlibExternal,
@@ -94,6 +95,7 @@ impl RuntimeRoot {
         RuntimeRoot::EncodingsUtf8,
         RuntimeRoot::EncodingsUtf8Sig,
         RuntimeRoot::ImportlibUtil,
+        RuntimeRoot::JsonDecoder,
         RuntimeRoot::MoltGpuTensor,
         RuntimeRoot::Select,
         RuntimeRoot::Socketserver,
@@ -129,6 +131,7 @@ impl RuntimeRoot {
             RuntimeRoot::EncodingsUtf8 => "encodings.utf_8",
             RuntimeRoot::EncodingsUtf8Sig => "encodings.utf_8_sig",
             RuntimeRoot::ImportlibUtil => "importlib.util",
+            RuntimeRoot::JsonDecoder => "json.decoder",
             RuntimeRoot::MoltGpuTensor => "molt.gpu.tensor",
             RuntimeRoot::Select => "select",
             RuntimeRoot::Socketserver => "socketserver",
@@ -185,6 +188,7 @@ impl RuntimeRoot {
             RuntimeRoot::EncodingsUtf8 => &["molt_codecs_lookup"],
             RuntimeRoot::EncodingsUtf8Sig => &["molt_codecs_lookup"],
             RuntimeRoot::ImportlibUtil => &["molt_runpy_run_module"],
+            RuntimeRoot::JsonDecoder => &["molt_json_scan_once", "molt_json_scanstring_obj"],
             RuntimeRoot::MoltGpuTensor => &[
                 "molt_gpu_tensor__tensor_scatter_rows",
                 "molt_gpu_tensor__tensor_take_rows",
@@ -259,7 +263,7 @@ impl RuntimeRoot {
 
 /// Stamped into the module registry header; install refuses a runtime
 /// whose loader dependencies differ.
-pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xd173743aaa7c58a0;
+pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xb5753498d7d24ae7;
 impl crate::RuntimeCallable {
     pub const MOLT_OBJECT_REDUCE_MEMBER: crate::NameId = crate::NameId::DunderReduce;
     pub const MOLT_OBJECT_REDUCE_EX_MEMBER: crate::NameId = crate::NameId::DunderReduceEx;
@@ -497,6 +501,8 @@ impl crate::RuntimeCallable {
         Self::molt_importlib_path_finder_get_spec,
         Self::molt_importlib_path_finder_invalidate_caches,
         Self::molt_importlib_zip_path_hook,
+        Self::molt_json_scan_once,
+        Self::molt_json_scanstring_obj,
         Self::molt_object_reduce,
         Self::molt_object_reduce_ex,
         Self::molt_runpy_run_module,
@@ -552,6 +558,8 @@ impl crate::RuntimeCallable {
                 &[RuntimeRoot::PrivateFrozenImportlibExternal]
             }
             Self::molt_importlib_zip_path_hook => &[RuntimeRoot::Zipimport],
+            Self::molt_json_scan_once => &[RuntimeRoot::JsonDecoder],
+            Self::molt_json_scanstring_obj => &[RuntimeRoot::JsonDecoder],
             Self::molt_object_reduce => &[RuntimeRoot::Copyreg],
             Self::molt_object_reduce_ex => &[RuntimeRoot::Copyreg],
             Self::molt_runpy_run_module => &[RuntimeRoot::ImportlibUtil],

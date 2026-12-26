@@ -32,6 +32,7 @@ install_registry({{
     "molt_json_encode_basestring_obj": _host_json.encoder.encode_basestring,
     "molt_json_encode_basestring_ascii_obj": _host_json.encoder.encode_basestring_ascii,
     "molt_json_scanstring_obj": _host_json.decoder.scanstring,
+    "molt_json_scan_once": lambda text, idx, *context: _host_json.JSONDecoder().scan_once(text, idx),
 }})
 
 
