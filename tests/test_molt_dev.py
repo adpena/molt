@@ -10672,10 +10672,12 @@ def test_comparison_cache_requires_the_closed_pass_on_its_own_commit(
 ) -> None:
     from dataclasses import replace
     from tools import landing_verdicts, molt_dev_gates as gates
-    from tools.molt_dev_policy import LandingMode, red_test_gate
+    from tools.molt_dev_policy import LandingMode, red_test_gates
 
     node = "tests/test_example.py::test_value"
-    gate = red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"))
+    (gate,) = red_test_gates(
+        [node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    )
     runtime = replace(
         _heavy_runtime(gates, tmp_path, [gate], None),
         result_cache=tmp_path / "cache",
@@ -10723,11 +10725,11 @@ def test_exact_base_cache_replays_only_closed_observations(
 ) -> None:
     from dataclasses import replace
     from tools import landing_verdicts, molt_dev_gates as gates
-    from tools.molt_dev_policy import red_test_gate
+    from tools.molt_dev_policy import red_test_gates
 
     node = "tests/test_example.py::test_value"
     (gate,) = landing_verdicts._base_parts(
-        red_test_gate([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
+        *red_test_gates([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
         tmp_path,
         1,
     )
@@ -10884,10 +10886,10 @@ def test_strict_repair_requires_a_pass_and_the_same_remaining_call(
     from dataclasses import replace
 
     from tools import landing_verdicts as admission, molt_dev_queue as queue
-    from tools.molt_dev_policy import LandingMode, main_failures, red_test_gate
+    from tools.molt_dev_policy import LandingMode, main_failures, red_test_gates
 
     one, two = "tests/test_x.py::test_one", "tests/test_x.py::test_two"
-    gate = red_test_gate(
+    (gate,) = red_test_gates(
         [one, two], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
     )
     failures = main_failures((one, two), (), runs_pytest=lambda g: g.pytest)
@@ -19553,7 +19555,7 @@ def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
         molt_dev_policy.MainFailure(molt_dev_policy.FailureKind.TEST, test)
         for test in ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
     )
-    gate = molt_dev_policy.red_test_gate(
+    (gate,) = molt_dev_policy.red_test_gates(
         [failure.name for failure in molt_dev_policy.uncovered_red_failures(red, [])],
         GateConfig.load(REPO_ROOT / "tools/proof_plan.toml"),
     )
@@ -20041,13 +20043,39 @@ toolchains = ["python", "cargo"]
     ]
     gates = policy.red_failure_gates(red, config, upstream_commit="0" * 40)
     assert [gate.command for gate in gates] == [
-        policy.red_test_gate(["tests/plain.py::test_x"], config).command,
+        policy.red_test_gates(["tests/plain.py::test_x"], config)[0].command,
         "python -m molt.cli build-pair",
         "python -m pytest -q tests/reader.py",
     ]
     assert all(gate.try_run for gate in gates)
     assert gates[1].rules == gates[2].rules == ("pair",)
     assert policy.uncovered_red_failures(red, gates) == ()
+
+    # A changed helper replays a whole file with several node owners.
+    plan = GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    path = "tests/test_wasm_split_runtime.py"
+    (whole,) = policy.red_failure_gates(
+        [MainFailure(FailureKind.TEST, path)], plan, upstream_commit="0" * 40
+    )
+    node = path + "::TestSplitRuntimeArtifacts::test_runtime_wasm_size"
+    shells = "tests/cli/test_cli_smoke.py::test_cli_completion_uses_parser_commands_flags_and_positional_semantics"
+    narrow, plain, completion = policy.red_test_gates(
+        [node, "tests/tools/test_consumer_gate.py", shells], plan
+    )
+    assert whole.argv[-1] == path and narrow.argv[-1] == node
+    assert (
+        {"node", "wasm-opt", "wasm-ld"}
+        <= set(narrow.toolchains)
+        <= set(whole.toolchains)
+    )
+    assert whole.cells == narrow.cells and whole.cells
+    assert (
+        "browser-acorn" in whole.toolchains and "browser-acorn" not in narrow.toolchains
+    )
+    assert "node" not in plain.toolchains
+    assert not plan.runs_on(
+        completion, frozenset({"linux-x86_64-py312-queue-portability"})
+    )
 
 
 @pytest.mark.parametrize("fails", [False, True])

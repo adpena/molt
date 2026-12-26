@@ -56,7 +56,7 @@ from molt.cli import (
     runtime_wasm_pair_build,
 )
 from molt.cli.compiler_metadata import _compiler_root
-from molt.cli.app_export_contract import build_app_export_contract
+from tests.application_entry_support import empty_app_export_contract
 from molt.cli.models import (
     _ExternalPackageNativeArtifactPlan,
     _RuntimeArtifactState,
@@ -1791,30 +1791,6 @@ def test_precompile_receipt_output_validation_fails_closed(tmp_path: Path) -> No
 # covers Python's invocation ordering, diagnostics, and receipt-consumer boundary.
 
 
-def _empty_app_export_contract(tmp_path: Path) -> Path:
-    path = tmp_path / "app_export_contract.json"
-    path.write_text(
-        json.dumps(
-            build_app_export_contract(
-                entry_module="app_out",
-                ir={
-                    "functions": [
-                        {
-                            "name": "pyinit.app_out",
-                            "params": [],
-                            "ops": [],
-                        }
-                    ]
-                },
-                function_metadata={"pyinit.app_out": {"app_callable_bindings": []}},
-                registry_digest="c" * 64,
-            )
-        ),
-        encoding="utf-8",
-    )
-    return path
-
-
 def _run_app_ensure_routing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1869,7 +1845,7 @@ def _run_app_ensure_routing(
         molt_root=tmp_path,
         split_runtime=True,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app_out"),
     )
     # Every configured scenario short-circuits before a successful build.
     assert err is not None
@@ -2183,7 +2159,7 @@ def _prepare_host_precompile_routing(
         molt_root=tmp_path,
         precompile=precompile,
         wasm_facts_scanner=scanner,
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app_out"),
     )
     if source_mutation is not None:
         original_run_child = run_child

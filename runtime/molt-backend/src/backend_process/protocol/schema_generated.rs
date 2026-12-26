@@ -1473,8 +1473,8 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) builtins: Vec<u64>,
     /// The builtin names this module reads that a writer reaches, each with its writer.
     pub(crate) builtin_refusals: Vec<ProgramBuiltinRefusal>,
-    /// Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
-    pub(crate) own_names: Option<Vec<String>>,
+    /// Sorted globals writable by deferred code or through the initializer's own mapping. Absent for an unbounded writer.
+    pub(crate) binding_writers: Option<Vec<String>>,
     /// The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
     pub(crate) own_namespace_line: u32,
     /// The module-scope `globals().pop(k, d)` statements the program proves reach no mapping (HF-1189): the initializer lowers each to a delete of `k` if bound.

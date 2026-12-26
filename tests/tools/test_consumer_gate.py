@@ -690,26 +690,42 @@ def test_importers_carry_what_their_owners_need_from_the_whole_plan() -> None:
     from tools.consumer_gate import ROOT
     from tools.molt_dev_policy import GateConfig
 
+    signature = "tests/test_wasm_runtime_call_signature_authority.py"
+    split = "tests/test_wasm_split_runtime.py"
+    fold = "tests/metamorphic/test_constant_fold_equiv.py"
+    model = "tests/model_based/test_model_smoke.py"
+    plain_path = "tests/tools/test_consumer_gate.py"
+    browser = "tests/test_browser_asset_closure.py::test_asset_capture_enforces_size_before_reading"
+    light = split + "::test_split_failure_retains_distinct_bytes_and_publication"
+    targets = (
+        signature,
+        split,
+        light,
+        fold,
+        model,
+        plain_path,
+        browser,
+        "tests/test_gen_wasm_abi.py",
+    )
     needs = consumer_gate.importer_needs(
-        ROOT, GateConfig.load(ROOT / "tools" / "proof_plan.toml")
+        targets, GateConfig.load(ROOT / "tools" / "proof_plan.toml")
     )
-    # 2026-12-11: a change to tools/generators.py selected this importer, and
-    # the session ran it without node; 16 tests failed for want of a tool
-    # its rule (browser-loader-deployment) declares. No change selects it.
-    # Grouped by toolchain set, its refusal defers only its own group.
-    groups = needs.groups(
-        [
-            "tests/test_browser_asset_closure.py::test_asset_capture_enforces_size_before_reading",
-            "tests/tools/test_consumer_gate.py",
-        ]
-    )
-    browser, plain = groups
-    assert {"python", "node", "browser-acorn"} <= set(browser)
+    # Neither a node nor its siblings can lend one another an execution environment.
+    browser_tools, plain = needs.groups([browser, plain_path])
+    assert {"python", "node", "browser-acorn"} <= set(browser_tools)
     assert "browser-acorn" not in plain
     deps = needs.builds
-    assert deps["tests/test_wasm_runtime_call_signature_authority.py"] == (
+    assert light not in deps and "node" in needs.toolchains[light]
+    assert "wasm-ld" not in needs.toolchains[light]
+    assert "native.integration.capability-manifest" in deps[fold]
+    assert "nightly.verification-t3.compiler-prewarm" in deps[model]
+    assert deps[signature] == ("wasm.build.shared-runtime",)
+    assert set(deps[split]) == {
+        "wasm.build.backend",
+        "wasm.build.host",
         "wasm.build.shared-runtime",
-    )
+        "wasm.build.split-runtime-release",
+    }
     assert "tests/tools/test_consumer_gate.py" not in deps
     # repository.docs-tests orders after repository checks, which build nothing.
     assert "tests/test_gen_wasm_abi.py" not in deps
@@ -831,7 +847,7 @@ def test_wasm_signature_reader_keeps_its_producer_when_the_reader_is_cheaper(
     config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
     gates, _ = config.select(changed)
     readers, _ = consumer_gate.selected_reader_gates(
-        root, gates, tuple(consumer_gate.importer_needs(root, config).builds)
+        root, gates, tuple(consumer_gate.importer_needs([test], config).builds)
     )
     (reader,) = [gate for gate, targets in readers.items() if test in targets]
     relevant = gate_dependency_closure(gates, (reader,), repo=root)
@@ -1052,7 +1068,7 @@ def test_consumer_selects_checks_that_a_landing_exposed(
         path = test.partition("::")[0]
         if (
             path in readers.importers
-            and path not in consumer_gate.importer_needs(root, config).builds
+            and path not in consumer_gate.importer_needs([path], config).builds
         ):
             return
     for gate in gates:

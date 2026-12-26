@@ -1591,6 +1591,26 @@ sealing. No candidate authorizes host dispatch. Keep the mixed publication
 refusal until the switch. Extending its metadata would create a second
 consumer and would leave the old discovery in the path.
 
+#### Namespace writes shared by lowering and publication
+
+Protocol 61 replaces the deferred-only field in each lowering row with
+`binding_writers`. The Rust resolver projects the union of deferred writes
+and the keys written through the initializer's namespace mapping. A computed
+writer with no key bound makes the answer unknown. An empty set proves no
+such writers. A read-only mapping lookup adds no writer. Mapping reach
+(`own_namespace_line`) still controls dictionary materialization. The
+discovery solver keeps the original ordered effects for source-order reads.
+
+The source catalog freezes the bound once. Name lowering and the host
+contract use that same set and the program's foreign-writer premise.
+A wildcard import or an open program premise (reflection, code rebinding
+or a frame-local writer) blocks direct host calls without a name-specific
+proof. Publication checks parameter custody even for these exclusions. The contract retains excluded symbols, so the linker can
+suppress stale public aliases. Its digest covers the decision. Adding a
+writer must withdraw the export, and removing it must restore the same
+answer as a clean build. Keep this invariant when the judged image replaces
+the current compiler. The contract consumes no fragment candidates.
+
 ### Execution and acceptance
 
 State on 2026-12-23: the route ends at verified fragments. The next work is
