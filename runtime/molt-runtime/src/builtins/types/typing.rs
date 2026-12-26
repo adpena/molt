@@ -3,10 +3,10 @@
 //! edges of the parameter or alias. No Python module is imported at publication.
 //! Semantics: CPython v3.15.2 Objects/{typevarobject,unionobject}.c.
 use super::native_class::{
-    self, Entry, Field, Row, allocated, get, is_string, method, none, owned, retain, row, slot,
-    text, tuple, type_error,
+    self, Entry, Row, allocated, get, is_string, method, none, owned, retain, row, slot, text,
+    tuple, type_error,
 };
-use super::native_descriptors::{AttributeCallbacks, NativeDescriptorFlavor};
+use super::native_descriptors::{AttributeCallbacks, NativeAttribute, NativeDescriptorFlavor};
 use super::{
     ClassSemanticPolicy, NativeDescriptorSelector, RuntimeClassLayout, call_with_kwargs,
     init_cached_runtime_class_configured, types_state,
@@ -177,7 +177,7 @@ const fn member(
         Member::Value => NameId::DunderValue,
         Member::EvaluateValue => NameId::EvaluateValue,
     };
-    Entry::Field(Field {
+    Entry::Field(NativeAttribute {
         name,
         flavor,
         operation: NativeDescriptorSelector::Typing(member),

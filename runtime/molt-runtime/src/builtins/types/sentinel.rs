@@ -2,7 +2,9 @@
 //! ordinary managed object's traversal and retirement.
 
 use super::NativeDescriptorSelector;
-use super::native_descriptors::{AttributeCallbacks, NativeDescriptorFlavor, publish_attribute};
+use super::native_descriptors::{
+    AttributeCallbacks, NativeAttribute, NativeDescriptorFlavor, publish_attribute,
+};
 use super::{
     ClassSemanticPolicy, RuntimeClassLayout, RuntimeClassMethodSpec as Method,
     configure_runtime_class_methods, init_cached_runtime_class_configured, types_state,
@@ -45,14 +47,16 @@ fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: SentinelM
         py,
         owner,
         dict,
-        name,
-        NativeDescriptorFlavor::Member,
-        NativeDescriptorSelector::Sentinel(member),
-        None,
-        AttributeCallbacks {
-            getter: fn_ref!(sentinel_get),
-            writers: matches!(member, SentinelMember::Module)
-                .then_some([fn_ref!(sentinel_set), fn_ref!(sentinel_delete)]),
+        NativeAttribute {
+            name,
+            flavor: NativeDescriptorFlavor::Member,
+            operation: NativeDescriptorSelector::Sentinel(member),
+            doc: None,
+            callbacks: AttributeCallbacks {
+                getter: fn_ref!(sentinel_get),
+                writers: matches!(member, SentinelMember::Module)
+                    .then_some([fn_ref!(sentinel_set), fn_ref!(sentinel_delete)]),
+            },
         },
     )
 }

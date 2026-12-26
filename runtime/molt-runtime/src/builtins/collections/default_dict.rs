@@ -9,7 +9,9 @@ use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::methods::not_implemented_bits;
 use crate::builtins::native_arguments::NativeArguments;
 use crate::builtins::types::native_constructors::dict_init;
-use crate::builtins::types::native_descriptors::{AttributeCallbacks, publish_attribute};
+use crate::builtins::types::native_descriptors::{
+    AttributeCallbacks, NativeAttribute, publish_attribute,
+};
 use crate::builtins::types::{
     ClassSemanticPolicy, NativeDescriptorFlavor, NativeDescriptorSelector, RuntimeClassLayout,
     configure_runtime_class_methods, init_cached_runtime_class_with_base,
@@ -116,16 +118,18 @@ pub(crate) fn class(py: &PyToken<'_>) -> u64 {
                     py,
                     owner,
                     dict,
-                    NameId::DefaultFactory,
-                    NativeDescriptorFlavor::Member,
-                    NativeDescriptorSelector::NoSelector,
-                    None,
-                    AttributeCallbacks {
-                        getter: fn_ref!(defaultdict_factory),
-                        writers: Some([
-                            fn_ref!(defaultdict_set_factory),
-                            fn_ref!(defaultdict_delete_factory),
-                        ]),
+                    NativeAttribute {
+                        name: NameId::DefaultFactory,
+                        flavor: NativeDescriptorFlavor::Member,
+                        operation: NativeDescriptorSelector::NoSelector,
+                        doc: None,
+                        callbacks: AttributeCallbacks {
+                            getter: fn_ref!(defaultdict_factory),
+                            writers: Some([
+                                fn_ref!(defaultdict_set_factory),
+                                fn_ref!(defaultdict_delete_factory),
+                            ]),
+                        },
                     },
                 )
         },

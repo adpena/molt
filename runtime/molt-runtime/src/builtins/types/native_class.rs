@@ -1,11 +1,8 @@
 //! The namespace of a native class as a table. A family of classes gives one
 //! table of rows. Each row names an entry, the classes that have it and the
 //! first Python version that has it.
-use super::native_descriptors::{AttributeCallbacks, NativeDescriptorFlavor, publish_attribute};
-use super::{
-    NativeDescriptorSelector, RuntimeClassMethodSpec, configure_runtime_class_methods,
-    set_class_method,
-};
+use super::native_descriptors::{NativeAttribute, publish_attribute};
+use super::{RuntimeClassMethodSpec, configure_runtime_class_methods, set_class_method};
 use crate::builtins::functions::RuntimeCallableRef;
 use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
 use crate::builtins::methods::builtin_variadic_func_bits;
@@ -17,7 +14,7 @@ use molt_runtime_core::ProtectedRuntimeValue as Owned;
 /// One entry of a class namespace.
 #[derive(Clone, Copy)]
 pub(crate) enum Entry {
-    Field(Field),
+    Field(NativeAttribute),
     Method(NameId, Kind, RuntimeCallableRef, u64, Option<&'static str>),
     /// A callable that reads its own argument tuple and keywords.
     Variadic(NameId, Kind, RuntimeCallableRef),
@@ -26,16 +23,6 @@ pub(crate) enum Entry {
     Unhashable,
     /// The instances hold no reference, so CPython does not track them.
     Untracked,
-}
-
-/// A `PyMemberDef` or a `PyGetSetDef`. Its getter reads `operation`.
-#[derive(Clone, Copy)]
-pub(crate) struct Field {
-    pub(crate) name: NameId,
-    pub(crate) flavor: NativeDescriptorFlavor,
-    pub(crate) operation: NativeDescriptorSelector,
-    pub(crate) doc: Option<&'static str>,
-    pub(crate) callbacks: AttributeCallbacks,
 }
 
 /// `entry` belongs to `classes` from CPython 3.`since` on. A later row replaces
@@ -80,16 +67,7 @@ impl Entry {
             owned(py, value).is_some_and(|value| set_class_method(py, dict, name, value.bits()))
         };
         match self {
-            Self::Field(field) => publish_attribute(
-                py,
-                owner,
-                dict,
-                field.name,
-                field.flavor,
-                field.operation,
-                field.doc,
-                field.callbacks,
-            ),
+            Self::Field(field) => publish_attribute(py, owner, dict, field),
             Self::Method(name, kind, callable, arity, doc) => configure_runtime_class_methods(
                 py,
                 owner,

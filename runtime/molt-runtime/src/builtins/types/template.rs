@@ -4,11 +4,11 @@
 //! from a template value.
 //! Semantics: CPython v3.15.2 Objects/{templateobject,interpolationobject}.c.
 use super::native_class::{
-    self, Entry, Field, Row, allocated, get, is_string, method, none, owned, retain, row, slot,
-    text, tuple, type_error,
+    self, Entry, Row, allocated, get, is_string, method, none, owned, retain, row, slot, text,
+    tuple, type_error,
 };
-use super::native_descriptors::AttributeCallbacks;
 use super::native_descriptors::NativeDescriptorFlavor::{self, GetSet, Member as Stored};
+use super::native_descriptors::{AttributeCallbacks, NativeAttribute};
 use super::{
     ClassSemanticPolicy, NativeDescriptorSelector, RuntimeClassLayout,
     init_cached_runtime_class_configured, types_state,
@@ -112,7 +112,7 @@ const fn member(
     field: Member,
     doc: &'static str,
 ) -> Entry {
-    Entry::Field(Field {
+    Entry::Field(NativeAttribute {
         name,
         flavor,
         operation: NativeDescriptorSelector::Template(field),
