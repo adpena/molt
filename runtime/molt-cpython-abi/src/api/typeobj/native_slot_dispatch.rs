@@ -147,7 +147,7 @@ pub(super) const fn dispatcher(slot: SlotWrapper) -> *mut c_void {
     }
 }
 
-fn declaration<const SLOT: c_int>(variant: usize) -> &'static SlotWrapperDef {
+fn declaration<const SLOT: c_int>(variant: usize) -> &'static super::slot_wrappers::SlotWrapperDef {
     let slot = stable_slot_wrapper(ts::TypeSlotCode::from_abi(SLOT)).expect("declared slot id");
     SLOT_WRAPPER_DEFS
         .iter()
