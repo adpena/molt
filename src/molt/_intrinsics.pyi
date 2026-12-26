@@ -3649,17 +3649,18 @@ def molt_ipaddress_v6_packed(handle_bits: Any) -> Any: ...
 def molt_ipaddress_v6_str(handle_bits: Any) -> Any: ...
 
 def molt_ipaddress_v6_version(handle_bits: Any) -> Any: ...
-def molt_json_dumps_ex(
-    obj_bits: Any,
-    skipkeys_bits: Any,
-    ensure_ascii_bits: Any,
-    check_circular_bits: Any,
-    allow_nan_bits: Any,
-    sort_keys_bits: Any,
-    indent_bits: Any,
-    item_separator_bits: Any,
-    key_separator_bits: Any,
-    default_fn_bits: Any,
+def molt_json_iterencode(
+    obj: Any,
+    level: Any,
+    markers: Any,
+    default: Any,
+    encoder: Any,
+    indent: Any,
+    key_separator: Any,
+    item_separator: Any,
+    sort_keys: Any,
+    skipkeys: Any,
+    allow_nan: Any,
 ) -> Any: ...
 def molt_json_parse_scalar(ptr: Any, len_bits: Any, out: Any) -> Any: ...
 def molt_json_scan_once(
@@ -4586,7 +4587,6 @@ def molt_dataclasses_set_init_template(cls: Any, schema: Any, factory: Any) -> N
 def molt_dataclasses_init(cls: Any, schema: Any, spec: Any) -> Any: ...
 def molt_dataclasses_init_globals(module: Any) -> dict[str, Any]: ...
 def molt_dataclasses_init_trampoline(closure: Any, argv: int, argc: int) -> None: ...
-def molt_json_default_separators(ensure_ascii_bits: Any) -> Any: ...
 
 def molt_random_binomialvariate(n_bits: Any, p_bits: Any, rng_bits: Any) -> Any: ...
 

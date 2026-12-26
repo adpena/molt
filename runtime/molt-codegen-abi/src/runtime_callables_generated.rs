@@ -1856,10 +1856,9 @@ pub enum RuntimeCallable {
     molt_itertools_zip_longest_new = 0xFFFFFF5571D987F7,
     molt_itertools_zip_longest_next = 0xFFFFFFC63287BE57,
     molt_itertools_zip_longest_type = 0xFFFFFF71D1309627,
-    molt_json_default_separators = 0xFFFFFFA2A647CBB9,
-    molt_json_dumps_ex = 0xFFFFFF58DDB9FDE7,
     molt_json_encode_basestring_ascii_obj = 0xFFFFFFE6ADEAA4E9,
     molt_json_encode_basestring_obj = 0xFFFFFFE91AAC651A,
+    molt_json_iterencode = 0xFFFFFF1726650AAC,
     molt_json_parse_scalar_obj = 0xFFFFFF7DA2D92314,
     molt_json_scan_once = 0xFFFFFFA45195C979,
     molt_json_scanstring_obj = 0xFFFFFF2BE8F2F6B8,
@@ -5295,10 +5294,9 @@ const _: () = {
     assert!(RuntimeCallable::molt_itertools_zip_longest_new.key() == runtime_callable_key("molt_itertools_zip_longest_new"));
     assert!(RuntimeCallable::molt_itertools_zip_longest_next.key() == runtime_callable_key("molt_itertools_zip_longest_next"));
     assert!(RuntimeCallable::molt_itertools_zip_longest_type.key() == runtime_callable_key("molt_itertools_zip_longest_type"));
-    assert!(RuntimeCallable::molt_json_default_separators.key() == runtime_callable_key("molt_json_default_separators"));
-    assert!(RuntimeCallable::molt_json_dumps_ex.key() == runtime_callable_key("molt_json_dumps_ex"));
     assert!(RuntimeCallable::molt_json_encode_basestring_ascii_obj.key() == runtime_callable_key("molt_json_encode_basestring_ascii_obj"));
     assert!(RuntimeCallable::molt_json_encode_basestring_obj.key() == runtime_callable_key("molt_json_encode_basestring_obj"));
+    assert!(RuntimeCallable::molt_json_iterencode.key() == runtime_callable_key("molt_json_iterencode"));
     assert!(RuntimeCallable::molt_json_parse_scalar_obj.key() == runtime_callable_key("molt_json_parse_scalar_obj"));
     assert!(RuntimeCallable::molt_json_scan_once.key() == runtime_callable_key("molt_json_scan_once"));
     assert!(RuntimeCallable::molt_json_scanstring_obj.key() == runtime_callable_key("molt_json_scanstring_obj"));

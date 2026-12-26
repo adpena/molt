@@ -1611,10 +1611,9 @@ pub enum RuntimeFn {
     ItertoolsTee,
     ItertoolsZipLongestNew,
     ItertoolsZipLongestType,
-    JsonDefaultSeparators,
-    JsonDumpsEx,
     JsonEncodeBasestringAsciiObj,
     JsonEncodeBasestringObj,
+    JsonIterencode,
     JsonParseScalar,
     JsonParseScalarObj,
     JsonScanOnce,
@@ -4481,10 +4480,9 @@ impl RuntimeFn {
         Self::ItertoolsTee,
         Self::ItertoolsZipLongestNew,
         Self::ItertoolsZipLongestType,
-        Self::JsonDefaultSeparators,
-        Self::JsonDumpsEx,
         Self::JsonEncodeBasestringAsciiObj,
         Self::JsonEncodeBasestringObj,
+        Self::JsonIterencode,
         Self::JsonParseScalar,
         Self::JsonParseScalarObj,
         Self::JsonScanOnce,
@@ -5871,7 +5869,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2866;
+    pub const COUNT: usize = 2865;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -30495,40 +30493,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_json_default_separators",
-        linker_symbol: "molt_json_default_separators__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFA2A647CBB9,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_json_dumps_ex",
-        linker_symbol: "molt_json_dumps_ex__molt_context_b975588d9db84349",
-        context: RuntimeExecutionContext::Attached,
-        params: 10,
-        param_types: PARAMS_WWWWWWWWWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF58DDB9FDE7,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_json_encode_basestring_ascii_obj",
         linker_symbol: "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -30554,6 +30518,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFE91AAC651A,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_json_iterencode",
+        linker_symbol: "molt_json_iterencode__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 11,
+        param_types: PARAMS_WWWWWWWWWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF1726650AAC,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53702,7 +53683,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "67a6a144a2364e8c42d57f6471792607e59da1ed8fa39d09c96d189b60af5967";
+    "7a2f31f2d88e05b9ffd9be72ca8007177f549cc9f4e9cc2b702c356a66b439b5";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

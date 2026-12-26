@@ -7,29 +7,6 @@ pub unsafe extern "C" fn molt_json_parse_int(__context: u64, ptr: *const u8, len
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     unsafe { molt_json_parse_int_attached_body(_py, ptr, len_bits) }
 }
-#[unsafe(export_name = "molt_json_encode_basestring_obj__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_json_encode_basestring_obj(__context: u64, obj_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_json_encode_basestring_obj,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_json_encode_basestring_obj_attached_body(_py, obj_bits)
-}
-#[unsafe(export_name = "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_json_encode_basestring_ascii_obj(
-    __context: u64,
-    obj_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_json_encode_basestring_ascii_obj,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_json_encode_basestring_ascii_obj_attached_body(_py, obj_bits)
-}
 #[unsafe(export_name = "molt_json_parse_scalar__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_json_parse_scalar(
@@ -104,46 +81,4 @@ pub unsafe extern "C" fn molt_cbor_parse_scalar_obj(__context: u64, obj_bits: u6
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_cbor_parse_scalar_obj_attached_body(_py, obj_bits)
-}
-#[unsafe(export_name = "molt_json_dumps_ex__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_json_dumps_ex(
-    __context: u64,
-    obj_bits: u64,
-    skipkeys_bits: u64,
-    ensure_ascii_bits: u64,
-    check_circular_bits: u64,
-    allow_nan_bits: u64,
-    sort_keys_bits: u64,
-    indent_bits: u64,
-    item_separator_bits: u64,
-    key_separator_bits: u64,
-    default_fn_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_json_dumps_ex);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_json_dumps_ex_attached_body(
-        _py,
-        obj_bits,
-        skipkeys_bits,
-        ensure_ascii_bits,
-        check_circular_bits,
-        allow_nan_bits,
-        sort_keys_bits,
-        indent_bits,
-        item_separator_bits,
-        key_separator_bits,
-        default_fn_bits,
-    )
-}
-#[unsafe(export_name = "molt_json_default_separators__molt_context_b975588d9db84349")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_json_default_separators(__context: u64, indent_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_json_default_separators,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_json_default_separators_attached_body(_py, indent_bits)
 }

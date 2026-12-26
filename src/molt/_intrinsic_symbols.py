@@ -1775,7 +1775,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_ipaddress_v6_packed": ("molt_ipaddress_v6_packed", 1),
     "molt_ipaddress_v6_str": ("molt_ipaddress_v6_str", 1),
     "molt_ipaddress_v6_version": ("molt_ipaddress_v6_version", 1),
-    "molt_json_dumps_ex": ("molt_json_dumps_ex", 10),
+    "molt_json_iterencode": ("molt_json_iterencode", 11),
     "molt_json_parse_scalar": ("molt_json_parse_scalar", 3),
     "molt_json_scan_once": ("molt_json_scan_once", 9),
     "molt_lzma_check_crc32": ("molt_lzma_check_crc32", 0),
@@ -2274,7 +2274,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_dataclasses_init": ("molt_dataclasses_init", 3),
     "molt_dataclasses_init_globals": ("molt_dataclasses_init_globals", 1),
     "molt_dataclasses_init_trampoline": ("molt_dataclasses_init_trampoline", 3),
-    "molt_json_default_separators": ("molt_json_default_separators", 1),
     "molt_random_binomialvariate": ("molt_random_binomialvariate", 3),
     "molt_fcntl": ("molt_fcntl", 3),
     "molt_fcntl_f_getfl": ("molt_fcntl_f_getfl", 0),
@@ -2448,7 +2447,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xb5753498d7d24ae7
-INTRINSIC_MANIFEST_FINGERPRINT = 0xf9c04394ddba13a9
+INTRINSIC_MANIFEST_FINGERPRINT = 0xcb0265f7a37bf65b
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

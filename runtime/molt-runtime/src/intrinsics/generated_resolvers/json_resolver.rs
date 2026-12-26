@@ -11,10 +11,9 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
             Some(crate::molt_json_encode_basestring_ascii_obj as *const ())
         }
         "molt_json_scanstring_obj" => Some(crate::molt_json_scanstring_obj as *const ()),
-        "molt_json_dumps_ex" => Some(crate::molt_json_dumps_ex as *const ()),
+        "molt_json_iterencode" => Some(crate::molt_json_iterencode as *const ()),
         "molt_json_parse_scalar" => Some(crate::molt_json_parse_scalar as *const ()),
         "molt_json_scan_once" => Some(crate::molt_json_scan_once as *const ()),
-        "molt_json_default_separators" => Some(crate::molt_json_default_separators as *const ()),
         _ => None,
     }
 }

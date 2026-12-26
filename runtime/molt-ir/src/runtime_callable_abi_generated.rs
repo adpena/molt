@@ -6153,16 +6153,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_json_default_separators",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_json_dumps_ex",
-        arity: 10,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_json_encode_basestring_ascii_obj",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -6170,6 +6160,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_json_encode_basestring_obj",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_json_iterencode",
+        arity: 11,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -21260,14 +21255,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_itertools_zip_longest_type__molt_context_b975588d9db84349",
         },
-        "molt_json_default_separators" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_default_separators__molt_context_b975588d9db84349",
-        },
-        "molt_json_dumps_ex" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_json_dumps_ex__molt_context_b975588d9db84349",
-        },
         "molt_json_encode_basestring_ascii_obj" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_json_encode_basestring_ascii_obj__molt_context_b975588d9db84349",
@@ -21275,6 +21262,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_json_encode_basestring_obj" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_json_encode_basestring_obj__molt_context_b975588d9db84349",
+        },
+        "molt_json_iterencode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_json_iterencode__molt_context_b975588d9db84349",
         },
         "molt_json_parse_int" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
