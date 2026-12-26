@@ -400,11 +400,13 @@ impl NativeObjectCache {
     /// the same input holds different bytes. Outside every entry directory, so
     /// keeping it is not a use of the entry; eviction owns no name here.
     fn refused_object_path(&self, key: &[u8; 32], digest: &[u8; 32]) -> PathBuf {
-        self.refused_root.join("native-stdlib-refused").join(format!(
-            "{}-{}.o",
-            bytes_to_lower_hex(key),
-            bytes_to_lower_hex(digest)
-        ))
+        self.refused_root
+            .join("native-stdlib-refused")
+            .join(format!(
+                "{}-{}.o",
+                bytes_to_lower_hex(key),
+                bytes_to_lower_hex(digest)
+            ))
     }
 
     /// Admit an immutable generation as a mapping of its object bytes.
