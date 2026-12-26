@@ -142,7 +142,6 @@ fn checked_type_observers_reject_terminal_managed_pins_without_resurrection() {
         let namespace = crate::alloc_dict_with_pairs(py, &[]);
         assert!(!namespace.is_null());
         let namespace = crate::bits_from_ptr(namespace);
-        let none = crate::MoltObject::none().bits();
         let class = crate::test_support::new_class(
             py,
             crate::builtin_classes(py).type_obj,
