@@ -90,9 +90,6 @@ impl<'a> Declaration<'a> {
         let keyword_only = reader.word()?;
         let execution = CodeExecutionKind::decode(u64::from(reader.byte()?))?;
         let flags = reader.byte()?;
-        if flags & !255 != 0 {
-            return None;
-        }
         let vararg = flags & 1 != 0;
         let varkw = flags & 2 != 0;
         let future_annotations = flags & 4 != 0;
