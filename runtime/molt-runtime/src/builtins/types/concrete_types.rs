@@ -1356,106 +1356,86 @@ pub(crate) extern "C" fn simplenamespace_new(__context: u64, args: u64, kwargs: 
     })
 }
 
+/// `PyArg_ValidateKeywordArguments` and `PyDict_Update` on the dictionary of the
+/// namespace: a wrong key leaves it as it was. Neither subclass setters nor data
+/// descriptors take part.
+unsafe fn simplenamespace_update(py: &PyToken<'_>, namespace: *mut u8, source: u64) -> bool {
+    use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
+    let source = obj_from_bits(source).as_ptr().expect("a dictionary");
+    let Some(entries) = (unsafe { dict_snapshot(py, source, DictSnapshotKind::Entries) }) else {
+        return false;
+    };
+    let entries = entries.as_chunks::<2>().0;
+    let is_str = |key| {
+        obj_from_bits(key)
+            .as_ptr()
+            .is_some_and(|key| unsafe { object_type_id(key) } == TYPE_ID_STRING)
+    };
+    if !entries.iter().all(|pair| is_str(pair[0])) {
+        raise_exception::<()>(py, BuiltinExc::TypeError, "keywords must be strings");
+        return false;
+    }
+    entries.iter().all(|pair| unsafe {
+        crate::object::field_storage::set_item(py, namespace, pair[0], pair[1]).is_ok()
+    })
+}
+
+/// CPython's `namespace_init`. 3.13 added the one positional argument.
 pub(crate) fn molt_types_simplenamespace_init_attached_body(
     _py: &crate::PyToken<'_>,
     self_bits: u64,
     args_bits: u64,
     kwargs_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(self_ptr) = obj_from_bits(self_bits).as_ptr() else {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let none = MoltObject::none().bits();
+        let Some(namespace) = obj_from_bits(self_bits).as_ptr() else {
             return raise_exception::<_>(
-                _py,
+                py,
                 BuiltinExc::TypeError,
                 "SimpleNamespace requires a namespace receiver",
             );
         };
-        let args_ptr = obj_from_bits(args_bits).as_ptr();
-        let has_args = if let Some(args_ptr) = args_ptr {
-            unsafe {
-                if object_type_id(args_ptr) != TYPE_ID_TUPLE {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "SimpleNamespace expects arguments",
-                    );
-                }
-                with_immutable_tuple_slice(args_ptr, |args| !args.is_empty()).unwrap_or(false)
-            }
-        } else {
-            false
+        let arguments = obj_from_bits(args_bits).as_ptr().expect("*args");
+        let Some(arguments) = (unsafe { crate::object::seq_access::pin_tuple(py, arguments) })
+        else {
+            return raise_exception(py, BuiltinExc::SystemError, "*args is not a tuple");
         };
-        if has_args {
-            return raise_exception::<_>(
-                _py,
+        if !arguments.is_empty() && !crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+            return raise_exception(
+                py,
                 BuiltinExc::TypeError,
                 "no positional arguments expected",
             );
         }
-        let dict_ptr = alloc_dict_with_pairs(_py, &[]);
-        if dict_ptr.is_null() {
-            return MoltObject::none().bits();
+        if arguments.len() > 1 {
+            let mut text = crate::builtins::classes::class_short_name(type_of_bits(py, self_bits));
+            text.extend(
+                format!(" expected at most 1 argument, got {}", arguments.len()).into_bytes(),
+            );
+            return crate::builtins::exceptions::raise_exception_bytes(
+                py,
+                BuiltinExc::TypeError,
+                &text,
+            );
         }
-        let dict_bits = MoltObject::from_ptr(dict_ptr).bits();
-        if let Some(kwargs_ptr) = obj_from_bits(kwargs_bits).as_ptr() {
-            unsafe {
-                if object_type_id(kwargs_ptr) == TYPE_ID_DICT
-                    && !dict_update_apply(
-                        _py,
-                        crate::DictUpdateTarget::Storage(dict_bits),
-                        kwargs_bits,
-                    )
-                {
-                    dec_ref_bits(_py, dict_bits);
-                    return MoltObject::none().bits();
-                }
+        if let Some(&source) = arguments.first() {
+            // `dict(source)`, whose keys, items and iteration can be Python.
+            let mapping =
+                crate::builtins::containers_alloc::molt_dict_from_obj_attached_body(py, source);
+            if exception_pending(py) {
+                return none;
+            }
+            let updated = unsafe { simplenamespace_update(py, namespace, mapping) };
+            dec_ref_bits(py, mapping);
+            if !updated {
+                return none;
             }
         }
-        if let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr() {
-            unsafe {
-                if object_type_id(dict_ptr) != TYPE_ID_DICT {
-                    dec_ref_bits(_py, dict_bits);
-                    return MoltObject::none().bits();
-                }
-                let Some(order) = crate::object::ops_dict::dict_snapshot(
-                    _py,
-                    dict_ptr,
-                    crate::object::ops_dict::DictSnapshotKind::Entries,
-                ) else {
-                    dec_ref_bits(_py, dict_bits);
-                    return MoltObject::none().bits();
-                };
-                let mut idx = 0;
-                while idx + 1 < order.len() {
-                    let key_bits = order[idx];
-                    let val_bits = order[idx + 1];
-                    let Some(key_ptr) = obj_from_bits(key_bits).as_ptr() else {
-                        dec_ref_bits(_py, dict_bits);
-                        return MoltObject::none().bits();
-                    };
-                    if object_type_id(key_ptr) != TYPE_ID_STRING {
-                        dec_ref_bits(_py, dict_bits);
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "keywords must be strings",
-                        );
-                    }
-                    // SimpleNamespace.__init__ populates its dictionary
-                    // directly, like CPython: neither subclass setters nor
-                    // data descriptors participate in constructor state.
-                    if crate::object::field_storage::set_item(_py, self_ptr, key_bits, val_bits)
-                        .is_err()
-                    {
-                        dec_ref_bits(_py, dict_bits);
-                        return MoltObject::none().bits();
-                    }
-                    idx += 2;
-                }
-            }
+        if !obj_from_bits(kwargs_bits).is_none() {
+            unsafe { simplenamespace_update(py, namespace, kwargs_bits) };
         }
-        dec_ref_bits(_py, dict_bits);
-        MoltObject::none().bits()
+        none
     })
 }
 

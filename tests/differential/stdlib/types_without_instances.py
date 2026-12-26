@@ -1716,3 +1716,67 @@ for bases in [
 for label in ["shown", 3, "a\0b", "a\udc80", AttributeError("gone"), ValueError("no")]:
     bases = (Plain, Named("Label", (Plain,), {"label": label}))
     print(ascii(label), outcome(type, "Mixed", bases, {}))
+
+
+# `SimpleNamespace.__init__` takes one mapping or iterable of pairs since 3.13.
+class Mapping:
+    def keys(self):
+        return ["a", "b"]
+
+    def __getitem__(self, key):
+        return key * 2
+
+
+class BadMapping(Mapping):
+    def __getitem__(self, key):
+        raise LookupError(key)
+
+
+class Key(str):
+    pass
+
+
+class SetterNamespace(types.SimpleNamespace):
+    def __setattr__(self, name, value):
+        print("setter", name)
+
+
+class ChildNamespace(types.SimpleNamespace):
+    pass
+
+
+for cls in [types.SimpleNamespace, ChildNamespace, SetterNamespace]:
+    for arguments, keywords in [
+        ((), {"a": 1}),
+        (({"a": 1},), {}),
+        (({"a": 1, "b": 2},), {"b": 3, "c": 4}),
+        (([("a", 1), ["b", 2]],), {}),
+        ((iter([("a", 1)]),), {}),
+        ((Mapping(),), {"b": 3}),
+        ((BadMapping(),), {"b": 3}),
+        ((DictChild(a=1),), {}),
+        ((collections.OrderedDict(b=1, a=2),), {}),
+        (({Key("a"): 1},), {}),
+        (({"a b": 1, "__class__": 2, "__dict__": 3},), {}),
+        (((),), {}),
+        ((None,), {"b": 3}),
+        ((1,), {"b": 3}),
+        (("ab",), {}),
+        ((["ab"],), {}),
+        (([("a",)],), {}),
+        (([1],), {}),
+        ((types.SimpleNamespace(a=1),), {}),
+        (({1: 2},), {}),
+        (({"a": 1, 2: 3},), {"b": 3}),
+        (([("a", 1), (2, 3)],), {}),
+        (({"a": 1}, {"b": 2}), {"b": 3}),
+        ((1, 2, 3), {}),
+    ]:
+        namespace = cls.__new__(cls)
+        namespace.__dict__["old"] = 0
+        result = outcome(lambda: namespace.__init__(*arguments, **keywords))
+        print(cls.__name__, result, namespace.__dict__)
+source = {"a": 1}
+if sys.version_info >= (3, 13):
+    types.SimpleNamespace(source).a = 2
+print(source)
