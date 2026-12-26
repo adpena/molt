@@ -410,6 +410,23 @@ def _write_safetensors_fixture(path: Path, *, count: int) -> None:
     path.write_bytes(struct.pack("<Q", len(header_json)) + header_json + payload)
 
 
+def _cpython_module_reference(
+    tmp_path: Path, module: str
+) -> subprocess.CompletedProcess[str]:
+    """``python -m module`` from ``tmp_path``: the package-entry oracle.
+
+    sys.path[0] is the cwd (Python/pathconfig.c:_PyPathConfig_ComputeSysPath0);
+    ``-E -s`` keep the environment and user site out.
+    """
+    return run_native_test_process(
+        [sys.executable, "-E", "-s", "-B", "-m", module],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
 def _build_and_run_package_bootstrap(
     tmp_path: Path,
     source: str,
@@ -456,7 +473,8 @@ def _build_and_run_package_bootstrap(
             ),
         },
     )
-    expected = run_cpython_reference(ModuleEntry("pkg.main", tmp_path))
+    expected = _cpython_module_reference(tmp_path, "pkg.main")
+    assert expected.returncode == 0, expected.stderr
     assert run.stdout == expected.stdout, (run.stdout, run.stderr)
     return run
 
