@@ -907,7 +907,11 @@ def render_rust_type_expression_storage(data: dict) -> str:
     layout = data["type_expression_storage"]
     alias = layout["generic_alias"]
     union = layout["union_type"]
-    if alias != ["origin", "args"] or union != ["args"]:
+    if alias != ["origin", "args"] or union != [
+        "args",
+        "hashable",
+        "unhashable",
+    ]:
         raise WasmAbiManifestError("invalid native type-expression fields")
     lines = [
         "/// Lazily published tuple of remaining type parameters.",

@@ -59,13 +59,13 @@ pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {
         Method::fixed(
             NameId::DunderOr,
             Kind::WrapperDescriptor,
-            fn_ref!(sentinel_or),
+            fn_ref!(union_or),
             2,
         ),
         Method::fixed(
             NameId::DunderRor,
             Kind::WrapperDescriptor,
-            fn_ref!(sentinel_ror),
+            fn_ref!(union_ror),
             2,
         ),
         Method::fixed(
@@ -342,15 +342,4 @@ pub(crate) extern "C" fn sentinel_delete(context: u64, _descriptor: u64, value: 
         }
         MoltObject::none().bits()
     })
-}
-
-pub(crate) extern "C" fn sentinel_or(context: u64, value: u64, other: u64) -> u64 {
-    let py = unsafe { PyToken::from_attached_context(context) };
-    crate::with_attached_entry_nopanic!(py, py, {
-        crate::object::ops_arith::union_slot_result(py, value, other)
-    })
-}
-
-pub(crate) extern "C" fn sentinel_ror(context: u64, value: u64, other: u64) -> u64 {
-    sentinel_or(context, other, value)
 }

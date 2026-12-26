@@ -429,6 +429,13 @@ pub(crate) unsafe fn union_type_args_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<UnionPayload>()).args }
 }
 
+/// The frozenset of the members that have a hash, and the tuple of the others.
+/// Both are None before 3.14, where the union is hashed from its arguments.
+pub(crate) unsafe fn union_type_member_sets(ptr: *mut u8) -> [u64; 2] {
+    let union = unsafe { &*ptr.cast::<UnionPayload>() };
+    [union.hashable, union.unhashable]
+}
+
 /// Nullable tuple caches are owned edges, with explicit publication across
 /// reentrant callbacks. Load-then-retain additionally requires the current
 /// PyToken/GilGuard runtime lock; atomics alone are not no-GIL-safe.

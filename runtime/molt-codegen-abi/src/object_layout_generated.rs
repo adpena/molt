@@ -633,20 +633,26 @@ impl GenericAliasPayload {
 #[repr(C)]
 pub struct UnionPayload {
     pub args: u64,
+    pub hashable: u64,
+    pub unhashable: u64,
     pub parameters: TypeParametersCache,
 }
-const _: () = assert!(::core::mem::size_of::<UnionPayload>() == 16);
+const _: () = assert!(::core::mem::size_of::<UnionPayload>() == 32);
 
 impl UnionPayload {
     #[inline]
-    pub fn argument_values(&self) -> [u64; 1] {
-        [self.args]
+    pub fn argument_values(&self) -> [u64; 3] {
+        [self.args, self.hashable, self.unhashable]
     }
 
     #[inline]
-    pub fn take_arguments(&mut self) -> [u64; 1] {
+    pub fn take_arguments(&mut self) -> [u64; 3] {
         let absent = crate::box_none_bits() as u64;
-        [::core::mem::replace(&mut self.args, absent)]
+        [
+            ::core::mem::replace(&mut self.args, absent),
+            ::core::mem::replace(&mut self.hashable, absent),
+            ::core::mem::replace(&mut self.unhashable, absent),
+        ]
     }
 }
 

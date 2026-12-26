@@ -237,7 +237,7 @@ kinds = [
 
 [type_expression_storage]
 generic_alias = ["origin", "args"]
-union_type = ["args"]
+union_type = ["args", "hashable", "unhashable"]
 
 [context_trie_storage]
 branch_bits = 5
@@ -14968,12 +14968,20 @@ name = "sentinel_delete"
 path = "crate::builtins::types::sentinel::sentinel_delete"
 
 [[runtime_callable]]
-name = "sentinel_or"
-path = "crate::builtins::types::sentinel::sentinel_or"
+name = "union_or"
+path = "crate::builtins::types::union_type::union_or"
 
 [[runtime_callable]]
-name = "sentinel_ror"
-path = "crate::builtins::types::sentinel::sentinel_ror"
+name = "union_ror"
+path = "crate::builtins::types::union_type::union_ror"
+
+[[runtime_callable]]
+name = "type_expression_repr"
+path = "crate::builtins::types::union_type::type_expression_repr"
+
+[[runtime_callable]]
+name = "type_expression_hash"
+path = "crate::builtins::types::union_type::type_expression_hash"
 
 [[runtime_callable]]
 name = "molt_typing_types"

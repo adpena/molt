@@ -9,6 +9,7 @@ use crate::builtins::exceptions::raise_exception_bytes;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
 use crate::builtins::type_ops::type_of_bits;
+use crate::builtins::types::union_type::slot_result as union_slot_result;
 use crate::builtins::types::{
     ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, RuntimeClassLayout,
     RuntimeClassMethodSpec as Method, RuntimeMethodSignature, call_with_kwargs,
@@ -21,7 +22,6 @@ use crate::object::class_storage::{
     ClassDeclaration, ClassSlotPolicy, class_declare, class_declares,
 };
 use crate::object::ops::dict_read_backing_bits;
-use crate::object::ops_arith::union_slot_result;
 use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
 use crate::object::ops_format::{ReprGuard, string_obj_bytes};
 use crate::object::ops_hash::HashContext;

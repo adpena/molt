@@ -47,6 +47,7 @@ mod pinned_members;
 mod runtime_class_policy_tests;
 pub(crate) mod sentinel;
 pub(crate) mod typing;
+pub(crate) mod union_type;
 pub use typing::{molt_typing_idfunc, molt_typing_types};
 pub(crate) mod wrappers;
 

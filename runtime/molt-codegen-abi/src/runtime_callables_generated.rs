@@ -3275,10 +3275,8 @@ pub enum RuntimeCallable {
     sentinel_delete = 0xFFFFFF01F1A6F3DE,
     sentinel_get = 0xFFFFFFF7615C78AB,
     sentinel_new = 0xFFFFFF47F57D2B7C,
-    sentinel_or = 0xFFFFFF83D25410B2,
     sentinel_reduce = 0xFFFFFF552BC24812,
     sentinel_repr = 0xFFFFFF2E34F969FF,
-    sentinel_ror = 0xFFFFFF0A46E399F9,
     sentinel_set = 0xFFFFFF16D3F9282E,
     sequence_add_slot = 0xFFFFFFDC90CD0D33,
     sequence_repeat_slot = 0xFFFFFF404E7891F5,
@@ -3346,6 +3344,8 @@ pub enum RuntimeCallable {
     tuplegetter_repr = 0xFFFFFF9BFB4E1CEA,
     tuplegetter_set = 0xFFFFFFAA344F639D,
     type_delattr = 0xFFFFFF968CB27DA5,
+    type_expression_hash = 0xFFFFFF85800790B4,
+    type_expression_repr = 0xFFFFFF0D244EA20C,
     type_setattr = 0xFFFFFFADE609A750,
     typing_alias_subscript = 0xFFFFFF3853EAA544,
     typing_delete = 0xFFFFFFF34A4799FA,
@@ -3374,12 +3374,14 @@ pub enum RuntimeCallable {
     unicode_decode_str = 0xFFFFFFA9AE2E3342,
     unicode_encode_str = 0xFFFFFF47D550E616,
     unicode_translate_str = 0xFFFFFF89D53FCFBD,
+    union_or = 0xFFFFFFE483CDAD16,
     union_richcompare_eq = 0xFFFFFF259F0541E4,
     union_richcompare_ge = 0xFFFFFF13D1A12F66,
     union_richcompare_gt = 0xFFFFFF3144997D55,
     union_richcompare_le = 0xFFFFFF90A9C15DD6,
     union_richcompare_lt = 0xFFFFFF4F6EFDD36E,
     union_richcompare_ne = 0xFFFFFF8F6ECBE4B5,
+    union_ror = 0xFFFFFF12DC0D197B,
     view_and_slot = 0xFFFFFF16FAC626B9,
     view_or_slot = 0xFFFFFF2CE051B51F,
     view_rand_slot = 0xFFFFFF46ABD63C9A,
@@ -6704,10 +6706,8 @@ const _: () = {
     assert!(RuntimeCallable::sentinel_delete.key() == runtime_callable_key("sentinel_delete"));
     assert!(RuntimeCallable::sentinel_get.key() == runtime_callable_key("sentinel_get"));
     assert!(RuntimeCallable::sentinel_new.key() == runtime_callable_key("sentinel_new"));
-    assert!(RuntimeCallable::sentinel_or.key() == runtime_callable_key("sentinel_or"));
     assert!(RuntimeCallable::sentinel_reduce.key() == runtime_callable_key("sentinel_reduce"));
     assert!(RuntimeCallable::sentinel_repr.key() == runtime_callable_key("sentinel_repr"));
-    assert!(RuntimeCallable::sentinel_ror.key() == runtime_callable_key("sentinel_ror"));
     assert!(RuntimeCallable::sentinel_set.key() == runtime_callable_key("sentinel_set"));
     assert!(RuntimeCallable::sequence_add_slot.key() == runtime_callable_key("sequence_add_slot"));
     assert!(RuntimeCallable::sequence_repeat_slot.key() == runtime_callable_key("sequence_repeat_slot"));
@@ -6775,6 +6775,8 @@ const _: () = {
     assert!(RuntimeCallable::tuplegetter_repr.key() == runtime_callable_key("tuplegetter_repr"));
     assert!(RuntimeCallable::tuplegetter_set.key() == runtime_callable_key("tuplegetter_set"));
     assert!(RuntimeCallable::type_delattr.key() == runtime_callable_key("type_delattr"));
+    assert!(RuntimeCallable::type_expression_hash.key() == runtime_callable_key("type_expression_hash"));
+    assert!(RuntimeCallable::type_expression_repr.key() == runtime_callable_key("type_expression_repr"));
     assert!(RuntimeCallable::type_setattr.key() == runtime_callable_key("type_setattr"));
     assert!(RuntimeCallable::typing_alias_subscript.key() == runtime_callable_key("typing_alias_subscript"));
     assert!(RuntimeCallable::typing_delete.key() == runtime_callable_key("typing_delete"));
@@ -6803,12 +6805,14 @@ const _: () = {
     assert!(RuntimeCallable::unicode_decode_str.key() == runtime_callable_key("unicode_decode_str"));
     assert!(RuntimeCallable::unicode_encode_str.key() == runtime_callable_key("unicode_encode_str"));
     assert!(RuntimeCallable::unicode_translate_str.key() == runtime_callable_key("unicode_translate_str"));
+    assert!(RuntimeCallable::union_or.key() == runtime_callable_key("union_or"));
     assert!(RuntimeCallable::union_richcompare_eq.key() == runtime_callable_key("union_richcompare_eq"));
     assert!(RuntimeCallable::union_richcompare_ge.key() == runtime_callable_key("union_richcompare_ge"));
     assert!(RuntimeCallable::union_richcompare_gt.key() == runtime_callable_key("union_richcompare_gt"));
     assert!(RuntimeCallable::union_richcompare_le.key() == runtime_callable_key("union_richcompare_le"));
     assert!(RuntimeCallable::union_richcompare_lt.key() == runtime_callable_key("union_richcompare_lt"));
     assert!(RuntimeCallable::union_richcompare_ne.key() == runtime_callable_key("union_richcompare_ne"));
+    assert!(RuntimeCallable::union_ror.key() == runtime_callable_key("union_ror"));
     assert!(RuntimeCallable::view_and_slot.key() == runtime_callable_key("view_and_slot"));
     assert!(RuntimeCallable::view_or_slot.key() == runtime_callable_key("view_or_slot"));
     assert!(RuntimeCallable::view_rand_slot.key() == runtime_callable_key("view_rand_slot"));

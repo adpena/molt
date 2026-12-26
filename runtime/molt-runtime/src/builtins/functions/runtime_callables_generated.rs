@@ -499,10 +499,8 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::sentinel::sentinel_delete;
     pub(crate) use crate::builtins::types::sentinel::sentinel_get;
     pub(crate) use crate::builtins::types::sentinel::sentinel_new;
-    pub(crate) use crate::builtins::types::sentinel::sentinel_or;
     pub(crate) use crate::builtins::types::sentinel::sentinel_reduce;
     pub(crate) use crate::builtins::types::sentinel::sentinel_repr;
-    pub(crate) use crate::builtins::types::sentinel::sentinel_ror;
     pub(crate) use crate::builtins::types::sentinel::sentinel_set;
     pub(crate) use crate::builtins::types::typing::typing_alias_subscript;
     pub(crate) use crate::builtins::types::typing::typing_delete;
@@ -528,6 +526,10 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::typing::typing_union_getitem;
     pub(crate) use crate::builtins::types::typing::typing_union_mro_entries;
     pub(crate) use crate::builtins::types::typing::typing_union_new;
+    pub(crate) use crate::builtins::types::union_type::type_expression_hash;
+    pub(crate) use crate::builtins::types::union_type::type_expression_repr;
+    pub(crate) use crate::builtins::types::union_type::union_or;
+    pub(crate) use crate::builtins::types::union_type::union_ror;
     pub(crate) use crate::builtins::weakproxy::weakproxy_abs;
     pub(crate) use crate::builtins::weakproxy::weakproxy_add;
     pub(crate) use crate::builtins::weakproxy::weakproxy_and;

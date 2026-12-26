@@ -172,7 +172,7 @@ impl BuiltinComparison {
             Self::Range => immutable::range(left, right, op),
             Self::Slice => immutable::slice(py, left, right, op),
             Self::GenericAlias => immutable::generic_alias(py, left, right, op),
-            Self::Union => immutable::union(py, left, right, op),
+            Self::Union => crate::builtins::types::union_type::compare(py, left, right, op),
             Self::MemoryView => memoryview::compare(py, left, right, op),
         }
     }

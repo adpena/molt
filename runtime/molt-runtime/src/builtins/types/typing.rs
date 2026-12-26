@@ -668,7 +668,7 @@ fn typing_call(py: &PyToken<'_>, name: NameId, args: &[u64], kwargs: u64) -> u64
     };
     call_with_kwargs(py, f.bits(), args, kwargs)
 }
-fn type_check<'a>(py: &'a PyToken<'_>, value: u64, message: &str) -> Option<Owned<'a>> {
+pub(super) fn type_check<'a>(py: &'a PyToken<'_>, value: u64, message: &str) -> Option<Owned<'a>> {
     // CPython answers None itself: the import of typing gets here.
     if value == none() {
         return Some(Owned::retain(
@@ -1491,51 +1491,19 @@ pub(crate) extern "C" fn typing_generic_init(context: u64, args: u64, kwargs: u6
     })
 }
 
-// Checked unions admit string forward references via typing._type_check.
-// Both the operator and subscription share the runtime's flattening/dedup.
-fn checked_union(py: &PyToken<'_>, args: &[u64]) -> Option<u64> {
-    if args.is_empty() {
-        return type_error(py, "Cannot take a Union of no types.");
-    }
-    let mut result: Option<Owned<'_>> = None;
-    for &item in args {
-        let item = if item == none() {
-            builtin_classes(py).none_type
-        } else {
-            item
-        };
-        let arg = if crate::object::ops_arith::is_union_operand(py, obj_from_bits(item)) {
-            Owned::retain(py.core_token(), item)
-        } else {
-            type_check(py, item, "Union[arg, ...]: each arg must be a type.")?
-        };
-        result = Some(match result {
-            None => arg,
-            Some(left) => owned(
-                py,
-                crate::object::ops_arith::build_union_type(
-                    py,
-                    obj_from_bits(left.bits()),
-                    obj_from_bits(arg.bits()),
-                ),
-            )?,
-        });
-    }
-    result.map(Owned::into_bits)
-}
 /// The `|` of a type parameter. Before 3.14 its result is an object of
 /// `typing.Union`, not of the built-in union type.
 fn parameter_union(py: &PyToken<'_>, left: u64, right: u64) -> u64 {
     if runtime_target_minor(py) < 14 {
         return typing_call(py, NameId::PrivateMakeUnion, &[left, right], none());
     }
-    checked_union(py, &[left, right]).unwrap_or_else(none)
+    super::union_type::checked(py, &[left, right]).unwrap_or_else(none)
 }
 pub(crate) extern "C" fn typing_or(context: u64, left: u64, right: u64) -> u64 {
     let py = unsafe { PyToken::from_attached_context(context) };
     crate::with_attached_entry_nopanic!(py, py, {
         if matches!(instance(left), Some(Instance::Alias(_))) {
-            return crate::object::ops_arith::union_slot_result(py, left, right);
+            return super::union_type::slot_result(py, left, right);
         }
         parameter_union(py, left, right)
     })
@@ -1544,7 +1512,7 @@ pub(crate) extern "C" fn typing_ror(context: u64, value: u64, other: u64) -> u64
     let py = unsafe { PyToken::from_attached_context(context) };
     crate::with_attached_entry_nopanic!(py, py, {
         if matches!(instance(value), Some(Instance::Alias(_))) {
-            return crate::object::ops_arith::union_slot_result(py, other, value);
+            return super::union_type::slot_result(py, other, value);
         }
         parameter_union(py, other, value)
     })
@@ -1556,9 +1524,9 @@ pub(crate) extern "C" fn typing_union_getitem(context: u64, _class: u64, key: u6
             let Some(items) = (unsafe { pin_tuple(py, ptr) }) else {
                 return none();
             };
-            checked_union(py, &items).unwrap_or_else(none)
+            super::union_type::checked(py, &items).unwrap_or_else(none)
         } else {
-            checked_union(py, &[key]).unwrap_or_else(none)
+            super::union_type::checked(py, &[key]).unwrap_or_else(none)
         }
     })
 }
@@ -1813,7 +1781,7 @@ fn specialize(py: &PyToken<'_>, receiver: u64, key: u64) -> Option<u64> {
     .replace(py, arguments.bits())?;
     if type_of_bits(py, receiver) == builtin_classes(py).union_type {
         let args = unsafe { pin_tuple(py, tuple_ptr(replacements.bits())?) }?;
-        checked_union(py, &args)
+        super::union_type::checked(py, &args)
     } else {
         let origin = get(py, receiver, NameId::DunderOrigin)?;
         Some(super::molt_generic_alias_new_attached_body(

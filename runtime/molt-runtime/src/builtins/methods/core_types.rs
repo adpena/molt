@@ -8,6 +8,18 @@ use crate::*;
 crate::builtins::methods::native_method_table!(type_method_bits, publish_type_methods, _py, name, [], {
 
 }, {
+        crate::NameId::DunderOr => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderOr).with_text_signature("($self, value, /)"),
+            fn_ref!(union_or), 2,
+        )),
+        crate::NameId::DunderRor => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderRor).with_text_signature("($self, value, /)"),
+            fn_ref!(union_ror), 2,
+        )),
+        crate::NameId::DunderRepr => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderRepr).with_text_signature("($self, /)"),
+            fn_ref!(type_expression_repr), 1,
+        )),
         crate::NameId::DunderDir => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).type_obj, crate::NameId::DunderDir).with_text_signature("($self, /)"),

@@ -2172,7 +2172,12 @@ pub(crate) fn alloc_generic_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits
     ptr
 }
 
-pub(crate) fn alloc_union_type(_py: &PyToken<'_>, args_bits: u64) -> *mut u8 {
+pub(crate) fn alloc_union_type(
+    _py: &PyToken<'_>,
+    args_bits: u64,
+    hashable: u64,
+    unhashable: u64,
+) -> *mut u8 {
     use molt_codegen_abi::{TypeParametersCache, UnionPayload};
 
     let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<UnionPayload>();
@@ -2188,9 +2193,13 @@ pub(crate) fn alloc_union_type(_py: &PyToken<'_>, args_bits: u64) -> *mut u8 {
     unsafe {
         ptr.cast::<UnionPayload>().write(UnionPayload {
             args: args_bits,
+            hashable,
+            unhashable,
             parameters: TypeParametersCache::empty(),
         });
-        inc_ref_bits(_py, args_bits);
+        for edge in [args_bits, hashable, unhashable] {
+            inc_ref_bits(_py, edge);
+        }
         super::gc::gc_publish_initialized(_py, ptr);
     }
     ptr

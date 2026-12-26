@@ -2855,7 +2855,12 @@ mod tests {
             let arguments = crate::alloc_tuple(py, &[parameter, parameter]);
             assert!(!arguments.is_null());
             let arguments = MoltObject::from_ptr(arguments).bits();
-            let union = crate::alloc_union_type(py, arguments);
+            let union = crate::alloc_union_type(
+                py,
+                arguments,
+                MoltObject::none().bits(),
+                MoltObject::none().bits(),
+            );
             assert!(!union.is_null());
             let union_bits = MoltObject::from_ptr(union).bits();
             let name = string_bits(py, b"__parameters__");
