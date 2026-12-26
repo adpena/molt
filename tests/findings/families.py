@@ -24,14 +24,14 @@ FAMILY_FINDINGS: Mapping[FindingFamily, tuple[OpenFindingId, ...]] = {
     # importlib, module publication, finders and loaders, zip imports and
     # importlib.resources. Not members yet: HF-539 (namespace packages) while
     # its own lane repairs it; HF-124, an inventory of unused intrinsics with
-    # no behavior to state; HF-126 and HF-140, whose named programs
-    # (unittest_lazy_import.py, the encodings mbcs/oem probes) pass natively,
-    # so no failing native behavior is known to state for them (HF-140 names a
-    # WASM cell that the pilot did not run).
+    # no behavior to state; HF-126, HF-140 and HF-297, whose named programs
+    # (unittest_lazy_import.py, the encodings mbcs/oem probes,
+    # importlib_filefinder_custom_loader_details.py) pass natively, so no
+    # failing native behavior is known to state for them (HF-140 names a WASM
+    # cell that the pilot did not run).
     "import_system": (
         "HF-247",
         "HF-276",
-        "HF-297",
         "HF-383",
         "HF-530",
     ),

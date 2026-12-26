@@ -328,7 +328,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         symbol: "molt_ast_is_abstract",
         arity: 1,
         defaults: &[],
-        public: None,
+        public: Some(super::public_objects_generated::PublicObjectId::AstIsAbstract),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_is_abstract),
     },
     IntrinsicSpec {

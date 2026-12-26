@@ -2709,16 +2709,24 @@ impl Projector<'_, '_, '_> {
             Scalar::Str(name) => name.as_utf8(),
             _ => None,
         }) else {
-            // The call stays bound at run time. Each name it may ask for is
-            // one more graph root.
-            if callable.behavior == ImportBehavior::Leaf
-                && let Some(name) = bound.role(ImportArgumentRole::Name)
-            {
-                self.out.imports.extend(absolute_import_name_witnesses(
-                    tree,
-                    self.evaluation,
-                    name,
-                ));
+            // The call stays bound at run time. Each absolute name it may ask
+            // for is one more graph root.
+            let relative = bound.role(ImportArgumentRole::Level).is_some_and(|node| {
+                self.evaluation.value(node).is_some() && self.evaluation.truth(node) == Some(true)
+            });
+            if !relative && let Some(name) = bound.role(ImportArgumentRole::Name) {
+                // `__import__` also imports the members that it names.
+                let members = bound
+                    .role(ImportArgumentRole::Fromlist)
+                    .and_then(|node| self.evaluation.strings(node))
+                    .unwrap_or_default();
+                let members: Vec<&str> = members
+                    .iter()
+                    .filter_map(|member| member.as_utf8())
+                    .collect();
+                for base in absolute_import_name_witnesses(tree, self.evaluation, name) {
+                    self.out.imports.extend(candidates(&base, &members));
+                }
             }
             self.out.sites.push(ImportSite::runtime(source));
             return;

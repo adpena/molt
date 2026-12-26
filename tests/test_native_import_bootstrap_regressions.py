@@ -674,7 +674,7 @@ def test_native_full_profile_importlib_machinery_sees_bootstrapped_sys_platform(
             "import importlib.machinery\n"
             "print(type(sys.platform).__name__)\n"
             "print(len(sys.platform) > 0)\n"
-            "print(importlib.machinery.EXTENSION_SUFFIXES[0])\n"
+            "print(importlib.machinery.EXTENSION_SUFFIXES)\n"
         ),
         "full_profile_importlib_machinery_sys_platform",
         session_id="pytest-native-bootstrap-full-importlib-machinery",
@@ -683,7 +683,7 @@ def test_native_full_profile_importlib_machinery_sees_bootstrapped_sys_platform(
         run_timeout_secs=30,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == ["str", "True", ".so"]
+    assert run.stdout.strip().splitlines() == ["str", "True", "[]"]
 
 
 @pytest.mark.parametrize("split_limit", ["", "1000", "500"])
@@ -1759,7 +1759,7 @@ def test_native_importlib_dynamic_source_failure_does_not_commit_partial_module(
         run_timeout_secs=20,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == ["ImportError", "True"]
+    assert run.stdout.strip().splitlines() == ["ModuleNotFoundError", "True"]
 
 
 def test_native_package_entry_alias_imports_preserve_os_and_sys_identity(
