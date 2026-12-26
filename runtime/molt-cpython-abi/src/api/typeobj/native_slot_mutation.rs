@@ -100,12 +100,18 @@ unsafe fn found_wrapper(
             {
                 continue;
             }
-            let function = slot_wrapper_ptr(base, row.slot);
-            if !function.is_null() && function != row.base.function {
-                return Some(FoundWrapper {
-                    function: Some(function),
-                });
-            }
+            // `add_operators` makes the wrapper from the first native slot of
+            // the name. A later slot takes its function when the adapters
+            // agree: a dict subclass gets both length slots from one wrapper.
+            let made_from = declarations_for_name(row.name).find_map(|made| {
+                let function = slot_wrapper_ptr(base, made.slot);
+                (!function.is_null() && function != made.base.function).then_some((made, function))
+            });
+            return Some(FoundWrapper {
+                function: made_from
+                    .filter(|(made, _)| made.base.has_same_adapter(&row.base))
+                    .map(|(_, function)| function),
+            });
         }
         Some(FoundWrapper { function: None })
     }
