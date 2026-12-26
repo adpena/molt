@@ -515,3 +515,31 @@ fn constituent_origin_substitution_and_unbounded_extent_are_refused() {
     assert!(cache.admit(&key).is_err());
     std::fs::remove_dir_all(cache.cache_root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_private_archive_root_keeps_neither_objects_nor_refused_emissions() {
+    let host = std::env::temp_dir().join(format!(
+        "molt-outliving-roots-{}-{}",
+        std::process::id(),
+        NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(host.join("run")).unwrap();
+    let host = std::fs::canonicalize(&host).unwrap();
+    std::os::unix::fs::symlink(host.join("run"), host.join("link")).unwrap();
+    let cache = Some(host.join("cache").into_os_string());
+    let private = host.join("run/projections/build");
+    for workspace in ["run", "link"] {
+        let workspace = Some(host.join(workspace).into_os_string());
+        assert_eq!(
+            outliving_roots(&private, workspace.clone(), cache.clone()).unwrap(),
+            (host.join("cache"), host.join("run"))
+        );
+        let shared = host.join("cache");
+        assert_eq!(
+            outliving_roots(&shared, workspace, cache.clone()).unwrap(),
+            (shared.clone(), shared)
+        );
+    }
+    std::fs::remove_dir_all(host).unwrap();
+}
