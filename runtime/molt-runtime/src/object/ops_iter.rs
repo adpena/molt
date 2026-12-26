@@ -642,9 +642,7 @@ fn raise_not_reversible(py: &PyToken<'_>, value: u64) -> u64 {
 /// A type that sets the name to None refuses, as CPython's does.
 unsafe fn call_reversed_method(py: &PyToken<'_>, value: u64) -> Option<u64> {
     let name = crate::NameId::DunderReversed;
-    let method = match unsafe { crate::builtins::attr::lookup_special_method(py, value, name) }
-        .into_result()
-    {
+    let method = match crate::builtins::attr::lookup_special_method(py, value, name).into_result() {
         Ok(method) => method?,
         Err(()) => return Some(MoltObject::none().bits()),
     };
