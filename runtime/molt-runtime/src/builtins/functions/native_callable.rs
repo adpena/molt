@@ -1044,7 +1044,6 @@ pub(crate) unsafe fn native_descriptor_receiver<'guard>(
 
 /// Repr reads public identity without exposing private binder storage.
 pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> Option<Vec<u8>> {
-    use crate::object::ops_format::format_class_name_bytes;
     unsafe {
         let kind = NativeCallableKind::from_class(py, object_class_bits(public))?;
         let bound = object_type_id(public) == TYPE_ID_BOUND_METHOD;
@@ -1061,7 +1060,7 @@ pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> 
             let owner = if obj_from_bits(declaring).is_none() {
                 Vec::new()
             } else {
-                format_class_name_bytes(declaring)
+                crate::builtins::classes::class_tp_name(py, declaring)
             };
             let label = if kind == NativeCallableKind::WrapperDescriptor {
                 b"<slot wrapper '".as_slice()

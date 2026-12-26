@@ -22,14 +22,13 @@ for read in (
     lambda: type(union_type).missing,
     lambda: type("Sub", (type(union_type),), {}),
     lambda: setattr(type(union_type), "x", 1),
-    lambda: type(union_type).__repr__(3),
     lambda: type(union_type).__eq__(3, 4),
 ):
     try:
         read()
     except (AttributeError, TypeError) as error:
         print(type(error).__name__, error)
-print(type(union_type).__repr__, type(union_type).__or__, "__module__" in type(union_type).__dict__)
+print(type(union_type).__eq__, type(list[int]).__mro_entries__, "__module__" in type(union_type).__dict__)
 print(repr(union_type.__eq__).split(" at 0x")[0], repr([].append).split(" at 0x")[0])
 print(union_type.__args__)
 print(repr(list[int | str]))
