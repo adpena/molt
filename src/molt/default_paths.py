@@ -178,17 +178,41 @@ def configured_artifact_root_text(env: Mapping[str, str] | None = None) -> str |
     return raw or None
 
 
-def run_workspace(env: Mapping[str, str] | None = None) -> Path | None:
-    """A nested artifact authority never inherits its parent's workspace."""
+def _run_and_owner(env: Mapping[str, str] | None) -> tuple[Path, Path] | None:
+    """The declared run workspace and the artifact root this process selected."""
     view = os.environ if env is None else env
     workspace = view.get("MOLT_RUN_WORKSPACE")
-    if not workspace:
+    owner = configured_artifact_root_text(view) if workspace else None
+    if not workspace or not owner:
         return None
-    owner = configured_artifact_root_text(view)
-    if not owner:
+    return Path(workspace).resolve(), Path(owner).resolve()
+
+
+def run_workspace(env: Mapping[str, str] | None = None) -> Path | None:
+    """A nested artifact authority never inherits its parent's workspace."""
+    declared = _run_and_owner(env)
+    if declared is None:
         return None
-    path = Path(workspace).resolve()
-    return path if path.is_relative_to(Path(owner).resolve()) else None
+    workspace, owner = declared
+    return workspace if workspace.is_relative_to(owner) else None
+
+
+def run_private_root(cache: Path, env: Mapping[str, str] | None = None) -> Path | None:
+    """Where bytes that no later run reads go, when ``cache`` outlives this run.
+
+    That is the run's workspace, or an artifact root nested inside it: a test
+    session binds its own root in the workspace and keeps the host's cache to
+    reuse objects. A cache that already lies in the workspace ends with the run.
+    """
+    declared = _run_and_owner(env)
+    if declared is None:
+        return None
+    workspace, owner = declared
+    if cache.resolve().is_relative_to(workspace):
+        return None
+    if workspace.is_relative_to(owner):
+        return workspace
+    return owner if owner.is_relative_to(workspace) else None
 
 
 @functools.lru_cache(maxsize=1)

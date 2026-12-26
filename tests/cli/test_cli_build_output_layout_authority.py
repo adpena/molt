@@ -97,6 +97,33 @@ def test_build_scope_owns_cached_managed_target_and_control(tmp_path, monkeypatc
         assert allowed is True
 
 
+@pytest.mark.parametrize(
+    ("artifact_root", "cache", "private"),
+    [
+        ("host", "host/.molt_cache", "host/run"),
+        ("host/run/session", "host/.molt_cache", "host/run/session"),
+        ("host/run/session", "host/run/session/case", None),
+        ("other", "host/.molt_cache", None),
+    ],
+    ids=["gate", "test-session", "cache-in-run", "unrelated-root"],
+)
+def test_a_run_never_leaves_a_private_archive_in_a_cache_that_outlives_it(
+    tmp_path, monkeypatch, artifact_root, cache, private
+):
+    monkeypatch.setenv("MOLT_RUN_WORKSPACE", str(tmp_path / "host/run"))
+    monkeypatch.setenv("MOLT_EXT_ROOT", str(tmp_path / artifact_root))
+    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / cache))
+    with build_output_layout.build_scope():
+        root = build_output_layout._resolve_cache_root(tmp_path, None)
+        assert root == build_output_layout._resolve_cache_root(tmp_path, None)
+        if private is None:
+            assert root == tmp_path / cache
+            return
+        assert root.is_relative_to(tmp_path / private)
+        (root / "stdlib.a").write_bytes(b"archive")
+    assert not root.exists()
+
+
 @pytest.mark.parametrize("materialize", [False, True])
 def test_a_build_scope_holds_its_checkout_target_lease(
     tmp_path: Path,
