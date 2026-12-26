@@ -3280,6 +3280,15 @@ pub(crate) unsafe fn class_finish_definition(
             return Err(());
         }
         class_refresh_declared_finalizer_flag(_py, class_ptr);
+        // The seal of a native type sets its constructor. The bootstrap family
+        // seals after its classes exist.
+        if !class_storage::class_declares(
+            class_ptr,
+            class_storage::ClassDeclaration::SemanticPolicySealed,
+        ) && builtin_classes_if_initialized(_py).is_some()
+        {
+            class_storage::ClassConstructor::capture(_py, class_ptr)?;
+        }
         if crate::exception_pending(_py)
             || !class_storage::class_capture_creation_doc(_py, class_ptr)
         {

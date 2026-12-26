@@ -3019,10 +3019,9 @@ mod runtime_callable_identity_tests {
                 crate::builtins::exceptions::exception_method_bits(py, crate::NameId::DunderInit)
                     .expect("lookup succeeds");
             unsafe {
-                assert!(crate::call::type_policy::resolved_new_is_default_object_new(new));
                 assert_eq!(
                     crate::call::type_policy::resolved_constructor_init_policy(
-                        crate::call::type_policy::resolved_callable_identity(new),
+                        crate::object::class_storage::ClassConstructor::Object,
                         crate::call::type_policy::resolved_callable_identity(init)
                     ),
                     crate::call::type_policy::InitArgPolicy::RejectConstructorArgs

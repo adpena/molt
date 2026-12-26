@@ -1,5 +1,6 @@
 use crate::RuntimeName;
 use crate::builtins::functions::CallableIdentity;
+use crate::object::class_storage::ClassConstructor;
 use crate::{
     PyToken, TYPE_ID_BOUND_METHOD, TYPE_ID_FUNCTION, bound_method_func_bits,
     class_attr_lookup_raw_mro, obj_from_bits, object_type_id,
@@ -40,64 +41,67 @@ pub(crate) unsafe fn callable_matches_runtime_symbol(
     unsafe { resolved_callable_identity(bits).is_some_and(|identity| identity.is(symbol_fn_ptr)) }
 }
 
-#[inline]
-pub(crate) unsafe fn resolved_new_is_default_object_new(new_bits: Option<u64>) -> bool {
-    unsafe { callable_matches_runtime_symbol(new_bits, fn_key!(molt_object_new_bound)) }
-}
-
-/// Whether CPython permits extra arguments when `object.__new__` or
-/// `object.__init__` is invoked for `class_bits`.
+/// CPython's `object_new` and `object_init` refusal of extra arguments: None
+/// when the other half of the construction reads them.
 ///
-/// The allowance is deliberately asymmetric. The inherited `object` half may
-/// ignore arguments only when the complementary constructor half is custom and
-/// consumes them. Generic builtin binding must not truncate arguments outside
-/// this constructor policy.
-#[inline]
-pub(crate) unsafe fn object_constructor_extra_args_allowed(
-    _py: &PyToken<'_>,
+/// The rule is asymmetric. The inherited `object` half may ignore arguments only
+/// when the other half is custom and `object`'s own half is not. Generic builtin
+/// binding must not truncate arguments outside this policy.
+pub(crate) unsafe fn object_constructor_refusal(
+    py: &PyToken<'_>,
     class_bits: u64,
     call: ObjectConstructorCall,
-) -> Result<bool, ()> {
+) -> Result<Option<String>, ()> {
     unsafe {
-        let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            return Ok(false);
+        let class = obj_from_bits(class_bits)
+            .as_ptr()
+            .filter(|&class| object_type_id(class) == crate::TYPE_ID_TYPE);
+        let (object_new, object_init) = match class {
+            Some(class) => {
+                let new = ClassConstructor::sealed(py, class)?;
+                let init =
+                    class_attr_lookup_raw_mro(py, class, crate::NameId::DunderInit.bits(py))?;
+                (
+                    new == ClassConstructor::Object,
+                    callable_matches_runtime_symbol(init, fn_key!(molt_object_init)),
+                )
+            }
+            None => (false, false),
         };
-        if object_type_id(class_ptr) != crate::TYPE_ID_TYPE {
-            return Ok(false);
-        }
-
-        let new_name_bits = crate::NameId::DunderNew.bits(_py);
-        let init_name_bits = crate::NameId::DunderInit.bits(_py);
-        let Some(resolved_new) = class_attr_lookup_raw_mro(_py, class_ptr, new_name_bits)? else {
-            return Ok(false);
-        };
-        let new_is_object = resolved_new_is_default_object_new(Some(resolved_new));
-        let Some(resolved_init) = class_attr_lookup_raw_mro(_py, class_ptr, init_name_bits)? else {
-            return Ok(false);
-        };
-        let init_is_object =
-            callable_matches_runtime_symbol(Some(resolved_init), fn_key!(molt_object_init));
-
+        let name = || crate::class_name_for_error(class_bits);
         Ok(match call {
-            ObjectConstructorCall::New => new_is_object && !init_is_object,
-            ObjectConstructorCall::Init => init_is_object && !new_is_object,
+            ObjectConstructorCall::New if !object_new => Some(
+                "object.__new__() takes exactly one argument (the type to instantiate)".to_string(),
+            ),
+            ObjectConstructorCall::New => {
+                object_init.then(|| format!("{}() takes no arguments", name()))
+            }
+            ObjectConstructorCall::Init if !object_init => Some(
+                "object.__init__() takes exactly one argument (the instance to initialize)"
+                    .to_string(),
+            ),
+            ObjectConstructorCall::Init => object_new.then(|| {
+                format!(
+                    "{}.__init__() takes exactly one argument (the instance to initialize)",
+                    name()
+                )
+            }),
         })
     }
 }
 
 #[inline]
 pub(crate) fn resolved_constructor_init_policy(
-    new: Option<CallableIdentity>,
+    new: ClassConstructor,
     init: Option<CallableIdentity>,
 ) -> InitArgPolicy {
     if !init.is_some_and(|identity| identity.is(fn_key!(molt_object_init))) {
-        return InitArgPolicy::ForwardArgs;
-    }
-    if new.is_some_and(|identity| identity.is(fn_key!(molt_object_new_bound))) {
+        InitArgPolicy::ForwardArgs
+    } else if new == ClassConstructor::Object {
         // Both slots are inherited from object.
         InitArgPolicy::RejectConstructorArgs
     } else {
-        // A custom __new__ consumes the constructor arguments.
+        // Another __new__ consumes the constructor arguments.
         InitArgPolicy::SkipObjectInit
     }
 }
@@ -107,9 +111,10 @@ mod tests {
     use super::resolved_callable_identity;
     use super::{
         InitArgPolicy, ObjectConstructorCall, callable_matches_runtime_symbol,
-        object_constructor_extra_args_allowed, resolved_constructor_init_policy,
+        object_constructor_refusal, resolved_constructor_init_policy,
     };
     use crate::builtins::methods::{object_method_bits, type_method_bits};
+    use crate::object::class_storage::ClassConstructor;
     use crate::{MoltObject, dec_ref_bits, obj_from_bits};
 
     extern "C" fn custom_new_policy_probe(__context: u64, _cls_bits: u64) -> i64 {
@@ -160,33 +165,24 @@ mod tests {
         }
     }
 
-    unsafe fn install_policy_method(
+    fn install_policy_method(
         _py: &crate::PyToken<'_>,
         class_bits: u64,
         name: &[u8],
         function: *const (),
     ) {
-        unsafe {
-            let function_ptr = crate::builtins::functions::alloc_runtime_function_obj(
-                _py,
-                crate::test_callable_ref(function),
-                1,
-            );
-            assert!(!function_ptr.is_null());
-            let function_bits = MoltObject::from_ptr(function_ptr).bits();
-            let name_bits = crate::dynamic_attr_name_bits(_py, name).unwrap();
-            let class_ptr = obj_from_bits(class_bits).as_ptr().unwrap();
-            let dictionary_bits = crate::class_dict_bits(class_ptr);
-            let dictionary_ptr = obj_from_bits(dictionary_bits).as_ptr().unwrap();
-            assert!(crate::dict_set_in_place(
-                _py,
-                dictionary_ptr,
-                name_bits,
-                function_bits
-            ));
-            dec_ref_bits(_py, name_bits);
-            dec_ref_bits(_py, function_bits);
-        }
+        let function_ptr = crate::builtins::functions::alloc_runtime_function_obj(
+            _py,
+            crate::test_callable_ref(function),
+            1,
+        );
+        assert!(!function_ptr.is_null());
+        let function_bits = MoltObject::from_ptr(function_ptr).bits();
+        let name_bits = crate::dynamic_attr_name_bits(_py, name).unwrap();
+        crate::molt_set_attr_name_attached_body(_py, class_bits, name_bits, function_bits);
+        assert!(!crate::exception_pending(_py));
+        dec_ref_bits(_py, name_bits);
+        dec_ref_bits(_py, function_bits);
     }
 
     #[test]
@@ -238,14 +234,12 @@ mod tests {
     fn constructor_policy_rejects_args_for_default_object_constructor() {
         let _test = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let new_bits =
-                object_method_bits(_py, crate::NameId::DunderNew).expect("lookup succeeds");
             let init_bits =
                 object_method_bits(_py, crate::NameId::DunderInit).expect("lookup succeeds");
             assert_eq!(
                 unsafe {
                     resolved_constructor_init_policy(
-                        resolved_callable_identity(new_bits),
+                        ClassConstructor::Object,
                         resolved_callable_identity(init_bits),
                     )
                 },
@@ -258,25 +252,17 @@ mod tests {
     fn constructor_policy_skips_object_init_for_custom_new() {
         let _test = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let new_ptr = crate::builtins::functions::alloc_runtime_function_obj(
-                _py,
-                test_fn_ref!(custom_new_policy_probe),
-                1,
-            );
-            assert!(!new_ptr.is_null());
-            let new_bits = MoltObject::from_ptr(new_ptr).bits();
             let init_bits =
                 object_method_bits(_py, crate::NameId::DunderInit).expect("lookup succeeds");
             assert_eq!(
                 unsafe {
                     resolved_constructor_init_policy(
-                        resolved_callable_identity(Some(new_bits)),
+                        ClassConstructor::Python,
                         resolved_callable_identity(init_bits),
                     )
                 },
                 InitArgPolicy::SkipObjectInit
             );
-            dec_ref_bits(_py, new_bits);
         });
     }
 
@@ -284,28 +270,19 @@ mod tests {
     fn constructor_policy_forwards_args_to_custom_init_even_with_custom_new() {
         let _test = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let new_ptr = crate::builtins::functions::alloc_runtime_function_obj(
-                _py,
-                test_fn_ref!(custom_new_policy_probe),
-                1,
-            );
             let init_ptr = crate::builtins::functions::alloc_runtime_function_obj(
                 _py,
                 test_fn_ref!(custom_init_policy_probe),
                 1,
             );
-            assert!(!new_ptr.is_null());
             assert!(!init_ptr.is_null());
-            let new_bits = MoltObject::from_ptr(new_ptr).bits();
             let init_bits = MoltObject::from_ptr(init_ptr).bits();
-            let new_identity = unsafe { resolved_callable_identity(Some(new_bits)) };
             let init_identity = unsafe { resolved_callable_identity(Some(init_bits)) };
-            // A later slot lookup can retire either callable. This decision
-            // uses only the identities sampled at each original lookup.
+            // A later slot lookup can retire the callable. This decision uses
+            // only the identity sampled at the original lookup.
             dec_ref_bits(_py, init_bits);
-            dec_ref_bits(_py, new_bits);
             assert_eq!(
-                resolved_constructor_init_policy(new_identity, init_identity),
+                resolved_constructor_init_policy(ClassConstructor::Python, init_identity),
                 InitArgPolicy::ForwardArgs
             );
         });
@@ -342,8 +319,9 @@ mod tests {
                 );
 
                 let allowed = |class_bits, call| {
-                    object_constructor_extra_args_allowed(_py, class_bits, call)
+                    object_constructor_refusal(_py, class_bits, call)
                         .expect("constructor policy lookup succeeds")
+                        .is_none()
                 };
                 assert!(!allowed(neither, ObjectConstructorCall::New));
                 assert!(!allowed(neither, ObjectConstructorCall::Init));

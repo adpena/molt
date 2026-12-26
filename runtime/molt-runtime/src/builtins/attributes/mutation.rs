@@ -625,8 +625,16 @@ unsafe fn mutate_class_namespace(
         if name == Some(NameId::DunderDel) {
             crate::object::class_refresh_declared_finalizer_flag(py, class_ptr);
         }
+        let constructors = if name == Some(NameId::DunderNew) {
+            crate::object::class_storage::ClassConstructor::refresh(py, class_ptr)
+        } else {
+            Vec::new()
+        };
         let published = publication.publish();
         drop(retired);
+        for constructor in constructors {
+            dec_ref_bits(py, constructor);
+        }
         drop(publication);
         if published { Ok(true) } else { Err(()) }
     }

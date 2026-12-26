@@ -4614,7 +4614,8 @@ pub(crate) fn init_reads_call(py: &PyToken<'_>, class: u64) -> Result<bool, ()> 
     {
         return Ok(true);
     }
-    if unsafe { crate::object::class_storage::has_python_new(py, pointer) }? {
+    use crate::object::class_storage::ClassConstructor;
+    if unsafe { ClassConstructor::sealed(py, pointer) }? == ClassConstructor::Python {
         return Ok(false);
     }
     Ok(!keeps_layout_init(py, pointer)?)

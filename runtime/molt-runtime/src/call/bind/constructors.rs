@@ -139,8 +139,10 @@ pub(super) unsafe fn call_type_with_arguments(
             // `type.__new__` (intrinsic `molt_type_new`); use the fast
             // path that also runs `__init_subclass__` and class slot
             // setup inline.  Otherwise dispatch to the user's override.
-            let new_name_bits = crate::NameId::DunderNew.bits(_py);
-            let new_lookup = match class_attr_lookup_raw_mro(_py, call_ptr, new_name_bits) {
+            use crate::object::class_storage::ClassConstructor;
+            let new_lookup = match ClassConstructor::sealed(_py, call_ptr)
+                .and_then(|constructor| constructor.callable(_py, call_ptr))
+            {
                 Ok(value) => value,
                 Err(()) => {
                     dec_ref_bits(_py, kwargs_bits);

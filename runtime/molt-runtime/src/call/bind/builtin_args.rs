@@ -6,7 +6,7 @@ use crate::RuntimeName;
 use crate::builtins::native_arguments::{
     KeywordOnlyCall, NamedBinding, NativeKeywords, bind_keyword_only, bind_named, bind_named_slots,
 };
-use crate::call::type_policy::{ObjectConstructorCall, object_constructor_extra_args_allowed};
+use crate::call::type_policy::{ObjectConstructorCall, object_constructor_refusal};
 use crate::dict_update_apply;
 use crate::object::ops_format::with_string_bytes;
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -528,16 +528,8 @@ unsafe fn bind_builtin_object_constructor(
             ObjectConstructorCall::New => receiver,
             ObjectConstructorCall::Init => type_of_bits(py, receiver),
         };
-        let allowed = match unsafe { object_constructor_extra_args_allowed(py, class, call) } {
-            Ok(allowed) => allowed,
-            Err(()) => return None,
-        };
-        if !allowed {
-            return raise_exception(
-                py,
-                BuiltinExc::TypeError,
-                &format!("{name}() takes exactly one argument (the receiver)"),
-            );
+        if let Some(refusal) = unsafe { object_constructor_refusal(py, class, call) }.ok()? {
+            return raise_exception(py, BuiltinExc::TypeError, &refusal);
         }
     }
     Some(vec![receiver])

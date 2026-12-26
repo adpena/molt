@@ -32,12 +32,10 @@ unsafe fn call_type_via_bind(_py: &PyToken<'_>, call_bits: u64, args: &[u64]) ->
                 return raise_not_callable(_py, call_obj);
             };
             if object_type_id(call_ptr) == TYPE_ID_TYPE {
-                let new_name_bits = crate::NameId::DunderNew.bits(_py);
-                let new_bits = match class_attr_lookup_raw_mro(_py, call_ptr, new_name_bits) {
-                    Ok(value) => value,
-                    Err(()) => return MoltObject::none().bits(),
+                use crate::object::class_storage::ClassConstructor;
+                let Ok(constructor) = ClassConstructor::sealed(_py, call_ptr) else {
+                    return MoltObject::none().bits();
                 };
-                let new_identity = resolved_callable_identity(new_bits);
                 let init_name_bits = crate::NameId::DunderInit.bits(_py);
                 let init_bits = match class_attr_lookup_raw_mro(_py, call_ptr, init_name_bits) {
                     Ok(value) => value,
@@ -45,7 +43,7 @@ unsafe fn call_type_via_bind(_py: &PyToken<'_>, call_bits: u64, args: &[u64]) ->
                 };
                 if matches!(
                     resolved_constructor_init_policy(
-                        new_identity,
+                        constructor,
                         resolved_callable_identity(init_bits)
                     ),
                     InitArgPolicy::RejectConstructorArgs

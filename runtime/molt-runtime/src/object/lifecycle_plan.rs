@@ -218,14 +218,7 @@ pub(crate) unsafe fn compute(class: *mut u8) -> ClassLifecyclePlan {
                         class_storage::ClassDeclaration::DisallowInstantiation,
                     ),
             );
-            let native_new = obj_from_bits(layout::class_mro_bits(class))
-                .as_ptr()
-                .and_then(|mro| {
-                    seq_access::with_immutable_tuple_slice(mro, |mro| {
-                        class_storage::mro_native_new(mro).is_some()
-                    })
-                });
-            if native_new == Some(true) {
+            if class_storage::native_constructor_class(class).is_some() {
                 word |= PLAN_NATIVE_NEW;
             }
         }

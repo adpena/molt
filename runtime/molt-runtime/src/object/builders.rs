@@ -2654,6 +2654,7 @@ pub(crate) fn alloc_class_obj_with_spec(
                 | ClassReferenceSlot::InstanceDictionary
                 | ClassReferenceSlot::CreationDoc
                 | ClassReferenceSlot::DataclassInitTemplate
+                | ClassReferenceSlot::Constructor
                 | ClassReferenceSlot::NativeModule => 0,
             };
             slot.initialize_owned(ptr, bits);

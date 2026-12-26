@@ -3461,9 +3461,9 @@ impl ClassScalarSlot {
     }
 }
 
-pub const CLASS_PAYLOAD_WORDS: usize = 18;
+pub const CLASS_PAYLOAD_WORDS: usize = 19;
 pub const CLASS_PAYLOAD_BYTES: usize = CLASS_PAYLOAD_WORDS * SEQUENCE_STORAGE_WORD_BYTES;
-pub const CLASS_STRUCT_SEQUENCE_PAYLOAD_BYTES: usize = 19 * SEQUENCE_STORAGE_WORD_BYTES;
+pub const CLASS_STRUCT_SEQUENCE_PAYLOAD_BYTES: usize = 20 * SEQUENCE_STORAGE_WORD_BYTES;
 pub const CLASS_LAYOUT_VERSION_OFFSET: i32 = ClassScalarSlot::LayoutVersion.byte_offset() as i32;
 pub const CLASS_LIFECYCLE_PLAN_OFFSET: i32 = ClassScalarSlot::LifecyclePlan.byte_offset() as i32;
 pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
@@ -3479,6 +3479,7 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     13,
     17,
     18,
+    19,
     ClassScalarSlot::CachedSize as u64,
     ClassScalarSlot::Declarations as u64,
     ClassScalarSlot::Definition as u64,
@@ -3516,7 +3517,6 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     24,
     25,
     26,
-    27,
     63,
     62,
     48,
@@ -3584,7 +3584,6 @@ macro_rules! define_class_declarations {
             StructSequence = 1 << 24,
             DisallowInstantiation = 1 << 25,
             AbstractSyntaxNode = 1 << 26,
-            NativeNew = 1 << 27,
         }
     };
 }
@@ -3869,11 +3868,12 @@ macro_rules! define_class_reference_slots {
             CreationDoc = 12,
             NativeModule = 13,
             DataclassInitTemplate = 17,
-            StructSequence = 18,
+            Constructor = 18,
+            StructSequence = 19,
         }
 
         impl ClassReferenceSlot {
-            pub(crate) const ALL: [Self; 12] = [
+            pub(crate) const ALL: [Self; 13] = [
                 Self::Name,
                 Self::Bases,
                 Self::Mro,
@@ -3885,6 +3885,7 @@ macro_rules! define_class_reference_slots {
                 Self::CreationDoc,
                 Self::NativeModule,
                 Self::DataclassInitTemplate,
+                Self::Constructor,
                 Self::StructSequence,
             ];
         }
@@ -7654,12 +7655,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x2ae27067fbb043cc;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x9d68381eb1dc4b57;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_2ae27067fbb043cc_", $mode)
+        concat!("molt_generated_object_abi_9d68381eb1dc4b57_", $mode)
     };
 }

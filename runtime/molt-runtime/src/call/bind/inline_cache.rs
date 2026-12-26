@@ -527,16 +527,11 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                         return None;
                     }
                 }
-                // Only cacheable when __new__ is the default object.__new__.
-                let new_bits = crate::builtins::attr::class_namespace_lookup_mro_pure(
-                    _py,
-                    call_ptr,
-                    crate::NameId::DunderNew.bits(_py),
-                    None,
-                    crate::builtins::attr::NamespacePreparation::Unresolved,
-                )?;
-                trace_call_bind_ic_epoch_stage(type_version, "new_lookup");
-                if !resolved_new_is_default_object_new(new_bits) {
+                // Only cacheable when `object` makes the instances. A class with a
+                // cached layout size is sealed, so its constructor is set.
+                if crate::object::class_storage::ClassConstructor::of(call_ptr)
+                    != crate::object::class_storage::ClassConstructor::Object
+                {
                     trace_call_bind_ic_bypass("type_call", "custom_new");
                     return None;
                 }

@@ -1441,15 +1441,16 @@ words = [
   "name", "dictionary", "bases", "mro", "layout_version", "slot_declaration",
   "field_layout", "qualname", "layout_policy", "cached_size", "declarations",
   "instance_dictionary", "creation_doc", "native_module", "definition",
-  "native_next", "lifecycle_plan", "dataclass_init_template", "struct_sequence",
+  "native_next", "lifecycle_plan", "dataclass_init_template", "constructor", "struct_sequence",
 ]
 # Static generic attributes and the namespace own separate dictionary edges.
 # Native creation metadata is independent of mutable __doc__ and __module__.
 # The dataclass initializer is owned until consumed, without inheritance.
+# The constructor is CPython's `tp_new`: zero is object's, None is a Python one.
 reference_order = [
   "name", "bases", "mro", "qualname", "dictionary", "slot_declaration",
   "field_layout", "instance_dictionary", "creation_doc", "native_module",
-  "dataclass_init_template", "struct_sequence",
+  "dataclass_init_template", "constructor", "struct_sequence",
 ]
 optional_tail = "struct_sequence"
 # The class's layout-policy scalar owns flags and three packed identities.
@@ -1504,7 +1505,6 @@ SemanticPolicySealed = 12
 StructSequence = 24
 DisallowInstantiation = 25
 AbstractSyntaxNode = 26
-NativeNew = 27
 
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
@@ -1753,7 +1753,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "2ae27067fbb043cc"
+fingerprint = "9d68381eb1dc4b57"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

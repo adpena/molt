@@ -8,7 +8,6 @@ use crate::call::function::{
 };
 #[cfg(test)]
 use crate::call::type_policy::callable_matches_runtime_symbol;
-use crate::call::type_policy::resolved_new_is_default_object_new;
 use crate::call::{
     StaticmethodCallTarget, lookup_call_attr, require_call_attr, resolve_staticmethod_call_target,
 };

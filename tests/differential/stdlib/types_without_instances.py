@@ -3,7 +3,8 @@
 CPython derives the flag when it readies a static type: the base is `object`
 and the type has no `tp_new`. Each row gives the flag, whether the type has its
 own `__new__`, and the texts of `object.__new__(cls)` and of `cls()` where the
-type or a base has the flag.
+type or a base has the flag. The last rows ask which constructor makes a class
+after each write or delete of `__new__`.
 """
 
 import _ast
@@ -1510,3 +1511,77 @@ def proxies(Proxy):
 
 if sys.version_info >= (3, 13):
     proxies(type(activation(1).f_locals))
+
+
+# Class creation and each write or delete of `__new__` set the constructor. A
+# native `__new__` keeps the constructor of the base. A Python one replaces it
+# for good.
+def python_new(cls, *arguments):
+    return "python"
+
+
+def constructions(label, cls, base):
+    print(label, outcome(cls))
+    if base is not types.SimpleNamespace:
+        # 3.13 changed the text of this type.
+        print("  argument", outcome(cls, 1))
+    print("  object", outcome(object.__new__, cls))
+    print("  base", outcome(base.__new__, cls))
+
+
+for base in [object, int, list, OSError, types.SimpleNamespace, _ast.Pass]:
+    constructions(f"{base.__name__} none", type("C", (base,), {}), base)
+    for kind, new in [
+        ("object", object.__new__),
+        ("dict", dict.__new__),
+        ("builtin", len),
+        ("python", staticmethod(python_new)),
+    ]:
+        label = f"{base.__name__} {kind}"
+        cls = type("C", (base,), {"__new__": new})
+        sub = type("D", (cls,), {})
+        constructions(f"{label} body", cls, base)
+        constructions(f"{label} body, subclass", sub, base)
+        del cls.__new__
+        constructions(f"{label} body, deleted", cls, base)
+        constructions(f"{label} body, deleted, subclass", sub, base)
+        cls = type("C", (base,), {})
+        sub = type("D", (cls,), {})
+        own = type("O", (cls,), {"__new__": object.__new__})
+        cls.__new__ = new
+        constructions(f"{label} set", cls, base)
+        constructions(f"{label} set, subclass", sub, base)
+        constructions(f"{label} set, subclass with its own", own, base)
+        cls.__new__ = object.__new__
+        constructions(f"{label} set, then object", cls, base)
+        del cls.__new__
+        constructions(f"{label} set, deleted", cls, base)
+        constructions(f"{label} set, deleted, subclass", sub, base)
+    parent = type("P", (base,), {"__new__": staticmethod(python_new)})
+    child = type("C", (parent,), {"__new__": object.__new__})
+    constructions(f"{base.__name__} python base, object body", child, base)
+
+
+# A program can replace the constructor of a mutable native type.
+class NodeBefore(_ast.AST):
+    __new__ = object.__new__
+
+
+class NodePlain(_ast.AST):
+    pass
+
+
+node_new = _ast.AST.__new__
+_ast.AST.__new__ = lambda cls, *arguments: object.__new__(cls)
+
+
+class NodeAfter(_ast.AST):
+    __new__ = object.__new__
+
+
+for state in ["replaced", "written back"]:
+    for cls in [_ast.Pass, NodePlain, NodeBefore, NodeAfter]:
+        print(state, cls.__name__, outcome(cls), outcome(object.__new__, cls))
+    for cls in [_ast.Pass, NodePlain, NodeAfter]:
+        print(state, cls.__name__, outcome(node_new, cls))
+    _ast.AST.__new__ = node_new

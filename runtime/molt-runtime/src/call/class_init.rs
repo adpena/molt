@@ -7,8 +7,9 @@ use crate::builtins::exceptions::{
 use crate::builtins::native_arguments::{KeywordOnlyCall, NativeKeywords, bind_keyword_only};
 use crate::call::type_policy::{
     InitArgPolicy, callable_matches_runtime_symbol, resolved_callable_identity,
-    resolved_constructor_init_policy, resolved_new_is_default_object_new,
+    resolved_constructor_init_policy,
 };
+use crate::object::class_storage::ClassConstructor;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
 use molt_obj_model::{ExceptionTypedField, MAX_EXCEPTION_TYPED_FIELDS};
@@ -231,10 +232,10 @@ pub(crate) unsafe fn construct_exception_from_args(
             );
         }
 
-        let new_name_bits = crate::NameId::DunderNew.bits(_py);
-        let new = match class_attr_lookup_raw_mro(_py, class_ptr, new_name_bits) {
-            Ok(value) => value,
-            Err(()) => return MoltObject::none().bits(),
+        let Ok(new) = ClassConstructor::sealed(_py, class_ptr)
+            .and_then(|constructor| constructor.callable(_py, class_ptr))
+        else {
+            return MoltObject::none().bits();
         };
         let default_new = new
             .is_none_or(|new| callable_matches_runtime_symbol(Some(new), fn_key!(exception_new)));
@@ -436,10 +437,11 @@ pub(crate) unsafe fn construct_regular_class(
             inc_ref_bits(py, *source);
             return *source;
         }
-        let new_name = crate::NameId::DunderNew.bits(py);
-        let new = match class_attr_lookup_raw_mro(py, class, new_name) {
-            Ok(value) => value,
-            Err(()) => return MoltObject::none().bits(),
+        let Ok(constructor) = ClassConstructor::sealed(py, class) else {
+            return MoltObject::none().bits();
+        };
+        let Ok(new) = constructor.callable(py, class) else {
+            return MoltObject::none().bits();
         };
         let _new_owner = new.and_then(|bits| {
             obj_from_bits(bits).as_ptr().map(|ptr| {
@@ -448,22 +450,20 @@ pub(crate) unsafe fn construct_regular_class(
             })
         });
         let instance = match new {
-            Some(new) if !resolved_new_is_default_object_new(Some(new)) => {
+            Some(new) => {
                 match arguments.constructor_child(Some(class_bits), arguments.positional()) {
                     Ok(child) => crate::call::bind::call_bind_with_arguments(py, new, child),
                     Err(error) => error,
                 }
             }
-            _ => {
+            None => {
                 let init_name = crate::NameId::DunderInit.bits(py);
                 let init = match class_attr_lookup_raw_mro(py, class, init_name) {
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 };
-                if resolved_constructor_init_policy(
-                    resolved_callable_identity(new),
-                    resolved_callable_identity(init),
-                ) == InitArgPolicy::RejectConstructorArgs
+                if resolved_constructor_init_policy(constructor, resolved_callable_identity(init))
+                    == InitArgPolicy::RejectConstructorArgs
                     && (!arguments.positional().is_empty() || arguments.keyword_count() != 0)
                 {
                     return raise_exception::<_>(
@@ -490,7 +490,6 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
 ) -> u64 {
     unsafe {
         let class_bits = MoltObject::from_ptr(class).bits();
-        let new_name = crate::NameId::DunderNew.bits(py);
         let init_name = crate::NameId::DunderInit.bits(py);
         if exception_pending(py) {
             crate::call::discard_owned_call_result(py, instance);
@@ -559,17 +558,7 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
             };
             return resolve_construct_after_init(py, instance, result);
         }
-        let actual_new = match class_attr_lookup_raw_mro(py, actual, new_name) {
-            Ok(value) => value,
-            Err(()) => {
-                dec_ref_bits(py, instance);
-                return MoltObject::none().bits();
-            }
-        };
-        match resolved_constructor_init_policy(
-            resolved_callable_identity(actual_new),
-            init_identity,
-        ) {
+        match resolved_constructor_init_policy(ClassConstructor::of(actual), init_identity) {
             InitArgPolicy::RejectConstructorArgs
                 if !arguments.positional().is_empty() || arguments.keyword_count() != 0 =>
             {
