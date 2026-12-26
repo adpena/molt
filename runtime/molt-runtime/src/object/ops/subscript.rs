@@ -2394,14 +2394,13 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                 if !builtin_only
                     && (object_type_id(ptr) == crate::TYPE_ID_FOREIGN
                         || !crate::object::iterable::builtin_receiver(_py, ptr))
-                    && let Some(method) = match unsafe {
-                        crate::builtins::attr::lookup_special_method(
-                            _py,
-                            container_bits,
-                            crate::NameId::DunderContains,
-                        )
-                        .into_result()
-                    } {
+                    && let Some(method) = match crate::builtins::attr::lookup_special_method(
+                        _py,
+                        container_bits,
+                        crate::NameId::DunderContains,
+                    )
+                    .into_result()
+                    {
                         Ok(value) => value,
                         Err(()) => return MoltObject::none().bits(),
                     }
@@ -2499,14 +2498,13 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                     }
                     _ => {}
                 }
-                if let Some(call_bits) = match unsafe {
-                    crate::builtins::attr::lookup_special_method(
-                        _py,
-                        container_bits,
-                        crate::NameId::DunderContains,
-                    )
-                    .into_result()
-                } {
+                if let Some(call_bits) = match crate::builtins::attr::lookup_special_method(
+                    _py,
+                    container_bits,
+                    crate::NameId::DunderContains,
+                )
+                .into_result()
+                {
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 } {
