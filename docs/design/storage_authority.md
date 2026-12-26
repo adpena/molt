@@ -1583,7 +1583,12 @@ three hours. At 26 MB per closure a 3,538-program job could retain
 91.988 GB. Each farm build now owns a temporary projection directory
 through its last reader, including inside a batch compiler. Overlapping
 builds have separate directories. An interrupted build leaves its bytes
-to workspace retirement. Explicit cache exports retain caller ownership. The backend keys objects by closed batch, then a second
+to workspace retirement. Explicit cache exports retain caller ownership.
+A test session binds its artifact root inside the workspace and keeps the
+host cache for objects, and until 2026-12-25 its builds missed this rule:
+230 archives (62 GB) entered the molt-linux cache in 75 minutes. The rule
+now asks one question, whether the selected cache outlives the run
+(`run_private_root`). The backend keys objects by closed batch, then a second
 archive by ordered object keys. A function digest alone proves neither.
 
 | Class | Owner, cap and end |
