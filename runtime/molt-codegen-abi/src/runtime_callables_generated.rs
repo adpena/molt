@@ -262,6 +262,8 @@ pub enum RuntimeCallable {
     frozenset_richcompare_lt = 0xFFFFFF65CA114CFD,
     frozenset_richcompare_ne = 0xFFFFFFF6A90A74B4,
     function_new = 0xFFFFFFB2BD66A3CF,
+    generic_alias_dir = 0xFFFFFFC11902DA49,
+    generic_alias_getattribute = 0xFFFFFF198E3469D5,
     generic_alias_instancecheck = 0xFFFFFFC41B7B06A2,
     generic_alias_iterator_reduce = 0xFFFFFFE7DE279D85,
     generic_alias_reduce = 0xFFFFFFCD37FBE040,
@@ -3710,6 +3712,8 @@ const _: () = {
     assert!(RuntimeCallable::frozenset_richcompare_lt.key() == runtime_callable_key("frozenset_richcompare_lt"));
     assert!(RuntimeCallable::frozenset_richcompare_ne.key() == runtime_callable_key("frozenset_richcompare_ne"));
     assert!(RuntimeCallable::function_new.key() == runtime_callable_key("function_new"));
+    assert!(RuntimeCallable::generic_alias_dir.key() == runtime_callable_key("generic_alias_dir"));
+    assert!(RuntimeCallable::generic_alias_getattribute.key() == runtime_callable_key("generic_alias_getattribute"));
     assert!(RuntimeCallable::generic_alias_instancecheck.key() == runtime_callable_key("generic_alias_instancecheck"));
     assert!(RuntimeCallable::generic_alias_iterator_reduce.key() == runtime_callable_key("generic_alias_iterator_reduce"));
     assert!(RuntimeCallable::generic_alias_reduce.key() == runtime_callable_key("generic_alias_reduce"));

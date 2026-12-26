@@ -1044,6 +1044,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         (frozenset, TYPE_ID_FROZENSET),
         (frozendict, crate::TYPE_ID_FROZENDICT),
         (complex, TYPE_ID_COMPLEX),
+        (generic_alias, crate::TYPE_ID_GENERIC_ALIAS),
         (module, TYPE_ID_MODULE),
         (classmethod, TYPE_ID_CLASSMETHOD),
         (staticmethod, TYPE_ID_STATICMETHOD),

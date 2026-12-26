@@ -279,6 +279,14 @@ crate::builtins::methods::native_method_table!(generic_alias_method_bits, publis
         py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderReduce),
         fn_ref!(generic_alias_reduce), 1,
     )),
+    crate::NameId::DunderGetattribute => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderGetattribute).with_text_signature("($self, name, /)"),
+        fn_ref!(generic_alias_getattribute), 2,
+    )),
+    crate::NameId::DunderDir => Some(builtin_func_bits(
+        py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderDir),
+        fn_ref!(generic_alias_dir), 1,
+    )),
     crate::NameId::DunderMroEntries => Some(builtin_func_bits(
         py, NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(py).generic_alias, crate::NameId::DunderMroEntries),
         fn_ref!(molt_generic_alias_mro_entries), 2,

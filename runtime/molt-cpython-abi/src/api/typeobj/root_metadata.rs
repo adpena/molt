@@ -329,7 +329,11 @@ pub unsafe fn native_type_attribute_set(
                 return reject_type_layout(c"can't delete __class__ attribute");
             }
             if PyType_Check(value) == 0 {
-                return reject_type_layout(c"__class__ must be set to a class");
+                let received = super::object_type_name(value, TypeNameForm::TpName);
+                descriptors::type_error(&format!(
+                    "__class__ must be set to a class, not '{received}' object"
+                ));
+                return -1;
             }
             return hierarchy::assign_class(object, value.cast());
         }

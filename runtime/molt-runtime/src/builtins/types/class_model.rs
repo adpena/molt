@@ -1040,48 +1040,55 @@ fn reject_class_attachment<T: ExceptionSentinel>(_py: &PyToken<'_>) -> T {
     raise_exception::<T>(_py, BuiltinExc::TypeError, CLASS_ATTACHMENT_LAYOUT_ERROR)
 }
 
+fn reject_immutable_class(py: &PyToken<'_>) -> Result<(), ()> {
+    raise_exception::<()>(
+        py,
+        BuiltinExc::TypeError,
+        "__class__ assignment only supported for mutable types or ModuleType subclasses",
+    );
+    Err(())
+}
+
+/// `object.__class__ = value` (CPython `object_set_class`).
 pub(crate) unsafe fn object_set_class(
     _py: &PyToken<'_>,
-    obj_ptr: *mut u8,
+    object: u64,
     class_bits: u64,
 ) -> Result<(), ()> {
     unsafe {
-        if obj_ptr.is_null() {
-            return Err(());
-        }
-        if crate::object::object_shape_is_task(crate::object::object_shape_id(obj_ptr)) {
+        let Some(class_ptr) = obj_from_bits(class_bits)
+            .as_ptr()
+            .filter(|class| object_type_id(*class) == TYPE_ID_TYPE)
+        else {
+            let received = crate::builtins::type_names::object_type_name(
+                _py,
+                TypeNameForm::TpName,
+                class_bits,
+            );
             raise_exception::<()>(
                 _py,
                 BuiltinExc::TypeError,
-                "cannot set class on async object",
+                &format!("__class__ must be set to a class, not '{received}' object"),
             );
             return Err(());
-        }
-        if class_bits == 0 || obj_from_bits(class_bits).is_none() {
-            reject_class_attachment::<()>(_py);
-            return Err(());
-        }
-        let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            reject_class_attachment::<()>(_py);
-            return Err(());
         };
-        if object_type_id(class_ptr) != TYPE_ID_TYPE {
-            reject_class_attachment::<()>(_py);
-            return Err(());
-        }
         if crate::object::class_finish_definition(_py, class_ptr).is_err() {
             return Err(());
         }
 
-        let current_class_bits = object_class_bits(obj_ptr);
-        if current_class_bits == 0 {
-            reject_class_attachment::<()>(_py);
-            return Err(());
-        }
-
-        let Some(current_class) = obj_from_bits(current_class_bits).as_ptr() else {
-            reject_class_attachment::<()>(_py);
-            return Err(());
+        // An immediate value, a task and a native kind without a class edge are
+        // instances of an immutable class.
+        let Some((obj_ptr, current_class_bits, current_class)) = obj_from_bits(object)
+            .as_ptr()
+            .filter(|object| {
+                !crate::object::object_shape_is_task(crate::object::object_shape_id(*object))
+            })
+            .and_then(|object| {
+                let class = object_class_bits(object);
+                Some((object, class, obj_from_bits(class).as_ptr()?))
+            })
+        else {
+            return reject_immutable_class(_py);
         };
         if object_type_id(current_class) != TYPE_ID_TYPE
             || crate::object::class_finish_definition(_py, current_class).is_err()
@@ -1098,8 +1105,7 @@ pub(crate) unsafe fn object_set_class(
             && (crate::object::class_is_immutable(_py, current_class)
                 || crate::object::class_is_immutable(_py, class_ptr))
         {
-            reject_class_attachment::<()>(_py);
-            return Err(());
+            return reject_immutable_class(_py);
         }
         if current_class_bits == class_bits {
             return Ok(());
@@ -1148,7 +1154,7 @@ pub(crate) unsafe fn molt_object_set_class_attached_body(
             let Some(obj_ptr) = crate::provenance::abi::mut_ptr::<u8>(obj_ptr_bits) else {
                 return MoltObject::none().bits();
             };
-            let _ = object_set_class(_py, obj_ptr, class_bits);
+            let _ = object_set_class(_py, MoltObject::from_ptr(obj_ptr).bits(), class_bits);
             MoltObject::none().bits()
         })
     }

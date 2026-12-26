@@ -1767,7 +1767,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "e24cafd75528ecc2"
+fingerprint = "8d13cd6d03aea2bf"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -1878,6 +1878,7 @@ WrapperMemberSelector = { first = 1, cases = [
   "primary_reference", "setter", "deleter", "doc", "name", "abstract", "dictionary",
   "lazy_metadata", "super_type", "super_receiver", "super_receiver_class",
   "coroutine_running", "coroutine_frame", "coroutine_code", "coroutine_await",
+  "alias_origin", "alias_arguments", "alias_parameters", "alias_unpacked", "alias_unpacked_tuple_arguments",
 ] }
 
 [wrapper_storage]
@@ -11666,6 +11667,14 @@ path = "crate::molt_lazy_import_resolve"
 [[runtime_callable]]
 name = "generic_alias_subclasscheck"
 path = "crate::builtins::types::descriptor_objects::generic_alias_subclasscheck"
+
+[[runtime_callable]]
+name = "generic_alias_dir"
+path = "crate::builtins::attributes::alias_attrs::generic_alias_dir"
+
+[[runtime_callable]]
+name = "generic_alias_getattribute"
+path = "crate::builtins::attributes::alias_attrs::generic_alias_getattribute"
 
 [[runtime_callable]]
 name = "generic_alias_reduce"

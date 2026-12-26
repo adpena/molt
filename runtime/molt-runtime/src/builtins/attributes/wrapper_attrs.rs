@@ -19,6 +19,7 @@ enum MemberOwner {
     Type,
     Super,
     Coroutine,
+    GenericAlias,
 }
 
 struct WrapperMember {
@@ -35,6 +36,48 @@ const PROPERTY_WRAPPER: &[MemberOwner] = &[MemberOwner::Property];
 
 // One authority for publication, mutability, target gating and callback meaning.
 const WRAPPER_MEMBERS: &[WrapperMember] = &[
+    WrapperMember {
+        name: crate::NameId::DunderOrigin,
+        owners: &[MemberOwner::GenericAlias],
+        flavor: NativeDescriptorFlavor::Member,
+        writable: false,
+        minimum_minor: 0,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::AliasOrigin),
+    },
+    WrapperMember {
+        name: crate::NameId::DunderArgs,
+        owners: &[MemberOwner::GenericAlias],
+        flavor: NativeDescriptorFlavor::Member,
+        writable: false,
+        minimum_minor: 0,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::AliasArguments),
+    },
+    WrapperMember {
+        name: crate::NameId::DunderUnpacked,
+        owners: &[MemberOwner::GenericAlias],
+        flavor: NativeDescriptorFlavor::Member,
+        writable: false,
+        minimum_minor: 0,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::AliasUnpacked),
+    },
+    WrapperMember {
+        name: crate::NameId::DunderParameters,
+        owners: &[MemberOwner::GenericAlias],
+        flavor: NativeDescriptorFlavor::GetSet,
+        writable: false,
+        minimum_minor: 0,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::AliasParameters),
+    },
+    WrapperMember {
+        name: crate::NameId::DunderTypingUnpackedTupleArgs,
+        owners: &[MemberOwner::GenericAlias],
+        flavor: NativeDescriptorFlavor::GetSet,
+        writable: false,
+        minimum_minor: 0,
+        operation: NativeDescriptorSelector::Wrapper(
+            WrapperMemberSelector::AliasUnpackedTupleArguments,
+        ),
+    },
     WrapperMember {
         name: crate::NameId::DunderThisclass,
         owners: &[MemberOwner::Super],
@@ -336,6 +379,7 @@ pub(crate) fn prepare_wrapper_members<'guard>(
             (MemberOwner::Type, builtins.type_obj),
             (MemberOwner::Super, builtins.super_type),
             (MemberOwner::Coroutine, builtins.coroutine),
+            (MemberOwner::GenericAlias, builtins.generic_alias),
         ] {
             let class = obj_from_bits(class_bits).as_ptr().unwrap();
             let dictionary = class_dict_bits(class);
@@ -630,6 +674,13 @@ unsafe fn callback_member(
             | WrapperMemberSelector::CoroutineAwait => {
                 crate::async_rt::generators::is_native_coroutine_bits(instance)
             }
+            WrapperMemberSelector::AliasOrigin
+            | WrapperMemberSelector::AliasArguments
+            | WrapperMemberSelector::AliasParameters
+            | WrapperMemberSelector::AliasUnpacked
+            | WrapperMemberSelector::AliasUnpackedTupleArguments => {
+                object_type_id(object) == TYPE_ID_GENERIC_ALIAS
+            }
             _ => WrapperKind::from_type_id(object_type_id(object)).is_some(),
         };
         if !valid_shape {
@@ -724,6 +775,13 @@ pub(crate) fn molt_wrapper_member_get_attached_body(
                     };
                     inc_ref_bits(py, value);
                     Ok(Some(value))
+                }
+                WrapperMemberSelector::AliasOrigin
+                | WrapperMemberSelector::AliasArguments
+                | WrapperMemberSelector::AliasParameters
+                | WrapperMemberSelector::AliasUnpacked
+                | WrapperMemberSelector::AliasUnpackedTupleArguments => {
+                    alias_attrs::alias_member(py, object, operation).map(Some)
                 }
                 WrapperMemberSelector::CoroutineRunning
                 | WrapperMemberSelector::CoroutineFrame

@@ -3,7 +3,6 @@ use crate::BuiltinExc;
 use crate::RuntimeName;
 use crate::TypeNameForm;
 use crate::builtins::type_names::{class_type_name, object_type_name};
-use crate::object::{ClassEdgeOwnership, object_init_class_edge_unpublished};
 
 #[derive(Clone, Copy)]
 enum SuperConstructionMode {
@@ -350,31 +349,38 @@ pub(crate) fn molt_generic_alias_new_attached_body(
     origin_bits: u64,
     args_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        // CPython's Py_GenericAlias keeps a tuple argument (a tuple subclass
-        // too) as the same object and packs any other value in a 1-tuple.
-        let args_is_tuple = obj_from_bits(args_bits)
-            .as_ptr()
-            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE);
-        let args_tuple_bits = if args_is_tuple {
-            inc_ref_bits(_py, args_bits);
-            args_bits
-        } else {
-            let tuple_ptr = alloc_tuple(_py, &[args_bits]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(tuple_ptr).bits()
-        };
-        let ptr = alloc_generic_alias(_py, origin_bits, args_tuple_bits);
-        // alloc_generic_alias takes its own reference.
-        dec_ref_bits(_py, args_tuple_bits);
-        if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
+    crate::with_attached_entry_nopanic!(_py, _py, { new_alias(_py, None, origin_bits, args_bits) })
+}
+
+fn new_alias(py: &PyToken<'_>, class: Option<u64>, origin: u64, args: u64) -> u64 {
+    // CPython's Py_GenericAlias keeps a tuple argument (a tuple subclass
+    // too) as the same object and packs any other value in a 1-tuple.
+    let args_is_tuple = obj_from_bits(args)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE);
+    let args = if args_is_tuple {
+        inc_ref_bits(py, args);
+        args
+    } else {
+        let tuple_ptr = alloc_tuple(py, &[args]);
+        if tuple_ptr.is_null() {
+            return MoltObject::none().bits();
         }
-    })
+        MoltObject::from_ptr(tuple_ptr).bits()
+    };
+    let ptr = match class {
+        Some(class) => {
+            crate::object::builders::alloc_generic_alias_subtype(py, class, origin, args)
+        }
+        None => alloc_generic_alias(py, origin, args),
+    };
+    // The alias takes its own reference.
+    dec_ref_bits(py, args);
+    if ptr.is_null() {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_ptr(ptr).bits()
+    }
 }
 
 pub(crate) fn molt_generic_alias_mro_entries_attached_body(
@@ -491,25 +497,12 @@ pub(crate) fn molt_generic_alias_type_new_attached_body(
             return MoltObject::none().bits();
         }
 
-        let out_bits = molt_generic_alias_new_attached_body(_py, origin_bits, args_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let Some(out_ptr) = obj_from_bits(out_bits).as_ptr() else {
-            return out_bits;
-        };
-        unsafe {
-            if !object_init_class_edge_unpublished(
-                _py,
-                out_ptr,
-                cls_bits,
-                ClassEdgeOwnership::Owned,
-            ) {
-                dec_ref_bits(_py, out_bits);
-                return MoltObject::none().bits();
-            }
-        }
-        out_bits
+        new_alias(
+            _py,
+            (cls_bits != declaring).then_some(cls_bits),
+            origin_bits,
+            args_bits,
+        )
     })
 }
 

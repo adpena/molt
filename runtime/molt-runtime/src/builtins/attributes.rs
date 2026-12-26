@@ -29,6 +29,7 @@ use crate::builtins::methods::{
 };
 use crate::*;
 
+pub(crate) mod alias_attrs;
 pub(crate) mod callable_metadata;
 mod class_lookup;
 mod field_sites;
@@ -277,6 +278,11 @@ pub(crate) unsafe fn attr_lookup_ptr_with_mode(
         if type_id == TYPE_ID_SUPER {
             return crate::builtins::attr::super_attr_lookup(_py, obj_ptr, attr_bits);
         }
+        let default = match type_id {
+            TYPE_ID_MODULE => class_lookup::DefaultGetattribute::Module,
+            TYPE_ID_GENERIC_ALIAS => class_lookup::DefaultGetattribute::GenericAlias,
+            _ => class_lookup::DefaultGetattribute::Object,
+        };
         if !matches!(type_id, TYPE_ID_FOREIGN | TYPE_ID_FUNCTION)
             && let Some(class) = obj_from_bits(object_class_bits(obj_ptr)).as_ptr()
             && object_type_id(class) == TYPE_ID_TYPE
@@ -286,20 +292,21 @@ pub(crate) unsafe fn attr_lookup_ptr_with_mode(
                 obj_ptr,
                 class,
                 attr_bits,
-                if type_id == TYPE_ID_MODULE {
-                    class_lookup::DefaultGetattribute::Module
-                } else {
-                    class_lookup::DefaultGetattribute::Object
-                },
+                default,
                 mode,
-                |mode| {
-                    if type_id == TYPE_ID_MODULE {
+                |mode| match default {
+                    class_lookup::DefaultGetattribute::Module => {
                         module_attr_lookup(_py, obj_ptr, attr_bits)
-                    } else {
-                        attr_lookup_ptr_default_with_mode(_py, obj_ptr, attr_bits, false, mode)
                     }
+                    class_lookup::DefaultGetattribute::GenericAlias => {
+                        alias_attrs::alias_attr_lookup(_py, obj_ptr, attr_bits, mode)
+                    }
+                    _ => attr_lookup_ptr_default_with_mode(_py, obj_ptr, attr_bits, false, mode),
                 },
             );
+        }
+        if type_id == TYPE_ID_GENERIC_ALIAS {
+            return alias_attrs::alias_attr_lookup(_py, obj_ptr, attr_bits, mode);
         }
         attr_lookup_ptr_default_with_mode(_py, obj_ptr, attr_bits, false, mode)
     }
@@ -808,40 +815,6 @@ unsafe fn attr_lookup_ptr_default_inner(
                 );
             }
         }
-        if type_id == TYPE_ID_GENERIC_ALIAS
-            && let Some(name) = crate::NameId::from_bits(_py, attr_bits)
-        {
-            match name {
-                crate::NameId::DunderOrigin => {
-                    let bits = generic_alias_origin_bits(obj_ptr);
-                    inc_ref_bits(_py, bits);
-                    return Ok(Some(bits));
-                }
-                crate::NameId::DunderArgs => {
-                    let bits = generic_alias_args_bits(obj_ptr);
-                    inc_ref_bits(_py, bits);
-                    return Ok(Some(bits));
-                }
-                crate::NameId::DunderParameters => {
-                    return generic_parameters::alias_parameters(_py, obj_ptr).map(Some);
-                }
-                crate::NameId::DunderUnpacked => {
-                    let unpacked = crate::object::layout::generic_alias_is_unpacked(obj_ptr);
-                    return Ok(Some(MoltObject::from_bool(unpacked).bits()));
-                }
-                crate::NameId::DunderTypingUnpackedTupleArgs => {
-                    if !crate::object::layout::generic_alias_is_unpacked(obj_ptr)
-                        || generic_alias_origin_bits(obj_ptr) != builtin_classes(_py).tuple
-                    {
-                        return Ok(Some(MoltObject::none().bits()));
-                    }
-                    let bits = generic_alias_args_bits(obj_ptr);
-                    inc_ref_bits(_py, bits);
-                    return Ok(Some(bits));
-                }
-                _ => {}
-            }
-        }
         if type_id == TYPE_ID_UNION
             && let Some(name) = crate::NameId::from_bits(_py, attr_bits)
         {
@@ -1214,13 +1187,12 @@ pub(crate) unsafe fn molt_get_attr_generic_attached_body(
                 );
             }
             let slice = std::slice::from_raw_parts(attr_name_ptr, attr_name_len);
-            let attr_name = std::str::from_utf8(slice).unwrap_or("<attr>");
             let Some(attr_bits) = dynamic_attr_name_bits(_py, slice) else {
                 return MoltObject::none().bits();
             };
             let found = attr_lookup_ptr(_py, obj_ptr, attr_bits);
             if let AttributeLookup::Missing = found {
-                raise_attribute_miss(_py, obj_ptr, attr_bits, attr_name);
+                raise_attribute_miss(_py, MoltObject::from_ptr(obj_ptr).bits(), attr_bits);
             }
             dec_ref_bits(_py, attr_bits);
             match found {
@@ -1234,37 +1206,33 @@ pub(crate) unsafe fn molt_get_attr_generic_attached_body(
 /// The AttributeError a required lookup raises once every protocol step has
 /// missed. As in CPython's `PyObject_GetAttr`, it records `name` and `obj` for
 /// every receiver; a module reports its own message family.
-pub(crate) unsafe fn raise_attribute_miss(
-    py: &PyToken<'_>,
-    obj_ptr: *mut u8,
-    name_bits: u64,
-    attr_name: &str,
-) {
+pub(crate) unsafe fn raise_attribute_miss(py: &PyToken<'_>, mut obj_bits: u64, name_bits: u64) {
     unsafe {
-        let obj_bits = MoltObject::from_ptr(obj_ptr).bits();
-        match object_type_id(obj_ptr) {
-            TYPE_ID_MODULE => {
-                crate::builtins::modules::raise_module_attribute_miss(py, obj_ptr, name_bits);
+        let attr_name =
+            string_obj_to_owned(obj_from_bits(name_bits)).unwrap_or_else(|| "<attr>".to_string());
+        // The object that was asked reports the miss: for an alias its origin.
+        while let Some(alias) = maybe_ptr_from_bits(obj_bits)
+            && object_type_id(alias) == TYPE_ID_GENERIC_ALIAS
+            && let Some(origin) = alias_attrs::answering_origin(py, alias, name_bits)
+        {
+            obj_bits = origin;
+        }
+        let type_id = maybe_ptr_from_bits(obj_bits).map(|pointer| object_type_id(pointer));
+        match type_id {
+            Some(TYPE_ID_MODULE) => {
+                let module = obj_from_bits(obj_bits).as_ptr().unwrap();
+                crate::builtins::modules::raise_module_attribute_miss(py, module, name_bits);
             }
-            TYPE_ID_TYPE => {
-                let class_name = class_type_name(
-                    py,
-                    TypeNameForm::TpName100,
-                    MoltObject::from_ptr(obj_ptr).bits(),
-                );
+            Some(TYPE_ID_TYPE) => {
+                let class_name = class_type_name(py, TypeNameForm::TpName100, obj_bits);
                 let message = format!("type object '{class_name}' has no attribute '{attr_name}'");
-                attr_error_with_obj_message(py, &message, attr_name, obj_bits);
+                attr_error_with_obj_message(py, &message, &attr_name, obj_bits);
             }
-
             _ => {
                 attr_error_with_obj(
                     py,
-                    object_type_name(
-                        py,
-                        TypeNameForm::TpName100,
-                        MoltObject::from_ptr(obj_ptr).bits(),
-                    ),
-                    attr_name,
+                    object_type_name(py, TypeNameForm::TpName100, obj_bits),
+                    &attr_name,
                     obj_bits,
                 );
             }
@@ -1552,21 +1520,10 @@ pub(crate) fn get_attr_name_with_mode(
     match lookup_attribute_with_mode(_py, obj_bits, name_bits, mode) {
         AttributeLookup::Found(value) => Ok(value),
         AttributeLookup::Error => Err(()),
-        AttributeLookup::Missing => unsafe {
-            let attr_name = string_obj_to_owned(obj_from_bits(name_bits))
-                .unwrap_or_else(|| "<attr>".to_string());
-            if let Some(obj_ptr) = maybe_ptr_from_bits(obj_bits) {
-                raise_attribute_miss(_py, obj_ptr, name_bits, &attr_name);
-            } else {
-                attr_error_with_obj(
-                    _py,
-                    object_type_name(_py, TypeNameForm::TpName, obj_bits),
-                    &attr_name,
-                    obj_bits,
-                );
-            }
+        AttributeLookup::Missing => {
+            unsafe { raise_attribute_miss(_py, obj_bits, name_bits) };
             Err(())
-        },
+        }
     }
 }
 

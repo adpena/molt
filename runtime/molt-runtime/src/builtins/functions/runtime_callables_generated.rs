@@ -60,6 +60,8 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::ast_nodes::ast_reduce;
     pub(crate) use crate::builtins::ast_nodes::ast_replace;
     pub(crate) use crate::builtins::ast_nodes::ast_repr;
+    pub(crate) use crate::builtins::attributes::alias_attrs::generic_alias_dir;
+    pub(crate) use crate::builtins::attributes::alias_attrs::generic_alias_getattribute;
     pub(crate) use crate::builtins::attributes::molt_code_positions;
     pub(crate) use crate::builtins::attributes::scalar_attrs::numeric_member_get;
     pub(crate) use crate::builtins::collections::default_dict::defaultdict_copy;

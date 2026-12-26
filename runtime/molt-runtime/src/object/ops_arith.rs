@@ -2069,15 +2069,18 @@ pub(crate) fn molt_trunc_attached_body(_py: &crate::PyToken<'_>, val_bits: u64) 
             }
             return bigint_bits(_py, big);
         }
-        if let Some(ptr) = maybe_ptr_from_bits(val_bits) {
+        if maybe_ptr_from_bits(val_bits).is_some() {
             unsafe {
-                let trunc_name_bits = crate::NameId::DunderTrunc.bits(_py);
-                if let Some(call_bits) =
-                    match attr_lookup_ptr(_py, ptr, trunc_name_bits).into_result() {
-                        Ok(value) => value,
-                        Err(()) => return MoltObject::none().bits(),
-                    }
+                if let Some(call_bits) = match crate::builtins::attr::lookup_special_method(
+                    _py,
+                    val_bits,
+                    crate::NameId::DunderTrunc,
+                )
+                .into_result()
                 {
+                    Ok(value) => value,
+                    Err(()) => return MoltObject::none().bits(),
+                } {
                     let res_bits = call_callable0(_py, call_bits);
                     dec_ref_bits(_py, call_bits);
                     return res_bits;
@@ -2400,13 +2403,15 @@ pub(crate) fn molt_invert_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u
             }
             return bigint_bits(_py, res);
         }
-        if let Some(ptr) = maybe_ptr_from_bits(val)
-            && let Some(name_bits) = crate::NameId::DunderInvert.owned_bits(_py)
-        {
+        if maybe_ptr_from_bits(val).is_some() {
             unsafe {
-                let call_bits = attr_lookup_ptr(_py, ptr, name_bits).into_result();
-                dec_ref_bits(_py, name_bits);
-                let call_bits = match call_bits {
+                let call_bits = match crate::builtins::attr::lookup_special_method(
+                    _py,
+                    val,
+                    crate::NameId::DunderInvert,
+                )
+                .into_result()
+                {
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 };

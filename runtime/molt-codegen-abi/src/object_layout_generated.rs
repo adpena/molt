@@ -2829,6 +2829,11 @@ pub enum WrapperMemberSelector {
     CoroutineFrame = 13,
     CoroutineCode = 14,
     CoroutineAwait = 15,
+    AliasOrigin = 16,
+    AliasArguments = 17,
+    AliasParameters = 18,
+    AliasUnpacked = 19,
+    AliasUnpackedTupleArguments = 20,
 }
 impl WrapperMemberSelector {
     pub const fn from_abi(value: u32) -> Option<Self> {
@@ -2848,6 +2853,11 @@ impl WrapperMemberSelector {
             13 => Some(Self::CoroutineFrame),
             14 => Some(Self::CoroutineCode),
             15 => Some(Self::CoroutineAwait),
+            16 => Some(Self::AliasOrigin),
+            17 => Some(Self::AliasArguments),
+            18 => Some(Self::AliasParameters),
+            19 => Some(Self::AliasUnpacked),
+            20 => Some(Self::AliasUnpackedTupleArguments),
             _ => None,
         }
     }
@@ -2996,6 +3006,11 @@ pub const NATIVE_DESCRIPTOR_STORAGE_ABI: u64 = crate::fingerprint_words([
     SentinelMember::Module as u64,
     SentinelMember::Name as u64,
     WrapperMemberSelector::Abstract as u64,
+    WrapperMemberSelector::AliasArguments as u64,
+    WrapperMemberSelector::AliasOrigin as u64,
+    WrapperMemberSelector::AliasParameters as u64,
+    WrapperMemberSelector::AliasUnpacked as u64,
+    WrapperMemberSelector::AliasUnpackedTupleArguments as u64,
     WrapperMemberSelector::CoroutineAwait as u64,
     WrapperMemberSelector::CoroutineCode as u64,
     WrapperMemberSelector::CoroutineFrame as u64,
@@ -7824,12 +7839,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xe24cafd75528ecc2;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8d13cd6d03aea2bf;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_e24cafd75528ecc2_", $mode)
+        concat!("molt_generated_object_abi_8d13cd6d03aea2bf_", $mode)
     };
 }

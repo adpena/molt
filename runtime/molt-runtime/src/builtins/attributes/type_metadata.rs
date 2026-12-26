@@ -114,12 +114,23 @@ pub(crate) unsafe fn write(
     value: Option<u64>,
 ) -> Result<(), ()> {
     unsafe {
+        if field == Field::Class
+            && !obj_from_bits(receiver)
+                .as_ptr()
+                .is_some_and(|ptr| object_type_id(ptr) == crate::TYPE_ID_FOREIGN)
+        {
+            let Some(value) = value else {
+                raise_exception::<()>(
+                    py,
+                    BuiltinExc::TypeError,
+                    "can't delete __class__ attribute",
+                );
+                return Err(());
+            };
+            return crate::builtins::types::object_set_class(py, receiver, value);
+        }
         let Some(ptr) = obj_from_bits(receiver).as_ptr() else {
-            raise_exception::<()>(
-                py,
-                BuiltinExc::TypeError,
-                "__class__ assignment only supported for mutable types or ModuleType subclasses",
-            );
+            raise_exception::<()>(py, BuiltinExc::TypeError, "type metadata requires a type");
             return Err(());
         };
         if object_type_id(ptr) == crate::TYPE_ID_FOREIGN {
@@ -150,17 +161,6 @@ pub(crate) unsafe fn write(
                 return Err(());
             }
             return Ok(());
-        }
-        if field == Field::Class {
-            let Some(value) = value else {
-                raise_exception::<()>(
-                    py,
-                    BuiltinExc::TypeError,
-                    "can't delete __class__ attribute",
-                );
-                return Err(());
-            };
-            return crate::builtins::types::object_set_class(py, ptr, value);
         }
         if object_type_id(ptr) != TYPE_ID_TYPE {
             raise_exception::<()>(py, BuiltinExc::TypeError, "type metadata requires a type");

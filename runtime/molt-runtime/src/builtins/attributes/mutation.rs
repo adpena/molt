@@ -376,6 +376,53 @@ unsafe fn apply_descriptor_mutation(
     }
 }
 
+/// The write to an object that has no dictionary and no field of its own. A
+/// data descriptor of the class can still take it.
+unsafe fn write_without_dictionary(
+    py: &PyToken<'_>,
+    object: u64,
+    attribute: MutationAttribute<'_>,
+    mutation: DescriptorMutation,
+) -> Result<(), ()> {
+    unsafe {
+        let class = molt_runtime_core::ProtectedRuntimeValue::retain(
+            py.core_token(),
+            type_of_bits(py, object),
+        );
+        let class_attribute = match obj_from_bits(class.bits())
+            .as_ptr()
+            .filter(|class| object_type_id(*class) == TYPE_ID_TYPE)
+        {
+            Some(class) => class_attr_lookup_raw_mro(py, class, attribute.bits)?,
+            None => None,
+        };
+        if let Some(descriptor) = class_attribute
+            && apply_descriptor_mutation(py, descriptor, object, mutation)?
+        {
+            return Ok(());
+        }
+        refuse_without_dictionary(py, object, attribute.text, class_attribute.is_some())
+    }
+}
+
+/// `PyObject_GenericSetAttr` names an attribute of the class read-only, and
+/// says that any other name does not exist. A delete has the same two texts.
+fn refuse_without_dictionary(
+    py: &PyToken<'_>,
+    object: u64,
+    name: &str,
+    class_has_name: bool,
+) -> Result<(), ()> {
+    let type_name = object_type_name(py, TypeNameForm::TpName100, object);
+    if class_has_name {
+        let message = format!("'{type_name}' object attribute '{name}' is read-only");
+        raise_exception::<()>(py, BuiltinExc::AttributeError, &message);
+    } else {
+        setattr_no_attr_error_with_obj(py, type_name, name, object);
+    }
+    Err(())
+}
+
 /// Validate and replace a Python function's code through its native getset.
 /// Direct descriptor calls and ordinary attribute writes share this transaction:
 /// callable ABI, closure shape, and ownership are checked before publication.
@@ -967,11 +1014,6 @@ unsafe fn set_attr_ptr_with_name(
             }
             return crate::object::field_storage::set_item(_py, obj_ptr, attr_bits, val_bits);
         }
-        if type_id == TYPE_ID_CODE {
-            attr_error(_py, "code", attr_name);
-            return Err(());
-        }
-
         if crate::object::heap_kind_has_class_shape(type_id)
             || crate::object::native_instance::has_fields(obj_ptr)
             || !crate::object::instance_dict_bits_ptr(obj_ptr).is_null()
@@ -995,17 +1037,12 @@ unsafe fn set_attr_ptr_with_name(
             let result = object_setattr_raw(_py, obj_ptr, attribute, val_bits);
             return result;
         }
-        setattr_no_attr_error_with_obj(
+        write_without_dictionary(
             _py,
-            object_type_name(
-                _py,
-                TypeNameForm::TpName100,
-                MoltObject::from_ptr(obj_ptr).bits(),
-            ),
-            attr_name,
             MoltObject::from_ptr(obj_ptr).bits(),
-        );
-        Err(())
+            attribute,
+            DescriptorMutation::Set(val_bits),
+        )
     }
 }
 
@@ -1330,21 +1367,12 @@ unsafe fn del_attr_ptr_with_access(
             }
             return object_delattr_raw(_py, obj_ptr, attribute);
         }
-        // Final fallthrough: DEL of a missing attribute on a no-`__dict__` heap
-        // builtin (str/tuple/bytes/frozenset/...). CPython routes del through the
-        // generic-setattr-with-NULL path, so the message carries the same
-        // version-gated "no __dict__ for setting new attributes" clause (3.13+).
-        setattr_no_attr_error_with_obj(
+        write_without_dictionary(
             _py,
-            object_type_name(
-                _py,
-                TypeNameForm::TpName100,
-                MoltObject::from_ptr(obj_ptr).bits(),
-            ),
-            attr_name,
             MoltObject::from_ptr(obj_ptr).bits(),
-        );
-        Err(())
+            attribute,
+            DescriptorMutation::Delete,
+        )
     }
 }
 
@@ -1368,27 +1396,17 @@ pub(crate) unsafe fn object_setattr_raw(
         {
             return Ok(());
         }
-        let _header = header_from_obj_ptr(obj_ptr);
-        if object_type_id(obj_ptr) == TYPE_ID_OBJECT
-            && crate::object::object_shape_is_task(crate::object::object_shape_id(obj_ptr))
+        // Without room for one field there is no storage and no dictionary.
+        if object_payload_size(obj_ptr) < std::mem::size_of::<u64>()
+            || (object_type_id(obj_ptr) == TYPE_ID_OBJECT
+                && crate::object::object_shape_is_task(crate::object::object_shape_id(obj_ptr)))
         {
-            attr_error_with_obj(
+            return write_without_dictionary(
                 _py,
-                "object",
-                attr_name,
                 MoltObject::from_ptr(obj_ptr).bits(),
+                attribute,
+                DescriptorMutation::Set(val_bits),
             );
-            return Err(());
-        }
-        let payload = object_payload_size(obj_ptr);
-        if payload < std::mem::size_of::<u64>() {
-            attr_error_with_obj(
-                _py,
-                "object",
-                attr_name,
-                MoltObject::from_ptr(obj_ptr).bits(),
-            );
-            return Err(());
         }
         let class_bits = type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits());
         // The hash of the name and the equality of a stored key are user code.
@@ -1398,9 +1416,10 @@ pub(crate) unsafe fn object_setattr_raw(
             .as_ptr()
             .filter(|class| object_type_id(*class) == TYPE_ID_TYPE);
         let mut slots_info = None;
+        let mut class_attribute = None;
         if let Some(class_ptr) = class_ptr {
             slots_info = class_slots_info(_py, class_ptr);
-            let class_attribute = class_attr_lookup_raw_mro(_py, class_ptr, attr_bits)?;
+            class_attribute = class_attr_lookup_raw_mro(_py, class_ptr, attr_bits)?;
             if let Some(desc_bits) = class_attribute
                 && apply_descriptor_mutation(
                     _py,
@@ -1430,17 +1449,12 @@ pub(crate) unsafe fn object_setattr_raw(
             );
         }
         if slots_info.is_none_or(|info| !info.allows_dict) {
-            // `__slots__` instance (no `__dict__`) rejecting a non-slot attribute
-            // via the `setattr()` builtin path: version-gated no-`__dict__` SET
-            // message (3.13+), matching `molt_set_attr_generic`.
-            let type_label = class_type_name(_py, TypeNameForm::TpName100, class_bits);
-            setattr_no_attr_error_with_obj(
+            return refuse_without_dictionary(
                 _py,
-                type_label,
-                attr_name,
                 MoltObject::from_ptr(obj_ptr).bits(),
+                attr_name,
+                class_attribute.is_some(),
             );
-            return Err(());
         }
         crate::object::field_storage::set_item(_py, obj_ptr, attr_bits, val_bits)
     }
@@ -1466,35 +1480,17 @@ unsafe fn object_delattr_raw(
             return Ok(());
         }
         let obj_bits = MoltObject::from_ptr(obj_ptr).bits();
-        let _header = header_from_obj_ptr(obj_ptr);
-        if object_type_id(obj_ptr) == TYPE_ID_OBJECT
-            && crate::object::object_shape_is_task(crate::object::object_shape_id(obj_ptr))
+        // Without room for one field there is no storage and no dictionary.
+        if object_payload_size(obj_ptr) < std::mem::size_of::<u64>()
+            || (object_type_id(obj_ptr) == TYPE_ID_OBJECT
+                && crate::object::object_shape_is_task(crate::object::object_shape_id(obj_ptr)))
         {
-            attr_error_with_obj(
+            return write_without_dictionary(
                 _py,
-                object_type_name(
-                    _py,
-                    TypeNameForm::TpName100,
-                    MoltObject::from_ptr(obj_ptr).bits(),
-                ),
-                attr_name,
-                obj_bits,
+                MoltObject::from_ptr(obj_ptr).bits(),
+                attribute,
+                DescriptorMutation::Delete,
             );
-            return Err(());
-        }
-        let payload = object_payload_size(obj_ptr);
-        if payload < std::mem::size_of::<u64>() {
-            attr_error_with_obj(
-                _py,
-                object_type_name(
-                    _py,
-                    TypeNameForm::TpName100,
-                    MoltObject::from_ptr(obj_ptr).bits(),
-                ),
-                attr_name,
-                obj_bits,
-            );
-            return Err(());
         }
         let class_bits = type_of_bits(_py, MoltObject::from_ptr(obj_ptr).bits());
         // The hash of the name and the equality of a stored key are user code.
@@ -1552,13 +1548,7 @@ unsafe fn object_delattr_raw(
                     && class_slots_info(_py, class_ptr).is_some_and(|info| !info.allows_dict)
             });
         if slots_only {
-            setattr_no_attr_error_with_obj(
-                _py,
-                class_type_name(_py, TypeNameForm::TpName100, class_bits),
-                attr_name,
-                obj_bits,
-            );
-            return Err(());
+            return refuse_without_dictionary(_py, obj_bits, attr_name, class_attribute.is_some());
         }
         // A dict-backed instance's failed delete records `name` and `obj`
         // from CPython 3.15; through 3.14 both stay None.
@@ -1859,16 +1849,10 @@ pub(crate) fn mutate_attr_name(
         let _name_owner = crate::PtrDropGuard::new(py, name_ptr);
         let attribute =
             string_obj_to_owned(obj_from_bits(name)).unwrap_or_else(|| "<attr>".to_string());
-        let Some(object_ptr) = maybe_ptr_from_bits(object) else {
-            setattr_no_attr_error_with_obj(
-                py,
-                object_type_name(py, TypeNameForm::TpName100, object),
-                &attribute,
-                object,
-            );
-            return Err(());
-        };
         let attribute = MutationAttribute::new(name, &attribute);
+        let Some(object_ptr) = maybe_ptr_from_bits(object) else {
+            return write_without_dictionary(py, object, attribute, mutation);
+        };
         match mutation {
             DescriptorMutation::Set(value) => {
                 set_attr_ptr_with_name(py, object_ptr, attribute, value, access)

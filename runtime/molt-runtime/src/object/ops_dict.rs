@@ -275,14 +275,9 @@ unsafe fn dict_update_mapping_only(py: &PyToken<'_>, target_bits: u64, source: u
         MergeOutcome::Error => false,
         MergeOutcome::NotMapping => {
             if !exception_pending(py) {
-                let Some(ptr) = obj_from_bits(source).as_ptr() else {
-                    return raise_exception(py, BuiltinExc::TypeError, "expected dictionary");
-                };
                 let name = crate::NameId::Keys.bits(py);
                 if name != 0 {
-                    unsafe {
-                        crate::builtins::attributes::raise_attribute_miss(py, ptr, name, "keys")
-                    };
+                    unsafe { crate::builtins::attributes::raise_attribute_miss(py, source, name) };
                 }
             }
             false
