@@ -245,7 +245,8 @@ pub(super) unsafe fn builtin_call_binding(
                             eprintln!("{:?}", std::backtrace::Backtrace::force_capture());
                         }
                     }
-                    bind_builtin_type_new_init(_py, args, _storage)
+                    let init = fn_ptr == fn_key!(molt_type_init);
+                    bind_builtin_type_new_init(_py, args, _storage, init)
                 },
             ));
         }
@@ -1076,98 +1077,47 @@ unsafe fn bind_builtin_named<'guard>(
     }
 }
 
+/// `type.__new__` and `type.__init__` read positional arguments only. Each
+/// keyword is a class keyword, also one with the name of an argument.
 unsafe fn bind_builtin_type_new_init<'guard>(
     _py: &'guard PyToken<'guard>,
     args: &CallArgumentView<'_>,
     storage: &mut BuiltinArgumentStorage<'guard>,
+    init: bool,
 ) -> Option<Vec<u64>> {
-    unsafe {
-        if args.pos.is_empty() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "missing required argument 'cls'",
-            );
-        }
-        let mut values: [Option<u64>; 3] = [None, None, None];
-        for (idx, val) in args.pos.iter().copied().enumerate().skip(1) {
-            let pos_idx = idx - 1;
-            if pos_idx >= values.len() {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "too many positional arguments",
-                );
-            }
-            values[pos_idx] = Some(val);
-        }
-        let mut extra_pairs: Vec<u64> = Vec::new();
-        for (name_bits, val_bits) in args
-            .kw_names
-            .iter()
-            .copied()
-            .zip(args.kw_values.iter().copied())
-        {
-            let name_obj = obj_from_bits(name_bits);
-            let Some(name_ptr) = name_obj.as_ptr() else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "keywords must be strings",
-                );
-            };
-            if object_type_id(name_ptr) != TYPE_ID_STRING {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "keywords must be strings",
-                );
-            }
-            let name_str = string_obj_to_owned(name_obj).unwrap_or_else(|| "?".to_string());
-            let slot = match name_str.as_str() {
-                "name" => Some(0usize),
-                "bases" => Some(1usize),
-                "dict" | "namespace" => Some(2usize),
-                _ => None,
-            };
-            if let Some(idx) = slot {
-                if values[idx].is_some() {
-                    let msg = format!("got multiple values for argument '{name_str}'");
-                    return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-                }
-                values[idx] = Some(val_bits);
-            } else {
-                extra_pairs.push(name_bits);
-                extra_pairs.push(val_bits);
-            }
-        }
-        let names = ["name", "bases", "dict"];
-        for (idx, val) in values.iter().enumerate() {
-            if val.is_none() {
-                if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_TYPE_NEW_INIT) {
-                    eprintln!(
-                        "molt bind: type.__new__/__init__ missing {} (pos_len={} kw_len={})",
-                        names[idx],
-                        args.pos.len(),
-                        args.kw_names.len(),
-                    );
-                }
-                let msg = format!("missing required argument '{}'", names[idx]);
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-        }
-        let mut out = vec![args.pos[0]];
-        for val in values.into_iter().flatten() {
-            out.push(val);
-        }
-        if extra_pairs.is_empty() {
-            out.push(MoltObject::none().bits());
-            return Some(out);
-        }
-        let dict_ptr = alloc_dict_with_pairs(_py, &extra_pairs);
-        out.push(storage.own(_py, dict_ptr)?);
-        Some(out)
+    let none = MoltObject::none().bits();
+    let count = args.pos.len().saturating_sub(1);
+    let refusal = match (init, count) {
+        (_, 3) => None,
+        (true, 1) if args.kw_names.is_empty() => None,
+        (true, 1) => Some("type.__init__() takes no keyword arguments".to_owned()),
+        (true, _) => Some("type.__init__() takes 1 or 3 arguments".to_owned()),
+        (false, _) => Some(format!(
+            "type.__new__() takes exactly 3 arguments ({count} given)"
+        )),
+    };
+    if let Some(message) = refusal {
+        return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
     }
+    let mut out = args.pos.to_vec();
+    out.resize(4, none);
+    if args.kw_names.is_empty() {
+        out.push(none);
+        return Some(out);
+    }
+    let mut pairs = Vec::with_capacity(args.kw_names.len() * 2);
+    for (&name, &value) in args.kw_names.iter().zip(args.kw_values) {
+        if !obj_from_bits(name)
+            .as_ptr()
+            .is_some_and(|name| unsafe { object_type_id(name) } == TYPE_ID_STRING)
+        {
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, "keywords must be strings");
+        }
+        pairs.extend([name, value]);
+    }
+    let keywords = alloc_dict_with_pairs(_py, &pairs);
+    out.push(storage.own(_py, keywords)?);
+    Some(out)
 }
 
 unsafe fn bind_builtin_list_sort<'guard>(

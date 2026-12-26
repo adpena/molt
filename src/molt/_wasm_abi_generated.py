@@ -32094,6 +32094,7 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     '__molt_path_alloc_tuple': RuntimeExecutionAbi('Attached', '__molt_path_alloc_tuple__molt_context_afedb655e4762d16'),
     '__molt_path_bytes_like_slice': RuntimeExecutionAbi('Boundary', '__molt_path_bytes_like_slice'),
     '__molt_path_dec_ref_bits': RuntimeExecutionAbi('Attached', '__molt_path_dec_ref_bits__molt_context_afedb655e4762d16'),
+    '__molt_path_dir_fd': RuntimeExecutionAbi('Attached', '__molt_path_dir_fd__molt_context_afedb655e4762d16'),
     '__molt_path_exception_pending': RuntimeExecutionAbi('Attached', '__molt_path_exception_pending__molt_context_afedb655e4762d16'),
     '__molt_path_fspath_bits': RuntimeExecutionAbi('Attached', '__molt_path_fspath_bits__molt_context_afedb655e4762d16'),
     '__molt_path_inc_ref_bits': RuntimeExecutionAbi('Attached', '__molt_path_inc_ref_bits__molt_context_afedb655e4762d16'),

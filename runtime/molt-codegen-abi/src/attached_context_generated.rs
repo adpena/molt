@@ -239,6 +239,7 @@ macro_rules! attached_symbol {
     ("__molt_path_alloc_string") => { "__molt_path_alloc_string__molt_context_afedb655e4762d16" };
     ("__molt_path_alloc_tuple") => { "__molt_path_alloc_tuple__molt_context_afedb655e4762d16" };
     ("__molt_path_dec_ref_bits") => { "__molt_path_dec_ref_bits__molt_context_afedb655e4762d16" };
+    ("__molt_path_dir_fd") => { "__molt_path_dir_fd__molt_context_afedb655e4762d16" };
     ("__molt_path_exception_pending") => { "__molt_path_exception_pending__molt_context_afedb655e4762d16" };
     ("__molt_path_fspath_bits") => { "__molt_path_fspath_bits__molt_context_afedb655e4762d16" };
     ("__molt_path_inc_ref_bits") => { "__molt_path_inc_ref_bits__molt_context_afedb655e4762d16" };

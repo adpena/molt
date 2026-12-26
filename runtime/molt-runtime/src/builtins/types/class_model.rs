@@ -426,6 +426,28 @@ pub(crate) fn molt_type_new_attached_body(
         else {
             return MoltObject::none().bits();
         };
+        // `type.__new__` chooses the metaclass itself. A winner with its own
+        // `__new__` makes the class.
+        if class_construction::refuse_unresolved_bases(_py, &bases_vec).is_err() {
+            return MoltObject::none().bits();
+        }
+        let Some(winner_bits) = class_construction::calculate_metaclass(_py, cls_bits, &bases_vec)
+        else {
+            return MoltObject::none().bits();
+        };
+        let winner_ptr = obj_from_bits(winner_bits).as_ptr().expect("a metaclass");
+        let _winner_owner = crate::PtrDropGuard::new(_py, winner_ptr);
+        let mut cls_bits = cls_bits;
+        // The layout check below refuses a base with foreign class storage.
+        if winner_bits != cls_bits && unsafe { object_type_id(winner_ptr) } == TYPE_ID_TYPE {
+            let operands = [name_bits, bases_bits, namespace_bits];
+            match unsafe {
+                crate::call::bind::call_overridden_type_new(_py, winner_ptr, &operands, kwargs_bits)
+            } {
+                Some(result) => return result,
+                None => cls_bits = winner_bits,
+            }
+        }
 
         let kwargs_obj = obj_from_bits(kwargs_bits);
         // Keep the canonical snapshot alive through namespace mutations and callbacks.

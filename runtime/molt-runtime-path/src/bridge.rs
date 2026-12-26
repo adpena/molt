@@ -267,10 +267,25 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_path_dir_fd")]
+    fn __molt_path_dir_fd(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_index_c_int")]
     fn __molt_path_index_c_int(__molt_context: u64, bits: u64, out: *mut i32) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_path_index_i64")]
     fn __molt_path_index_i64(__molt_context: u64, bits: u64, out: *mut i64) -> i32;
+}
+
+/// A `dir_fd` argument: `Ok(None)` for `None`, else the descriptor.
+pub fn dir_fd_from_obj(py: &CoreGilToken, bits: u64) -> Result<Option<i32>, u64> {
+    if molt_runtime_core::obj_from_bits(bits).is_none() {
+        return Ok(None);
+    }
+    let mut value = 0;
+    if unsafe { __molt_path_dir_fd(py.attached_context(), bits, &mut value) } != 0 {
+        Ok(Some(value))
+    } else {
+        Err(MoltObject::none().bits())
+    }
 }
 
 pub fn index_c_int_from_obj(_py: &CoreGilToken, bits: u64) -> Option<i32> {

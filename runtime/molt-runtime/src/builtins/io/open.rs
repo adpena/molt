@@ -413,15 +413,7 @@ impl FileTarget {
     /// every other one for a path.
     fn read(py: &PyToken<'_>, file: u64) -> Result<Self, u64> {
         let failed = || MoltObject::none().bits();
-        let object = obj_from_bits(file);
-        if object.as_bool().is_some()
-            && crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
-            && !crate::builtins::warnings_ext::emit_runtime_warning(
-                py,
-                "bool is used as a file descriptor",
-                BuiltinExc::RuntimeWarning,
-            )
-        {
+        if !crate::builtins::numbers::admit_descriptor_object(py, file) {
             return Err(failed());
         }
         let named = is_exact_name(py, file);

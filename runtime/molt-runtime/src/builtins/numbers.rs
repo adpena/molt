@@ -819,8 +819,23 @@ pub(crate) fn index_c_int_from_obj(
     })
 }
 
+/// From 3.13 CPython warns before it reads a bool as a file descriptor. False
+/// says that the warning became an error.
+pub(crate) fn admit_descriptor_object(py: &PyToken<'_>, bits: u64) -> bool {
+    obj_from_bits(bits).as_bool().is_none()
+        || !crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
+        || crate::builtins::warnings_ext::emit_runtime_warning(
+            py,
+            "bool is used as a file descriptor",
+            BuiltinExc::RuntimeWarning,
+        )
+}
+
 /// CPython's `_fd_converter` for a `dir_fd` that is not `None`.
 pub(crate) fn dir_fd_from_obj(py: &PyToken<'_>, bits: u64) -> Option<std::os::raw::c_int> {
+    if !admit_descriptor_object(py, bits) {
+        return None;
+    }
     let refusal = LazyMessage(|| {
         format!(
             "argument should be integer or None, not {}",

@@ -2505,23 +2505,11 @@ fn at_path_to_cstring(_py: &CoreGilToken, path: &Path) -> Result<std::ffi::CStri
     }
 }
 
-/// Resolve a `dir_fd` NaN-boxed argument to a libc fd for the `*at` family.
-/// `None` -> platform `libc::AT_FDCWD`; non-integer -> `TypeError`.
+/// A `dir_fd` argument for the `*at` family. `None` is `libc::AT_FDCWD`.
 #[cfg(all(not(target_arch = "wasm32"), unix))]
 #[inline]
 fn at_resolve_dir_fd(_py: &CoreGilToken, dir_fd_bits: u64) -> Result<libc::c_int, u64> {
-    let obj = obj_from_bits(dir_fd_bits);
-    if obj.is_none() {
-        return Ok(libc::AT_FDCWD);
-    }
-    match to_i64(obj) {
-        Some(fd) => Ok(fd as libc::c_int),
-        None => Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            "an integer is required",
-        )),
-    }
+    dir_fd_from_obj(_py, dir_fd_bits).map(|fd| fd.unwrap_or(libc::AT_FDCWD))
 }
 
 /// `os.readlink(path, dir_fd=...)` → str or bytes, matching the path flavor.
@@ -2535,20 +2523,9 @@ pub fn molt_os_readlink_at_attached_body(
             Ok(path) => path,
             Err(error) => return error,
         };
-        let directory = obj_from_bits(dir_fd_bits);
-        let dir_fd = if directory.is_none() {
-            None
-        } else {
-            match to_i64(directory).and_then(|value| libc::c_int::try_from(value).ok()) {
-                Some(value) => Some(value),
-                None => {
-                    return raise_exception::<u64>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "an integer is required",
-                    );
-                }
-            }
+        let dir_fd = match dir_fd_from_obj(_py, dir_fd_bits) {
+            Ok(value) => value,
+            Err(error) => return error,
         };
         #[cfg(unix)]
         let default_directory = dir_fd.is_none() || dir_fd == Some(libc::AT_FDCWD);

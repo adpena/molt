@@ -123,6 +123,89 @@ pub(crate) fn call_with_kwargs(
     unsafe { crate::call::bind::call_bind_capi(_py, callable_bits, None, positional, mapping) }
 }
 
+/// CPython's `_PyType_CalculateMetaclass`: the most derived class among
+/// `metaclass` and the classes of `bases`. The answer is owned; `None` leaves
+/// the error set.
+pub(super) fn calculate_metaclass(py: &PyToken<'_>, metaclass: u64, bases: &[u64]) -> Option<u64> {
+    inc_ref_bits(py, metaclass);
+    let mut winner = metaclass;
+    for &base in bases {
+        let candidate = class_model::type_of_owned(py, base);
+        // `Some(true)` takes the candidate, `Some(false)` keeps the winner.
+        let choice = if exception_pending(py) {
+            None
+        } else {
+            let relation = unsafe {
+                try_is_real_subtype(py, winner, candidate).and_then(|keeps| {
+                    if keeps {
+                        return Ok(Some(false));
+                    }
+                    let takes = try_is_real_subtype(py, candidate, winner)?;
+                    Ok(takes.then_some(true))
+                })
+            };
+            match relation {
+                Ok(Some(choice)) => Some(choice),
+                Ok(None) => {
+                    raise_exception::<()>(
+                        py,
+                        BuiltinExc::TypeError,
+                        "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases",
+                    );
+                    None
+                }
+                Err(()) => {
+                    crate::cpython_abi_hooks::propagate_native_failure(py, "metaclass relation");
+                    None
+                }
+            }
+        };
+        match choice {
+            Some(true) => dec_ref_bits(py, std::mem::replace(&mut winner, candidate)),
+            Some(false) => dec_ref_bits(py, candidate),
+            None => {
+                dec_ref_bits(py, candidate);
+                dec_ref_bits(py, winner);
+                return None;
+            }
+        }
+    }
+    Some(winner)
+}
+
+/// `type.__new__` takes real bases only. A value that stands for other bases
+/// goes through `types.new_class` or a class statement first.
+pub(super) fn refuse_unresolved_bases(py: &PyToken<'_>, bases: &[u64]) -> Result<(), ()> {
+    for &base in bases {
+        match unsafe { try_is_real_instance(py, base, builtin_classes(py).type_obj) } {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(()) => {
+                crate::cpython_abi_hooks::propagate_native_failure(py, "base type");
+                return Err(());
+            }
+        }
+        let name = crate::NameId::DunderMroEntries.bits(py);
+        if exception_pending(py) {
+            return Err(());
+        }
+        match crate::lookup_attribute(py, base, name) {
+            crate::AttributeLookup::Missing => {}
+            crate::AttributeLookup::Error => return Err(()),
+            crate::AttributeLookup::Found(entries) => {
+                dec_ref_bits(py, entries);
+                raise_exception::<()>(
+                    py,
+                    BuiltinExc::TypeError,
+                    "type() doesn't support MRO entry resolution; use types.new_class()",
+                );
+                return Err(());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn resolve_bases_impl(_py: &PyToken<'_>, bases_bits: u64) -> u64 {
     let Some(bases_tuple_bits) = (unsafe { tuple_from_iter_bits(_py, bases_bits) }) else {
         return MoltObject::none().bits();
@@ -371,62 +454,14 @@ fn prepare_class_impl(
             dec_ref_bits(_py, kwds_copy_bits);
             return None;
         };
-        for base_bits in bases.iter().copied() {
-            let base_meta_bits = class_model::type_of_owned(_py, base_bits);
-            if exception_pending(_py) {
-                dec_ref_bits(_py, base_meta_bits);
-                dec_ref_bits(_py, bases_tuple_bits);
-                dec_ref_bits(_py, winner_bits);
-                dec_ref_bits(_py, kwds_copy_bits);
-                return None;
-            }
-            let _base_meta_owner = crate::PtrDropGuard::new(
-                _py,
-                obj_from_bits(base_meta_bits)
-                    .as_ptr()
-                    .expect("owned actual type"),
-            );
-            let relation = unsafe {
-                try_is_real_subtype(_py, winner_bits, base_meta_bits).and_then(|wins| {
-                    if wins {
-                        Ok((true, false))
-                    } else {
-                        try_is_real_subtype(_py, base_meta_bits, winner_bits)
-                            .map(|promote| (false, promote))
-                    }
-                })
-            };
-            let (wins, promote) = match relation {
-                Ok(value) => value,
-                Err(()) => {
-                    crate::cpython_abi_hooks::propagate_native_failure(_py, "metaclass relation");
-                    dec_ref_bits(_py, bases_tuple_bits);
-                    dec_ref_bits(_py, winner_bits);
-                    dec_ref_bits(_py, kwds_copy_bits);
-                    return None;
-                }
-            };
-            if wins {
-                continue;
-            }
-            if promote {
-                // Both identities are owned; promotion acquires the reference
-                // that survives this iteration's base-metaclass owner.
-                inc_ref_bits(_py, base_meta_bits);
-                dec_ref_bits(_py, winner_bits);
-                winner_bits = base_meta_bits;
-                continue;
-            }
+        let winner = calculate_metaclass(_py, winner_bits, &bases);
+        dec_ref_bits(_py, winner_bits);
+        let Some(winner) = winner else {
             dec_ref_bits(_py, bases_tuple_bits);
-            dec_ref_bits(_py, winner_bits);
             dec_ref_bits(_py, kwds_copy_bits);
-            let _ = raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases",
-            );
             return None;
-        }
+        };
+        winner_bits = winner;
         dec_ref_bits(_py, bases_tuple_bits);
     }
 
