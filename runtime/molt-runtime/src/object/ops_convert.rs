@@ -566,11 +566,9 @@ pub(crate) fn molt_float_new_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let builtins = builtin_classes(_py);
-        let Some((_, cls_ptr)) = crate::builtins::type_ops::native_constructor_receiver(
-            _py,
-            builtins.float,
-            Some(cls_bits),
-        ) else {
+        let Some((_, cls_ptr)) =
+            crate::builtins::type_ops::native_subtype(_py, builtins.float, Some(cls_bits))
+        else {
             return MoltObject::none().bits();
         };
         if unsafe { crate::object::class_finish_definition(_py, cls_ptr) }.is_err() {
@@ -1319,11 +1317,9 @@ pub(crate) fn molt_int_new_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let builtins = builtin_classes(_py);
-        let Some((_, cls_ptr)) = crate::builtins::type_ops::native_constructor_receiver(
-            _py,
-            builtins.int,
-            Some(cls_bits),
-        ) else {
+        let Some((_, cls_ptr)) =
+            crate::builtins::type_ops::native_subtype(_py, builtins.int, Some(cls_bits))
+        else {
             return MoltObject::none().bits();
         };
         if unsafe { crate::object::class_finish_definition(_py, cls_ptr) }.is_err() {

@@ -124,16 +124,7 @@ permission to omit cells or raise every timeout without diagnosis.
    or admission leaves no partial distribution at the requested output path.
    The bundle
    ships them under `runtime/<cell-id>/`, declared in
-   `release-compiler-source.json`. The same manifest binds
-   `share/molt/stdlib-source-summaries.zip`. The release builder derives namespace
-   syntax, line identities and initializer requests from the sealed stdlib sources for each
-   supported guest Python target. Initializer requests use the compiler's
-   import-scan record key and codec. They are produced for the bundle's native
-   platform, WASI, and source targets without a selected OS. A cold installed
-   build reuses a matching request under the exact parser and namespace premise
-   and resolves it against the importing program's topology. Import graph
-   publication uses the shipped line identity when the parser, source digest,
-   package and Python target agree.
+   `release-compiler-source.json`.
    `COMPILER_BUNDLE_DIRECTORIES` in
    `molt.compiler_distribution` owns the top-level directory projection; the
    bundle builder checks it and the Homebrew renderer consumes it. Installers

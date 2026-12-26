@@ -151,11 +151,15 @@ fn pending_native_clear_reports_inner_runtime_error_and_preserves_both_outer_cha
         let runtime = exception_bits(py, crate::BuiltinExc::ValueError);
         let c_error = exception_bits(py, crate::BuiltinExc::LookupError);
         let inner = exception_bits(py, crate::BuiltinExc::TypeError);
-        let mut kind: PyTypeObject = unsafe { std::mem::zeroed() };
-        kind.tp_name = c"ClearCallback".as_ptr();
+        // Any lookup on the object readies its type, and `object` then knows the
+        // type by its address. The fixture withdraws that address at its end.
+        let mut kind = super::native_test_fixture::NativeType::subtype(
+            &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type,
+            c"ClearCallback",
+        );
         kind.tp_clear = Some(clear_raises_runtime_error);
         let mut callback = ClearCallback {
-            object: PyObject::new(1, &raw mut kind),
+            object: PyObject::new(1, &raw mut *kind),
             raised: inner,
         };
         unsafe {

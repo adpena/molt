@@ -54,8 +54,8 @@ change. Other roadmaps link there. Check owner, evidence and closure before resc
   including tools and tests.
 - **Python.** `docs/spec/areas/compat/contracts/verified_subset_contract.md` owns behavior.
   `docs/spec/areas/compat/contracts/dynamic_execution_policy_contract.md` (0216) owns exclusions.
-  No source `eval`/`exec`, arbitrary runtime monkeypatching or reflection defeating static
-  reasoning. `compile` only validates parsing. Preserve scoped mutation and introspection.
+  No `eval`/`exec` of a text that the build did not compile, arbitrary runtime monkeypatching
+  or reflection defeating static reasoning. `compile` only validates parsing. Preserve scoped mutation and introspection.
   Gaps, failures and cost never narrow the subset. Expansion needs evidence and explicit
   user approval before implementation, even for packages or benchmarks.
 - **Providers.** Compile pinned CPython stdlib sources with only subset-required patches.

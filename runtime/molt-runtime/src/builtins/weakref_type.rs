@@ -110,7 +110,7 @@ pub(crate) fn molt_weakref_new_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let builtins = builtin_classes(_py);
-        let Some((_, class_ptr)) = crate::builtins::type_ops::native_constructor_receiver(
+        let Some((_, class_ptr)) = crate::builtins::type_ops::native_subtype(
             _py,
             builtins.reference_type,
             Some(class_bits),
