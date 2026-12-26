@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 
@@ -50,10 +51,24 @@ def test_persisted_whole_graph_authority_is_removed() -> None:
         b"\xc1",
         b"\x91" * 2000 + b"\xc0",
         None,
+        ("record", "source_key", "f" * 64),
+        ("facts", "reason", None),
+        ("facts", "names", ["unexpected"]),
+        ("facts", "intrinsics", None),
+        ("intrinsics", "facade", []),
+        ("source", "line", -1),
+        ("source", "col", -1),
+        ("source", "end_line", -1),
+        ("source", "end_col", -1),
+        ("request", "level", -1),
+        ("plan", "errors", ["not-an-import-error"]),
+        ("owner_plan", "modules", ["other"]),
     ],
 )
 def test_inventory_rejects_untyped_and_malformed_records(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: bytes | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes | tuple[str, str, object] | None,
 ) -> None:
     from molt.cli.source_record_store import SourceRecordStore
     from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
@@ -77,7 +92,7 @@ def test_inventory_rejects_untyped_and_malformed_records(
 
     first = read()
     store.save_pending(final=True)
-    with sqlite3.connect(store.path) as connection:
+    with closing(sqlite3.connect(store.path)) as connection:
         [(key, stored)] = connection.execute(
             "SELECT key,payload FROM records WHERE kind='intrinsic-facts'"
         ).fetchall()
@@ -85,12 +100,27 @@ def test_inventory_rejects_untyped_and_malformed_records(
     size = hashlib.sha256().digest_size
     body = stored[size:]
     assert hashlib.sha256(body).digest() == stored[:size]
-    assert msgspec.msgpack.decode(body)["source_key"] == key
+    record = msgspec.msgpack.decode(body)
+    assert record["source_key"] == key
     if payload is None:
         # A valid, same-width module edit must fail before typed decoding.
         payload = stored[:size] + body.replace("café".encode(), b"canes")
         assert payload != stored
     else:
+        if isinstance(payload, tuple):
+            # Re-seal a structurally valid record with contradictory evidence.
+            section, field, value = payload
+            facts = record["facts"]
+            (site,) = facts["sites"]
+            row = {
+                "record": record,
+                "facts": facts,
+                "intrinsics": facts["intrinsics"],
+                **site,
+            }[section]
+            assert field in row and row[field] != value
+            row[field] = value
+            payload = msgspec.msgpack.encode(record)
         payload = hashlib.sha256(payload).digest() + payload
     assert store.put("intrinsic-facts", key, payload, generation="g")
     assert read() == first

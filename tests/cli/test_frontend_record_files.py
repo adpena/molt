@@ -1,14 +1,65 @@
-"""Retire immutable v1 frontend records left by older installations."""
+"""Atomic frontend record replacement and removal of superseded v1 files."""
 
 from __future__ import annotations
 
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from molt import cache_eviction, default_paths
+from molt.cli import source_record_store as records
+from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
+
+
+@pytest.mark.parametrize("kind", ["intrinsic-facts", "module-lowering"])
+@pytest.mark.parametrize("previous", [None, "current", "retired"])
+@pytest.mark.parametrize(
+    "generation,limit,hit",
+    [
+        ("retired", None, False),
+        ("current", 2, False),
+        ("current", 3, True),
+        ("current", None, True),
+    ],
+)
+def test_frontend_publication_shadows_only_its_own_address(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: records.RecordKind,
+    previous: str | None,
+    generation: str,
+    limit: int | None,
+    hit: bool,
+) -> None:
+    """Read the publisher and a long-lived peer across the commit boundary."""
+    monkeypatch.setattr(records, "_default_molt_cache", lambda: tmp_path)
+    key, neighbor = "a" * 64, "a" * 63 + "b"
+
+    def read(store: records.SourceRecordStore, address: str = key) -> bytes | None:
+        row = store.get(kind, address, generation=generation, max_bytes=limit)
+        return None if row is None else row.payload
+
+    with closing(records.SourceRecordStore(tmp_path)) as peer:
+        assert peer.put(kind, neighbor, b"s", generation=generation)
+        if previous is not None:
+            assert peer.put(kind, key, b"v1", generation=previous)
+        before = b"v1" if previous == generation else None
+        after = b"new" if hit else None
+        assert read(peer) == before
+        with _source_tree_fingerprint_transaction():
+            writer = records.shared_source_records()
+            assert writer.put(kind, key, b"new", generation="current")
+            assert read(writer) == after
+            assert read(peer) == before
+            assert read(writer, neighbor) == b"s"
+        assert read(peer) == after
+        assert read(peer, neighbor) == b"s"
+        # A miss above must not be the consequence of a failed write.
+        committed = peer.get(kind, key, generation="current", max_bytes=None)
+        assert committed is not None and committed.payload == b"new"
 
 
 def test_cache_eviction_sees_each_blob_and_index_file(tmp_path: Path) -> None:

@@ -355,10 +355,26 @@ def test_module_export_fact_qualifies_target_and_namespace_premise():
 
 
 @pytest.mark.parametrize(
-    "retired", ["cache_reads", "cache_writes", "source_values", "source_demands"]
+    "section,field,invalid",
+    [
+        ("facts", field, [])
+        for field in ("cache_reads", "cache_writes", "source_values", "source_demands")
+    ]
+    + [
+        (section, field, value)
+        for section, fields in (
+            ("premise", ("code_rebinding",)),
+            ("intrinsics", ("policy_gate", "generated_stub")),
+            ("request", ("globals_were_supplied", "level_is_invalid")),
+            ("plan", ("requires_runtime", "requires_runtime_execution")),
+            ("owner_plan", ("requires_runtime", "requires_runtime_execution")),
+        )
+        for field in fields
+        for value in (None, 0, 1, "false")
+    ],
 )
-def test_inventory_cannot_reintroduce_a_cached_execution_graph(
-    tmp_path: Path, retired: str
+def test_inventory_refuses_retired_graph_fields_and_non_boolean_evidence(
+    tmp_path: Path, section: str, field: str, invalid: object
 ) -> None:
     from molt.stdlib_intrinsic_policy import StdlibModuleIntrinsicFacts
 
@@ -369,15 +385,34 @@ def test_inventory_cannot_reintroduce_a_cached_execution_graph(
         return records._stdlib_intrinsic_source_facts(
             "entry",
             path,
+            WHOLE_PROGRAM,
             target_python=TargetPythonVersion(3, 12, 0),
             operation_counts=counts,
         )
 
     first = load()
     [(key, payload)] = source_records("intrinsic-facts").items()
-    payload["facts"][retired] = []
+    facts = payload["facts"]
+    (site,) = facts["sites"]
+    row = {
+        "facts": facts,
+        "premise": payload["premise"],
+        "intrinsics": facts["intrinsics"],
+        "request": site["request"],
+        "plan": site["plan"],
+        "owner_plan": site["owner_plan"],
+    }[section]
+    if section == "facts":
+        assert field not in row
+    else:
+        assert type(row[field]) is bool
+    row[field] = invalid
+    # Recompute the envelope. This must fail typed admission, not the checksum.
     replace_source_record("intrinsic-facts", key, payload)
-    assert load() == first and counts["intrinsic_source_rejected"] == 1
+    assert load() == first
+    assert counts["intrinsic_source_rejected"] == 1
+    assert load() == first
+    assert counts["intrinsic_source_hits"] == 1
 
 
 _CLASSED_HOOK = (
@@ -483,6 +518,7 @@ def test_joined_activation_uses_existing_finite_cache_write_projection(
         assert scan.source_values.cache_writes == ()
     # The registered name still participates; the joined argument grants no
     # exact constructor result or fresh-module substitution to either branch.
+    assert isinstance(owner.body[1], ast.Assign)
     creation = owner.body[1].value
     result = bindings.expression_result(creation)
     assert result.kind == "unknown" and not result.fresh_container
@@ -519,6 +555,7 @@ def test_closed_local_literal_callers_remove_only_the_impossible_import(
         + ("escaped = outer()\nescaped('')\n" if route == "escape" else "outer()\n")
     )
     tree = ast.parse(source)
+    assert isinstance(tree.body[0], ast.FunctionDef)
     owner = tree.body[0].body[0]
     assert isinstance(owner, ast.FunctionDef)
     # This fixture is the complete closed program, with no external callback or
