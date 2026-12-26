@@ -2543,31 +2543,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_dataclasses_asdict",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_astuple",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_eq",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_fields",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_hash_fn",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_dataclasses_init",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -2581,31 +2556,6 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         symbol: "molt_dataclasses_init_trampoline",
         arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::CallFrame,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_is_dataclass",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_make_dataclass",
-        arity: 7,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_replace",
-        arity: 5,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_repr",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_dataclasses_set_field_metadata",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_dataclasses_set_init_template",
@@ -16808,26 +16758,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_ctypes_sizeof__molt_context_b975588d9db84349",
         },
-        "molt_dataclasses_asdict" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_asdict__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_astuple" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_astuple__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_eq" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_eq__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_fields" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_fields__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_hash_fn" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_hash_fn__molt_context_b975588d9db84349",
-        },
         "molt_dataclasses_init" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_dataclasses_init__molt_context_b975588d9db84349",
@@ -16839,26 +16769,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_dataclasses_init_trampoline" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_dataclasses_init_trampoline__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_is_dataclass" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_is_dataclass__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_make_dataclass" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_make_dataclass__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_replace" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_replace__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_repr" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_repr__molt_context_b975588d9db84349",
-        },
-        "molt_dataclasses_set_field_metadata" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_dataclasses_set_field_metadata__molt_context_b975588d9db84349",
         },
         "molt_dataclasses_set_init_template" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

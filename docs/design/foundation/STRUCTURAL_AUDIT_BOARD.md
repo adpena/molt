@@ -12,12 +12,12 @@ Product board for the molt structural sweep — the first instrument of the Molt
 | hand_classified_matches | 0 |
 | critical_hand_classifications | 0 |
 | handset_classifications | 0 |
-| debt_markers_total | 431 |
-| python_stub_surfaces_total | 484 |
+| debt_markers_total | 20 |
+| python_stub_surfaces_total | 9 |
 | rust_stub_surfaces_total | 16 |
-| kitchen_sink_files | 1 |
-| max_kitchen_sink_structural_score | 979 |
-| kitchen_sink_large_regions | 3 |
+| kitchen_sink_files | 0 |
+| max_kitchen_sink_structural_score | 0 |
+| kitchen_sink_large_regions | 0 |
 | undecomposed_god_files | 0 |
 | max_undecomposed_file_lines | 0 |
 | duplicate_authorities | 0 |
@@ -25,27 +25,27 @@ Product board for the molt structural sweep — the first instrument of the Molt
 | build_failure_test_skips | 0 |
 | stdlib_raw_intrinsic_bindings | 0 |
 | scratch_authority_bypasses | 0 |
-| spelled_runtime_entries | 76 |
+| spelled_runtime_entries | 49 |
 
 ## TOP STRUCTURAL RISKS (ranked)
 
 | sev | risk class | where | what |
 | --- | --- | --- | --- |
-| high | large_source_file | `runtime/molt-runtime/src/cpython_abi_hooks.rs` | 13336 lines (ceiling 4000) |
-| high | large_source_file | `src/molt/compiler_analysis/python_binding_flow.py` | 9439 lines (ceiling 2500) |
-| medium | large_source_file | `runtime/molt-runtime/src/builtins/exceptions.rs` | 7435 lines (ceiling 4000) |
-| medium | large_source_file | `runtime/molt-cpython-abi/src/api/typeobj.rs` | 6741 lines (ceiling 4000) |
-| medium | large_source_file | `runtime/molt-cpython-abi/src/api/object.rs` | 6721 lines (ceiling 4000) |
-| medium | large_source_file | `runtime/molt-runtime/src/object/gc.rs` | 6157 lines (ceiling 4000) |
-| medium | large_source_file | `tools/proof_plan.py` | 5853 lines (ceiling 2500) |
-| medium | large_source_file | `tools/proof_queue_pkg/toolchain_capture.py` | 5545 lines (ceiling 2500) |
-| medium | python_stub_surface | `src/molt/stdlib/numbers.py:42` | 41 Python stub/NotImplemented surface(s) |
-| medium | spelled_runtime_entry | `runtime/molt-ir/src/ir.rs:80` | 24 runtime entries named by string |
-| medium | python_stub_surface | `src/molt/stdlib/asyncio/transports.py:21` | 23 Python stub/NotImplemented surface(s) |
-| medium | spelled_runtime_entry | `runtime/molt-passes/src/tir/call_graph.rs:705` | 12 runtime entries named by string |
-| medium | spelled_runtime_entry | `runtime/molt-ir/src/tir/call_targets.rs:251` | 11 runtime entries named by string |
-| medium | python_stub_surface | `src/molt/stdlib/email/_policybase.py:240` | 5 Python stub/NotImplemented surface(s) |
-| medium | python_stub_surface | `src/molt/stdlib/ssl.py:137` | 5 Python stub/NotImplemented surface(s) |
+| high | large_source_file | `runtime/molt-runtime/src/cpython_abi_hooks.rs` | 13620 lines (ceiling 4000) |
+| high | large_source_file | `src/molt/compiler_analysis/python_binding_flow.py` | 10765 lines (ceiling 2500) |
+| medium | large_source_file | `runtime/molt-runtime/src/builtins/exceptions.rs` | 7341 lines (ceiling 4000) |
+| medium | large_source_file | `runtime/molt-cpython-abi/src/api/object.rs` | 7052 lines (ceiling 4000) |
+| medium | large_source_file | `runtime/molt-cpython-abi/src/api/typeobj.rs` | 6801 lines (ceiling 4000) |
+| medium | large_source_file | `tools/wasm_abi_gen/object_layout.py` | 6306 lines (ceiling 2500) |
+| medium | large_source_file | `runtime/molt-runtime/src/object/gc.rs` | 6288 lines (ceiling 4000) |
+| medium | large_source_file | `tools/proof_plan.py` | 6215 lines (ceiling 2500) |
+| medium | large_source_file | `tools/proof_queue_pkg/toolchain_capture.py` | 5548 lines (ceiling 2500) |
+| medium | large_source_file | `tools/trunk_loop.py` | 5328 lines (ceiling 2500) |
+| medium | large_source_file | `tools/memory_guard.py` | 3997 lines (ceiling 2500) |
+| medium | large_source_file | `tools/disk_guard.py` | 3909 lines (ceiling 2500) |
+| medium | spelled_runtime_entry | `runtime/molt-ir/src/ir.rs:187` | 18 runtime entries named by string |
+| medium | rust_stub_surface | `runtime/molt-runtime-path/src/pathlib.rs:353` | 5 Rust stub/NotImplemented surface(s) |
+| medium | python_stub_surface | `src/molt/stdlib/_tkinter.py:152` | 3 Python stub/NotImplemented surface(s) |
 
 ## TOP DELETION CANDIDATES (0) — replace, don't just delete
 
@@ -62,201 +62,127 @@ Product board for the molt structural sweep — the first instrument of the Molt
 
 ## Full findings by probe
 
-### large_source_file (42)
+### large_source_file (49)
 
 | sev | what | where | action |
 | --- | --- | --- | --- |
-| high | 13336 lines (ceiling 4000) | `runtime/molt-runtime/src/cpython_abi_hooks.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| high | 9439 lines (ceiling 2500) | `src/molt/compiler_analysis/python_binding_flow.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| medium | 7435 lines (ceiling 4000) | `runtime/molt-runtime/src/builtins/exceptions.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| medium | 6741 lines (ceiling 4000) | `runtime/molt-cpython-abi/src/api/typeobj.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| medium | 6721 lines (ceiling 4000) | `runtime/molt-cpython-abi/src/api/object.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| medium | 6157 lines (ceiling 4000) | `runtime/molt-runtime/src/object/gc.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| medium | 5853 lines (ceiling 2500) | `tools/proof_plan.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| medium | 5545 lines (ceiling 2500) | `tools/proof_queue_pkg/toolchain_capture.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 5805 lines (ceiling 4000) | `runtime/molt-runtime/src/object/mod.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 4626 lines (ceiling 4000) | `runtime/molt-runtime/src/builtins/functools.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 4489 lines (ceiling 4000) | `runtime/molt-runtime/src/object/ops_iter.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 4450 lines (ceiling 4000) | `runtime/molt-runtime/src/object/builders.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 4373 lines (ceiling 4000) | `runtime/molt-ir/src/ir.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 4208 lines (ceiling 4000) | `runtime/molt-cpython-abi/src/api/errors.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 4007 lines (ceiling 4000) | `runtime/molt-cpython-abi/src/abi_types.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 3732 lines (ceiling 2500) | `tools/memory_guard.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 3427 lines (ceiling 2500) | `tools/disk_guard.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 3394 lines (ceiling 2500) | `src/molt/dx.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 3265 lines (ceiling 2500) | `src/molt/llvm_toolchain.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| high | 13620 lines (ceiling 4000) | `runtime/molt-runtime/src/cpython_abi_hooks.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| high | 10765 lines (ceiling 2500) | `src/molt/compiler_analysis/python_binding_flow.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 7341 lines (ceiling 4000) | `runtime/molt-runtime/src/builtins/exceptions.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 7052 lines (ceiling 4000) | `runtime/molt-cpython-abi/src/api/object.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 6801 lines (ceiling 4000) | `runtime/molt-cpython-abi/src/api/typeobj.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 6306 lines (ceiling 2500) | `tools/wasm_abi_gen/object_layout.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 6288 lines (ceiling 4000) | `runtime/molt-runtime/src/object/gc.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 6215 lines (ceiling 2500) | `tools/proof_plan.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 5548 lines (ceiling 2500) | `tools/proof_queue_pkg/toolchain_capture.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 5328 lines (ceiling 2500) | `tools/trunk_loop.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 3997 lines (ceiling 2500) | `tools/memory_guard.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| medium | 3909 lines (ceiling 2500) | `tools/disk_guard.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 5841 lines (ceiling 4000) | `runtime/molt-runtime/src/object/mod.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 5197 lines (ceiling 4000) | `runtime/molt-runtime/src/object/builders.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 4705 lines (ceiling 4000) | `runtime/molt-ir/src/ir.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 4547 lines (ceiling 4000) | `runtime/molt-runtime/src/object/ops_iter.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 4532 lines (ceiling 4000) | `runtime/molt-runtime/src/builtins/functools.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 4303 lines (ceiling 4000) | `runtime/molt-discovery/src/closed_world/program.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 4212 lines (ceiling 4000) | `runtime/molt-backend/src/source_bodies.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 4137 lines (ceiling 4000) | `runtime/molt-cpython-abi/src/api/errors.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 4043 lines (ceiling 4000) | `runtime/molt-runtime/src/builtins/numbers.rs` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3701 lines (ceiling 2500) | `tools/molt_dev_gates.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3513 lines (ceiling 2500) | `tools/structural_audit.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3484 lines (ceiling 2500) | `tools/gen_cpython_abi_layout.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3351 lines (ceiling 2500) | `src/molt/llvm_toolchain.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3332 lines (ceiling 2500) | `tools/molt_dev_queue.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3301 lines (ceiling 2500) | `src/molt/dx.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
 | low | 3263 lines (ceiling 2500) | `tools/check_environment_registry.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 3243 lines (ceiling 2500) | `tools/structural_audit.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 3192 lines (ceiling 2500) | `src/molt/stdlib/unittest/mock.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 3059 lines (ceiling 2500) | `tools/wasm_abi_gen/manifest.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3226 lines (ceiling 2500) | `tools/bench.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3223 lines (ceiling 2500) | `tools/wasm_abi_gen/manifest.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3099 lines (ceiling 2500) | `tools/cross_run.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
 | low | 3040 lines (ceiling 2500) | `src/molt/cli/source_extension_producer.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2991 lines (ceiling 2500) | `tools/release/consumer_replay.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2981 lines (ceiling 2500) | `tools/bench.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2938 lines (ceiling 2500) | `src/molt/cli/source_extensions.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2890 lines (ceiling 2500) | `tools/agent_coordination.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2832 lines (ceiling 2500) | `src/molt/cli/external_native.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2821 lines (ceiling 2500) | `tools/op_kinds/validate.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2799 lines (ceiling 2500) | `tools/cross_run.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2731 lines (ceiling 2500) | `tools/memory_guard_core/process_custody.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2711 lines (ceiling 2500) | `src/molt/process_model.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2709 lines (ceiling 2500) | `tools/harness_memory_guard.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2698 lines (ceiling 2500) | `src/molt/compiler_analysis/python_import_scan.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2672 lines (ceiling 2500) | `src/molt/compiler_analysis/python_imports.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2668 lines (ceiling 2500) | `src/molt/gpu/tensor.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2651 lines (ceiling 2500) | `src/molt/stdlib/argparse.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2623 lines (ceiling 2500) | `src/molt/cli/backend_ir.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| low | 2620 lines (ceiling 2500) | `tools/proof_queue_pkg/execution_custody.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
-| … | _2 more_ | | run `--json` for full list |
+| low | 3033 lines (ceiling 2500) | `src/molt/compiler_analysis/python_import_scan.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3025 lines (ceiling 2500) | `tools/agent_coordination.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 3003 lines (ceiling 2500) | `tools/release/consumer_replay.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 2997 lines (ceiling 2500) | `tools/test_dependency_graph.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 2939 lines (ceiling 2500) | `src/molt/cli/source_extensions.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 2924 lines (ceiling 2500) | `tools/op_kinds/validate.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 2858 lines (ceiling 2500) | `src/molt/cli/external_native.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| low | 2803 lines (ceiling 2500) | `tools/memory_guard_core/process_custody.py` | use as a human size triage signal only; CI ratchets kitchen_sink_file and undeco |
+| … | _9 more_ | | run `--json` for full list |
 
-### python_stub_surface (399)
+### spelled_runtime_entry (17)
 
 | sev | what | where | action |
 | --- | --- | --- | --- |
-| medium | 41 Python stub/NotImplemented surface(s) | `src/molt/stdlib/numbers.py:42` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 23 Python stub/NotImplemented surface(s) | `src/molt/stdlib/asyncio/transports.py:21` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 5 Python stub/NotImplemented surface(s) | `src/molt/stdlib/email/_policybase.py:240` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 5 Python stub/NotImplemented surface(s) | `src/molt/stdlib/ssl.py:137` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 3 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_tkinter.py:152` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 3 Python stub/NotImplemented surface(s) | `src/molt/stdlib/asyncio/events.py:1005` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 3 Python stub/NotImplemented surface(s) | `src/molt/stdlib/concurrent/futures/__init__.py:410` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 3 Python stub/NotImplemented surface(s) | `src/molt/stdlib/multiprocessing/_core.py:1086` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| medium | 3 Python stub/NotImplemented surface(s) | `src/molt/stdlib/zipfile/__init__.py:117` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 2 Python stub/NotImplemented surface(s) | `src/molt/gpu/tensor.py:1945` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 2 Python stub/NotImplemented surface(s) | `src/molt/stdlib/asyncio/protocols.py:40` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 2 Python stub/NotImplemented surface(s) | `src/molt/stdlib/codecs.py:146` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 2 Python stub/NotImplemented surface(s) | `src/molt/stdlib/concurrent/futures/_base.py:38` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 2 Python stub/NotImplemented surface(s) | `src/moltlib/net.py:172` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_aix_support.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_android_support.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_apple_support.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_ast_unparse.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_colorize.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_crypt.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_curses.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_curses_panel.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_dbm.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_gdbm.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_interpchannels.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_interpqueues.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_interpreters.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_ios_support.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_msi.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_multiprocessing.py:15` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_overlapped.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_posixshmem.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/__init__.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/__main__.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/_minimal_curses.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/_module_completer.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/_threading_handler.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/base_eventqueue.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/commands.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_pyrepl/completing_reader.py:1` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
-| … | _359 more_ | | run `--json` for full list |
-
-### spelled_runtime_entry (20)
-
-| sev | what | where | action |
-| --- | --- | --- | --- |
-| medium | 24 runtime entries named by string | `runtime/molt-ir/src/ir.rs:80` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| medium | 12 runtime entries named by string | `runtime/molt-passes/src/tir/call_graph.rs:705` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| medium | 11 runtime entries named by string | `runtime/molt-ir/src/tir/call_targets.rs:251` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 4 runtime entries named by string | `runtime/molt-tir/src/passes/app_callable_manifest.rs:54` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| medium | 18 runtime entries named by string | `runtime/molt-ir/src/ir.rs:187` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 7 runtime entries named by string | `runtime/molt-passes/src/tir/call_graph.rs:720` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 4 runtime entries named by string | `runtime/molt-ir/src/addressed_program/app_callable.rs:79` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
 | low | 3 runtime entries named by string | `runtime/molt-backend-native/src/app_resolver_abi.rs:3` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 3 runtime entries named by string | `runtime/molt-passes/src/tir/pass_delta.rs:544` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
 | low | 2 runtime entries named by string | `runtime/molt-backend-native/src/native_backend/simple_backend/jit.r…` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 2 runtime entries named by string | `runtime/molt-ir/src/simple_verify.rs:1258` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 2 runtime entries named by string | `runtime/molt-tir/src/passes/runtime_exit.rs:10` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 2 runtime entries named by string | `runtime/molt-tir/src/tir/pipeline_cache.rs:1868` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 2 runtime entries named by string | `runtime/molt-tir/src/tir/tests_roundtrip.rs:1239` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 1 runtime entries named by string | `runtime/molt-backend-native/src/application_ir.rs:95` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 2 runtime entries named by string | `runtime/molt-ir/src/simple_verify.rs:1267` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 2 runtime entries named by string | `runtime/molt-tir/src/tir/pipeline_cache.rs:2913` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 2 runtime entries named by string | `runtime/molt-tir/src/tir/tests_roundtrip.rs:1209` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 1 runtime entries named by string | `runtime/molt-backend-native/src/application_ir.rs:135` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
 | low | 1 runtime entries named by string | `runtime/molt-backend-native/src/llvm_backend/runtime_imports/declar…` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
 | low | 1 runtime entries named by string | `runtime/molt-backend-native/src/native_backend/simple_backend/compi…` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
 | low | 1 runtime entries named by string | `runtime/molt-backend-native/src/native_backend/simple_backend/confi…` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 1 runtime entries named by string | `runtime/molt-ir/src/code_slots.rs:307` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 1 runtime entries named by string | `runtime/molt-ir/src/stdlib_modules.rs:221` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 1 runtime entries named by string | `runtime/molt-ir/src/code_slots.rs:418` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 1 runtime entries named by string | `runtime/molt-ir/src/stdlib_modules.rs:342` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
 | low | 1 runtime entries named by string | `runtime/molt-passes/src/tir/fact_graph.rs:27` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 1 runtime entries named by string | `runtime/molt-passes/src/tir/passes/effects.rs:178` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
-| low | 1 runtime entries named by string | `runtime/molt-passes/src/tir/passes/module_slot_promotion/gates.rs:41` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 1 runtime entries named by string | `runtime/molt-passes/src/tir/pass_delta.rs:1218` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
+| low | 1 runtime entries named by string | `runtime/molt-passes/src/tir/passes/local_raise_transfer/prepare.rs:…` | lower through CallRuntime with a typed RuntimeFn, in the late TIR stage where ev |
 
 ### rust_stub_surface (6)
 
 | sev | what | where | action |
 | --- | --- | --- | --- |
 | medium | 5 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime-path/src/pathlib.rs:353` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
-| medium | 3 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime/src/builtins/io_path.rs:268` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
+| medium | 3 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime/src/builtins/io_path.rs:269` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
 | medium | 3 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime/src/builtins/subprocess_ext.rs:426` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
 | low | 2 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime-http/src/functions_logging.rs:619` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
-| low | 2 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime/src/concurrency/isolates.rs:3108` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
-| low | 1 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime-path/src/os_ext.rs:1727` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
+| low | 2 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime/src/concurrency/isolates.rs:3183` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
+| low | 1 Rust stub/NotImplemented surface(s) | `runtime/molt-runtime-path/src/os_ext.rs:551` | replace emitted stubs or NotImplementedError paths with the shared runtime/compi |
 
-### kitchen_sink_file (1)
-
-| sev | what | where | action |
-| --- | --- | --- | --- |
-| low | 3 large top-level regions (979 excess lines) | `src/molt/stdlib/argparse.py` | extract the mixed top-level regions into cohesive modules; do not add more autho |
-
-### debt_marker (412)
+### python_stub_surface (5)
 
 | sev | what | where | action |
 | --- | --- | --- | --- |
-| low | 9 debt/workaround markers | `tools/fail_closed_gate.py:923` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 5 debt/workaround markers | `src/molt/stdlib/email/message.py:49` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 4 debt/workaround markers | `src/molt/stdlib/xml/etree/ElementPath.py:240` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 4 debt/workaround markers | `src/molt/stdlib/xml/etree/ElementTree.py:241` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
+| medium | 3 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_tkinter.py:152` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
+| low | 2 Python stub/NotImplemented surface(s) | `src/molt/gpu/tensor.py:1945` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
+| low | 2 Python stub/NotImplemented surface(s) | `src/moltlib/net.py:172` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
+| low | 1 Python stub/NotImplemented surface(s) | `src/molt/stdlib/_multiprocessing.py:15` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
+| low | 1 Python stub/NotImplemented surface(s) | `tools/regrtest_adapter.py:339` | replace the stub with a real intrinsic/runtime/compiler primitive or delete the  |
+
+### debt_marker (11)
+
+| sev | what | where | action |
+| --- | --- | --- | --- |
+| low | 9 debt/workaround markers | `tools/fail_closed_gate.py:790` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
 | low | 2 debt/workaround markers | `src/molt/gpu/distributed.py:79` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
 | low | 1 debt/workaround markers | `runtime/molt-gpu/src/device/ane.rs:107` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
 | low | 1 debt/workaround markers | `runtime/molt-passes/src/tir/passes/module_slot_promotion/promote.rs…` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `runtime/molt-passes/src/tir/passes/vectorize/analysis.rs:211` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
 | low | 1 debt/workaround markers | `runtime/molt-runtime/src/builtins/io_path_utils.rs:882` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
 | low | 1 debt/workaround markers | `runtime/molt-runtime/tests/test_builtins.rs:96` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
 | low | 1 debt/workaround markers | `src/molt/harness_layers.py:613` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_aix_support.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_android_support.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_apple_support.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_ast_unparse.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_colorize.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_crypt.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_curses.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_curses_panel.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_dbm.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_gdbm.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_interpchannels.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_interpqueues.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_interpreters.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_ios_support.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_msi.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_osx_support.py:200` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_overlapped.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_posixshmem.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pylong.py:189` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/__init__.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/__main__.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/_minimal_curses.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/_module_completer.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/_threading_handler.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/base_eventqueue.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/commands.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/completing_reader.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| low | 1 debt/workaround markers | `src/molt/stdlib/_pyrepl/console.py:7` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
-| … | _372 more_ | | run `--json` for full list |
+| low | 1 debt/workaround markers | `src/molt/stdlib/_sqlite3.py:672` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
+| low | 1 debt/workaround markers | `src/molt/stdlib/test/support/import_helper.py:20` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
+| low | 1 debt/workaround markers | `src/molt/stdlib/test/support/os_helper.py:14` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
+| low | 1 debt/workaround markers | `tools/wasm_stub_wasi.py:469` | resolve in place (zero-workaround policy) or convert to a tracked task with a st |
 
 ### process_wide_test_patch (10)
 
 | sev | what | where | action |
 | --- | --- | --- | --- |
-| low | 2 process-wide stdlib patches | `tests/cli/test_installed_toolchain_rules.py:78` | install a module view over every module that reads the attribute (tests/process_ |
+| low | 2 process-wide stdlib patches | `tests/cli/test_installed_toolchain_rules.py:79` | install a module view over every module that reads the attribute (tests/process_ |
 | low | 2 process-wide stdlib patches | `tests/tools/test_verified_subset.py:1037` | install a module view over every module that reads the attribute (tests/process_ |
 | low | 1 process-wide stdlib patches | `tests/cli/test_cli_build_diagnostics_authority.py:149` | install a module view over every module that reads the attribute (tests/process_ |
-| low | 1 process-wide stdlib patches | `tests/cli/test_cli_import_collection.py:5583` | install a module view over every module that reads the attribute (tests/process_ |
-| low | 1 process-wide stdlib patches | `tests/cli/test_runtime_wasm_single_compile.py:661` | install a module view over every module that reads the attribute (tests/process_ |
+| low | 1 process-wide stdlib patches | `tests/cli/test_cli_import_collection.py:2574` | install a module view over every module that reads the attribute (tests/process_ |
+| low | 1 process-wide stdlib patches | `tests/cli/test_runtime_wasm_single_compile.py:701` | install a module view over every module that reads the attribute (tests/process_ |
 | low | 1 process-wide stdlib patches | `tests/test_exact_json.py:309` | install a module view over every module that reads the attribute (tests/process_ |
 | low | 1 process-wide stdlib patches | `tests/test_executable_test_support.py:218` | install a module view over every module that reads the attribute (tests/process_ |
-| low | 1 process-wide stdlib patches | `tests/test_memory_guard_tool.py:8714` | install a module view over every module that reads the attribute (tests/process_ |
-| low | 1 process-wide stdlib patches | `tests/test_tool_releases.py:476` | install a module view over every module that reads the attribute (tests/process_ |
-| low | 1 process-wide stdlib patches | `tests/tools/test_named_lanes.py:507` | install a module view over every module that reads the attribute (tests/process_ |
+| low | 1 process-wide stdlib patches | `tests/test_memory_guard_tool.py:8891` | install a module view over every module that reads the attribute (tests/process_ |
+| low | 1 process-wide stdlib patches | `tests/test_tool_releases.py:551` | install a module view over every module that reads the attribute (tests/process_ |
+| low | 1 process-wide stdlib patches | `tests/tools/test_named_lanes.py:505` | install a module view over every module that reads the attribute (tests/process_ |
 
-### compatibility_error_outcome (39)
+### compatibility_error_outcome (31)
 
 | sev | what | where | action |
 | --- | --- | --- | --- |
@@ -265,37 +191,29 @@ Product board for the molt structural sweep — the first instrument of the Molt
 | info | proved compatibility outcome: MemoryviewLookup | `runtime/molt-runtime/src/builtins/compatibility_error.rs:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewSlice | `runtime/molt-runtime/src/builtins/compatibility_error.rs:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/builtins/compatibility_error.rs:1` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: RawIoBaseReadinto | `runtime/molt-runtime/src/builtins/io/raw_base.rs:245` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: PathGlobNonRelative | `runtime/molt-runtime/src/builtins/io_path.rs:1014` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: PathGlobNonRelative | `runtime/molt-runtime/src/builtins/io_path.rs:1079` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: EvaluatedTextNotCompiled | `runtime/molt-runtime/src/builtins/functions/text_calls.rs:57` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: RawIoBaseReadinto | `runtime/molt-runtime/src/builtins/io/raw_base.rs:240` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: PathGlobNonRelative | `runtime/molt-runtime/src/builtins/io_path.rs:1008` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: PathGlobNonRelative | `runtime/molt-runtime/src/builtins/io_path.rs:1073` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: ImportlibCacheTagUnavailable | `runtime/molt-runtime/src/builtins/platform_importlib_ffi/bootstrap_…` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: DataclassReplaceInitFalse | `runtime/molt-runtime/src/builtins/types/dataclasses/projection.rs:658` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: DataclassReplaceMissingInitVar | `runtime/molt-runtime/src/builtins/types/dataclasses/projection.rs:672` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: MarshalCodeObject | `runtime/molt-runtime/src/marshal/read.rs:268` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: MarshalCodeObject | `runtime/molt-runtime/src/marshal/read.rs:277` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewFormatSyntax | `runtime/molt-runtime/src/object/memoryview.rs:242` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewFormatScalar | `runtime/molt-runtime/src/object/memoryview.rs:250` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/object/memoryview.rs:279` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: MemoryviewSlice | `runtime/molt-runtime/src/object/ops/subscript.rs:1704` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/object/ops/subscript.rs:1735` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: MemoryviewSlice | `runtime/molt-runtime/src/object/ops/subscript.rs:1796` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/object/ops/subscript.rs:1830` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: MemoryviewSlice | `runtime/molt-runtime/src/object/ops/subscript.rs:1697` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/object/ops/subscript.rs:1728` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: MemoryviewSlice | `runtime/molt-runtime/src/object/ops/subscript.rs:1789` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/object/ops/subscript.rs:1823` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewSlice | `runtime/molt-runtime/src/object/ops/subscript.rs:396` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/object/ops/subscript.rs:433` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MemoryviewSubView | `runtime/molt-runtime/src/object/ops/subscript.rs:507` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: MemoryviewLookup | `runtime/molt-runtime/src/object/ops_memoryview.rs:725` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: MemoryviewLookup | `runtime/molt-runtime/src/object/ops_memoryview.rs:726` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: AbstractSignalHandler | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: CounterFromkeys | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: DataclassReplaceInitFalse | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: DataclassReplaceMissingInitVar | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
+| info | proved compatibility outcome: EvaluatedTextNotCompiled | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: ImportlibCacheTagUnavailable | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: LoggingHandlerEmit | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: MarshalCodeObject | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: PathGlobNonRelative | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: RawIoBaseReadinto | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
 | info | proved compatibility outcome: WindowsSignalHandler | `src/molt/stdlib/_compatibility_errors.py:1` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: WindowsSignalHandler | `src/molt/stdlib/asyncio/events.py:1003` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: WindowsSignalHandler | `src/molt/stdlib/asyncio/events.py:1038` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: AbstractSignalHandler | `src/molt/stdlib/asyncio/events.py:307` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: AbstractSignalHandler | `src/molt/stdlib/asyncio/events.py:310` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: CounterFromkeys | `src/molt/stdlib/collections/__init__.py:605` | retain the canonical runtime predicate and differential witness |
-| info | proved compatibility outcome: LoggingHandlerEmit | `src/molt/stdlib/logging/__init__.py:453` | retain the canonical runtime predicate and differential witness |
