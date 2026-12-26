@@ -237,10 +237,6 @@ impl TextLayer {
         self.pending = Vec::new();
         self.owes_write = false;
     }
-
-    fn settings(&self) -> &TextSettings {
-        self.settings.as_ref().expect("an initialized text stream")
-    }
 }
 
 fn failed() -> u64 {
@@ -251,6 +247,13 @@ fn failed() -> u64 {
 /// the buffer, of the stream or of an error handler: those run Python.
 unsafe fn layer<'a>(pointer: *mut u8) -> &'a mut TextLayer {
     unsafe { (*file_handle_ptr(pointer)).layer.as_deref_mut() }.expect("a text stream")
+}
+
+/// The settings of the text stream at `pointer`. A call of the buffer or of the
+/// stream can run an `__init__` that fails, and then there are none.
+unsafe fn settings<'a>(py: &PyToken<'_>, pointer: *mut u8) -> Result<&'a mut TextSettings, u64> {
+    let settings = unsafe { layer(pointer) }.settings.as_mut();
+    settings.ok_or_else(|| lifecycle::raise_not_open(py, unsafe { &*file_handle_ptr(pointer) }))
 }
 
 /// `CHECK_ATTACHED`.
@@ -429,7 +432,10 @@ unsafe fn decode(
         let decoder = layer.decoder.clone();
         let decoder =
             decoder.ok_or_else(|| unsafe { closed::refuse_direction(py, pointer, READ) })?;
-        (decoder, Arc::clone(&layer.settings().errors))
+        (
+            decoder,
+            Arc::clone(&unsafe { settings(py, pointer) }?.errors),
+        )
     };
     let text = decoder.decode(py, &errors, input, last);
     if let Some(slot) = &mut unsafe { layer(pointer) }.decoder {
@@ -557,7 +563,7 @@ unsafe fn read_all(py: &PyToken<'_>, pointer: *mut u8) -> Result<u64, u64> {
         clear_exception(py);
         let found = object_type_name(py, TypeNameForm::TpName200, data.bits());
         // The codecs that keep an incomplete tail add the input to it first.
-        let class = unsafe { layer(pointer) }.settings().kind.runtime_class();
+        let class = unsafe { settings(py, pointer) }?.kind.runtime_class();
         let message = match class {
             CodecRuntimeClass::Ascii | CodecRuntimeClass::Latin1 | CodecRuntimeClass::Charmap => {
                 format!("a bytes-like object is required, not '{found}'")
@@ -601,7 +607,7 @@ unsafe fn read_line(
 ) -> Result<u64, u64> {
     unsafe { require_open(py, pointer) }?;
     unsafe { write_pending(py, pointer) }?;
-    let newline = unsafe { layer(pointer) }.settings().newline;
+    let newline = unsafe { settings(py, pointer) }?.newline;
     // The part of the line in earlier chunks. A `\r` at the end of a chunk
     // waits outside it, because the next chunk can complete a line end.
     let mut line: Vec<u8> = Vec::new();
@@ -730,7 +736,7 @@ pub(in crate::builtins::io) unsafe fn write(
         let kind = encoder.next_kind();
         // The encoder passes its mark with this text, also when it refuses it.
         encoder.at_start = false;
-        let settings = layer.settings();
+        let settings = unsafe { settings(py, pointer) }?;
         let ends_line = settings.line_buffering && memchr::memchr2(b'\n', b'\r', source).is_some();
         (
             kind,
@@ -950,7 +956,7 @@ pub(in crate::builtins::io) unsafe fn tell(py: &PyToken<'_>, pointer: *mut u8) -
         decoded.count(&decoded.text[..decoded.used])
     };
     if read != 0 {
-        let errors = Arc::clone(&layer().settings().errors);
+        let errors = Arc::clone(&unsafe { settings(py, pointer) }?.errors);
         let trial = Trial {
             py,
             errors: &errors,
@@ -1208,15 +1214,13 @@ unsafe fn supports(py: &PyToken<'_>, pointer: *mut u8, name: NameId) -> Result<b
 /// Make the decoder and the encoder of the present settings.
 unsafe fn start_codec(py: &PyToken<'_>, pointer: *mut u8) -> Result<(), u64> {
     if unsafe { supports(py, pointer, NameId::Readable) }? {
-        let layer = unsafe { layer(pointer) };
-        let settings = layer.settings();
+        let settings = unsafe { settings(py, pointer) }?;
         let decoder = TextDecoder::new(settings.kind, settings.newline.decoder());
-        layer.decoder = Some(decoder);
+        unsafe { layer(pointer) }.decoder = Some(decoder);
     }
     if unsafe { supports(py, pointer, NameId::Writable) }? {
-        let layer = unsafe { layer(pointer) };
-        let encoder = TextEncoder::new(layer.settings().kind, None);
-        layer.encoder = Some(encoder);
+        let encoder = TextEncoder::new(unsafe { settings(py, pointer) }?.kind, None);
+        unsafe { layer(pointer) }.encoder = Some(encoder);
     }
     Ok(())
 }
@@ -1333,10 +1337,7 @@ pub(in crate::builtins::io) unsafe fn reconfigure(
     let layer = || unsafe { self::layer(pointer) };
     layer().ratio = 0.0;
     if codec_changes {
-        let settings = layer()
-            .settings
-            .as_mut()
-            .expect("an initialized text stream");
+        let settings = unsafe { settings(py, pointer) }?;
         if newline_given {
             settings.newline = Newline::admitted(newline.as_deref());
         }
