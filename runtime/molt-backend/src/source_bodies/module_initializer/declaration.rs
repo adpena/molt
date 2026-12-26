@@ -402,7 +402,8 @@ impl Emitter<'_> {
             (has_keyword_defaults, &keyword_defaults),
         ]
         .into_iter()
-        .filter_map(|(present, value)| present.then(|| value.clone()))
+        .filter(|(present, _)| *present)
+        .map(|(_, value)| value.clone())
         .collect();
         let task_layout = task.as_ref();
         let (mut function, closure) =
