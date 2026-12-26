@@ -2,9 +2,9 @@
 
 import _frozen_importlib
 import _frozen_importlib_external as external
+import collections
 import importlib.machinery as machinery
 import importlib.util
-import json
 import sys
 
 ModuleSpec = machinery.ModuleSpec
@@ -14,9 +14,9 @@ print(isinstance(ModuleSpec, type), ModuleSpec.__name__, ModuleSpec.__qualname__
 print(ModuleSpec.__module__)
 assert ModuleSpec.__module__ == "_frozen_importlib"
 print(_frozen_importlib.ModuleSpec is ModuleSpec)
-print(type(json.__spec__) is ModuleSpec)
+print(type(collections.__spec__) is ModuleSpec)
 print(type(sys.__spec__) is ModuleSpec)
-print(type(importlib.util.find_spec("json")) is ModuleSpec)
+print(type(importlib.util.find_spec("collections")) is ModuleSpec)
 print(type(importlib.util.spec_from_loader("pkg.made", None)) is ModuleSpec)
 
 spec = ModuleSpec("pkg.leaf", None)

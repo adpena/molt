@@ -1182,9 +1182,9 @@ fn native_optional_slot_policies_preserve_missing_none_and_lookup_errors() {
             assert_eq!(unchanged.as_ptr(), instance.as_ptr());
             assert!((*tp).tp_descr_get.is_none());
 
-            // Descriptor lookup failures have slot-specific policies: repr
-            // cleared them before 3.14, async replaces them, and contains
-            // preserves them.
+            // Descriptor lookup failures have slot-specific policies. repr and
+            // the async slots drop every error before 3.14 and only an
+            // AttributeError after it. contains keeps this error.
             let descriptor_class = attribute_class(py, crate::builtin_classes(py).object, false);
             method(
                 py,
@@ -1248,7 +1248,14 @@ fn native_optional_slot_policies_preserve_missing_none_and_lookup_errors() {
                 let callback: unsafe extern "C" fn(*mut PyObject) -> *mut PyObject =
                     std::mem::transmute(typeobj::PyType_GetSlot(tp, slot));
                 assert!(callback(instance.as_ptr()).is_null());
-                optional_error((&raw mut PyExc_AttributeError).cast(), expected);
+                if modern {
+                    optional_error(
+                        (&raw mut PyExc_RuntimeError).cast(),
+                        "optional lookup sentinel",
+                    );
+                } else {
+                    optional_error((&raw mut PyExc_AttributeError).cast(), expected);
+                }
                 raw_slot_value(class.as_ptr(), name, ptr::null_mut());
                 assert!(callback(instance.as_ptr()).is_null());
                 optional_error((&raw mut PyExc_AttributeError).cast(), expected);

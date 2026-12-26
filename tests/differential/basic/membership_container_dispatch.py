@@ -110,6 +110,7 @@ except ValueError as exc:
     print(type(exc).__name__, str(exc))  # ValueError action (nope) ...
 
 # A search over an object that is no container, or whose `__iter__` fails.
+import math
 import operator
 
 
@@ -247,7 +248,30 @@ def outcome(read):
         value = read()
     except Exception as error:
         return f"{type(error).__name__}: {error}"
-    return "default" if type(value) is str and " object at 0x" in value else value
+    return value.split(" at 0x")[0] if type(value) is str else value
+
+
+def drive(coroutine):
+    try:
+        coroutine.send(None)
+    except StopIteration as stop:
+        return stop.value
+    finally:
+        coroutine.close()
+
+
+async def awaits(value):
+    return await value
+
+
+async def iterates(value):
+    async for item in value:
+        return item
+
+
+def enters(value):
+    with value:
+        return "entered"
 
 
 OPERATIONS = [
@@ -274,14 +298,128 @@ OPERATIONS = [
     ("__iter__", list, {"__getitem__": failing(ZeroDivisionError("item"))}),
     ("__getitem__", list, {}),
     ("__contains__", lambda value: 1 in value, {"__iter__": lambda self: iter([1])}),
+    ("__next__", next, {}),
+    ("__call__", lambda value: value(), {}),
+    ("__init__", lambda value: value, {}),
+    ("__index__", operator.index, {}),
+    ("__int__", int, {}),
+    ("__float__", float, {}),
+    ("__complex__", complex, {}),
+    ("__bytes__", bytes, {}),
+    ("__format__", format, {}),
+    ("__round__", round, {}),
+    ("__round__", lambda value: round(value, 1), {}),
+    ("__trunc__", math.trunc, {}),
+    ("__floor__", math.floor, {}),
+    ("__ceil__", math.ceil, {}),
+    ("__neg__", operator.neg, {}),
+    ("__abs__", abs, {}),
+    ("__reversed__", reversed, {}),
+    ("__length_hint__", operator.length_hint, {}),
+    ("__dir__", dir, {}),
+    ("__enter__", enters, {"__exit__": lambda self, *details: None}),
+    ("__exit__", enters, {"__enter__": lambda self: self}),
+    ("__await__", lambda value: drive(awaits(value)), {}),
+    ("__aiter__", lambda value: drive(iterates(value)), {}),
+    ("__anext__", anext, {}),
+    ("__setitem__", lambda value: operator.setitem(value, 0, 1), {}),
+    ("__delitem__", lambda value: operator.delitem(value, 0), {}),
+    ("__iadd__", lambda value: operator.iadd(value, 1), {}),
+    ("__getattr__", lambda value: value.missing, {}),
+    ("__setattr__", lambda value: setattr(value, "name", 1), {}),
+    ("__instancecheck__", lambda value: isinstance(1, value), {}),
 ]
+# `str.__mod__` is a wrapper of another class. Its call checks the receiver,
+# and its binding does too, with another text.
 for name, operation, namespace in OPERATIONS:
+    for label, method in (
+        ("AttributeError", failing(AttributeError("descriptor"))),
+        ("ValueError", failing(ValueError("descriptor"))),
+        ("wrapper", str.__mod__),
+    ):
+        cls = type("Failing", (), {**namespace, name: method})
+        print(name, label, outcome(lambda: operation(cls())))
+
+# A method that is absent on the object does not open the storage of its base.
+for base, argument in (
+    (list, [1, 2]),
+    (tuple, (1, 2)),
+    (set, [1]),
+    (frozenset, [1]),
+    (dict, {1: 2}),
+    (str, "ab"),
+    (bytes, b"ab"),
+):
     for error in (AttributeError("descriptor"), ValueError("descriptor")):
-        cls = type("Failing", (), {**namespace, name: failing(error)})
-        print(name, type(error).__name__, outcome(lambda: operation(cls())))
+        for name, operation in (
+            ("__contains__", lambda value: (1 in value, [] in value)),
+            ("__repr__", repr),
+            ("__hash__", hash),
+            ("__bool__", bool),
+            ("__len__", bool),
+        ):
+            cls = type("Stored", (base,), {name: failing(error)})
+            print(base.__name__, name, outcome(lambda: operation(cls(argument))))
+        cls = type("Stored", (base,), {"__iter__": failing(error)})
+        # The text of the SystemError for a dict names a line of CPython.
+        print(base.__name__, "__iter__", outcome(lambda: list(cls(argument))).__str__()[:11])
+        other = {"__contains__": failing(error), "__iter__": lambda self: iter([9])}
+        cls = type("Stored", (base,), other)
+        print(base.__name__, "both", outcome(lambda: (9 in cls(argument), "a" in cls(argument))))
+
+# `bool` takes a length that is absent on the object only after `__bool__`.
+for error in (AttributeError("length"), ValueError("length")):
+    both = {"__bool__": failing(AttributeError("bool")), "__len__": failing(error)}
+    print("bool and len", outcome(lambda: bool(type("Both", (), both)())))
+
+
+# Each operation reads the descriptor once.
+class Counting:
+    def __init__(self):
+        self.reads = 0
+
+    def __get__(self, instance, owner=None):
+        self.reads += 1
+        raise AttributeError("counted")
+
+
+for name, operation in (
+    ("__contains__", lambda value: 1 in value),
+    ("__iter__", list),
+    ("__hash__", hash),
+    ("__repr__", repr),
+    ("__bool__", bool),
+    ("__round__", round),
+):
+    counting = Counting()
+    outcome(lambda: operation(type("Counted", (), {name: counting})()))
+    print(name, "reads", counting.reads)
+
+
+# The equality of a stored key can change the class during an attribute access.
+class Key(str):
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        self.owner.__class__ = Plain
+        return False
+
+
+class Plain:
+    pass
+
+
+for change in (lambda value: setattr(value, "name", 1), lambda value: delattr(value, "name")):
+    holder = type("Holder", (), {})()
+    key = Key("name")
+    key.owner = holder
+    holder.__dict__[key] = 1
+    print("changed class", outcome(lambda: change(holder)), type(holder).__name__)
 print(outcome(lambda: unpack(object())), outcome(lambda: star(3)))
 
 # CPython cuts a name at 200 bytes. From 3.14 a split character is dropped.
+wide = type("a" + "\u00e9" * 60, (), {"__await__": failing(AttributeError("descriptor"))})
+print(ascii(outcome(lambda: drive(awaits(wide())))))
 wide = type("a" + "\u00e9" * 150, (), {"__contains__": None})
 for read in (lambda: 1 in wide(), lambda: iter(wide()), lambda: len(wide()), lambda: wide()[0]):
     text = outcome(read)

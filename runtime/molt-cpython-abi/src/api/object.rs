@@ -524,9 +524,9 @@ unsafe fn lookup_optional_special(
     unsafe { lookup_type_special(o, name.as_ptr()) }
 }
 
-/// Type-only lookup shared with runtime foreign values. `o` and `name` must be
-/// live C objects; the returned descriptor binding owns its reference.
-pub unsafe fn lookup_type_special(
+/// Type-only lookup that binds. `o` and `name` must be live C objects; the
+/// returned descriptor binding owns its reference.
+pub(crate) unsafe fn lookup_type_special(
     o: *mut PyObject,
     name: *mut PyObject,
 ) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
@@ -541,6 +541,40 @@ pub(crate) struct TypeMethod {
     pub(crate) callable: crate::api::refcount::OwnedPyObject,
     /// The callable takes the receiver as its first argument.
     pub(crate) unbound: bool,
+}
+
+impl TypeMethod {
+    /// One callable that needs no receiver argument.
+    unsafe fn with_receiver(
+        self,
+        receiver: *mut PyObject,
+    ) -> Result<crate::api::refcount::OwnedPyObject, crate::ErrorIndicatorSet> {
+        if !self.unbound {
+            return Ok(self.callable);
+        }
+        let method = unsafe { PyMethod_New(self.callable.as_ptr(), receiver) };
+        if method.is_null() {
+            return Err(crate::ErrorIndicatorSet);
+        }
+        Ok(unsafe { crate::api::refcount::OwnedPyObject::from_owned(method) })
+    }
+}
+
+/// The special method of `o` as one callable, shared with runtime foreign
+/// values. `unbound` is the answer of `slot_lookup::calls_unbound`.
+pub unsafe fn lookup_type_callable(
+    o: *mut PyObject,
+    name: *mut PyObject,
+    unbound: bool,
+) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
+    unsafe {
+        if !unbound {
+            return lookup_type_special(o, name);
+        }
+        lookup_type_method(o, name)?
+            .map(|method| method.with_receiver(o))
+            .transpose()
+    }
 }
 
 /// CPython's `lookup_maybe_method`: a method descriptor is not bound, so its

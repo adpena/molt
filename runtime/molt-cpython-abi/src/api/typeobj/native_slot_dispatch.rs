@@ -187,15 +187,24 @@ unsafe fn find<const SLOT: c_int, T>(
     }
 }
 
-/// The bound special method of a slot, under the lookup rule of its name.
+/// The special method of a slot as one callable, under the rule of its name.
 unsafe fn special<const SLOT: c_int>(
     receiver: *mut PyObject,
     variant: usize,
 ) -> Result<Option<OwnedPyObject>, crate::ErrorIndicatorSet> {
     let policy = DescriptorCallPolicy::of_slot(declaration::<SLOT>(variant).name);
+    unsafe { special_with::<SLOT>(receiver, variant, policy) }
+}
+
+unsafe fn special_with<const SLOT: c_int>(
+    receiver: *mut PyObject,
+    variant: usize,
+    policy: DescriptorCallPolicy,
+) -> Result<Option<OwnedPyObject>, crate::ErrorIndicatorSet> {
     unsafe {
+        // Every slot function calls a method descriptor unbound.
         find::<SLOT, _>(variant, policy, |key| {
-            object::lookup_type_special(receiver, key)
+            object::lookup_type_callable(receiver, key, true)
         })
     }
 }
@@ -293,7 +302,8 @@ unsafe extern "C" fn async_unary<const SLOT: c_int>(receiver: *mut PyObject) -> 
                 crate::api::refcount::Py_DECREF(method);
                 result
             }
-            Err(crate::ErrorIndicatorSet) | Ok(None) => {
+            Err(crate::ErrorIndicatorSet) => ptr::null_mut(),
+            Ok(None) => {
                 let slot = stable_slot_wrapper(ts::TypeSlotCode::from_abi(SLOT))
                     .expect("declared async slot");
                 let declaration = SLOT_WRAPPER_DEFS
@@ -499,7 +509,11 @@ unsafe extern "C" fn truth(receiver: *mut PyObject) -> c_int {
         let (method, using_len) = match special::<{ ts::Py_nb_bool.as_abi() }>(receiver, 0) {
             Err(crate::ErrorIndicatorSet) => return -1,
             Ok(Some(method)) => (method, false),
-            Ok(None) => match special::<{ ts::Py_sq_length.as_abi() }>(receiver, 0) {
+            Ok(None) => match special_with::<{ ts::Py_sq_length.as_abi() }>(
+                receiver,
+                0,
+                DescriptorCallPolicy::Optional,
+            ) {
                 Err(crate::ErrorIndicatorSet) => return -1,
                 Ok(None) => return 1,
                 Ok(Some(method)) => (method, true),

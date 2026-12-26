@@ -2009,6 +2009,19 @@ pub(crate) fn protocol_type_name(py: &PyToken<'_>, bits: u64, precision: usize) 
     molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&name, precision)
 }
 
+/// The binding of `__len__` failed in a truth test. `slot_nb_bool` treats it
+/// as optional. A class without `__bool__` uses its length slot, which does not.
+fn length_absent_after_bool(py: &PyToken<'_>, bits: u64) -> Result<(), ()> {
+    use crate::builtins::attr::{DescriptorCallPolicy, descriptor_hook_result, has_special_method};
+    let has_bool = molt_cpython_abi::api::errors::with_preserved_error(|| unsafe {
+        has_special_method(py, bits, crate::NameId::DunderBool)
+    });
+    if has_bool != Ok(true) {
+        return Err(());
+    }
+    descriptor_hook_result(py, Err(()), DescriptorCallPolicy::Optional).map(|_| ())
+}
+
 fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
     unsafe {
         {
@@ -2070,12 +2083,16 @@ fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {
             }
         }
         {
-            let call_bits = crate::builtins::attr::lookup_special_method(
+            let call_bits = match crate::builtins::attr::lookup_special_method(
                 _py,
                 obj.bits(),
                 crate::NameId::DunderLen,
             )
-            .into_result()?;
+            .into_result()
+            {
+                Ok(call_bits) => call_bits,
+                Err(()) => return length_absent_after_bool(_py, obj.bits()).map(|()| true),
+            };
             if let Some(call_bits) = call_bits {
                 let method = molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
                     _py.core_token(),

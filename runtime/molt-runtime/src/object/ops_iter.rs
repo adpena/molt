@@ -1083,6 +1083,15 @@ fn reads_as_sequence(py: &PyToken<'_>, receiver: u64) -> Result<bool, ()> {
         return Ok(match method.into_result() {
             Ok(Some(method)) => {
                 dec_ref_bits(py, method);
+                // `PySeqIter_New` refuses a dict subclass.
+                if crate::object::ops::sequence_check_bits(py, receiver) == 0 {
+                    raise_exception::<()>(
+                        py,
+                        BuiltinExc::SystemError,
+                        "bad argument to internal function",
+                    );
+                    return Err(());
+                }
                 true
             }
             Ok(None) => false,

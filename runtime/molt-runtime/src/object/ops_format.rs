@@ -1003,6 +1003,16 @@ pub(crate) unsafe fn invoke_format_method(
     }
 }
 
+/// The text of `slot_tp_repr` for a method that is absent on the object. It
+/// has the C name of the class, where `object.__repr__` adds the module.
+unsafe fn absent_repr(py: &PyToken<'_>, ptr: *mut u8) -> u64 {
+    let class = type_of_bits(py, MoltObject::from_ptr(ptr).bits());
+    let mut out = FormatBuffer::from("<");
+    out.push_bytes(&format_class_name_bytes(class));
+    out.push_str(&format!(" object at 0x{:x}>", ptr as usize));
+    FormatOutput::from(out).into_bits(py)
+}
+
 /// Resolve a formatting slot on the type and preserve binding/call failures.
 pub(crate) unsafe fn try_format_special_method_bits(
     py: &PyToken<'_>,
@@ -1015,11 +1025,9 @@ pub(crate) unsafe fn try_format_special_method_bits(
                 Ok(Some(method)) => method,
                 Ok(None) => {
                     let receiver = MoltObject::from_ptr(ptr).bits();
-                    // `slot_tp_repr` shows a method that is absent on the
-                    // object as `object.__repr__` does.
                     return match crate::builtins::attr::has_special_method(py, receiver, slot) {
                         Ok(false) => None,
-                        Ok(true) => Some(object_repr_slot(py.attached_context(), receiver)),
+                        Ok(true) => Some(absent_repr(py, ptr)),
                         Err(()) => Some(MoltObject::none().bits()),
                     };
                 }

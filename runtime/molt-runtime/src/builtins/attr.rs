@@ -1248,8 +1248,27 @@ pub(crate) unsafe fn has_special_method(
     }
 }
 
+/// CPython's `Py_TPFLAGS_METHOD_DESCRIPTOR`: a call can pass the receiver as
+/// the first argument instead of binding.
+unsafe fn is_method_descriptor(py: &PyToken<'_>, value: u64) -> bool {
+    use crate::builtins::functions::native_callable::NativeCallableKind;
+    let Some(pointer) = maybe_ptr_from_bits(value) else {
+        return false;
+    };
+    unsafe {
+        match object_type_id(pointer) {
+            TYPE_ID_FUNCTION => NativeCallableKind::from_class(py, object_class_bits(pointer))
+                .is_some_and(NativeCallableKind::is_method_descriptor),
+            crate::TYPE_ID_FOREIGN => molt_cpython_abi::bridge::foreign_is_method_descriptor(
+                crate::object::foreign::foreign_ptr_from_obj(pointer),
+            ),
+            _ => false,
+        }
+    }
+}
+
 /// Special methods bypass instance attributes and use a closed runtime protocol identity.
-/// A descriptor that fails follows the rule of the name's slot function.
+/// `slot_lookup` states how each operation treats the descriptor it finds.
 /// Found is distinct from Missing, including a descriptor result of float +0.0.
 pub(crate) unsafe fn lookup_special_method(
     py: &PyToken<'_>,
@@ -1258,6 +1277,10 @@ pub(crate) unsafe fn lookup_special_method(
 ) -> AttributeLookup {
     AttributeLookup::from_result((|| unsafe {
         let policy = DescriptorCallPolicy::of_slot(name);
+        let unbound = || {
+            let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+            molt_cpython_abi::slot_lookup::calls_unbound(name, modern)
+        };
         let name = name.bits(py);
         if name == 0 {
             return Err(());
@@ -1278,7 +1301,9 @@ pub(crate) unsafe fn lookup_special_method(
                 );
                 return Err(());
             }
-            return match molt_cpython_abi::api::object::lookup_type_special(native, c_name) {
+            let found =
+                molt_cpython_abi::api::object::lookup_type_callable(native, c_name, unbound());
+            return match found {
                 Ok(Some(method)) => {
                     let method =
                         crate::object::foreign::NativeObjectOwner::from_owned(method.into_ptr());
@@ -1309,6 +1334,14 @@ pub(crate) unsafe fn lookup_special_method(
         let Some(method) = class_attr_lookup_raw_mro(py, class, name)? else {
             return Ok(None);
         };
+        if is_method_descriptor(py, method) && unbound() {
+            // The call of the descriptor checks this receiver.
+            let callable = crate::alloc_bound_method_obj(py, method, bits);
+            if callable.is_null() {
+                return Err(());
+            }
+            return Ok(Some(MoltObject::from_ptr(callable).bits()));
+        }
         let owner = MoltObject::from_ptr(class).bits();
         bind_descriptor(py, method, Some(owner), Some(bits), policy)
     })())
@@ -1355,7 +1388,7 @@ pub(crate) unsafe fn invoke_special_method(
                 class,
                 Some(receiver),
                 args,
-                DescriptorCallPolicy::Required,
+                DescriptorCallPolicy::of_slot(name),
             )
         })();
         molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, name_bits));
@@ -1363,8 +1396,8 @@ pub(crate) unsafe fn invoke_special_method(
     })())
 }
 
-/// Async slot wrappers in CPython before 3.14 replace descriptor lookup
-/// failures. Keep that target-version rule separate from generic special lookup.
+/// An async slot function reports a method that is absent on the object with
+/// its own text. `Missing` is left for a class without the method.
 pub(crate) unsafe fn lookup_async_special_method(
     py: &PyToken<'_>,
     bits: u64,
@@ -1372,18 +1405,19 @@ pub(crate) unsafe fn lookup_async_special_method(
 ) -> AttributeLookup {
     unsafe {
         let method = lookup_special_method(py, bits, name);
-        if matches!(method, AttributeLookup::Error)
-            && !crate::object::ops_sys::runtime_target_at_least(py, 3, 14)
-        {
-            crate::clear_exception(py);
-            let message = format!(
-                "object {} does not have {} method",
-                type_name(py, obj_from_bits(bits)),
-                name.as_str()
-            );
-            raise_exception::<()>(py, BuiltinExc::AttributeError, &message);
+        if !matches!(method, AttributeLookup::Missing) {
+            return method;
         }
-        method
+        match has_special_method(py, bits, name) {
+            Ok(false) => return AttributeLookup::Missing,
+            Ok(true) => {
+                let class = crate::object::ops::protocol_type_name(py, bits, 50);
+                let message = format!("object {class} does not have {} method", name.as_str());
+                raise_exception::<()>(py, BuiltinExc::AttributeError, &message);
+            }
+            Err(()) => {}
+        }
+        AttributeLookup::Error
     }
 }
 
@@ -1656,7 +1690,7 @@ pub(crate) unsafe fn descriptor_bind(
 
 pub(crate) use molt_cpython_abi::slot_lookup::DescriptorCallPolicy;
 
-fn descriptor_hook_result(
+pub(crate) fn descriptor_hook_result(
     py: &PyToken<'_>,
     result: Result<u64, ()>,
     policy: DescriptorCallPolicy,
@@ -1914,28 +1948,17 @@ unsafe fn descriptor_invoke(
     unsafe {
         crate::gil_assert();
         if let Some(receiver) = instance
-            && let Some(pointer) = maybe_ptr_from_bits(value)
+            && is_method_descriptor(py, value)
         {
-            use crate::builtins::functions::native_callable::NativeCallableKind;
-            let direct = match object_type_id(pointer) {
-                TYPE_ID_FUNCTION => NativeCallableKind::from_class(py, object_class_bits(pointer))
-                    .is_some_and(NativeCallableKind::is_method_descriptor),
-                crate::TYPE_ID_FOREIGN => molt_cpython_abi::bridge::foreign_is_method_descriptor(
-                    crate::object::foreign::foreign_ptr_from_obj(pointer),
-                ),
-                _ => false,
-            };
-            if direct {
-                // CPython lookup_maybe_method/call_attribute leave admission
-                // to CALL for METHOD_DESCRIPTOR; binding has a different error
-                // protocol. Ordinary descriptor __get__ hooks still run below.
-                inc_ref_bits(py, value);
-                inc_ref_bits(py, receiver);
-                let result = args.call_with_receiver(py, value, receiver);
-                dec_ref_bits(py, receiver);
-                dec_ref_bits(py, value);
-                return result.map(Some);
-            }
+            // CPython lookup_maybe_method/call_attribute leave admission
+            // to CALL for METHOD_DESCRIPTOR; binding has a different error
+            // protocol. Ordinary descriptor __get__ hooks still run below.
+            inc_ref_bits(py, value);
+            inc_ref_bits(py, receiver);
+            let result = args.call_with_receiver(py, value, receiver);
+            dec_ref_bits(py, receiver);
+            dec_ref_bits(py, value);
+            return result.map(Some);
         }
         if let Some(pointer) = maybe_ptr_from_bits(value)
             && object_type_id(pointer) == TYPE_ID_FUNCTION

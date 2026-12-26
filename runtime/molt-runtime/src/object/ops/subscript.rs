@@ -2391,9 +2391,10 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                             .unwrap();
                     return tuple.contains(item_bits);
                 }
-                if !builtin_only
+                let dispatches = !builtin_only
                     && (object_type_id(ptr) == crate::TYPE_ID_FOREIGN
-                        || !crate::object::iterable::builtin_receiver(_py, ptr))
+                        || !crate::object::iterable::builtin_receiver(_py, ptr));
+                if dispatches
                     && let Some(method) = match crate::builtins::attr::lookup_special_method(
                         _py,
                         container_bits,
@@ -2406,6 +2407,19 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                     }
                 {
                     return call_contains(_py, container_bits, method, item_bits);
+                }
+                if dispatches {
+                    // `slot_sq_contains` searches the iterator when the method
+                    // is absent on the object. The storage is not consulted.
+                    match crate::builtins::attr::has_special_method(
+                        _py,
+                        container_bits,
+                        crate::NameId::DunderContains,
+                    ) {
+                        Ok(true) => return iterable_contains(_py, container_bits, item_bits),
+                        Ok(false) => {}
+                        Err(()) => return MoltObject::none().bits(),
+                    }
                 }
                 let type_id = object_type_id(ptr);
                 if let Some(dict_bits) = match dict_read_backing_bits(_py, container_bits) {
