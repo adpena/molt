@@ -197,12 +197,15 @@ pub(crate) enum SequenceReadSlot {
     Special,
 }
 
-/// Managed sq_item admission is class-owned metadata. Native mapping methods
-/// do not create a sequence slot; an ordinary heap class's explicit declaration
-/// does, including an alias to dict.__getitem__. No descriptor is bound here.
+/// Managed sq_item admission is class-owned metadata. A native class has the
+/// slots that it declares. A heap class gets sq_item from the `__getitem__` that
+/// it finds, as CPython's `update_one_slot` rules: its own declaration, or an
+/// inherited method such as `dict.__getitem__`. An inherited wrapper of the
+/// mapping slot gives it none. No descriptor is bound here.
 pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<SequenceReadSlot> {
     let class = obj_from_bits(type_of_bits(py, receiver)).as_ptr()?;
     unsafe {
+        let native = class_native_protocols(class).is_some();
         for &base in crate::builtins::type_ops::class_mro_view(py, class).iter() {
             let Some(base) = obj_from_bits(base).as_ptr() else {
                 continue;
@@ -210,6 +213,17 @@ pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<Sequ
             if let Some(protocols) = class_native_protocols(base) {
                 if protocols.contains(NativeProtocolSlot::SequenceItem) {
                     return Some(SequenceReadSlot::Builtin);
+                }
+                if native {
+                    return None;
+                }
+                let name = NameId::DunderGetitem.bits(py);
+                let declared =
+                    crate::builtins::attr::class_namespace_lookup_raw(py, base, name).ok()?;
+                if let Some(method) = declared {
+                    let kind = type_of_bits(py, method);
+                    return (kind == builtin_classes(py).method_descriptor)
+                        .then_some(SequenceReadSlot::Special);
                 }
             } else if obj_from_bits(class_dict_bits(base))
                 .as_ptr()

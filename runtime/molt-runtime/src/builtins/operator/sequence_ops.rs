@@ -57,8 +57,11 @@ pub(crate) fn molt_operator_countof_attached_body(
     value_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(mut iter) = crate::object::iterable::OwnedIterator::new(_py, container_bits)
-        else {
+        let Some(mut iter) = crate::object::iterable::OwnedIterator::for_search(
+            _py,
+            container_bits,
+            crate::object::iterable::IterationSearch::Position,
+        ) else {
             return MoltObject::none().bits();
         };
         let mut count = 0i64;
@@ -79,6 +82,19 @@ pub(crate) fn molt_operator_countof_attached_body(
                 crate::object::ops_compare::CompareBoolOutcome::False => {}
                 _ => return MoltObject::none().bits(),
             }
+        }
+    })
+}
+
+pub(crate) fn molt_operator_indexof_attached_body(
+    _py: &crate::PyToken<'_>,
+    container_bits: u64,
+    value_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        match crate::object::iterable::position(_py, container_bits, value_bits) {
+            Some(index) => crate::int_bits_from_i64(_py, index as i64),
+            None => MoltObject::none().bits(),
         }
     })
 }

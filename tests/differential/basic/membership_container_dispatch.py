@@ -108,3 +108,67 @@ try:
     Validated("nope")
 except ValueError as exc:
     print(type(exc).__name__, str(exc))  # ValueError action (nope) ...
+
+# A search over an object that is no container, or whose `__iter__` fails.
+import operator
+
+
+class NoContains:
+    __contains__ = None
+
+    def __iter__(self):
+        return iter([1])
+
+
+class OnlyContains:
+    def __contains__(self, value):
+        return True
+
+
+class RaisesTypeError:
+    def __iter__(self):
+        raise TypeError("mine")
+
+
+class RaisesValueError:
+    def __iter__(self):
+        raise ValueError("mine")
+
+
+class NoIterator:
+    def __iter__(self):
+        return 5
+
+
+class NoIter:
+    __iter__ = None
+
+    def __getitem__(self, index):
+        return index
+
+
+class DictWithoutContains(dict):
+    __contains__ = None
+
+
+for search in (operator.contains, operator.countOf, operator.indexOf):
+    for value in (
+        NoContains(),
+        OnlyContains(),
+        RaisesTypeError(),
+        RaisesValueError(),
+        NoIterator(),
+        NoIter(),
+        DictWithoutContains(a=1),
+        int,
+        5,
+        None,
+        [3, 1, 1],
+        (value for value in (3, 1, 1)),
+        "31",
+        range(3),
+    ):
+        try:
+            print(search.__name__, type(value).__name__, search(value, 1))
+        except Exception as error:
+            print(search.__name__, type(value).__name__, type(error).__name__, error)

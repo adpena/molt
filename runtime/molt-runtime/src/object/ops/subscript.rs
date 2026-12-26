@@ -2304,7 +2304,11 @@ fn iterable_contains(_py: &PyToken<'_>, container_bits: u64, item_bits: u64) -> 
     // OwnedIterator already owns __iter__/__getitem__ fallback,
     // item custody, exhaustion and errors. Membership adds only
     // identity-or-rich-equality and releases each owned item.
-    let Some(mut iter) = crate::object::iterable::OwnedIterator::new(_py, container_bits) else {
+    let Some(mut iter) = crate::object::iterable::OwnedIterator::for_search(
+        _py,
+        container_bits,
+        crate::object::iterable::IterationSearch::Contains,
+    ) else {
         return MoltObject::none().bits();
     };
     loop {
@@ -2326,6 +2330,32 @@ fn iterable_contains(_py: &PyToken<'_>, container_bits: u64, item_bits: u64) -> 
             crate::object::ops_compare::CompareBoolOutcome::False
             | crate::object::ops_compare::CompareBoolOutcome::NotComparable => {}
         }
+    }
+}
+
+/// Call an owned `__contains__`. None there says that the class is no container.
+fn call_contains(py: &PyToken<'_>, container: u64, method: u64, item: u64) -> u64 {
+    if obj_from_bits(method).is_none() {
+        let class = type_of_bits(py, container);
+        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        return raise_exception::<_>(
+            py,
+            BuiltinExc::TypeError,
+            &format!("'{name}' object is not a container"),
+        );
+    }
+    let result = unsafe { call_callable1(py, method, item) };
+    dec_ref_bits(py, method);
+    if exception_pending(py) {
+        dec_ref_bits(py, result);
+        return MoltObject::none().bits();
+    }
+    let truth = is_truthy(py, obj_from_bits(result));
+    dec_ref_bits(py, result);
+    if exception_pending(py) {
+        MoltObject::none().bits()
+    } else {
+        MoltObject::from_bool(truth).bits()
     }
 }
 
@@ -2357,19 +2387,7 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                         Err(()) => return MoltObject::none().bits(),
                     }
                 {
-                    let result = call_callable1(_py, method, item_bits);
-                    dec_ref_bits(_py, method);
-                    if exception_pending(_py) {
-                        dec_ref_bits(_py, result);
-                        return MoltObject::none().bits();
-                    }
-                    let truth = is_truthy(_py, obj_from_bits(result));
-                    dec_ref_bits(_py, result);
-                    return if exception_pending(_py) {
-                        MoltObject::none().bits()
-                    } else {
-                        MoltObject::from_bool(truth).bits()
-                    };
+                    return call_contains(_py, container_bits, method, item_bits);
                 }
                 let type_id = object_type_id(ptr);
                 if let Some(dict_bits) = match dict_read_backing_bits(_py, container_bits) {
@@ -2472,31 +2490,11 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 } {
-                    let result = call_callable1(_py, call_bits, item_bits);
-                    dec_ref_bits(_py, call_bits);
-                    if exception_pending(_py) {
-                        dec_ref_bits(_py, result);
-                        return MoltObject::none().bits();
-                    }
-                    let truth = is_truthy(_py, obj_from_bits(result));
-                    dec_ref_bits(_py, result);
-                    return if exception_pending(_py) {
-                        MoltObject::none().bits()
-                    } else {
-                        MoltObject::from_bool(truth).bits()
-                    };
+                    return call_contains(_py, container_bits, call_bits, item_bits);
                 }
-                return iterable_contains(_py, container_bits, item_bits);
             }
         }
-        raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            &format!(
-                "argument of type '{}' is not iterable",
-                type_name(_py, container)
-            ),
-        )
+        iterable_contains(_py, container_bits, item_bits)
     })
 }
 

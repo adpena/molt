@@ -1375,6 +1375,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_operator_imod",
     "molt_operator_imul",
     "molt_operator_index",
+    "molt_operator_indexof",
     "molt_operator_invert",
     "molt_operator_ior",
     "molt_operator_ipow",

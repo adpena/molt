@@ -20,10 +20,8 @@ use crate::c_api::{c_dict_storage, new_set_from_iterable};
 use crate::object::class_storage::{
     ClassDeclaration, ClassSlotPolicy, class_declare, class_declares,
 };
-use crate::object::iterable::OwnedIterator;
 use crate::object::ops::dict_read_backing_bits;
 use crate::object::ops_arith::union_slot_result;
-use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
 use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
 use crate::object::ops_format::{ReprGuard, string_obj_bytes};
 use crate::object::ops_hash::HashContext;
@@ -182,23 +180,7 @@ impl<'a, 'py> Names<'a, 'py> {
 
     /// `PySequence_Index`, which iterates.
     fn index(&self, name: u64) -> Option<usize> {
-        let mut names = OwnedIterator::new(self.py, self.value.bits())?;
-        let mut index = 0;
-        while let Some(candidate) = names.next().ok()? {
-            let candidate = owned(self.py, candidate)?;
-            let candidate = obj_from_bits(candidate.bits());
-            match compare_object_eq_bool(self.py, candidate, obj_from_bits(name)) {
-                CompareBoolOutcome::True => return Some(index),
-                CompareBoolOutcome::Error => return None,
-                CompareBoolOutcome::False | CompareBoolOutcome::NotComparable => {}
-            }
-            index += 1;
-        }
-        raise_exception(
-            self.py,
-            BuiltinExc::ValueError,
-            "sequence.index(x): x not in sequence",
-        )
+        crate::object::iterable::position(self.py, self.value.bits(), name)
     }
 }
 
