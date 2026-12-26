@@ -1571,6 +1571,26 @@ a member. No wrong result lands. Each landing shows work removed with
 counters: modules, bodies, crossings, wall time and peak memory, on a held-out
 workload as well.
 
+#### Entry bindings at the fragment boundary (HF-1509)
+
+The Rust corpus compiler retains the identity of each module-level callable
+when its body enters the function vector. It joins that identity to the
+stored value after decoration. Imported fragments need no such map. The
+initializer publisher and entry binder consume the same classified effects.
+The binder requires a successful write on every normal exit, at most once,
+with the earlier writes ordered before it. An open namespace, a possible
+writer or an uncertain final effect prevents selection. A conditional delete
+does not prove displacement. Capturing a type parameter changes argument
+custody even when the source signature looks ordinary.
+
+A candidate uses a fragment-local FunctionId. Only a verified fragment can
+report it. An empty table means the entry was examined and has no rows.
+A missing result means it was not verified. The whole-image solver must
+revalidate the writer set and translate the ID with the owning module before
+sealing. No candidate authorizes host dispatch. Keep the mixed publication
+refusal until the switch. Extending its metadata would create a second
+consumer and would leave the old discovery in the path.
+
 ### Execution and acceptance
 
 State on 2026-12-23: the route ends at verified fragments. The next work is
