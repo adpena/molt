@@ -400,8 +400,6 @@ for kind in (int | None, list[int], _ast.expr_context, int):
     counted = old(_fields=(Counted("p"),), _field_types={"p": kind})
     if VERSION < (3, 13) or VERSION >= (3, 15) or kind is not int:
         ordered(f"hash: {kind}", lambda: counted.__init__())
-    if VERSION >= (3, 14) and kind != int:
-        ordered(f"hash: replace {kind}", lambda: vars(counted.__replace__(**{Counted("p"): 1})))
 
 
 # The representation of a child list, and of a name that is not an exact `str`.

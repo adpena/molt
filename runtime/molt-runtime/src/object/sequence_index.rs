@@ -197,8 +197,8 @@ pub(crate) enum SequenceReadSlot {
     Special,
 }
 
-/// Managed sq_item admission is class-owned metadata. A native class has the
-/// slots that it declares. A heap class gets sq_item from the `__getitem__` that
+/// Managed sq_item admission is class-owned metadata. A native class declares or
+/// inherits the slot. A heap class gets sq_item from the `__getitem__` that
 /// it finds, as CPython's `update_one_slot` rules: its own declaration, or an
 /// inherited method such as `dict.__getitem__`. An inherited wrapper of the
 /// mapping slot gives it none. No descriptor is bound here.
@@ -215,7 +215,7 @@ pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<Sequ
                     return Some(SequenceReadSlot::Builtin);
                 }
                 if native {
-                    return None;
+                    continue;
                 }
                 let name = NameId::DunderGetitem.bits(py);
                 let declared =
