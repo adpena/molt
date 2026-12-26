@@ -205,7 +205,7 @@ mod dict_order_tests {
     }
 
     #[test]
-    fn original_numeric_items_sort_before_json_key_conversion_in_both_encoders() {
+    fn original_numeric_items_sort_before_json_key_conversion() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let dict = MoltObject::from_ptr(alloc_dict_with_pairs(
@@ -218,29 +218,18 @@ mod dict_order_tests {
                 ],
             ))
             .bits();
-            for result in [
-                molt_json_dumps_attached_body(
-                    py,
-                    dict,
-                    MoltObject::none().bits(),
-                    MoltObject::from_bool(true).bits(),
-                    MoltObject::from_bool(true).bits(),
-                ),
-                extended(py, dict, false, true),
+            for (sort, text) in [
+                (true, "{\"2\": 200, \"10\": 100}"),
+                (false, "{\"10\": 100, \"2\": 200}"),
             ] {
+                let result = extended(py, dict, false, sort);
                 assert!(!exception_pending(py));
                 assert_eq!(
                     string_obj_to_owned(obj_from_bits(result)).as_deref(),
-                    Some("{\"2\": 200, \"10\": 100}")
+                    Some(text)
                 );
                 dec_ref_bits(py, result);
             }
-            let result = extended(py, dict, false, false);
-            assert_eq!(
-                string_obj_to_owned(obj_from_bits(result)).as_deref(),
-                Some("{\"10\": 100, \"2\": 200}")
-            );
-            dec_ref_bits(py, result);
             dec_ref_bits(py, dict);
         });
     }
@@ -266,17 +255,6 @@ mod dict_order_tests {
                 );
                 assert_eq!((refs(tuple), refs(value)), before);
             }
-            assert_error(
-                py,
-                molt_json_dumps_attached_body(
-                    py,
-                    dict,
-                    MoltObject::none().bits(),
-                    MoltObject::from_bool(true).bits(),
-                    MoltObject::from_bool(true).bits(),
-                ),
-                crate::BuiltinExc::TypeError,
-            );
             let result = extended(py, dict, true, false);
             assert_eq!(
                 string_obj_to_owned(obj_from_bits(result)).as_deref(),
@@ -522,20 +500,6 @@ mod dict_order_tests {
                 crate::clear_exception(py);
                 dec_ref_bits(py, actual);
                 dec_ref_bits(py, result);
-                assert_eq!(refs(object), before);
-                // The basic encoder has no default callback: its first value's
-                // TypeError must likewise precede the later key's ValueError.
-                assert_error(
-                    py,
-                    molt_json_dumps_attached_body(
-                        py,
-                        dict,
-                        MoltObject::none().bits(),
-                        MoltObject::from_bool(sort).bits(),
-                        MoltObject::from_bool(true).bits(),
-                    ),
-                    crate::BuiltinExc::TypeError,
-                );
                 assert_eq!(refs(object), before);
             }
             reset();

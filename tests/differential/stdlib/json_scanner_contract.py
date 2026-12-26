@@ -145,3 +145,10 @@ for text in ("[1,]", '{"a":1,}', "[1] x", "", "\ufeff[]", '"\\q"', "[1.]"):
     attempt("loads " + ascii(text), lambda: json.loads(text))
 print(decoder.JSONDecoder().raw_decode("  [1]  ", 2))
 attempt("many digits", lambda: json.loads("1" * 5000))
+
+# `scanstring` takes the position after the first quote, and that can be 0.
+for text in ("", 'abc"', "abc", "abc\\", "a\nbc", "\\u12", "\u00e9b", '\u00e9"', "\n", "a\n"):
+    TEXT = text
+    for index in range(len(text) + 2):
+        for strict in (True, False):
+            attempt(f"scanstring {ascii(text)} {index} {strict}", lambda: decoder.scanstring(text, index, strict))

@@ -19,6 +19,8 @@ enum Fault {
     /// No value starts at this byte. The decoder reads it from `StopIteration`.
     Stop(usize),
     Decode(&'static str, usize),
+    /// A string without a last quote, by the byte after its first quote.
+    Unterminated(usize),
 }
 type Scan<T> = Result<T, Fault>;
 
@@ -196,8 +198,7 @@ impl Scanner<'_, '_> {
                 self.at,
             ));
         }
-        let (name, end) = scan_string(self.text, self.at + 1, self.hooks.strict)
-            .map_err(|(message, at)| Fault::Decode(message, at))?;
+        let (name, end) = scan_string(self.text, self.at + 1, self.hooks.strict)?;
         self.at = end;
         let bits = match self.names.get(name.as_ref()) {
             Some(&bits) => bits,
@@ -269,8 +270,7 @@ impl Scanner<'_, '_> {
         }
         match rest.first() {
             Some(b'"') => {
-                let (value, end) = scan_string(self.text, self.at + 1, self.hooks.strict)
-                    .map_err(|(message, at)| Fault::Decode(message, at))?;
+                let (value, end) = scan_string(self.text, self.at + 1, self.hooks.strict)?;
                 self.at = end;
                 self.allocated(alloc_string(self.py, &value))
             }
@@ -327,12 +327,7 @@ impl Scanner<'_, '_> {
 
 /// Read a string whose first quote is before `start`: its text, and the byte
 /// after its last quote.
-fn scan_string(
-    text: &[u8],
-    start: usize,
-    strict: bool,
-) -> Result<(Cow<'_, [u8]>, usize), (&'static str, usize)> {
-    const UNTERMINATED: &str = "Unterminated string starting at";
+fn scan_string(text: &[u8], start: usize, strict: bool) -> Scan<(Cow<'_, [u8]>, usize)> {
     let mut value = Cow::Borrowed(&[][..]);
     let mut at = start;
     loop {
@@ -349,13 +344,13 @@ fn scan_string(
             value.to_mut().extend_from_slice(&text[run..at]);
         }
         match text.get(at) {
-            None => return Err((UNTERMINATED, start - 1)),
+            None => return Err(Fault::Unterminated(start)),
             Some(b'"') => return Ok((value, at + 1)),
             Some(b'\\') => {}
-            Some(_) => return Err(("Invalid control character at", at)),
+            Some(_) => return Err(Fault::Decode("Invalid control character at", at)),
         }
         let Some(&escape) = text.get(at + 1) else {
-            return Err((UNTERMINATED, start - 1));
+            return Err(Fault::Unterminated(start));
         };
         let plain = match escape {
             b'"' | b'\\' | b'/' => escape,
@@ -366,7 +361,7 @@ fn scan_string(
             b't' => b'\t',
             b'u' => {
                 let Some(high) = json_parse_hex4(text, at + 2) else {
-                    return Err(("Invalid \\uXXXX escape", at + 1));
+                    return Err(Fault::Decode("Invalid \\uXXXX escape", at + 1));
                 };
                 at += 6;
                 let low = (matches!(high, 0xD800..=0xDBFF) && text[at..].starts_with(b"\\u"))
@@ -383,7 +378,7 @@ fn scan_string(
                 text_storage::push_code_point(value.to_mut(), code);
                 continue;
             }
-            _ => return Err(("Invalid \\escape", at)),
+            _ => return Err(Fault::Decode("Invalid \\escape", at)),
         };
         value.to_mut().push(plain);
         at += 2;
@@ -391,7 +386,7 @@ fn scan_string(
 }
 
 /// Raise `json.decoder.JSONDecodeError(message, document, position)`.
-fn raise_decode_error(py: &PyToken<'_>, message: &str, document: u64, position: usize) -> u64 {
+fn raise_decode_error(py: &PyToken<'_>, message: &str, document: u64, position: i64) -> u64 {
     let none = MoltObject::none().bits();
     let module =
         crate::builtins::module_table::ensure_root(py, molt_runtime_core::RuntimeRoot::JsonDecoder);
@@ -411,7 +406,7 @@ fn raise_decode_error(py: &PyToken<'_>, message: &str, document: u64, position: 
     let mut error = none;
     if !message.is_null() {
         let message = MoltObject::from_ptr(message).bits();
-        let position = int_bits_from_i64(py, position as i64);
+        let position = int_bits_from_i64(py, position);
         error = unsafe { call_callable3(py, class, message, document, position) };
         dec_ref_bits(py, position);
         dec_ref_bits(py, message);
@@ -422,6 +417,31 @@ fn raise_decode_error(py: &PyToken<'_>, message: &str, document: u64, position: 
     }
     dec_ref_bits(py, error);
     none
+}
+
+/// Raise `StopIteration(position)`.
+fn stop(py: &PyToken<'_>, position: usize) -> u64 {
+    let position = MoltObject::from_int(position as i64).bits();
+    unsafe { crate::async_rt::generators::raise_stop_iteration_from_value(py, position) }
+}
+
+/// Raise the exception of `fault`, with positions in characters.
+fn raise_fault(py: &PyToken<'_>, fault: Fault, text: &[u8], document: u64) -> u64 {
+    let character = |byte: usize| byte_index_to_char_index(text, byte);
+    match fault {
+        Fault::Raised => MoltObject::none().bits(),
+        Fault::Stop(at) => stop(py, character(at)),
+        Fault::Decode(message, at) => {
+            raise_decode_error(py, message, document, character(at) as i64)
+        }
+        // `scanstring` can start at index 0. Its first quote is then at -1.
+        Fault::Unterminated(start) => raise_decode_error(
+            py,
+            "Unterminated string starting at",
+            document,
+            character(start) as i64 - 1,
+        ),
+    }
 }
 
 /// The storage of a `str` argument and the index argument, checked as `_json`
@@ -494,9 +514,7 @@ pub(crate) fn molt_json_scanstring_obj_attached_body(
                 }
                 with_position(_py, MoltObject::from_ptr(value).bits(), text, end)
             }
-            Err((message, at)) => {
-                raise_decode_error(_py, message, text_bits, byte_index_to_char_index(text, at))
-            }
+            Err(fault) => raise_fault(_py, fault, text, text_bits),
         }
     })
 }
@@ -524,14 +542,8 @@ pub(crate) fn molt_json_scan_once_attached_body(
         else {
             return MoltObject::none().bits();
         };
-        let stop = |position: usize| unsafe {
-            crate::async_rt::generators::raise_stop_iteration_from_value(
-                _py,
-                MoltObject::from_int(position as i64).bits(),
-            )
-        };
         let Some(at) = char_index_to_byte_index(text, index) else {
-            return stop(index);
+            return stop(_py, index);
         };
         let optional = |bits: u64| (!obj_from_bits(bits).is_none()).then_some(bits);
         let builtin = builtin_classes(_py);
@@ -557,16 +569,7 @@ pub(crate) fn molt_json_scan_once_attached_body(
             Ok(value) => with_position(_py, value, text, scanner.at),
             Err(fault) => {
                 drop(scanner);
-                match fault {
-                    Fault::Raised => MoltObject::none().bits(),
-                    Fault::Stop(at) => stop(byte_index_to_char_index(text, at)),
-                    Fault::Decode(message, at) => raise_decode_error(
-                        _py,
-                        message,
-                        text_bits,
-                        byte_index_to_char_index(text, at),
-                    ),
-                }
+                raise_fault(_py, fault, text, text_bits)
             }
         }
     })
