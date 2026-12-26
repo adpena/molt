@@ -1,3 +1,4 @@
+# MOLT_META: stderr=exception_signature
 ENTRY = list(globals())
 import os  # noqa: E402 - the first statement reads the namespace.
 
