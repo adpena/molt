@@ -134,6 +134,7 @@ fn memoryview_new_with_flags(_py: &PyToken<'_>, bits: u64, buffer_flags: i32) ->
 
 pub(crate) fn molt_memoryview_from_flags_attached_body(
     _py: &crate::PyToken<'_>,
+    _class_bits: u64,
     obj_bits: u64,
     flags_bits: u64,
 ) -> u64 {

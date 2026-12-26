@@ -13,8 +13,10 @@ def attempt(label, call):
         notes = getattr(error, "__notes__", None)
         text = str(error)
         if isinstance(error, RecursionError):
-            # The depth, and so the number of notes, belongs to the build of CPython.
-            text = notes = None
+            # The depth belongs to the build of CPython, and with it the number of
+            # notes and an error raised while a note is written.
+            print(label, "RecursionError")
+            return
         print(label, type(error).__name__, text, notes, type(error.__cause__).__name__, type(error.__context__).__name__)
     else:
         print(label, ascii(result))

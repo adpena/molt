@@ -241,12 +241,9 @@ crate::builtins::methods::native_method_table!(memoryview_method_bits, publish_m
         )),
         crate::NameId::PrivateFromFlags => Some(builtin_func_bits(
             _py,
-            NativeCallableSpec {
-                self_bits: Some(builtin_classes(_py).memoryview),
-                ..NativeCallableSpec::declared(NativeCallableKind::Function, builtin_classes(_py).memoryview, crate::NameId::PrivateFromFlags)
-            }.with_text_signature("($type, /, object, flags)"),
+            NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).memoryview, crate::NameId::PrivateFromFlags).with_text_signature("($type, /, object, flags)"),
             fn_ref!(molt_memoryview_from_flags),
-            2,
+            3,
         )),
         crate::NameId::Count [if runtime_python_at_least(_py, 3, 14)  ] => Some(builtin_func_bits(
             _py,

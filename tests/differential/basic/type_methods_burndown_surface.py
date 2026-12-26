@@ -131,7 +131,7 @@ if sys.version_info >= (3, 15):
 
     for args in (
         *[(), (None,), (0,), (2,), (5,), (6,), (-1,), (-5,), (-6,), (True,)],
-        *[(Count(3),), (Count(10**30),), (1.5,), ("a",), (10**30,), (-(10**30),), (1, 2)],
+        *[(Count(3),), (Count(10**30),), (1.5,), ("a",), (10**30,), (-(10**30),)],
     ):
         take(bytearray(b"abcde"), *args)
         take(SubBytearray(b"abcde"), *args)

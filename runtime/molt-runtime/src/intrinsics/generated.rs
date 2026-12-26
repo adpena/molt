@@ -10654,7 +10654,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_memoryview_from_flags",
         symbol: "molt_memoryview_from_flags",
-        arity: 2,
+        arity: 3,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_memoryview_from_flags),
@@ -18869,4 +18869,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x937879b915025590;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xf82c7d24716e4068;
