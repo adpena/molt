@@ -31,11 +31,16 @@ impl<'py> SequenceIndexReader<'py> {
         receiver: u64,
         needs_length: bool,
     ) -> Option<(Self, Option<i64>)> {
+        // Length dispatch precedes item admission only when the bound is absent.
+        let length = if needs_length {
+            Some(sequence_length(py, receiver)?)
+        } else {
+            None
+        };
         if let Some(ptr) = obj_from_bits(receiver).as_ptr()
             && unsafe { crate::object::object_is_exact_builtin_list(py, ptr) }
         {
             inc_ref_bits(py, receiver);
-            let length = needs_length.then(|| unsafe { list_len(ptr) as i64 });
             let reader = Self(SequenceIndexSource::Builtin {
                 receiver,
                 _owner: PtrDropGuard::new(py, ptr),
@@ -50,11 +55,6 @@ impl<'py> SequenceIndexReader<'py> {
             if let Some(class_ptr) = obj_from_bits(class).as_ptr()
                 && let Some(protocols) = unsafe { class_native_protocols(class_ptr) }
             {
-                let length = if needs_length {
-                    Some(builtin_sequence_length(py, receiver, class, protocols)?)
-                } else {
-                    None
-                };
                 if !protocols.contains(NativeProtocolSlot::SequenceItem) {
                     let name = class_name_for_error(class);
                     let message = if protocols.contains(NativeProtocolSlot::MappingSubscript) {
@@ -81,17 +81,6 @@ impl<'py> SequenceIndexReader<'py> {
             crate::cpython_abi_hooks::propagate_native_failure(py, "sequence receiver");
             return None;
         }
-        // Length dispatch precedes item admission only when the bound is absent.
-        let length = if needs_length {
-            let length = unsafe { PySequence_Size(ptr) };
-            if length < 0 {
-                crate::cpython_abi_hooks::propagate_native_failure(py, "sequence length");
-                return None;
-            }
-            Some(length as i64)
-        } else {
-            None
-        };
         let Some(item) = (unsafe { sequence_item_slot(ptr) }) else {
             crate::cpython_abi_hooks::propagate_native_failure(py, "sequence item slot");
             return None;
@@ -126,6 +115,36 @@ impl<'py> SequenceIndexReader<'py> {
             }
         }
     }
+}
+
+/// `PySequence_Size`: a mapping has no sequence length.
+pub(crate) fn sequence_length(py: &PyToken<'_>, receiver: u64) -> Option<i64> {
+    if let Some(ptr) = obj_from_bits(receiver).as_ptr()
+        && unsafe { object_type_id(ptr) } != TYPE_ID_FOREIGN
+    {
+        if unsafe { crate::object::object_is_exact_builtin_list(py, ptr) } {
+            return Some(unsafe { list_len(ptr) as i64 });
+        }
+        let class = type_of_bits(py, receiver);
+        if let Some(class_ptr) = obj_from_bits(class).as_ptr()
+            && let Some(protocols) = unsafe { class_native_protocols(class_ptr) }
+        {
+            return builtin_sequence_length(py, receiver, class, protocols);
+        }
+    }
+    let object = unsafe {
+        NativeObjectOwner::from_owned(GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(receiver))
+    };
+    if object.as_ptr().is_null() {
+        crate::cpython_abi_hooks::propagate_native_failure(py, "sequence receiver");
+        return None;
+    }
+    let length = unsafe { PySequence_Size(object.as_ptr()) };
+    if length < 0 {
+        crate::cpython_abi_hooks::propagate_native_failure(py, "sequence length");
+        return None;
+    }
+    Some(length as i64)
 }
 
 /// Managed builtins declare both protocol families at class construction.
