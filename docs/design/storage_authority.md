@@ -955,7 +955,8 @@ and cannot switch under a running build.
   checkout. Unset or empty means the checkout family's custody root.
 - Precedence: `MOLT_EXT_ROOT` wins; then the family's durable binding record;
   then this list, read only when `MOLT_PREFER_EXTERNAL_ARTIFACTS` or
-  `MOLT_REQUIRE_EXTERNAL_ARTIFACTS` asks for an external root.
+  `MOLT_REQUIRE_EXTERNAL_ARTIFACTS` asks for an external root. A pinned
+  controller reads the record of the repository that published it.
 - Order: the first healthy entry is the artifact root. Healthy means: not
   inside the checkout, `MOLT_EXTERNAL_MIN_FREE_GB` (default 20 GiB) free, and
   writable. Later entries are fallbacks for a whole artifact root, never for
@@ -1582,7 +1583,12 @@ three hours. At 26 MB per closure a 3,538-program job could retain
 91.988 GB. Each farm build now owns a temporary projection directory
 through its last reader, including inside a batch compiler. Overlapping
 builds have separate directories. An interrupted build leaves its bytes
-to workspace retirement. Explicit cache exports retain caller ownership. The backend keys objects by closed batch, then a second
+to workspace retirement. Explicit cache exports retain caller ownership.
+A test session binds its artifact root inside the workspace and keeps the
+host cache for objects, and until 2026-12-25 its builds missed this rule:
+230 archives (62 GB) entered the molt-linux cache in 75 minutes. The rule
+now asks one question, whether the selected cache outlives the run
+(`run_private_root`). The backend keys objects by closed batch, then a second
 archive by ordered object keys. A function digest alone proves neither.
 
 | Class | Owner, cap and end |

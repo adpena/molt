@@ -279,12 +279,22 @@ _ARTIFACT_BINDING_CACHE_LOCK = RLock()
 def artifact_root_binding_path(
     repo_root: Path, *, common_dir: Path | None = None
 ) -> Path | None:
+    """The binding record of the repository that ``repo_root`` belongs to.
+
+    A pinned controller belongs to the repository that published it. Until
+    2026-12-25 it had no record, so each guarded command in it chose a root
+    again from the environment and waited 31 s for a volume that was silent.
+    """
     try:
+        source = repo_root.resolve()
         state = (
             common_dir / "molt"
             if common_dir is not None
-            else custody_layout.checkout_family_state_root(repo_root.resolve())
+            else custody_layout.checkout_family_state_root(source)
         )
+        if state is None:
+            publisher = custody_layout.controller_common_dir(source)
+            state = None if publisher is None else publisher / "molt"
     except (OSError, ValueError, RuntimeError) as exc:
         raise DxConfigError(str(exc)) from exc
     return None if state is None else state / ARTIFACT_BINDING_NAME

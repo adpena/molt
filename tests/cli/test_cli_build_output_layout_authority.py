@@ -97,6 +97,24 @@ def test_build_scope_owns_cached_managed_target_and_control(tmp_path, monkeypatc
         assert allowed is True
 
 
+@pytest.mark.parametrize("cache", ["host/.molt_cache", "host/run/session/case"])
+def test_a_run_leaves_no_private_archive_in_a_cache_that_outlives_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache: str
+) -> None:
+    run = tmp_path / "host/run"
+    selected = tmp_path / cache
+    monkeypatch.setenv("MOLT_RUN_WORKSPACE", str(run))
+    monkeypatch.setenv("MOLT_EXT_ROOT", str(run / "session"))
+    monkeypatch.setenv("MOLT_CACHE", str(selected))
+    with build_output_layout.build_scope():
+        root = build_output_layout._resolve_cache_root(tmp_path, None)
+        assert root == build_output_layout._resolve_cache_root(tmp_path, None)
+        assert root.is_relative_to(run)
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "stdlib.a").write_bytes(b"archive")
+    assert root.exists() is (root == selected)
+
+
 @pytest.mark.parametrize("materialize", [False, True])
 def test_a_build_scope_holds_its_checkout_target_lease(
     tmp_path: Path,

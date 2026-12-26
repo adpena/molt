@@ -62,12 +62,10 @@ with the same producer bindings in 3.14:
 - [`collections.namedtuple`](https://github.com/python/cpython/blob/v3.13.9/Lib/collections/__init__.py)
   binds `_replace`; [`dataclasses._process_class` and `_replace`](https://github.com/python/cpython/blob/v3.13.9/Lib/dataclasses.py)
   preserve user overrides and reconstruct through the initializer, including
-  frozen records, InitVars and the `init=False` prohibition. Molt's public
-  `dataclasses.replace` and generated method share `molt_dataclasses_replace`;
-  the compiled caller supplies the canonical `MISSING` sentinel explicitly,
-  retaining its binding when `sys.modules["dataclasses"]` is removed or replaced.
-  The [compatibility-error authority](../../../../design/foundation/COMPATIBILITY_ERRORS.md)
-  owns the 3.12 ValueError / 3.13+ TypeError transition.
+  frozen records, InitVars and the `init=False` prohibition. `dataclasses.replace`
+  and, from Python 3.13, `__replace__` behave as in the target's CPython. A value
+  for an `init=False` field, or a missing required `InitVar`, raises `ValueError`
+  on 3.12 and `TypeError` from 3.13.
 - [`namespace_replace`](https://github.com/python/cpython/blob/v3.13.9/Objects/namespaceobject.c)
   constructs the subtype without arguments and updates dictionaries directly.
 - [`date_replace`, `time_replace`, `datetime_replace`](https://github.com/python/cpython/blob/v3.13.9/Modules/_datetimemodule.c)
@@ -103,6 +101,34 @@ collection; metadata replacement adds no separate release implementation.
 The changed-execution differential carries the policy metadata below; ordinary
 metadata, unchanged values and invalid keywords remain parity obligations.
 
+Molt does not make code objects from bytecode. A call of `types.CodeType` that
+CPython accepts raises `TypeError`. `marshal.dumps` of a code object raises
+`ValueError`, and so does `marshal.loads` of data that holds one.
+
+### Source texts that the build compiled
+
+`eval` and `exec` run a source text only if the build compiled exactly that text
+for that call. A text that CPython rejects with `SyntaxError` raises
+`SyntaxError`. Any other text raises `NotImplementedError`. The build takes a
+text from a literal, or works it out from a call of a standard library function
+whose arguments are constants or standard library objects.
+
+The standard library makes methods for some classes from a text, for example with
+`@dataclass` and `typing.NamedTuple`. The build works out this text from the class
+statement, its options and its base classes. It may call standard library
+functions that the class statement names, and evaluate expressions that use only
+constants and the standard library. It never runs a function of the program or of
+an installed package, and its work has no effect on the machine. The value of a
+default can come from any code, because the build does not need it.
+
+If other code changes the class, its text can differ from the text that the build
+compiled. The program then raises `NotImplementedError` at that class. A decorator
+below `@dataclass` that adds a field is an example.
+
+The build reports each call and each class statement for which it knows that it
+has no text, with the reason. The compiler may use an interpreter while it builds.
+A compiled program does not contain it.
+
 ## 3. Tooling Guardrails
 - Each differential test that relies on intentionally unsupported dynamism
   declares the complete policy at its source:
@@ -124,7 +150,7 @@ Future support can be considered only behind a capability-gated, opt-in path aft
 4. Targeted parity tests, determinism checks, and memory/regression evidence.
 5. Explicit user approval before implementation begins.
 
-Until these gates are satisfied, dynamic execution and unrestricted reflection remain policy-deferred.
+Until these gates are satisfied, all other dynamic execution and unrestricted reflection remain policy-deferred.
 
 ### Research candidates and developer diagnostics
 

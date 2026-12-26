@@ -29,7 +29,7 @@ support lives in [STATUS.md](../../STATUS.md).
 
 ## Compatibility model
 - **Minimal Python Subset (MPS)** is derived per application and encoded in an Optimization Manifest.
-- **Tier 0 (Frozen Python)**: static guarantees, no monkeypatching, no `eval/exec`, closed-world imports.
+- **Tier 0 (Frozen Python)**: static guarantees, no monkeypatching, no `eval`/`exec` of a text that the build did not compile, closed-world imports.
 - **Tier 1 (Guarded Python)**: guarded speculation with deoptimization and slow paths.
 
 ## The method: facts, not reconstruction
