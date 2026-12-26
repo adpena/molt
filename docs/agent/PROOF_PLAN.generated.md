@@ -50,7 +50,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `repository_tests` | pre-push, pr, main | yes | `github-job` | 40 min | 1800 s | 120 s | 480 s | `repository-tests` | none | `repository-tests` needs `classify-changes` | 204 |
 | `repository_dev_tests` | pre-push, pr, main | yes | `github-job` | 30 min | 900 s | 120 s | 780 s | `repository-tests` | none | `repository-dev-tests` needs `classify-changes` | 6 |
 | `wasm` | pre-push, pr, main | yes | `github-job` | 333 min | 14400 s | 180 s | 5400 s | `compiler-build-resource` | none | `wasm-validation` needs `classify-changes` | 56 |
-| `python_static` | pre-push, pr, main | yes | `github-job` | 16 min | 900 s | 60 s | 0 s | `python-static` | none | `python-static` needs `classify-changes` | 10 |
+| `python_static` | pre-push, pr, main | yes | `github-job` | 16 min | 900 s | 60 s | 0 s | `python-static` | none | `python-static` needs `classify-changes` | 15 |
 | `python_unit` | pre-push, pr, main | yes | `github-matrix` | 43 min | 2400 s per cell | 60 s | 120 s | `python-tests` | none | `python-unit` needs `classify-changes` | 11 |
 | `python_unit_collection` | pr, main | yes | `github-matrix` | 24 min | 1320 s per cell | 60 s | 60 s | `python-tests` | none | `python-unit-collection` needs `classify-changes` | 11 |
 | `native_integration` | pre-push, pr, main | yes | `github-job` | 63 min | 3600 s | 180 s | 0 s | `compiler-build-resource` | none | `native-integration` needs `classify-changes` | 41 |
@@ -369,7 +369,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `frontend-ir-assembly` | 65 | 1 |
 | `build-output-identity` | 6 | 0 |
 | `backend-environment-contract` | 20 | 0 |
-| `stdlib-intrinsic-contracts` | 9 | 1 |
+| `stdlib-intrinsic-contracts` | 14 | 1 |
 | `host-capability-authority` | 10 | 0 |
 | `backend-protocol-schema-authority` | 13 | 2 |
 | `namespace-discovery-consumers` | 8 | 0 |

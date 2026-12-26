@@ -907,7 +907,12 @@
         "tests/**",
         "tools/**",
         "runtime/molt-runtime/src/intrinsics/manifest.pyi",
-        "docs/spec/areas/compat/surfaces/stdlib/stdlib_intrinsics_audit.generated.md"
+        "docs/spec/areas/compat/surfaces/stdlib/stdlib_intrinsics_audit.generated.md",
+        "runtime/molt-discovery/**",
+        "runtime/molt-python-identity/**",
+        "runtime/molt-backend/src/backend_process/syntax_facts.rs",
+        "runtime/backend_protocol.toml",
+        "runtime/molt-backend/src/backend_process/protocol/**"
       ],
       "job": "python-static",
       "job_reserve_seconds": 60,
@@ -5163,7 +5168,7 @@
         "tools/check_stdlib_intrinsics.py",
         "--critical-allowlist"
       ],
-      "cache_domain": "uv",
+      "cache_domain": "cargo-workspace",
       "cell": "linux-x86_64-py312-static",
       "dependencies": [],
       "family": "python_static",
@@ -5177,7 +5182,9 @@
       "timeout_seconds": 600,
       "toolchains": [
         "python",
-        "uv"
+        "uv",
+        "rustc",
+        "cargo"
       ]
     },
     {
@@ -10344,6 +10351,11 @@
           "python tools/check_stdlib_intrinsics.py --critical-allowlist"
         ],
         "globs": [
+          "runtime/molt-discovery/**",
+          "runtime/molt-python-identity/**",
+          "runtime/molt-backend/src/backend_process/syntax_facts.rs",
+          "runtime/backend_protocol.toml",
+          "runtime/molt-backend/src/backend_process/protocol/**",
           "src/molt/stdlib/**/*.py",
           "src/moltlib/**/*.py",
           "runtime/molt-runtime/src/intrinsics/manifest.pyi",

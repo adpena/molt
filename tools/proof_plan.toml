@@ -1447,7 +1447,18 @@ dependencies = []
 [[ci_family]]
 name = "python_static"
 description = "Python static analysis and generated-authority proof."
-inputs = [".github/workflows/ci.yml", ".pre-commit-config.yaml", ".python-version", "pyproject.toml", "uv.lock", "src/**", "tests/**", "tools/**", "runtime/molt-runtime/src/intrinsics/manifest.pyi", "docs/spec/areas/compat/surfaces/stdlib/stdlib_intrinsics_audit.generated.md"]
+inputs = [
+  ".github/workflows/ci.yml", ".pre-commit-config.yaml", ".python-version",
+  "pyproject.toml", "uv.lock", "src/**", "tests/**", "tools/**",
+  "runtime/molt-runtime/src/intrinsics/manifest.pyi",
+  "docs/spec/areas/compat/surfaces/stdlib/stdlib_intrinsics_audit.generated.md",
+  # The audit reads namespace summaries through the compiler protocol.
+  "runtime/molt-discovery/**",
+  "runtime/molt-python-identity/**",
+  "runtime/molt-backend/src/backend_process/syntax_facts.rs",
+  "runtime/backend_protocol.toml",
+  "runtime/molt-backend/src/backend_process/protocol/**",
+]
 executor = "github-job"
 workflow = ".github/workflows/ci.yml"
 job = "python-static"
@@ -3296,9 +3307,8 @@ dependencies = []
 argv = ["uv", "run", "ty", "check", "src", "tests/findings"]
 toolchains = ["python", "uv"]
 
-# Static classification of every stdlib module against the intrinsic manifest
-# (CPU-bound, about four minutes on a hosted runner); it runs beside ty rather
-# than beside the repository test commands it would slow.
+# Classification reads namespace facts from the native compiler. Bind its
+# Cargo inputs here even when the lazy producer finds a warm binary.
 [[command]]
 id = "python.static.stdlib-intrinsics"
 family = "python_static"
@@ -3306,10 +3316,10 @@ cell = "linux-x86_64-py312-static"
 tiers = ["pre-push", "pr", "main"]
 resource_class = "python-static"
 timeout_seconds = 600
-cache_domain = "uv"
+cache_domain = "cargo-workspace"
 dependencies = []
 argv = ["uv", "run", "python3", "tools/check_stdlib_intrinsics.py", "--critical-allowlist"]
-toolchains = ["python", "uv"]
+toolchains = ["python", "uv", "rustc", "cargo"]
 
 [[command]]
 id = "python.unit.harness"
@@ -4621,6 +4631,11 @@ toolchains = ["python"]
 backend = true
 description = "Every stdlib module's intrinsic reads match the manifest and its full-coverage contract."
 globs = [
+  "runtime/molt-discovery/**",
+  "runtime/molt-python-identity/**",
+  "runtime/molt-backend/src/backend_process/syntax_facts.rs",
+  "runtime/backend_protocol.toml",
+  "runtime/molt-backend/src/backend_process/protocol/**",
   "src/molt/stdlib/**/*.py",
   "src/moltlib/**/*.py",
   "runtime/molt-runtime/src/intrinsics/manifest.pyi",

@@ -801,6 +801,25 @@ def test_commit_tree_and_cache_agree_with_the_worktree(tmp_path):
     assert "tests/test_core.py" not in committed.select(["config/data.toml"])
 
 
+@pytest.mark.host("non_windows", "POSIX Git names need not be UTF-8")
+def test_graph_preserves_git_bytes_until_display(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.test_dependency_graph import main
+
+    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
+    root = _repository(tmp_path / "repo", {"base.py": "pass\n"})
+    # The index can represent this name even on a UTF-8-only filesystem.
+    name = "tests/test_byte_\udcff.py"
+    oid = _git(root, "rev-parse", "HEAD:base.py").strip()
+    _git(root, "update-index", "--add", "--cacheinfo", f"100644,{oid},{name}")
+    tree = _git(root, "write-tree").strip()
+    assert RepositoryTree.from_commit(root, tree).read([name]) == {name: b"pass\n"}
+    assert name not in RepositoryTree.from_worktree(root).blobs
+    assert main(["--root", str(root), "--commit", tree, "--dependencies-of", name]) == 0
+    assert r"tests/test_byte_\udcff.py" in capsys.readouterr().out
+
+
 def test_landing_envelopes_come_from_pre_push_cells_without_builds():
     commands = [
         {

@@ -4967,6 +4967,10 @@ def test_receipt_verdict_accepts_every_exact_selected_partition(
     commands = [
         command for command in PLAN.commands if command.family == "python_static"
     ]
+    audit = next(c for c in commands if c.id == "python.static.stdlib-intrinsics")
+    assert _classes("runtime/molt-discovery/src/namespace_summary.rs")["python_static"]
+    assert {"cargo", "rustc"} <= set(audit.toolchains)
+    assert audit.data["cache_domain"] == "cargo-workspace"
     for command in commands:
         (tmp_path / f"{command.id}.json").write_text(
             json.dumps(_receipt_for(command, tmp_path)), encoding="utf-8"
