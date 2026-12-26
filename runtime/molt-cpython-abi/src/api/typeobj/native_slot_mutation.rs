@@ -56,15 +56,15 @@ struct FoundWrapper {
 }
 
 /// None when the descriptor is no slot wrapper of the row's name. A runtime
-/// wrapper retains its declared owner. Only that owner's actual non-managed C
-/// shell supplies native slots; a Python facade's dispatch table is never
-/// promoted to builtin authority.
+/// wrapper retains its declared owner. `native` says that the walked class is
+/// native too.
 unsafe fn found_wrapper(
     bridge: &crate::bridge::ObjectBridge,
     tp: *mut PyTypeObject,
+    native: bool,
     descriptor: *mut PyObject,
     row: &SlotWrapperDef,
-) -> Option<FoundWrapper> {
+) -> Result<Option<FoundWrapper>, crate::ErrorIndicatorSet> {
     unsafe {
         if (*descriptor).ob_type == &raw mut PyWrapperDescr_Type {
             let wrapper = descriptor.cast::<PyWrapperDescrObject>();
@@ -72,27 +72,28 @@ unsafe fn found_wrapper(
             if !base.is_null() && !(*base).name.is_null() {
                 let name = std::ffi::CStr::from_ptr((*base).name).to_bytes();
                 if NameId::from_bytes(name) != Some(row.name) {
-                    return None;
+                    return Ok(None);
                 }
                 let usable = (*base).has_same_adapter(&row.base)
                     && PyType_IsSubtype(tp, (*wrapper).d_common.d_type) != 0;
-                return Some(FoundWrapper {
+                return Ok(Some(FoundWrapper {
                     function: usable.then_some((*wrapper).d_wrapped),
-                });
+                }));
             }
         }
         // The runtime owns this wrapper: its class and name are its identity.
-        let descriptor = bridge.molt_handle_for_pyobj(descriptor)?;
+        let Some(descriptor) = bridge.molt_handle_for_pyobj(descriptor) else {
+            return Ok(None);
+        };
         let owner =
             (crate::hooks::hooks_or_stubs().builtin_slot_owner)(descriptor.bits(), row.name as u16);
         let crate::hooks::DecodedHandleResult::Ok(owner) = owner.decode() else {
-            return None;
+            return Ok(None);
         };
         let mro = (*tp).tp_mro;
         for index in 0..sequences::PyTuple_Size(mro) {
             let base = sequences::PyTuple_GetItem(mro, index).cast::<PyTypeObject>();
             if base.is_null()
-                || bridge.type_uses_runtime_slots(base)
                 || bridge
                     .molt_handle_for_pyobj(base.cast())
                     .map(|value| value.bits())
@@ -100,20 +101,35 @@ unsafe fn found_wrapper(
             {
                 continue;
             }
-            // `add_operators` makes the wrapper from the first native slot of
-            // the name. A later slot takes its function when the adapters
-            // agree: a dict subclass gets both length slots from one wrapper.
-            let made_from = declarations_for_name(row.name).find_map(|made| {
+            // Only a C shell holds native functions. The slots of a class that
+            // the runtime declares hold dispatchers, and its mask names them.
+            let shell = !bridge.type_uses_runtime_slots(base);
+            let c_function = |made: &SlotWrapperDef| {
                 let function = slot_wrapper_ptr(base, made.slot);
-                (!function.is_null() && function != made.base.function).then_some((made, function))
+                (shell && !function.is_null() && function != made.base.function).then_some(function)
+            };
+            if native {
+                // A native class inherits each slot as it is.
+                return Ok(Some(FoundWrapper {
+                    function: c_function(row),
+                }));
+            }
+            // `add_operators` makes the wrapper from the first slot of the name
+            // that the base fills. A later slot takes its function when the
+            // adapters agree: a dict subclass gets both length slots.
+            let mask = native_protocols(bridge, base)?;
+            let made = declarations_for_name(row.name).find(|made| {
+                c_function(made).is_some()
+                    || protocol_slot(made.slot)
+                        .is_some_and(|slot| mask.is_some_and(|mask| mask.contains(slot)))
             });
-            return Some(FoundWrapper {
-                function: made_from
-                    .filter(|(made, _)| made.base.has_same_adapter(&row.base))
-                    .map(|(_, function)| function),
-            });
+            return Ok(Some(FoundWrapper {
+                function: made
+                    .filter(|made| made.base.has_same_adapter(&row.base))
+                    .map(|made| c_function(made).unwrap_or(row.base.function)),
+            }));
         }
-        Some(FoundWrapper { function: None })
+        Ok(Some(FoundWrapper { function: None }))
     }
 }
 
@@ -421,11 +437,19 @@ impl Mutation {
                             // CPython update_one_slot: the C __new__ wrapper
                             // preserves the already selected native constructor.
                             specific = slot_wrapper_ptr(current, *slot);
-                        } else if let Some(wrapper) =
-                            found_wrapper(bridge, current, descriptor, row)
-                        {
-                            if unique_existing_slot(current, row.name)
-                                .is_none_or(|unique| unique == *slot)
+                        } else if let Some(wrapper) = match found_wrapper(
+                            bridge,
+                            current,
+                            protocols.is_some(),
+                            descriptor,
+                            row,
+                        ) {
+                            Ok(wrapper) => wrapper,
+                            Err(crate::ErrorIndicatorSet) => return -1,
+                        } {
+                            if protocols.is_some()
+                                || unique_existing_slot(current, row.name)
+                                    .is_none_or(|unique| unique == *slot)
                             {
                                 generic = row.base.function;
                             }

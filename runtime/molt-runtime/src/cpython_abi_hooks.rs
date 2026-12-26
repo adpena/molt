@@ -3854,6 +3854,7 @@ unsafe extern "C" fn hook_type_metadata(
                 crate::MoltObject::from_int(protocols.bits() as i64).bits()
             }
             TypeMetadataField::SemanticFlags => {
+                use crate::builtins::functions::native_callable::NativeCallableKind;
                 let mut flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
                     .cpython_flags()
                     | crate::object::class_storage::class_pattern_flags(class);
@@ -3861,6 +3862,13 @@ unsafe extern "C" fn hook_type_metadata(
                     == crate::object::ObjectShapeId::TypesSentinel
                 {
                     flags |= molt_cpython_abi::abi_types::Py_TPFLAGS_HAVE_GC;
+                }
+                let bits = crate::MoltObject::from_ptr(class).bits();
+                if bits == crate::builtin_classes(py).function
+                    || NativeCallableKind::from_class(py, bits)
+                        .is_some_and(NativeCallableKind::is_method_descriptor)
+                {
+                    flags |= molt_cpython_abi::abi_types::Py_TPFLAGS_METHOD_DESCRIPTOR;
                 }
                 crate::MoltObject::from_int(flags as i64).bits()
             }

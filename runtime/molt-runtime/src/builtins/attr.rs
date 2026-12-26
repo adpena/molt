@@ -1918,13 +1918,8 @@ unsafe fn descriptor_invoke(
         {
             use crate::builtins::functions::native_callable::NativeCallableKind;
             let direct = match object_type_id(pointer) {
-                TYPE_ID_FUNCTION => matches!(
-                    NativeCallableKind::from_class(py, object_class_bits(pointer)),
-                    Some(
-                        NativeCallableKind::MethodDescriptor
-                            | NativeCallableKind::WrapperDescriptor
-                    )
-                ),
+                TYPE_ID_FUNCTION => NativeCallableKind::from_class(py, object_class_bits(pointer))
+                    .is_some_and(NativeCallableKind::is_method_descriptor),
                 crate::TYPE_ID_FOREIGN => molt_cpython_abi::bridge::foreign_is_method_descriptor(
                     crate::object::foreign::foreign_ptr_from_obj(pointer),
                 ),
