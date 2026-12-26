@@ -1678,6 +1678,36 @@ pub(crate) fn chain_exception_context(py: &PyToken<'_>, selected: u64, prior: u6
     success
 }
 
+/// Add a note to the raised exception, as `_PyErr_FormatNote` does. `text` runs
+/// with no exception raised. An exception from the text or from the note
+/// replaces the first one and has it as its context.
+pub(crate) fn note_raised_exception(py: &PyToken<'_>, text: impl FnOnce() -> Option<Vec<u8>>) {
+    let Some(raised) = exception_last_bits_noinc(py) else {
+        return;
+    };
+    let raised = ExceptionValue::pin(py, raised);
+    let add = || {
+        let note = alloc_string(py, &text()?);
+        if !note.is_null() {
+            let note = ExceptionValue::adopt(py, MoltObject::from_ptr(note).bits());
+            let result = molt_exception_add_note_attached_body(py, raised.bits(), note.bits());
+            dec_ref_bits(py, result);
+        }
+        Some(())
+    };
+    let added = with_saved_raised_exception(py, || {
+        let _ = add();
+        !exception_pending(py)
+    });
+    if !added
+        && let Some(failure) = exception_last_bits_noinc(py)
+        && let Err(message) =
+            exception_replace_field_bits(py, failure, ExceptionFieldSlot::Context, raised.bits())
+    {
+        raise_exception::<()>(py, BuiltinExc::RuntimeError, message);
+    }
+}
+
 /// The caller owns the cleanup boundary; all policies share raised ownership
 /// and the canonical context graph, rather than rebuilding exceptions.
 #[derive(Clone, Copy, PartialEq, Eq)]

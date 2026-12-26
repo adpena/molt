@@ -421,40 +421,23 @@ impl<'a> Encoder<'a, '_> {
         Err(Raised)
     }
 
-    /// Name an open value on the way to the failure, as `_PyErr_FormatNote`
-    /// does: an exception from the note keeps the first one as its context.
+    /// Name an open value on the way to the failure.
     fn note(&self, value: u64, part: &Part<'a>) {
         let py = self.py;
-        let Some(raised) = exception_last_bits_noinc(py).map(|bits| self.retain(bits)) else {
-            return;
-        };
-        let note = || -> Encode<()> {
+        note_raised_exception(py, || {
             let mut text = [&b"when serializing "[..], &self.full_name(value)].concat();
             match part {
                 Part::Index(index) => text.extend(format!(" item {index}").bytes()),
                 Part::Answer => text.extend(b" object"),
                 Part::Name(name) => {
                     let name = molt_repr_from_obj_attached_body(py, name.bits());
-                    let name = self.adopt(name)?;
+                    let name = self.adopt(name).ok()?;
                     text.extend(b" item ");
                     text.extend(string_obj_bytes(obj_from_bits(name.bits())).unwrap_or_default());
                 }
             }
-            let text = self.adopt(new_string(py, &text))?;
-            let added = molt_exception_add_note_attached_body(py, raised.bits(), text.bits());
-            self.adopt(added).map(drop)
-        };
-        if !with_saved_raised_exception(py, || note().is_ok())
-            && let Some(failure) = exception_last_bits_noinc(py)
-            && let Err(message) = exception_replace_field_bits(
-                py,
-                failure,
-                ExceptionFieldSlot::Context,
-                raised.bits(),
-            )
-        {
-            raise_exception::<()>(py, BuiltinExc::RuntimeError, message);
-        }
+            Some(text)
+        });
     }
 }
 

@@ -420,56 +420,23 @@ pub(crate) unsafe fn class_apply_descriptor_names(_py: &PyToken<'_>, class_ptr: 
     }
 }
 
-// All pinned reference interpreters (3.12.13/3.13.11/3.14.3) preserve the
-// descriptor exception and append this note. A failure while constructing
-// the note instead chains the original exception as its context.
-unsafe fn class_set_name_error_note(
-    _py: &PyToken<'_>,
-    class_bits: u64,
-    name_bits: u64,
-    value_bits: u64,
-) {
-    use crate::builtins::exceptions::{ExceptionFieldSlot, exception_replace_field_bits};
-    let Some(original) = crate::exception_last_bits_noinc(_py) else {
-        return;
-    };
-    inc_ref_bits(_py, original);
-    crate::molt_exception_clear_attached_body(_py);
-    let name_repr_bits = crate::molt_repr_builtin_attached_body(_py, name_bits);
-    if !exception_pending(_py) {
-        let name_repr = string_obj_to_owned(obj_from_bits(name_repr_bits));
-        if let Some(name_repr) = name_repr {
-            let descriptor_name: String = type_name(_py, obj_from_bits(value_bits))
-                .chars()
-                .take(100)
-                .collect();
-            let class_name: String = class_name_for_error(class_bits).chars().take(100).collect();
-            let note = format!(
-                "Error calling __set_name__ on '{}' instance {} in '{}'",
-                descriptor_name, name_repr, class_name,
-            );
-            let note_ptr = alloc_string(_py, note.as_bytes());
-            if !note_ptr.is_null() {
-                let note_bits = MoltObject::from_ptr(note_ptr).bits();
-                let result = crate::builtins::exceptions::molt_exception_add_note_attached_body(
-                    _py, original, note_bits,
-                );
-                crate::call::discard_owned_call_result(_py, result);
-                dec_ref_bits(_py, note_bits);
-            }
+/// Name the descriptor whose `__set_name__` failed.
+fn class_set_name_error_note(_py: &PyToken<'_>, class_bits: u64, name_bits: u64, value_bits: u64) {
+    crate::builtins::exceptions::note_raised_exception(_py, || {
+        let repr = crate::molt_repr_builtin_attached_body(_py, name_bits);
+        let repr = crate::builtins::exceptions::ExceptionValue::adopt(_py, repr);
+        if exception_pending(_py) {
+            return None;
         }
-    }
-    dec_ref_bits(_py, name_repr_bits);
-    if let Some(note_error) = crate::exception_last_bits_noinc(_py) {
-        if let Err(message) =
-            exception_replace_field_bits(_py, note_error, ExceptionFieldSlot::Context, original)
-        {
-            let _ = raise_exception::<u64>(_py, BuiltinExc::RuntimeError, message);
-        }
-    } else {
-        crate::molt_exception_set_last_attached_body(_py, original);
-    }
-    dec_ref_bits(_py, original);
+        let repr = string_obj_to_owned(obj_from_bits(repr.bits()))?;
+        let limited = |name: &str| name.chars().take(100).collect::<String>();
+        let descriptor = limited(&type_name(_py, obj_from_bits(value_bits)));
+        let class = limited(&class_name_for_error(class_bits));
+        Some(
+            format!("Error calling __set_name__ on '{descriptor}' instance {repr} in '{class}'")
+                .into_bytes(),
+        )
+    });
 }
 
 pub(crate) fn molt_class_layout_version_attached_body(

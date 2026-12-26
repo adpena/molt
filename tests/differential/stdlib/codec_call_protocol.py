@@ -194,3 +194,24 @@ for name in ("object", "encoding"):
     show(f"wrong {name}", surrogatepass, failure)
     delattr(failure, name)
     show(f"no {name}", surrogatepass, failure)
+
+
+# A note that cannot be added keeps the first failure as its context.
+def refuse(value, errors="strict"):
+    failure = ValueError("refused")
+    failure.__notes__ = kept
+    raise failure
+
+
+def find(name):
+    return codecs.CodecInfo(refuse, refuse, name=name) if name == "refuses" else None
+
+
+codecs.register(find)
+for kept in ([], 5):
+    for call in (codecs.encode, codecs.decode):
+        try:
+            call("a", "refuses")
+        except Exception as error:
+            print(type(error).__name__, error, getattr(error, "__notes__", None))
+            print(" ", repr(error.__context__))
