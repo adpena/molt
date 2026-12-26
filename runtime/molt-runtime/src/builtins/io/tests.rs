@@ -1800,7 +1800,8 @@ fn dev_append_only_uses_write_adapter_but_readwrite_still_refuses_reads() {
                 for (path_name, mode_name, expected_error) in [
                     ("/dev/stdout", "ab", None),
                     ("/dev/stderr", "ab", None),
-                    ("/dev/stdin", "ab", Some("PermissionError")),
+                    // EROFS, which has no OSError subclass.
+                    ("/dev/stdin", "ab", Some("OSError")),
                     ("/dev", "ab", Some("IsADirectoryError")),
                     ("/dev/missing", "ab", Some("FileNotFoundError")),
                 ] {
@@ -1837,7 +1838,10 @@ fn dev_append_only_uses_write_adapter_but_readwrite_still_refuses_reads() {
                             io_error(py),
                             (
                                 "PermissionError".to_string(),
-                                "Permission denied: '/dev/stdout'".to_string()
+                                format!(
+                                    "[Errno {}] Permission denied: '/dev/stdout'",
+                                    libc::EACCES
+                                )
                             )
                         );
                     }
