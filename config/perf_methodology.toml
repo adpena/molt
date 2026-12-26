@@ -141,7 +141,7 @@ schema = "molt-perf-methodology-v1"
 # (HF-1408): a build does this work and a program holds these bodies, so build
 # samples and sizes can move, and programs that import functools now run.
 version = 250
-content_sha256 = "0dfa15fbfabe7ad012d228f49bae15aaffd5e55b43efef74914aa247bf7b1227"
+content_sha256 = "3f93b7d864f1e9f893bb67b1a458bb6db23869a6e81f0c306c2bbc748d055689"
 
 [[methodology]]
 path = "tools/safe_run.py"
