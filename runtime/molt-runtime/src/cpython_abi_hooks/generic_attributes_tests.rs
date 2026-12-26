@@ -1030,6 +1030,11 @@ fn managed_generic_dictionary_replaces_only_instance_tier_and_preserves_errors()
             py.core_token(),
             crate::molt_class_new_attached_body(py, descriptor_name.bits()),
         );
+        crate::molt_class_set_base_attached_body(
+            py,
+            descriptor_class.bits(),
+            crate::builtin_classes(py).object,
+        );
         method(
             py,
             descriptor_class.bits(),
@@ -1169,6 +1174,7 @@ fn managed_generic_suppressed_dictionary_attribute_error_continues_to_class() {
         let key_name = crate::dynamic_attr_name_bits(py, b"CollidingAttributeKey").unwrap();
         let key_class = crate::molt_class_new_attached_body(py, key_name);
         dec_ref_bits(py, key_name);
+        crate::molt_class_set_base_attached_body(py, key_class, crate::builtin_classes(py).object);
         method(py, key_class, b"__hash__", colliding_hash as *const (), 1);
         method(py, key_class, b"__eq__", failing_equality as *const (), 2);
         crate::object::class_finish_definition(
