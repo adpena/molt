@@ -19,6 +19,25 @@ def main() -> None:
     _ok("ok-eval", "1 + 2", "eval")
     _ok("ok-single", "x = 1", "single")
 
+    for label, source in {
+        "bytes": b"1",
+        "bytearray": bytearray(b"1"),
+        "view": memoryview(b"1"),
+        "mark": b"\xef\xbb\xbf1",
+        "cookie": b"# coding: latin-1\n'\xe9'",
+        "lines": b"1\r\n2\r\n",
+        "empty": b"",
+    }.items():
+        _ok(label, source, "exec")
+    _syntax_error("bad-bytes", b"'\xe9'", "exec")
+    _syntax_error("bad-cookie", b"# coding: nope\n1", "exec")
+    _syntax_error("bad-mark", b"\xef\xbb\xbf# coding: latin-1\n1", "exec")
+    for source in ("1\0", b"1\0", 1, None, "'\ud800'", memoryview(b"1x1x")[::2]):
+        try:
+            compile(source, "<compile-parser-modes>", "exec")
+        except (SyntaxError, TypeError, UnicodeEncodeError) as exc:
+            print("source", type(exc).__name__, exc)
+
     _syntax_error("bad-parse", "def f(:\n    pass\n", "exec")
     _syntax_error("bad-indent", "if True:\npass\n", "exec")
 
