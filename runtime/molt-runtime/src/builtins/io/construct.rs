@@ -222,7 +222,8 @@ pub(crate) fn molt_buffered_new_attached_body(
                 match to_i64(size_obj) {
                     Some(val) => val,
                     None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, buffer_size_bits));
+                        let type_name =
+                            crate::object::ops::protocol_type_name(_py, buffer_size_bits, 200);
                         let msg =
                             format!("'{type_name}' object cannot be interpreted as an integer");
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -593,7 +594,7 @@ pub(crate) fn molt_stringio_new_attached_body(
         } else if let Some(text) = string_obj_to_owned(obj_from_bits(initial_bits)) {
             text
         } else {
-            let type_name = class_name_for_error(type_of_bits(_py, initial_bits));
+            let type_name = crate::object::ops::protocol_type_name(_py, initial_bits, 200);
             let msg = format!("initial_value must be str or None, not {type_name}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -647,7 +648,7 @@ fn stringio_newline(py: &PyToken<'_>, bits: u64) -> Result<Option<String>, u64> 
         return Ok(None);
     }
     let Some(text) = string_obj_to_owned(obj_from_bits(bits)) else {
-        let found = class_name_for_error(type_of_bits(py, bits));
+        let found = crate::object::ops::protocol_type_name(py, bits, 200);
         let message = format!("newline must be str or None, not {found}");
         return Err(raise_exception(py, BuiltinExc::TypeError, &message));
     };

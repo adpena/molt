@@ -1835,7 +1835,7 @@ pub(crate) fn molt_abs_builtin_attached_body(_py: &crate::PyToken<'_>, val_bits:
             dec_ref_bits(_py, method);
             return result;
         }
-        let type_name = class_name_for_error(type_of_bits(_py, val_bits));
+        let type_name = crate::object::ops::protocol_type_name(_py, val_bits, 200);
         let msg = format!("bad operand type for abs(): '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -1952,8 +1952,8 @@ pub(crate) fn molt_divmod_builtin_attached_body(
             Err(()) => return MoltObject::none().bits(),
             Ok(None) => {}
         }
-        let left = class_name_for_error(type_of_bits(_py, a_bits));
-        let right = class_name_for_error(type_of_bits(_py, b_bits));
+        let left = crate::object::ops::protocol_type_name(_py, a_bits, 100);
+        let right = crate::object::ops::protocol_type_name(_py, b_bits, 100);
         let msg = format!("unsupported operand type(s) for divmod(): '{left}' and '{right}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -2217,7 +2217,7 @@ fn int_exact_value_method(py: &crate::PyToken<'_>, self_bits: u64, method: NameI
     if let Some(value) = crate::builtins::numbers::exact_integer_from_storage(py, self_bits) {
         return value;
     }
-    let type_label = class_name_for_error(type_of_bits(py, self_bits));
+    let type_label = crate::object::ops::protocol_type_name(py, self_bits, 100);
     raise_exception::<_>(
         py,
         BuiltinExc::TypeError,

@@ -594,7 +594,7 @@ pub(crate) extern "C" fn newline_decoder_decode(context: u64, args: u64, kwargs:
                 BuiltinExc::TypeError,
                 &format!(
                     "decoder should return a string result, not '{}'",
-                    class_name_for_error(type_of_bits(py, output.bits()))
+                    crate::object::ops::protocol_type_name(py, output.bits(), 200)
                 ),
             );
         };

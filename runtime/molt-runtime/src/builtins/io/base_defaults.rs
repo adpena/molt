@@ -164,7 +164,7 @@ entry!(text_base_write, py, (_stream, text), {
         let found = if obj_from_bits(text).is_none() {
             "None".to_owned()
         } else {
-            class_name_for_error(type_of_bits(py, text))
+            crate::object::ops::protocol_type_name(py, text, 200)
         };
         let message = format!("write() argument 1 must be str, not {found}");
         return raise_exception(py, BuiltinExc::TypeError, &message);

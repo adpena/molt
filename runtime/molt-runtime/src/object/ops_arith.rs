@@ -2463,7 +2463,7 @@ pub(crate) fn molt_neg_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, -value.re, -value.im);
         }
-        let type_name = class_name_for_error(type_of_bits(_py, val));
+        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
         let msg = format!("bad operand type for unary -: '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -2488,7 +2488,7 @@ pub(crate) fn molt_pos_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, value.re, value.im);
         }
-        let type_name = class_name_for_error(type_of_bits(_py, val));
+        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
         let msg = format!("bad operand type for unary +: '{type_name}'");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })

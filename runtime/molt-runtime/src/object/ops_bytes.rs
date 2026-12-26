@@ -2053,11 +2053,7 @@ fn bytes_from_str_impl(
         if let Some(text) = string_obj_to_owned(obj) {
             return Ok(Some(text));
         }
-        let type_name = if obj.is_none() {
-            "None".to_string()
-        } else {
-            class_name_for_error(type_of_bits(_py, bits))
-        };
+        let type_name = crate::object::ops::argument_type_name(_py, bits);
         let msg = kind.arg_type_message(arg, &type_name);
         Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg))
     };

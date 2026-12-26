@@ -9,15 +9,14 @@
 use crate::builtins::exceptions::clear_exception;
 use crate::object::layout::union_type_member_sets;
 use crate::object::ops_compare::builtin_families::BuiltinComparison;
-use crate::object::ops_compare::{
-    CompareBoolOutcome, CompareValueOutcome, RichCompareOp, compare_object_eq_bool,
-};
+use crate::object::ops_compare::{CompareBoolOutcome, CompareValueOutcome, compare_object_eq_bool};
 use crate::object::ops_hash::hash_bits_signed;
 use crate::object::ops_set::{SetContainsPolicy, frozenset_add, set_contains};
 use crate::object::ops_sys::runtime_target_at_least;
 use crate::object::seq_access::pin_tuple;
 use crate::*;
 use molt_runtime_core::{ProtectedRuntimeReferenceRelease, ProtectedRuntimeValue as Owned};
+use molt_scalar::comparison::RichCompareOp;
 
 type Members<'a> = molt_runtime_core::RuntimeValueCollection<'a, ProtectedRuntimeReferenceRelease>;
 

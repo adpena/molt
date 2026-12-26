@@ -1328,7 +1328,7 @@ fn typed_py_ssize_raw_from_bits(
                 "Python int too large to convert to C ssize_t",
             );
         } else {
-            let value_type = class_name_for_error(type_of_bits(_py, value_bits));
+            let value_type = crate::object::ops::protocol_type_name(_py, value_bits, 200);
             let _ = raise_exception::<u64>(
                 _py,
                 BuiltinExc::ValueError,
@@ -4649,7 +4649,7 @@ pub(crate) fn molt_exception_init_owned_attached_body(
                 return MoltObject::none().bits();
             }
             let owner_name = class_name_for_error(owner_bits);
-            let received = class_name_for_error(type_of_bits(py, self_bits));
+            let received = crate::object::ops::protocol_type_name(py, self_bits, 100);
             let message = format!(
                 "descriptor '__init__' requires a '{owner_name}' object but received a '{received}'"
             );
@@ -4693,7 +4693,7 @@ pub(crate) fn molt_exception_init_owned_attached_body(
                 | ExceptionLayoutRoot::ImportError
         );
         if !names.is_empty() && !keyword_capable {
-            let receiver_name = class_name_for_error(type_of_bits(py, self_bits));
+            let receiver_name = crate::object::ops::protocol_type_name(py, self_bits, 200);
             return raise_exception::<u64>(
                 py,
                 BuiltinExc::TypeError,

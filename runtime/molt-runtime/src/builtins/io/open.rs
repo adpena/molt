@@ -117,7 +117,7 @@ fn open_arg_type(_py: &PyToken<'_>, bits: u64, name: &str, allow_none: bool) -> 
     if let Some(text) = string_obj_to_owned(obj) {
         return Some(text);
     }
-    let type_name = class_name_for_error(type_of_bits(_py, bits));
+    let type_name = crate::object::ops::argument_type_name(_py, bits);
     let msg = if allow_none {
         format!("open() argument '{name}' must be str or None, not {type_name}")
     } else {
@@ -132,7 +132,7 @@ pub(super) fn open_arg_newline(_py: &PyToken<'_>, bits: u64) -> Option<String> {
         return None;
     }
     let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
+        let type_name = crate::object::ops::argument_type_name(_py, bits);
         let msg = format!("open() argument 'newline' must be str or None, not {type_name}");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -153,7 +153,7 @@ pub(super) fn reconfigure_arg_type(_py: &PyToken<'_>, bits: u64, name: &str) -> 
     if let Some(text) = string_obj_to_owned(obj) {
         return Some(text);
     }
-    let type_name = class_name_for_error(type_of_bits(_py, bits));
+    let type_name = crate::object::ops::argument_type_name(_py, bits);
     let msg = format!("reconfigure() argument '{name}' must be str or None, not {type_name}");
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
@@ -164,7 +164,7 @@ pub(super) fn reconfigure_arg_newline(_py: &PyToken<'_>, bits: u64) -> Option<St
         return None;
     }
     let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
+        let type_name = crate::object::ops::argument_type_name(_py, bits);
         let msg = format!("reconfigure() argument 'newline' must be str or None, not {type_name}");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -453,7 +453,7 @@ fn open_impl(
     let mode = match string_obj_to_owned(mode_obj) {
         Some(mode) => mode,
         None => {
-            let type_name = class_name_for_error(type_of_bits(_py, mode_bits));
+            let type_name = crate::object::ops::argument_type_name(_py, mode_bits);
             let msg = format!("open() argument 'mode' must be str, not {type_name}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         }
@@ -673,7 +673,7 @@ fn open_impl(
                 _py,
                 obj_from_bits(molt_is_callable_attached_body(_py, opener_bits)),
             ) {
-                let type_name = class_name_for_error(type_of_bits(_py, opener_bits));
+                let type_name = crate::object::ops::protocol_type_name(_py, opener_bits, 200);
                 let msg = format!("'{type_name}' object is not callable");
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -714,7 +714,7 @@ fn open_impl(
                     return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
                 }
             } else {
-                let type_name = class_name_for_error(type_of_bits(_py, fd_bits));
+                let type_name = crate::object::ops::protocol_type_name(_py, fd_bits, 200);
                 let msg = format!("expected opener to return int, got {type_name}");
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
             }
@@ -1422,7 +1422,7 @@ pub(crate) fn molt_file_io_new_attached_body(
         } else if let Some(mode) = string_obj_to_owned(mode_obj) {
             mode
         } else {
-            let type_name = class_name_for_error(type_of_bits(_py, mode_bits));
+            let type_name = crate::object::ops::argument_type_name(_py, mode_bits);
             let msg = format!("FileIO() argument 'mode' must be str, not {type_name}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -1511,7 +1511,7 @@ pub(crate) fn molt_io_open_code_attached_body(py: &crate::PyToken<'_>, path: u64
             .as_ptr()
             .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
         if !is_str {
-            let found = class_name_for_error(type_of_bits(py, path));
+            let found = crate::object::ops::argument_type_name(py, path);
             let message = format!("open_code() argument 'path' must be str, not {found}");
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }

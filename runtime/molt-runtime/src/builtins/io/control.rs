@@ -328,8 +328,11 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                     let val = match to_i64(obj) {
                         Some(val) => val != 0,
                         None => {
-                            let type_name =
-                                class_name_for_error(type_of_bits(_py, line_buffering_bits));
+                            let type_name = crate::object::ops::protocol_type_name(
+                                _py,
+                                line_buffering_bits,
+                                200,
+                            );
                             let msg =
                                 format!("'{type_name}' object cannot be interpreted as an integer");
                             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -345,8 +348,11 @@ pub(crate) fn molt_file_reconfigure_attached_body(
                     let val = match to_i64(obj) {
                         Some(val) => val != 0,
                         None => {
-                            let type_name =
-                                class_name_for_error(type_of_bits(_py, write_through_bits));
+                            let type_name = crate::object::ops::protocol_type_name(
+                                _py,
+                                write_through_bits,
+                                200,
+                            );
                             let msg =
                                 format!("'{type_name}' object cannot be interpreted as an integer");
                             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -1009,7 +1015,8 @@ pub(crate) fn molt_file_truncate_attached_body(
                     let val = match to_i64(obj_from_bits(size_bits)) {
                         Some(val) => val,
                         None => {
-                            let type_name = class_name_for_error(type_of_bits(_py, size_bits));
+                            let type_name =
+                                crate::object::ops::protocol_type_name(_py, size_bits, 200);
                             let msg =
                                 format!("'{type_name}' object cannot be interpreted as an integer");
                             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -1046,7 +1053,7 @@ pub(crate) fn molt_file_truncate_attached_body(
                 let val = match to_i64(obj_from_bits(size_bits)) {
                     Some(val) => val,
                     None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
+                        let type_name = crate::object::ops::protocol_type_name(_py, size_bits, 200);
                         let msg =
                             format!("'{type_name}' object cannot be interpreted as an integer");
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);

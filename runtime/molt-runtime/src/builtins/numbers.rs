@@ -14,9 +14,9 @@ use num_traits::ToPrimitive;
 use crate::object::class_layout::{ScalarValueKind, scalar_value_bits};
 use crate::object::ops::{as_float_extended, is_float_extended};
 use crate::{
-    MoltHeader, TYPE_ID_BIGINT, TYPE_ID_COMPLEX, alloc_object, call_callable0,
-    class_name_for_error, exception_pending, maybe_ptr_from_bits, obj_from_bits, object_type_id,
-    raise_exception, runtime_state_for_gil, type_of_bits,
+    MoltHeader, TYPE_ID_BIGINT, TYPE_ID_COMPLEX, alloc_object, call_callable0, exception_pending,
+    maybe_ptr_from_bits, obj_from_bits, object_type_id, raise_exception, runtime_state_for_gil,
+    type_of_bits,
 };
 
 fn builtin_int_bits_for_gil() -> Option<u64> {
@@ -938,7 +938,7 @@ pub(crate) fn optional_index_ssize_from_obj(
     if obj_from_bits(bits).is_none() {
         return Some(default);
     }
-    let type_name = || class_name_for_error(type_of_bits(py, bits));
+    let type_name = || crate::object::ops::protocol_type_name(py, bits, 200);
     let error =
         LazyMessage(|| format!("argument should be integer or None, not '{}'", type_name()));
     let value = bounded_index_from_obj(py, bits, error)?
@@ -966,7 +966,7 @@ pub(crate) fn index_i64_with_overflow(
         Some(msg) => msg.to_string(),
         None => format!(
             "cannot fit '{}' into an index-sized integer",
-            class_name_for_error(type_of_bits(_py, obj_bits))
+            crate::object::ops::protocol_type_name(_py, obj_bits, 200)
         ),
     };
     raise_exception::<Option<i64>>(_py, BuiltinExc::IndexError, &msg)
@@ -1416,7 +1416,7 @@ pub(crate) fn not_an_integer<'a>(
     LazyMessage(move || {
         format!(
             "'{}' object cannot be interpreted as an integer",
-            class_name_for_error(type_of_bits(py, bits))
+            crate::object::ops::protocol_type_name(py, bits, 200)
         )
     })
 }
@@ -1550,7 +1550,7 @@ pub(crate) fn int_from_number_protocol(py: &PyToken<'_>, bits: u64) -> Option<u6
             BuiltinExc::TypeError,
             &format!(
                 "__trunc__ returned non-Integral (type {})",
-                class_name_for_error(type_of_bits(py, result))
+                crate::object::ops::protocol_type_name(py, result, 200)
             ),
         );
     }
@@ -1815,7 +1815,7 @@ pub(crate) fn float_as_double(py: &PyToken<'_>, bits: u64) -> Option<f64> {
             BuiltinExc::TypeError,
             &format!(
                 "must be real number, not {}",
-                class_name_for_error(type_of_bits(py, bits))
+                crate::object::ops::argument_type_name(py, bits)
             ),
         );
     }

@@ -1149,7 +1149,7 @@ pub(crate) fn hash_bits(_py: &PyToken<'_>, bits: u64) -> u64 {
 }
 
 fn hash_descriptor_type_error(_py: &PyToken<'_>, self_bits: u64, expected: &str) -> u64 {
-    let type_label = class_name_for_error(type_of_bits(_py, self_bits));
+    let type_label = crate::object::ops::protocol_type_name(_py, self_bits, 100);
     let msg = format!(
         "descriptor '__hash__' requires a '{}' object but received '{}'",
         expected, type_label

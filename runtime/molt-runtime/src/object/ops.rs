@@ -2004,8 +2004,18 @@ pub(crate) fn protocol_type_name(py: &PyToken<'_>, bits: u64, precision: usize) 
             molt_cpython_abi::api::typeobj::object_type_name_with_precision(native, precision)
         };
     }
-    let name = crate::object::ops_format::format_class_name_bytes(type_of_bits(py, bits));
+    let name = crate::builtins::classes::class_tp_name(py, type_of_bits(py, bits));
     molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(&name, precision)
+}
+
+/// The type name in an error about one argument (`_PyArg_BadArgument`), which
+/// writes `None` for None.
+pub(crate) fn argument_type_name(py: &PyToken<'_>, bits: u64) -> String {
+    if obj_from_bits(bits).is_none() {
+        "None".to_owned()
+    } else {
+        protocol_type_name(py, bits, 50)
+    }
 }
 
 fn truthy_from_special(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()> {

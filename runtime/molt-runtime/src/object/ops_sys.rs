@@ -307,7 +307,7 @@ pub(crate) fn molt_ord_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
                 }
             }
         }
-        let type_name = class_name_for_error(type_of_bits(_py, val));
+        let type_name = crate::object::ops::protocol_type_name(_py, val, 200);
         let msg = format!("ord() expected string of length 1, but {type_name} found");
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -325,7 +325,7 @@ pub(crate) fn gc_int_arg(_py: &PyToken<'_>, bits: u64, label: &str) -> Result<i6
         };
         return Ok(value);
     }
-    let type_name = class_name_for_error(type_of_bits(_py, bits));
+    let type_name = crate::object::ops::protocol_type_name(_py, bits, 200);
     let msg = format!("'{type_name}' object cannot be interpreted as an integer");
     Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg))
 }
@@ -2460,7 +2460,7 @@ pub(crate) fn molt_time_strftime_attached_body(
             );
         }
         let Some(fmt) = string_obj_to_owned(fmt_obj) else {
-            let type_name = class_name_for_error(type_of_bits(_py, fmt_bits));
+            let type_name = crate::object::ops::argument_type_name(_py, fmt_bits);
             let msg = format!("strftime() format must be str, not {type_name}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         };
@@ -3026,7 +3026,7 @@ pub(crate) fn parse_codec_arg(
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     }
     let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
+        let type_name = crate::object::ops::argument_type_name(_py, bits);
         let msg = format!("{func_name}() argument '{arg_name}' must be str, not {type_name}");
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -3051,7 +3051,7 @@ fn int_bytes_byteorder(py: &PyToken<'_>, bits: u64, label: &str) -> Option<Optio
         let type_name = if obj_from_bits(bits).is_none() {
             "None".to_owned()
         } else {
-            class_name_for_error(type_of_bits(py, bits))
+            crate::object::ops::argument_type_name(py, bits)
         };
         raise_exception(
             py,
@@ -3070,7 +3070,7 @@ pub(crate) fn molt_int_to_bytes_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(payload) = index_integral_payload_bits(int_bits) else {
-            let type_name = class_name_for_error(type_of_bits(_py, int_bits));
+            let type_name = crate::object::ops::protocol_type_name(_py, int_bits, 100);
             let msg = format!(
                 "descriptor 'to_bytes' requires a 'int' object but received '{}'",
                 type_name
@@ -3081,7 +3081,7 @@ pub(crate) fn molt_int_to_bytes_attached_body(
             if let Some(length) = crate::builtins::numbers::index_i64_integral_bits(length_bits) {
                 length
             } else {
-                let length_type = class_name_for_error(type_of_bits(_py, length_bits));
+                let length_type = crate::object::ops::protocol_type_name(_py, length_bits, 200);
                 let length_msg = format!(
                     "'{}' object cannot be interpreted as an integer",
                     length_type

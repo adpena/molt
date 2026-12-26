@@ -298,7 +298,7 @@ fn copy(py: &PyToken<'_>, bits: u64) -> u64 {
             &format!(
                 "{}() must return a deque, not {}",
                 class_name_for_error(kind),
-                class_name_for_error(type_of_bits(py, result.bits())),
+                crate::object::ops::protocol_type_name(py, result.bits(), 200),
             ),
         );
     }
@@ -1293,7 +1293,7 @@ fn new_iterator(py: &PyToken<'_>, owner: u64, args: u64, kwargs: u64, direction:
             BuiltinExc::TypeError,
             &format!(
                 "argument 1 must be collections.deque, not {}",
-                class_name_for_error(type_of_bits(py, deque)),
+                crate::object::ops::argument_type_name(py, deque),
             ),
         );
     }

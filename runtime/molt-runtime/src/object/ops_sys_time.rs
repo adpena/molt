@@ -318,7 +318,7 @@ pub(crate) fn parse_time_seconds(_py: &PyToken<'_>, secs_bits: u64) -> Result<i6
         return Ok(secs);
     }
     let Some(val) = to_f64(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, secs_bits));
+        let type_name = crate::object::ops::protocol_type_name(_py, secs_bits, 200);
         let msg = format!("an integer is required (got type {type_name})");
         return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
     };
@@ -642,7 +642,7 @@ pub(crate) fn parse_timegm_tuple(
         for (idx, slot) in vals.iter_mut().enumerate() {
             let bits = elems[idx];
             let Some(val) = to_i64(obj_from_bits(bits)) else {
-                let type_name = class_name_for_error(type_of_bits(_py, bits));
+                let type_name = crate::object::ops::protocol_type_name(_py, bits, 200);
                 let msg = format!("an integer is required (got type {type_name})");
                 return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
             };

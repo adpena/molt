@@ -56,7 +56,7 @@ pub(crate) fn molt_file_read_attached_body(
                     Some(val) if val < 0 => None,
                     Some(val) => Some(val as usize),
                     None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
+                        let type_name = crate::object::ops::protocol_type_name(_py, size_bits, 200);
                         let msg = format!("argument should be integer or None, not '{type_name}'");
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                     }
@@ -312,7 +312,7 @@ pub(crate) fn molt_file_read1_attached_body(
                     Some(val) if val < 0 => None,
                     Some(val) => Some(val as usize),
                     None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
+                        let type_name = crate::object::ops::protocol_type_name(_py, size_bits, 200);
                         let msg = format!("argument should be integer or None, not '{type_name}'");
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                     }
@@ -699,7 +699,7 @@ pub(crate) fn molt_file_readline_attached_body(
                     Some(val) if val < 0 => None,
                     Some(val) => Some(val as usize),
                     None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
+                        let type_name = crate::object::ops::protocol_type_name(_py, size_bits, 200);
                         let msg =
                             format!("'{type_name}' object cannot be interpreted as an integer");
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -914,7 +914,7 @@ pub(crate) fn molt_file_readlines_attached_body(
                     Some(val) if val <= 0 => None,
                     Some(val) => Some(val as usize),
                     None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, hint_bits));
+                        let type_name = crate::object::ops::protocol_type_name(_py, hint_bits, 200);
                         let msg = format!("argument should be integer or None, not '{type_name}'");
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                     }
@@ -1166,15 +1166,7 @@ pub(super) fn writable_buffer_argument<'a, 'py>(
             crate::object::foreign::retire_native_reference(|| {
                 unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
             });
-            let found = if obj_from_bits(bits).is_none() {
-                "None".to_owned()
-            } else {
-                class_name_for_error(type_of_bits(py, bits))
-            };
-            let found = molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(
-                found.as_bytes(),
-                50,
-            );
+            let found = crate::object::ops::argument_type_name(py, bits);
             let message =
                 format!("{name}() {argument} must be read-write bytes-like object, not {found}");
             Err(raise_exception::<u64>(py, BuiltinExc::TypeError, &message))
@@ -1323,7 +1315,7 @@ pub(crate) fn molt_file_peek_attached_body(
                     Some(val) if val < 0 => None,
                     Some(val) => Some(val as usize),
                     None => {
-                        let type_name = class_name_for_error(type_of_bits(_py, size_bits));
+                        let type_name = crate::object::ops::protocol_type_name(_py, size_bits, 200);
                         let msg =
                             format!("'{type_name}' object cannot be interpreted as an integer");
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
