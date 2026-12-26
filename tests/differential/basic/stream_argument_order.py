@@ -222,3 +222,48 @@ for base, make in SOURCES.items():
     print(base.__name__, "closed seek", attempt(lambda: stream.seek(0)))
     print(base.__name__, "closed write", attempt(lambda: stream.write("x" if base in (io.TextIOWrapper, io.StringIO) else b"x")))
     print(base.__name__, "closed write type", attempt(lambda: stream.write(3)))
+
+class Lines:
+    def readline(self, *size):
+        print("  readline")
+        return self.answer
+
+
+def lines(base, answer, *arguments):
+    class Stream(Lines, base):
+        pass
+
+    stream = Stream.__new__(Stream)
+    if arguments:
+        stream.__init__(*arguments)
+    stream.answer = answer
+    return stream
+
+
+NEXT = {
+    "string": (io.StringIO, "z", lambda: (DATA,)),
+    "text": (io.TextIOWrapper, "z", lambda: (io.BytesIO(DATA.encode()), "utf-8")),
+    "reader": (io.BufferedReader, b"z", lambda: (io.BytesIO(DATA.encode()),)),
+    "random": (io.BufferedRandom, b"z", lambda: (io.BytesIO(DATA.encode()),)),
+    "writer": (io.BufferedWriter, b"z", lambda: (io.BytesIO(),)),
+    "file": (io.FileIO, b"z", lambda: (__file__,)),
+}
+for kind, (base, answer, arguments) in NEXT.items():
+    if base is not io.FileIO and base is not io.BufferedWriter:
+        print("next", kind, "new", attempt(lambda: next(lines(base, answer))))
+    stream = lines(base, answer, *arguments())
+    print("next", kind, attempt(lambda: next(stream)))
+    for other in ("", b"", 5, [], [1]):
+        stream.answer = other
+        print("next", kind, repr(other), attempt(lambda: next(stream)))
+    stream.answer = answer
+    if hasattr(stream, "detach"):
+        try:
+            stream.detach()
+        except io.UnsupportedOperation:
+            pass
+        else:
+            print("next", kind, "detached", attempt(lambda: next(stream)))
+        stream = lines(base, answer, *arguments())
+    stream.close()
+    print("next", kind, "closed", attempt(lambda: next(stream)))

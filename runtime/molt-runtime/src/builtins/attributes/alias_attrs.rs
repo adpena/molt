@@ -11,25 +11,24 @@ use molt_runtime_core::ProtectedRuntimeValue as Owned;
 /// and, from 3.13, its `attr_blocked`. A 3.12 alias passes `__bases__` on.
 fn own_name(py: &PyToken<'_>, name: NameId) -> bool {
     match name {
-        NameId::DunderClass
-        | NameId::DunderReduceEx
-        | NameId::DunderReduce
-        | NameId::DunderCopy
-        | NameId::DunderDeepcopy => true,
+        NameId::DunderCopy | NameId::DunderDeepcopy => true,
         NameId::DunderBases => runtime_target_at_least(py, 3, 13),
         name => LISTED_NAMES.contains(&name),
     }
 }
 
-/// The own names that a directory of the alias adds, in CPython's order. Every
-/// origin has the names `__class__`, `__reduce__` and `__reduce_ex__` too.
-const LISTED_NAMES: [NameId; 6] = [
+/// `attr_exceptions`: the own names that a directory of the alias adds, in
+/// CPython's order.
+const LISTED_NAMES: [NameId; 9] = [
+    NameId::DunderClass,
     NameId::DunderOrigin,
     NameId::DunderArgs,
     NameId::DunderUnpacked,
     NameId::DunderParameters,
     NameId::DunderTypingUnpackedTupleArgs,
     NameId::DunderMroEntries,
+    NameId::DunderReduceEx,
+    NameId::DunderReduce,
 ];
 
 /// The names of a 3.12 directory that the alias does not have.

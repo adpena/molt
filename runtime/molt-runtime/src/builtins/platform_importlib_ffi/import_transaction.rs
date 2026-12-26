@@ -1314,9 +1314,12 @@ pub(crate) fn molt_importlib_import_transaction_attached_body(
     level_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let name = match string_arg_from_bits(_py, name_bits, "module name") {
-            Ok(value) => value,
-            Err(bits) => return bits,
+        let Some(name) = string_obj_to_owned(obj_from_bits(name_bits)) else {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::TypeError,
+                "module name must be a string",
+            );
         };
         let Some(level) = to_i64(obj_from_bits(level_bits)) else {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "level must be an integer");

@@ -1814,7 +1814,7 @@ pub(crate) fn at_resolve_dir_fd(_py: &PyToken<'_>, dir_fd_bits: u64) -> Result<l
     if obj.is_none() {
         return Ok(libc::AT_FDCWD);
     }
-    crate::builtins::numbers::index_c_int_from_obj(_py, dir_fd_bits)
+    crate::builtins::numbers::dir_fd_from_obj(_py, dir_fd_bits)
         .ok_or_else(|| MoltObject::none().bits())
 }
 
@@ -1864,7 +1864,7 @@ fn metadata_stat_at(
     let dir_fd = if obj_from_bits(dir_fd_bits).is_none() {
         None
     } else {
-        match crate::builtins::numbers::index_c_int_from_obj(py, dir_fd_bits) {
+        match crate::builtins::numbers::dir_fd_from_obj(py, dir_fd_bits) {
             Some(fd) => Some(fd),
             None => return MoltObject::none().bits(),
         }

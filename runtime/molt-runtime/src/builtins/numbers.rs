@@ -819,6 +819,27 @@ pub(crate) fn index_c_int_from_obj(
     })
 }
 
+/// CPython's `_fd_converter` for a `dir_fd` that is not `None`.
+pub(crate) fn dir_fd_from_obj(py: &PyToken<'_>, bits: u64) -> Option<std::os::raw::c_int> {
+    let refusal = LazyMessage(|| {
+        format!(
+            "argument should be integer or None, not {}",
+            object_type_name(py, TypeNameForm::ShortName200, bits)
+        )
+    });
+    let value = bounded_index_from_obj(py, bits, refusal)?;
+    let text = match value {
+        Ok(value) => match i32::try_from(value) {
+            Ok(fd) => return Some(fd),
+            Err(_) if value < 0 => "fd is less than minimum",
+            Err(_) => "fd is greater than maximum",
+        },
+        Err(Sign::Minus) => "fd is less than minimum",
+        Err(_) => "fd is greater than maximum",
+    };
+    raise_exception::<Option<i32>>(py, BuiltinExc::OverflowError, text)
+}
+
 /// CPython's `Py_off_t` argument converter (Modules/posixmodule.c), after
 /// canonical __index__ dispatch: `PyLong_AsLong` where C long is 64 bits, and
 /// `PyLong_AsLongLong` (HAVE_LARGEFILE_SUPPORT) on Windows and 32-bit targets.

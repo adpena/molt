@@ -266,17 +266,6 @@ fn prepare_class_impl(
     bases_bits: u64,
     kwds_bits: u64,
 ) -> Option<PreparedClassState> {
-    let Some(name_ptr) = obj_from_bits(name_bits).as_ptr() else {
-        let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, "class name must be str");
-        return None;
-    };
-    unsafe {
-        if object_type_id(name_ptr) != TYPE_ID_STRING {
-            let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, "class name must be str");
-            return None;
-        }
-    }
-
     let kwds_copy_bits = copy_kwds_mapping(_py, kwds_bits)?;
     let Some(kwds_copy_ptr) = obj_from_bits(kwds_copy_bits).as_ptr() else {
         dec_ref_bits(_py, kwds_copy_bits);

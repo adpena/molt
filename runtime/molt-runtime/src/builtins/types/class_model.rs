@@ -347,6 +347,49 @@ fn set_default_type_module(py: &PyToken<'_>, namespace: *mut u8) -> Result<(), (
     stored.then_some(()).ok_or(())
 }
 
+/// `type.__new__` reads `(name, bases, namespace)` in this order, before it
+/// looks at a base. Return the bases, or `None` with the error set.
+pub(crate) fn admit_class_arguments(
+    py: &PyToken<'_>,
+    name: u64,
+    bases: u64,
+    namespace: u64,
+) -> Option<Vec<u64>> {
+    use molt_obj_model::type_name_form::TypeNameForm::{BadArgument, FullName};
+    let kind = |bits| {
+        obj_from_bits(bits)
+            .as_ptr()
+            .map(|ptr| unsafe { object_type_id(ptr) })
+    };
+    // From 3.15 a frozendict is a namespace too.
+    let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 15);
+    let namespace_kind = kind(namespace);
+    let (position, expected, form, value) = if kind(name) != Some(TYPE_ID_STRING) {
+        (1, "str", BadArgument, name)
+    } else if kind(bases) != Some(TYPE_ID_TUPLE) {
+        (2, "tuple", BadArgument, bases)
+    } else if namespace_kind != Some(TYPE_ID_DICT)
+        && !(modern && namespace_kind == Some(crate::TYPE_ID_FROZENDICT))
+    {
+        let (expected, form) = if modern {
+            ("dict or frozendict", FullName)
+        } else {
+            ("dict", BadArgument)
+        };
+        (3, expected, form, namespace)
+    } else {
+        let bases = obj_from_bits(bases).as_ptr()?;
+        return unsafe { with_immutable_tuple_slice(bases, |bases| bases.to_vec()) };
+    };
+    let actual = crate::builtins::type_names::object_type_name(py, form, value);
+    raise_exception::<()>(
+        py,
+        BuiltinExc::TypeError,
+        &format!("type.__new__() argument {position} must be {expected}, not {actual}"),
+    );
+    None
+}
+
 pub(crate) fn molt_type_new_attached_body(
     _py: &crate::PyToken<'_>,
     cls_bits: u64,
@@ -379,15 +422,10 @@ pub(crate) fn molt_type_new_attached_body(
                 );
             }
         }
-        let name_obj = obj_from_bits(name_bits);
-        let Some(name_ptr) = name_obj.as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "class name must be str");
+        let Some(mut bases_vec) = admit_class_arguments(_py, name_bits, bases_bits, namespace_bits)
+        else {
+            return MoltObject::none().bits();
         };
-        unsafe {
-            if object_type_id(name_ptr) != TYPE_ID_STRING {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "class name must be str");
-            }
-        }
 
         let kwargs_obj = obj_from_bits(kwargs_bits);
         // Keep the canonical snapshot alive through namespace mutations and callbacks.
@@ -416,58 +454,13 @@ pub(crate) fn molt_type_new_attached_body(
             .map(|pair| (pair[0], pair[1]))
             .unzip();
 
-        let mut bases_vec: Vec<u64> = Vec::new();
         let mut bases_tuple_bits = bases_bits;
         let mut bases_owned = false;
-        if obj_from_bits(bases_bits).is_none() || bases_bits == 0 {
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-            bases_owned = true;
-        } else if let Some(bases_ptr) = obj_from_bits(bases_bits).as_ptr() {
-            unsafe {
-                match object_type_id(bases_ptr) {
-                    TYPE_ID_TUPLE => {
-                        let Some(copied) =
-                            with_immutable_tuple_slice(bases_ptr, |bases| bases.to_vec())
-                        else {
-                            return MoltObject::none().bits();
-                        };
-                        bases_vec = copied;
-                    }
-                    TYPE_ID_TYPE => {
-                        let tuple_ptr = alloc_tuple(_py, &[bases_bits]);
-                        if tuple_ptr.is_null() {
-                            return MoltObject::none().bits();
-                        }
-                        bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-                        bases_owned = true;
-                        bases_vec.push(bases_bits);
-                    }
-                    _ => {
-                        return raise_exception::<_>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "bases must be a tuple of types",
-                        );
-                    }
-                }
-            }
-        }
-
         if bases_vec.is_empty() {
             let builtins = builtin_classes(_py);
             let tuple_ptr = alloc_tuple(_py, &[builtins.object]);
             if tuple_ptr.is_null() {
-                if bases_owned {
-                    dec_ref_bits(_py, bases_tuple_bits);
-                }
                 return MoltObject::none().bits();
-            }
-            if bases_owned {
-                dec_ref_bits(_py, bases_tuple_bits);
             }
             bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
             bases_owned = true;

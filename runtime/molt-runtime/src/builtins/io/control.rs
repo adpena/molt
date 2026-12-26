@@ -1413,7 +1413,9 @@ pub(crate) fn molt_file_next_attached_body(_py: &crate::PyToken<'_>, handle_bits
     crate::with_attached_entry_nopanic!(_py, _py, {
         // `textiowrapper_iternext`, `stringio_iternext` and `buffered_iternext`
         // read a line of an exact stream themselves. A subclass answers with
-        // its method, and that answer has one type.
+        // its method, and that answer has one type. The class tests its own state
+        // before the call: a text stream and a buffered one must be attached, and
+        // a `StringIO` must be open too.
         let subclass = obj_from_bits(handle_bits)
             .as_ptr()
             .filter(|&pointer| unsafe { object_type_id(pointer) } == TYPE_ID_FILE_HANDLE)
@@ -1428,8 +1430,24 @@ pub(crate) fn molt_file_next_attached_body(_py: &crate::PyToken<'_>, handle_bits
             Some(StreamClass::BufferedReader | StreamClass::BufferedRandom) => {
                 Some((TYPE_ID_BYTES, "bytes"))
             }
+            // `BytesIO` reads the line itself. `FileIO` and `BufferedWriter`
+            // inherit `_IOBase.__next__`.
             _ => None,
         };
+        if line_type.is_some()
+            && let Some(pointer) = obj_from_bits(handle_bits).as_ptr()
+        {
+            let handle = unsafe { &*file_handle_ptr(pointer) };
+            if matches!(
+                handle.lifecycle,
+                StreamLifecycle::Uninitialized | StreamLifecycle::Detached
+            ) {
+                return lifecycle::raise_not_open(_py, handle);
+            }
+            if subclass == Some(StreamClass::StringIO) && file_handle_is_closed(handle) {
+                return unsafe { closed::refuse(_py, pointer, crate::NameId::Readline) };
+            }
+        }
         let line_bits = if line_type.is_some() {
             io_call_noargs(_py, handle_bits, crate::NameId::Readline)
         } else {

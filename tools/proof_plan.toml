@@ -3281,7 +3281,7 @@ timeout_env = ["MOLT_CARGO_TIMEOUT", "MOLT_DIFF_BUILD_TIMEOUT", "MOLT_COMPAT_WAS
 cache_domain = "cargo-workspace"
 dependencies = []
 env = { MOLT_BACKEND_DAEMON = "0", MOLT_DIFF_TIMEOUT = "60", MOLT_COMPAT_WASM_RUN_TIMEOUT_SEC = "60", MOLT_DIFF_MEASURE_RSS = "0" }
-argv = ["python3", "tools/venv_exec.py", "python3", "tests/molt_diff.py", "--compiler-profile", "dev", "--build-profile", "dev", "--stdlib-profile", "full", "--target", "native,wasm", "--jobs", "1", "--files-from", "tests/fixtures/reconstructed_functions/TESTS.txt", "--evidence-dir", "runtime-import", "--json", "tests/differential/stdlib/json_encoder_hooks.py", "tests/differential/basic/from_import_missing_name.py", "tests/differential/stdlib/cpython312plus_api_gap_submodule_encodings_oem_87baaa74.py", "tests/differential/stdlib/cpython312plus_api_gap_submodule_encodings_mbcs_35072d4b.py"]
+argv = ["python3", "tools/venv_exec.py", "python3", "tests/molt_diff.py", "--compiler-profile", "dev", "--build-profile", "dev", "--stdlib-profile", "full", "--target", "native,wasm", "--jobs", "1", "--files-from", "tests/fixtures/reconstructed_functions/TESTS.txt", "--evidence-dir", "runtime-import", "--json", "tests/differential/stdlib/module_metadata_at_first_statement.py", "tests/differential/stdlib/module_metadata_pkg/as_script.py", "tests/differential/stdlib/json_encoder_hooks.py", "tests/differential/basic/from_import_missing_name.py", "tests/differential/stdlib/cpython312plus_api_gap_submodule_encodings_oem_87baaa74.py", "tests/differential/stdlib/cpython312plus_api_gap_submodule_encodings_mbcs_35072d4b.py"]
 toolchains = ["python", "uv", "node", "rustc", "cargo", "ld.lld", "wasm-ld", "wasm-tools", "wasi-clang", "wasm-opt"]
 
 [[command]]

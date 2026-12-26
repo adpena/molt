@@ -450,68 +450,17 @@ unsafe fn build_class_from_args(
     arguments: &CallArguments<'_, '_>,
 ) -> u64 {
     unsafe {
-        let name_obj = obj_from_bits(name_bits);
-        let Some(name_ptr) = name_obj.as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "class name must be str");
+        let Some(bases) = crate::builtins::types::admit_class_arguments(
+            _py,
+            name_bits,
+            bases_bits,
+            namespace_bits,
+        ) else {
+            return MoltObject::none().bits();
         };
-        if object_type_id(name_ptr) != TYPE_ID_STRING {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "class name must be str");
-        }
-
-        let mut bases_vec: Vec<u64> = Vec::new();
-        let mut bases_tuple_bits = bases_bits;
-        let mut bases_owned = false;
-        if obj_from_bits(bases_bits).is_none() || bases_bits == 0 {
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-            bases_owned = true;
-        } else if let Some(bases_ptr) = obj_from_bits(bases_bits).as_ptr() {
-            match object_type_id(bases_ptr) {
-                TYPE_ID_TUPLE => {
-                    bases_vec =
-                        crate::object::seq_access::with_borrowed(bases_ptr, |bases| bases.to_vec());
-                }
-                TYPE_ID_TYPE => {
-                    let tuple_ptr = alloc_tuple(_py, &[bases_bits]);
-                    if tuple_ptr.is_null() {
-                        return MoltObject::none().bits();
-                    }
-                    bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-                    bases_owned = true;
-                    bases_vec.push(bases_bits);
-                }
-                _ => {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::TypeError,
-                        "bases must be a tuple of types",
-                    );
-                }
-            }
-        }
-
-        if bases_vec.is_empty() {
-            let builtins = builtin_classes(_py);
-            let tuple_ptr = alloc_tuple(_py, &[builtins.object]);
-            if tuple_ptr.is_null() {
-                if bases_owned {
-                    dec_ref_bits(_py, bases_tuple_bits);
-                }
-                return MoltObject::none().bits();
-            }
-            if bases_owned {
-                dec_ref_bits(_py, bases_tuple_bits);
-            }
-            bases_tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-            bases_owned = true;
-            bases_vec.push(builtins.object);
-        }
 
         let mut winner_bits = metaclass_bits;
-        for base_bits in bases_vec.iter().copied() {
+        for base_bits in bases {
             let base_meta_bits = type_of_bits(_py, base_bits);
             if issubclass_bits(winner_bits, base_meta_bits) {
                 continue;
@@ -519,9 +468,6 @@ unsafe fn build_class_from_args(
             if issubclass_bits(base_meta_bits, winner_bits) {
                 winner_bits = base_meta_bits;
                 continue;
-            }
-            if bases_owned {
-                dec_ref_bits(_py, bases_tuple_bits);
             }
             return raise_exception::<_>(
                 _py,
@@ -533,15 +479,11 @@ unsafe fn build_class_from_args(
         if winner_bits != metaclass_bits {
             // The winning metaclass borrows the replacement positional span;
             // this adapter keeps its borrowed operands.
-            let class_bits = match arguments
-                .constructor_child(None, &[name_bits, bases_tuple_bits, namespace_bits])
-            {
-                Ok(arguments) => call_bind_with_arguments(_py, winner_bits, arguments),
-                Err(err) => err,
-            };
-            if bases_owned {
-                dec_ref_bits(_py, bases_tuple_bits);
-            }
+            let class_bits =
+                match arguments.constructor_child(None, &[name_bits, bases_bits, namespace_bits]) {
+                    Ok(arguments) => call_bind_with_arguments(_py, winner_bits, arguments),
+                    Err(err) => err,
+                };
             return class_bits;
         }
 
@@ -551,9 +493,6 @@ unsafe fn build_class_from_args(
         let kwargs_bits = match arguments.keyword_mapping() {
             Ok(mapping) => mapping,
             Err(error) => {
-                if bases_owned {
-                    dec_ref_bits(_py, bases_tuple_bits);
-                }
                 return error;
             }
         };
@@ -561,14 +500,11 @@ unsafe fn build_class_from_args(
             _py,
             metaclass_bits,
             name_bits,
-            bases_tuple_bits,
+            bases_bits,
             namespace_bits,
             kwargs_bits,
         );
         dec_ref_bits(_py, kwargs_bits);
-        if bases_owned {
-            dec_ref_bits(_py, bases_tuple_bits);
-        }
         result
     }
 }

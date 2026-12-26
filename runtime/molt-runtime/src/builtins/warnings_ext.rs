@@ -1075,10 +1075,16 @@ fn get_category<'a, 'py>(
     if exception_pending(py) {
         clear_exception(py);
     }
-    let message = format!(
-        "category must be a Warning subclass, not '{}'",
-        object_type_name(py, full_name_from(py, 15, TypeNameForm::TpName), category)
-    );
+    let form = full_name_from(py, 15, TypeNameForm::TpName);
+    // From 3.15 a class names itself.
+    let actual = if form == TypeNameForm::FullName
+        && isinstance_bits(py, category, builtin_classes(py).type_obj)
+    {
+        format!("class '{}'", class_type_name(py, form, category))
+    } else {
+        format!("'{}'", object_type_name(py, form, category))
+    };
+    let message = format!("category must be a Warning subclass, not {actual}");
     raise_exception(py, BuiltinExc::TypeError, &message)
 }
 

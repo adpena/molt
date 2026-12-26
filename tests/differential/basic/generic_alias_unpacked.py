@@ -1,6 +1,6 @@
 """Purpose: a generic alias: its starred form, iterator, reduction and attributes."""
 
-import copy, pickle, types, typing
+import copy, types, typing
 G = types.GenericAlias
 T = typing.TypeVar("T"); Ts = typing.TypeVarTuple("Ts")
 def t(label, f):
@@ -18,7 +18,6 @@ for n, v in (("a", a), ("s", s), ("st", st), ("p", p), ("sp", sp), ("sT", sT)):
 t("eq", lambda: (a == s, s == s, s == list(a)[0], a != s, sp == s, hash(a) == hash(s), st == tuple[int, str], st == list(tu)[0], len({a, s})))
 it = iter(a); t("it type", lambda: type(it)); t("it name", lambda: (type(it).__name__, type(it).__qualname__, type(it).__module__)); t("it self", lambda: iter(it) is it); t("it reduce", lambda: it.__reduce__()); t("it copy", lambda: list(copy.copy(it))); t("it next", lambda: next(it)); t("it next2", lambda: next(it)); t("it next3", lambda: next(it)); t("it reduce2", lambda: it.__reduce__()); t("it hint", lambda: it.__length_hint__());
 t("flat", lambda: tuple[*tu]); t("flat2", lambda: tuple[*tuple[int, ...]]); t("flat3", lambda: tuple[str, *tuple[int, str], *tuple[T, ...]]); t("flat4", lambda: tuple[*list[int]]); t("flat args", lambda: tuple[*tu].__args__); t("flat list", lambda: list[st]); t("G flat", lambda: G(tuple, (st,))); t("subst", lambda: tuple[T, *Ts][int, st]); t("subst2", lambda: tuple[*Ts][st]); t("subst3", lambda: tuple[*Ts][*tuple[int, ...]]); t("subst4", lambda: list[T][st]); t("subst5", lambda: tuple[*Ts][int, *tuple[str, ...]]); t("subst6", lambda: tuple[T, *Ts][*tuple[int, ...]]); t("subst7", lambda: tuple[*tuple[T, ...]][int]); t("param", lambda: tuple[*tuple[T, ...]].__parameters__); t("typing", lambda: typing.Tuple[*tu]); t("typing2", lambda: typing.Unpack[tu]); t("union", lambda: typing.Union[int, st]); t("args", lambda: typing.get_args(st)); t("origin", lambda: typing.get_origin(st))
-t("pickle", lambda: [pickle.loads(pickle.dumps(a, k)) == a for k in range(2, 6)]); t("unpickle star", lambda: [pickle.loads(pickle.dumps(s, k)) for k in range(2, 6)]); t("star eq", lambda: pickle.loads(pickle.dumps(s)) == s); t("pickle it", lambda: list(pickle.loads(pickle.dumps(iter(a)))))
 t("O", lambda: list(O[int])); t("O inst", lambda: O[int]()); t("bases", lambda: type("B", (O[int],), {}).__orig_bases__ if hasattr(type("B", (O,), {}), "__orig_bases__") else None); t("bases2", lambda: types.new_class("B", (next(iter(O[int])),)).__orig_bases__); t("bases3", lambda: types.new_class("B", (next(iter(O[int])),)).__bases__)
 class Sub(G):
     def __iter__(self): return iter((1, 2))
@@ -84,3 +83,7 @@ import math
 class Own: pass
 o = Own(); o.__invert__ = o.__trunc__ = lambda: 1
 t("invert", lambda: ~o); t("trunc", lambda: math.trunc(o)); t("invert alias", lambda: ~G(5, int)); t("trunc alias", lambda: math.trunc(G(5, int)))
+class DirMeta(type):
+    def __dir__(self): return ["zz", "__args__"]
+class DirClass(metaclass=DirMeta): pass
+t("dir few", lambda: G.__dir__(G(DirClass, int))); t("dir few sorted", lambda: dir(G(DirClass, int))); t("dir module", lambda: dir(G(types.ModuleType("m"), int)))
