@@ -288,12 +288,6 @@ impl FrameRecord {
         super::code_scope(self.code_bits()).is_some_and(|scope| scope.is_inline())
     }
 
-    /// Whether the frame runs a class body.
-    #[cfg(test)]
-    pub(crate) fn is_class_body(self) -> bool {
-        FrameEntry::code_is_class_body(self.code_bits())
-    }
-
     /// The frame's globals and builtins, borrowed.
     #[inline]
     pub(crate) fn namespaces(self) -> (u64, u64) {

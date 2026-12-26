@@ -644,7 +644,7 @@ pub(crate) mod compiled_entry {
         MoltObject::none().bits()
     }
 
-    /// Inline class frames have independent source locations. The compiled
+    /// Inline regions have frames with independent source locations. The compiled
     /// activation still addresses the record returned by its own entry.
     pub(crate) fn linked_record() -> Option<super::records::FrameRecord> {
         let base = BASES.with_borrow(|bases| bases.last().copied())?;
@@ -756,11 +756,7 @@ pub(crate) fn code_scope(code_bits: u64) -> Option<crate::object::layout::CodeSc
 
 impl FrameEntry {
     pub(crate) fn is_class_body(self) -> bool {
-        Self::code_is_class_body(self.code_bits)
-    }
-
-    fn code_is_class_body(code_bits: u64) -> bool {
-        code_scope(code_bits) == Some(crate::object::layout::CodeScopeKind::ClassBody)
+        code_scope(self.code_bits) == Some(crate::object::layout::CodeScopeKind::ClassBody)
     }
 
     pub(crate) fn source_position(self) -> Option<locations::CodeLocation> {
