@@ -8,7 +8,7 @@ use molt_backend::source_bodies::{
 };
 use molt_discovery::TargetMinor;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
-use molt_ir::function_table::{OutsideSymbols, resolve_function_references_in};
+use molt_ir::function_table::{FunctionId, OutsideSymbols, resolve_function_references_in};
 use molt_ir::tir::{
     decline::Declines,
     footprint::OpFootprint,
@@ -66,7 +66,8 @@ enum Diagnostic {
     Lowering {
         module: String,
         source: String,
-        sites: Vec<wire::LoweringSite>,
+        #[serde(serialize_with = "<[wire::LoweringSite]>::serialize")]
+        sites: Rc<[wire::LoweringSite]>,
     },
     InvalidBody {
         module: String,
@@ -90,9 +91,11 @@ struct Timings {
     initializer_solves: u64,
     contextual_solves: u64,
     lowering_calls: usize,
+    reused_refusals: usize,
     lowering_us: u64,
     verified_functions: usize,
     verify_us: u64,
+    footprint_us: u64,
     tir_us: u64,
     optimization_us: u64,
     total_us: u64,
@@ -142,12 +145,26 @@ struct Module {
     name: String,
     entry_bindings: Option<initializers::EntryBindings>,
     functions: Vec<TirFunction>,
+    footprint: OpFootprint,
+    declined: Vec<FunctionId>,
+}
+
+enum LowerError {
+    Invalid(String),
+    Refused(Vec<wire::LoweringSite>),
+}
+
+/// Only these two answers are determined by a held import and its full
+/// initializer input. An invalid body or a failed admission is never one.
+enum Fragment {
+    Verified(Rc<Module>),
+    Refused(Rc<[wire::LoweringSite]>),
 }
 
 struct Shared {
     source: wire::SyntaxFactsSource,
     context: wire::ProgramInitializerContext,
-    module: Rc<Module>,
+    fragment: Fragment,
     progress: FragmentProgress,
 }
 
@@ -186,6 +203,24 @@ struct Row<'a> {
     timings: &'a Timings,
 }
 
+impl Fragment {
+    fn record(
+        &self,
+        row: &wire::ProgramLoweringModule,
+        modules: &mut Vec<Rc<Module>>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        match self {
+            Self::Verified(module) => modules.push(Rc::clone(module)),
+            Self::Refused(sites) => diagnostics.push(Diagnostic::Lowering {
+                module: row.name.clone(),
+                source: row.source.key.clone(),
+                sites: Rc::clone(sites),
+            }),
+        }
+    }
+}
+
 impl Program {
     fn row<'a>(
         &'a self,
@@ -197,19 +232,16 @@ impl Program {
         let mut declines = Vec::new();
         let mut functions = 0;
         for module in &self.modules {
-            for function in &module.functions {
-                functions += 1;
-                for op in function.blocks().flat_map(|block| &block.ops) {
-                    footprint.observe(op);
+            footprint += module.footprint;
+            functions += module.functions.len();
+            declines.extend(module.declined.iter().map(|id| {
+                let function = &module.functions[id.index()];
+                FunctionDeclines {
+                    module: &module.name,
+                    function: &function.name,
+                    declines: &function.declines,
                 }
-                if !function.declines.is_empty() {
-                    declines.push(FunctionDeclines {
-                        module: &module.name,
-                        function: &function.name,
-                        declines: &function.declines,
-                    });
-                }
-            }
+            }));
         }
         let reached = self.plan.as_ref().map_or(0, Vec::len);
         let not_examined = self.plan.as_ref().map(|plan| {
@@ -420,11 +452,16 @@ impl Compiler<'_> {
                     .emit(stream);
                 }
                 *progress = prior.progress;
-                program.reused += 1;
-                program.modules.push(Rc::clone(&prior.module));
+                match prior.fragment {
+                    Fragment::Verified(_) => program.reused += 1,
+                    Fragment::Refused(_) => program.timings.reused_refusals += 1,
+                }
+                prior
+                    .fragment
+                    .record(&row, &mut program.modules, &mut program.diagnostics);
                 continue;
             }
-            match self.lower(
+            let fragment = match self.lower(
                 &row,
                 &context,
                 provider,
@@ -434,22 +471,27 @@ impl Compiler<'_> {
                     .as_ref()
                     .map(|(stream, key)| (*stream, key.as_str())),
             ) {
-                Ok(module) => {
-                    let module = Rc::new(module);
-                    if imported {
-                        self.shared.insert(
-                            row.name,
-                            Shared {
-                                source: row.source,
-                                context,
-                                module: Rc::clone(&module),
-                                progress: *progress,
-                            },
-                        );
-                    }
-                    program.modules.push(module);
+                Ok(module) => Fragment::Verified(Rc::new(module)),
+                Err(LowerError::Refused(sites)) => Fragment::Refused(sites.into()),
+                Err(LowerError::Invalid(message)) => {
+                    program.diagnostics.push(Diagnostic::InvalidBody {
+                        module: row.name,
+                        message,
+                    });
+                    continue;
                 }
-                Err(diagnostic) => program.diagnostics.push(diagnostic),
+            };
+            fragment.record(&row, &mut program.modules, &mut program.diagnostics);
+            if imported {
+                self.shared.insert(
+                    row.name,
+                    Shared {
+                        source: row.source,
+                        context,
+                        fragment,
+                        progress: *progress,
+                    },
+                );
             }
         }
         Ok(())
@@ -463,12 +505,9 @@ impl Compiler<'_> {
         timing: &mut Timings,
         progress: &mut FragmentProgress,
         profile: Option<(&molt_ir::backend_environment::ProfileStream, &str)>,
-    ) -> Result<Module, Diagnostic> {
+    ) -> Result<Module, LowerError> {
         let start = Instant::now();
-        let invalid = |message| Diagnostic::InvalidBody {
-            module: row.name.clone(),
-            message,
-        };
+        let invalid = LowerError::Invalid;
         *progress = FragmentProgress::Lowering;
         let lowering = || {
             let selected = self
@@ -479,14 +518,14 @@ impl Compiler<'_> {
             let source = &selected.source;
             let symbols =
                 molt_backend::source_bodies::reserve_code_symbols(source, &context.function_prefix)
-                    .ok_or_else(|| Diagnostic::Lowering {
-                        module: row.name.clone(),
-                        source: row.source.key.clone(),
-                        sites: super::source_bodies::module_refusal(
-                            source,
-                            wire::BodyRefusalKind::SymbolReservation,
+                    .ok_or_else(|| {
+                        LowerError::Refused(
+                            super::source_bodies::module_refusal(
+                                source,
+                                wire::BodyRefusalKind::SymbolReservation,
+                            )
+                            .sites,
                         )
-                        .sites,
                     })?;
             let code_symbols = symbols
                 .iter()
@@ -513,11 +552,8 @@ impl Compiler<'_> {
             } else {
                 lower_module_initializer
             };
-            let initializer = lower(source, input).map_err(|refusal| Diagnostic::Lowering {
-                module: row.name.clone(),
-                source: row.source.key.clone(),
-                sites: lowering_sites(source, &refusal),
-            })?;
+            let initializer = lower(source, input)
+                .map_err(|refusal| LowerError::Refused(lowering_sites(source, &refusal)))?;
             let bindings = if is_entry {
                 let premise = provider
                     .premise
@@ -607,39 +643,58 @@ impl Compiler<'_> {
             functions = fragment.functions;
             timing.optimization_us += micros(start);
         }
-        let start = Instant::now();
-        for function in &functions {
+        let mut verification = Duration::ZERO;
+        let mut measurement = Duration::ZERO;
+        let mut footprint = OpFootprint::default();
+        let mut declined = Vec::new();
+        for (index, function) in functions.iter().enumerate() {
             *progress = FragmentProgress::Verifying;
             timing.verified_functions += 1;
-            let began = profile.map(|_| Instant::now());
+            let began = Instant::now();
             let verified = molt_ir::tir::verify::verify_function(function);
-            if let (Some((stream, context)), Some(began)) = (profile, began) {
+            let measured_at = Instant::now();
+            let elapsed = measured_at.duration_since(began);
+            verification += elapsed;
+            let mut measured = OpFootprint::default();
+            for op in function.blocks().flat_map(|block| &block.ops) {
+                measured.observe(op);
+            }
+            footprint += measured;
+            if !function.declines.is_empty() {
+                declined.push(FunctionId::from_index(index));
+            }
+            measurement += measured_at.elapsed();
+            if let Some((stream, context)) = profile {
                 CompilerEvent::new(
                     CompilerStage::Verify,
                     Unit::Function {
                         function: &function.name,
                         context,
                     },
-                    began.elapsed(),
+                    elapsed,
                     if verified.is_ok() {
                         WorkResult::Computed
                     } else {
                         WorkResult::Refused
                     },
                 )
-                .with_function(function)
+                .with_footprint(measured)
                 .emit(stream);
             }
             if let Err(errors) = verified {
-                timing.verify_us += micros(start);
+                timing.verify_us += verification.as_micros() as u64;
+                timing.footprint_us += measurement.as_micros() as u64;
                 return Err(invalid(format!("{}: {errors:?}", function.name)));
             }
         }
-        timing.verify_us += micros(start);
+        timing.verify_us += verification.as_micros() as u64;
+        timing.footprint_us += measurement.as_micros() as u64;
         Ok(Module {
             entry_bindings,
             name: row.name.clone(),
             functions,
+            footprint,
+            declined,
         })
     }
 }
@@ -890,7 +945,7 @@ impl Census {
                     module,
                     source,
                     sites,
-                } => (module, source, sites.as_slice()),
+                } => (module, source, sites.as_ref()),
                 Diagnostic::Provider { module, source, .. } => (module, source, &[][..]),
                 _ => continue,
             };
@@ -1057,6 +1112,8 @@ mod tests {
             name: "entry".into(),
             entry_bindings: None,
             functions: vec![],
+            footprint: OpFootprint::default(),
+            declined: vec![],
         }));
         let verified = program.row(0, &selector, Stage::Frontend);
         assert_eq!(verified.reached, verified.lowered);
@@ -1318,6 +1375,69 @@ mod tests {
         assert_eq!(visits, 3);
     }
 
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    #[test]
+    fn refused_import_is_shared_until_replacement_and_never_a_body() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let helper = cwd.join("helper.py");
+        let refused = "class C:\n    if flag:\n        x: int\n";
+        std::fs::write(&helper, refused).unwrap();
+        std::fs::write(cwd.join("app.py"), "import helper\n").unwrap();
+        let mut first = None;
+        let mut census = Census::default();
+        visit(
+            files(&cwd, 5, serde_json::json!([])),
+            &BackendEnvironment::default(),
+            |_| {},
+            |index, selector, program| {
+                let row = program.row(index, selector, Stage::Frontend);
+                census.record(&row);
+                let mut walked = OpFootprint::default();
+                for module in &program.modules {
+                    for function in &module.functions {
+                        for op in function.blocks().flat_map(|block| &block.ops) {
+                            walked.observe(op);
+                        }
+                    }
+                }
+                assert_eq!(row.footprint, walked);
+                assert!(walked.ops > 0);
+                assert_eq!(row.reached, 2);
+                assert_eq!(row.timings.lowering_calls, [2, 1, 2, 1, 2][index]);
+                assert_eq!(row.timings.reused_refusals, usize::from(index == 1));
+                assert_eq!(row.reused, usize::from(index == 3));
+                if matches!(index, 2 | 3) {
+                    assert_eq!(row.lowered, 2);
+                    assert!(row.diagnostics.is_empty());
+                    if index == 3 {
+                        std::fs::write(&helper, refused).unwrap();
+                    }
+                } else {
+                    assert_eq!(row.lowered, 1);
+                    assert_eq!(row.not_examined.unwrap()[&CompilerStage::Verify], 1);
+                    let [Diagnostic::Lowering { module, sites, .. }] = row.diagnostics else {
+                        panic!("expected the conditional annotation refusal")
+                    };
+                    assert_eq!(module, "helper");
+                    assert!(!sites.is_empty());
+                    let original = first.get_or_insert_with(|| Rc::clone(sites));
+                    assert_eq!(Rc::ptr_eq(original, sites), index < 2);
+                    assert_eq!(original, sites);
+                    if index == 1 {
+                        std::fs::write(&helper, "value = 42\n").unwrap();
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let (_, coverage) = census.summary();
+        assert_eq!(census.programs, 5);
+        assert_eq!(census.modules.len(), 1);
+        assert_eq!(coverage[0].additional_programs, 3);
+    }
+
     #[test]
     fn repeated_sites_and_derived_reads_do_not_buy_root_coverage() {
         use wire::BodyRefusalKind::{Closure, ImportDecision};
@@ -1335,11 +1455,11 @@ mod tests {
             unopened_nodes: None,
             origin: None,
         };
-        let program = |sites| Program {
+        let program = |sites: Vec<wire::LoweringSite>| Program {
             diagnostics: vec![Diagnostic::Lowering {
                 module: "shared".into(),
                 source: "revision".into(),
-                sites,
+                sites: Rc::from(sites),
             }],
             ..Program::default()
         };

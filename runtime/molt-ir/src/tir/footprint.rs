@@ -3,30 +3,46 @@
 //! allocator churn. A cleared Vec still owns its allocation.
 use super::ops::{OpPayload, OwnedLiteral, TirOp};
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
-pub struct OpFootprint {
-    pub ops: u64,
-    pub heap_bytes: u64,
-    pub direct_allocations: u64,
-    pub nested_allocations: u64,
-    origin: u64,
-    runtime: u64,
-    callee: u64,
-    definition_facts: u64,
-    exact_result: u64,
-    routing: u64,
-    exception_frame: u64,
-    name: u64,
-    simple_ir_var: u64,
-    simple_ir_out: u64,
-    source_span: u64,
-    source_site: u64,
-    source_op_index: u64,
-    boxed_payload: u64,
-    argument_custody: u64,
-    simple_ir_results: u64,
-    operand_buffers: u64,
-    result_buffers: u64,
+// List each additive counter once. A new field is always included in
+// both per-function telemetry and the sum of verified fragments.
+macro_rules! counters {
+    ($($vis:vis $field:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+        pub struct OpFootprint {
+            $($vis $field: u64,)+
+        }
+
+        impl std::ops::AddAssign for OpFootprint {
+            fn add_assign(&mut self, rhs: Self) {
+                $(self.$field += rhs.$field;)+
+            }
+        }
+    };
+}
+
+counters! {
+    pub ops,
+    pub heap_bytes,
+    pub direct_allocations,
+    pub nested_allocations,
+    origin,
+    runtime,
+    callee,
+    definition_facts,
+    exact_result,
+    routing,
+    exception_frame,
+    name,
+    simple_ir_var,
+    simple_ir_out,
+    source_span,
+    source_site,
+    source_op_index,
+    boxed_payload,
+    argument_custody,
+    simple_ir_results,
+    operand_buffers,
+    result_buffers,
 }
 
 impl OpFootprint {
