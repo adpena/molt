@@ -525,7 +525,7 @@ impl Emitter<'_> {
             scopes: source.lexical_scopes(),
             scope: plan.scope,
             variables: &plan.code.variables,
-            module: input.module,
+            module: input.owner(),
             global_layout: input.global_layout,
             frame: &plan.code.frame,
             captures: &plan.code.captures,
@@ -589,7 +589,7 @@ impl Emitter<'_> {
         }
         let function_body = FunctionIR {
             name: frame.symbol,
-            module: Some(input.module.to_owned()),
+            module: input.owner().map(str::to_owned),
             source_file: Some(input.filename.to_owned()),
             return_abi: FunctionReturnAbi::Value,
             execution_context: ExecutionContextPolicy::Local,
@@ -1005,7 +1005,7 @@ impl Emitter<'_> {
         .map_err(|_| BodyRefusal::CodeEncoding)?;
         let mut emit = Emitter::new(
             source,
-            input.module,
+            input.owner(),
             input.global_layout,
             frame
                 .format
@@ -1158,7 +1158,7 @@ impl Emitter<'_> {
             .functions
             .push(FunctionIR {
                 name: symbol,
-                module: Some(input.module.to_owned()),
+                module: input.owner().map(str::to_owned),
                 source_file: Some(input.filename.to_owned()),
                 return_abi: FunctionReturnAbi::Value,
                 execution_context: ExecutionContextPolicy::Local,

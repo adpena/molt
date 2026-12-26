@@ -2,10 +2,10 @@
 //! scan answers through the same policy reads as a changed source input.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{CallbackWritable, reached_bodies, source_key};
+use super::super::{CallbackWritable, Input, reached_bodies, source_key};
 use super::{
-    AdmittedSource, DiscoveryStage, ModuleId, ModuleName, ProgramLeafKind, SettledProgram,
-    SourceAdmission, SupportRole, wire,
+    DiscoveryStage, ModuleId, ModuleName, ProgramLeafKind, SettledProgram, SourceAdmission,
+    SupportRole, inputs, wire,
 };
 use molt_codegen_abi::{CompletionStep, RuntimeRoot};
 use molt_discovery::SourceKey;
@@ -45,10 +45,10 @@ impl ReachedWrites {
     /// implementation, or a reached namespace package, roots the target
     /// import machinery. The spec of a namespace package holds the
     /// machinery's own path class.
-    pub(super) fn needs_machinery(
+    pub(super) fn needs_machinery<'a>(
         &self,
         answer: &SettledProgram,
-        sources: &BTreeMap<String, AdmittedSource>,
+        mut sources: impl Iterator<Item = &'a Input>,
         implementation: &[ModuleName],
     ) -> bool {
         let imports = |module, name| {
@@ -73,11 +73,10 @@ impl ReachedWrites {
                         .any(|name| imports(Some(BUILTINS_MODULE_NAME), Some(name))),
                     None => imports(Some(BUILTINS_MODULE_NAME), None),
                 }
-        }) || sources.values().any(|source| {
-            let input = &source.input;
+        }) || sources.any(|input| {
             if implementation
                 .iter()
-                .any(|name| name.as_str() == input.name)
+                .any(|name| name.as_str() == input.name())
             {
                 return false;
             }
@@ -135,7 +134,7 @@ impl ReachedWrites {
 /// A certified import bypasses its handlers, including their type tests.
 /// A wider premise can revoke that certificate on the next solve. Only
 /// dormant writes may be excluded, so a later proof never erases history.
-fn bypassed(input: &super::super::Input, operation: Option<molt_discovery::NodeId>) -> bool {
+fn bypassed(input: &Input, operation: Option<molt_discovery::NodeId>) -> bool {
     let approved = input.callback.successful_imports();
     if approved.is_empty() {
         return false;
@@ -178,9 +177,8 @@ pub(super) fn close(
         // The stage's slots only grow, so they name every module a reached
         // site came from. This call owns the inverse map: one entry per
         // admitted slot, dropped when the call returns.
-        let slots: BTreeMap<ModuleId, &str> = sources
-            .values()
-            .map(|source| (source.input.id, source.input.name.as_str()))
+        let slots: BTreeMap<ModuleId, &str> = inputs(sources, &stage.texts.inputs)
+            .map(|input| (input.id, input.name()))
             .collect();
         for mutation in &reached.mappings {
             let writer = *slots
@@ -220,8 +218,7 @@ pub(super) fn close(
                 writes.add((writer, &mutation.writer), &row, resolve);
             }
         }
-        for source in sources.values() {
-            let input = &source.input;
+        for input in inputs(sources, &stage.texts.inputs) {
             let rows = &input.namespace.foreign_writes;
             if rows.is_empty() {
                 continue;
@@ -283,12 +280,12 @@ pub(super) fn close(
                 if matches!(reach, Reach::Dormant) {
                     continue;
                 }
-                writes.add((&input.name, &input.id), row, resolve);
+                writes.add((input.name(), &input.id), row, resolve);
                 if let Reach::WritableEscape(names) = reach {
                     for name in names.iter() {
                         let shadow = WriteRow {
                             module: if matches!(row.construct, WriteConstruct::OwnModuleEscape) {
-                                Some(input.name.as_str().into())
+                                Some(input.name().into())
                             } else {
                                 row.module.clone()
                             },
@@ -298,7 +295,7 @@ pub(super) fn close(
                             name_premises: None,
                             ..row.clone()
                         };
-                        writes.add((&input.name, &input.id), &shadow, resolve);
+                        writes.add((input.name(), &input.id), &shadow, resolve);
                     }
                 }
             }
@@ -332,7 +329,7 @@ pub(super) fn close(
                     borrowed_if: Vec::new(),
                     name_premises: None,
                 };
-                writes.add((&writer.name, &writer.id), &row, resolve);
+                writes.add((writer.name(), &writer.id), &row, resolve);
             }
         }
     }
@@ -416,8 +413,15 @@ pub(super) fn close(
     let mut readers = Vec::new();
     let mut changed = false;
     let mut redirects = writes.redirects().clone();
-    for (name, source) in &mut stage.sources {
-        let input = std::sync::Arc::get_mut(&mut source.input)
+    let held = stage
+        .sources
+        .values_mut()
+        .map(|source| &mut source.input)
+        .chain(stage.texts.inputs.values_mut());
+    for input in held {
+        let name = input.name().to_owned();
+        let name = &name;
+        let input = std::sync::Arc::get_mut(input)
             .ok_or("initializer still holds a filesystem policy during settlement")?;
         let id = input.id;
         let mut premise = writes.premise(

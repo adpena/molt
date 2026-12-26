@@ -96,7 +96,8 @@ exercise a hit and an invalidation with effects on both sides of the guard.
 
 ### Verified-Subset Scope Policy For Too-Dynamic Cases
 
-No `exec`/`eval`. The [dynamic execution contract](../compat/contracts/dynamic_execution_policy_contract.md)
+No `eval`/`exec` of a text that the build did not compile. The
+[dynamic execution contract](../compat/contracts/dynamic_execution_policy_contract.md)
 and [verified subset](../compat/contracts/verified_subset_contract.md) decide
 scope. Cost, missing lowering or a failing run cannot narrow it.
 `tools/compat/test_policy.py` projects the existing source declarations.

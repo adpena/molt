@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from dataclasses import asdict, replace
 import shlex
 from dataclasses import dataclass
@@ -1214,6 +1215,31 @@ def reclaim_remote(repo: Path, host: str, *, reason: str, deficit: int = 0) -> N
     print(f"farm: collection completed on {host}, logs: {run.logs}")
 
 
+def farm_time(record: Mapping, collected: datetime) -> str:
+    """Where the caller's wall time went in one run, from the record's events.
+
+    The gate summary counts commands only. On 2026-12-25 two runs of 3 s each
+    held a landing for nine minutes, and no line of its output said so.
+    The middle two stamps are the host's clock, the others this machine's.
+    """
+    terminal = record["terminal"]
+    events = (
+        ("prepare", record["launch_attempted_at"]),
+        ("launch, provision and slot", terminal["slot_acquired_at"]),
+        ("run and archive", terminal["finished_at"]),
+        ("collect", collected.isoformat()),
+    )
+    last = datetime.fromisoformat(record["created_at"])
+    parts = []
+    for name, stamp in events:
+        # A run that ended before its slot has no stamp; its time joins the next.
+        if stamp is not None:
+            now = datetime.fromisoformat(stamp)
+            parts.append(f"{name} {(now - last).total_seconds():.0f} s")
+            last = now
+    return "farm time: " + ", ".join(parts)
+
+
 def _run_remote(
     repo: Path,
     commit: str,
@@ -1314,6 +1340,7 @@ def _run_remote(
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")
+    print(farm_time(record, datetime.now(UTC)), flush=True)
     result = record_path.parents[2] / "landing" / record["run_id"] / "receipt.json"
     if not result.is_file():
         # No receipt: the worker failed before the landing cell (provision,

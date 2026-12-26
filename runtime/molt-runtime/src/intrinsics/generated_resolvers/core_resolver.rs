@@ -53,6 +53,8 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_io_member_get" => Some(crate::molt_io_member_get as *const ()),
         "molt_get_awaitable" => Some(crate::molt_get_awaitable as *const ()),
         "molt_task_register_execution" => Some(crate::molt_task_register_execution as *const ()),
+        "molt_eval_builtin" => Some(crate::molt_eval_builtin as *const ()),
+        "molt_exec_builtin" => Some(crate::molt_exec_builtin as *const ()),
         "molt_input_builtin" => Some(crate::molt_input_builtin as *const ()),
         "molt_globals_builtin" => Some(crate::molt_globals_builtin as *const ()),
         "molt_locals_builtin" => Some(crate::molt_locals_builtin as *const ()),

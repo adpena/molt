@@ -8,6 +8,7 @@ use super::{
     StatementExit,
 };
 use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::closed_world::scope::CodeNameLayout;
 use molt_discovery::pinned_class::PinnedClass;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
@@ -33,8 +34,10 @@ mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
 mod task;
+mod text;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
+pub use text::{TextBody, TextInput, TextRow, emit_text_table, lower_text};
 
 /// How the program reaches this body. The module registry row holds what the
 /// module is: its name, its origin and the module that `-m` names.
@@ -43,6 +46,9 @@ pub enum ModuleEntry {
     Imported,
     Main,
     MainUnlessSpawning,
+    /// `eval` or `exec` runs the source over globals that the caller passes.
+    /// No registry row describes it.
+    Text,
 }
 
 /// Declaration state belongs to the activation. Entering a suite, including
@@ -143,6 +149,18 @@ pub struct ModuleInitializerInput<'a> {
     pub own_namespace_deletes: &'a [SourceKey],
     /// Class statements that bind a class the runtime already owns.
     pub pinned_classes: &'a [(NodeId, PinnedClass)],
+}
+
+impl<'a> ModuleInitializerInput<'a> {
+    /// The module that owns the globals of this source.
+    pub(super) fn owner(&self) -> Option<&'a str> {
+        match self.entry {
+            ModuleEntry::Text => None,
+            ModuleEntry::Imported | ModuleEntry::Main | ModuleEntry::MainUnlessSpawning => {
+                Some(self.module)
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -411,13 +429,19 @@ pub fn lower_module_initializer(
     // keep their own locations, including after leading comments or blanks.
     let first_line = 1;
     let entry = input.entry;
+    if entry == ModuleEntry::Text {
+        return Err(ModuleInitializerRefusal::unopened(
+            source,
+            BodyRefusal::ModuleIdentity,
+        ));
+    }
     let is_main = entry != ModuleEntry::Imported;
     let frame_locals_writer =
         (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
 
     let mut emit = Emitter::new(
         source,
-        input.module,
+        input.owner(),
         input.global_layout,
         Default::default(),
         input.imports,
@@ -503,29 +527,7 @@ pub fn lower_module_initializer(
         declarations: &mut declarations,
     });
     emit.module_code = Some(&layout);
-    if !layout.deferred_annotations.is_empty() {
-        match emit.namespace_annotation_function(Tree::ROOT, None, &layout) {
-            Ok(evaluator) => emit.store_module_attribute(
-                &module,
-                molt_codegen_abi::NameId::DunderAnnotate.as_str(),
-                evaluator,
-                None,
-            ),
-            Err(cause) => emit.record_failure(Tree::ROOT, cause),
-        }
-    }
-    if layout.shared_annotation_state {
-        let state = emit.emit_value(OpKind::SetNew, [], None);
-        emit.store_module_attribute(
-            &module,
-            molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
-            state,
-            None,
-        );
-    }
-    if layout.setup_annotations {
-        emit.setup_annotation_mapping(globals, None);
-    }
+    emit.open_annotations(&module, globals, &layout);
     let (doc, statements) = body
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
@@ -624,6 +626,33 @@ fn global_slot_index(layout: &[String], name: &str) -> Option<u32> {
 }
 
 impl<'t> Emitter<'t> {
+    /// Publish what the annotations of a module body need before it runs.
+    fn open_annotations(&mut self, module: &str, globals: String, layout: &CodeNameLayout<'_>) {
+        if !layout.deferred_annotations.is_empty() {
+            match self.namespace_annotation_function(Tree::ROOT, None, layout) {
+                Ok(evaluator) => self.store_module_attribute(
+                    module,
+                    molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+                    evaluator,
+                    None,
+                ),
+                Err(cause) => self.record_failure(Tree::ROOT, cause),
+            }
+        }
+        if layout.shared_annotation_state {
+            let state = self.emit_value(OpKind::SetNew, [], None);
+            self.store_module_attribute(
+                module,
+                molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
+                state,
+                None,
+            );
+        }
+        if layout.setup_annotations {
+            self.setup_annotation_mapping(globals, None);
+        }
+    }
+
     pub(super) fn emit_declaration(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let context = self
             .namespace
@@ -669,6 +698,9 @@ impl<'t> Emitter<'t> {
         value: String,
         pos: Option<Position>,
     ) {
+        if self.module_name.is_none() {
+            return self.store_global(name, value, pos);
+        }
         let key = self.string(name);
         let mut op = OpIR::new(OpKind::ModuleSetAttr);
         op.args = Some(vec![module.to_owned(), key, value]);
@@ -718,7 +750,7 @@ impl<'t> Emitter<'t> {
         };
         let index = index?;
         Some(GlobalSlotRef {
-            module: self.module_name.to_owned(),
+            module: self.module_name?.to_owned(),
             index,
             cell: false,
             init_once: false,

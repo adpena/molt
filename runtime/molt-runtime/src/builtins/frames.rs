@@ -48,9 +48,9 @@ pub(crate) use locals_proxy::{
 };
 pub(crate) use namespace::{
     CodeNamespace, CompiledCodeSlot, FrameInvocationGuard, OwnedFrameNamespace,
-    acquire_function_context, acquire_pending_invocation_context, compiled_slot_for_code,
-    globals_module_name, globals_namespace_storage_bits, globals_namespace_storage_ptr,
-    pending_invocation, take_invocation_namespace,
+    acquire_function_context, acquire_pending_invocation_context, bind_missing_builtins,
+    compiled_slot_for_code, globals_module_name, globals_namespace_storage_bits,
+    globals_namespace_storage_ptr, pending_invocation, take_invocation_namespace,
 };
 pub(crate) use records::{clear_frame_home_tls_storage, touch_frame_home_tls_lifetime};
 #[cfg(test)]

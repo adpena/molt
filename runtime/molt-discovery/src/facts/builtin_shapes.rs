@@ -12,6 +12,7 @@ use crate::effects_generated::{
     PYTHON_EFFECT_READS_OBJECT_STATE, PythonEffectMask,
 };
 use crate::value::{PyInt, Scalar};
+use molt_obj_model::unicode::UnicodeData;
 use molt_python_identity::PythonIdentity;
 
 use super::result::{Kind, ResultId, Results};
@@ -863,18 +864,20 @@ fn buffer_argument_callback_free(
         || element.is_some_and(|element| results.get(element).kind != Kind::Unknown)
 }
 
-/// `_split_items`: the parts of a static `str.split`/`bytes.split`.
-fn split_items(
-    results: &mut Results,
+/// The parts of a static `str.split` or `bytes.split`, at most `limit`.
+pub(super) fn split_parts(
+    results: &Results,
+    unicode: &UnicodeData,
     receiver: ResultId,
     separator: Option<ResultId>,
     maxsplit: Option<ResultId>,
-) -> Option<super::result::Items> {
-    let text = results.get(receiver).value.as_ref()?.0.clone();
+    limit: usize,
+) -> Option<Vec<Scalar>> {
+    let text = &results.get(receiver).value.as_ref()?.0;
     let delimiter = match separator {
         Some(separator) => match &results.get(separator).value.as_ref()?.0 {
             Scalar::None => None,
-            value => Some(value.clone()),
+            value => Some(value),
         },
         None => None,
     };
@@ -890,53 +893,43 @@ fn split_items(
     if !(-(1i64 << 31)..(1i64 << 31)).contains(&count) {
         return None;
     }
-    let limit = MAX_SPLIT_FACT_ITEMS;
-    let bounded = if count < 0 {
-        limit
-    } else {
-        (count as usize).min(limit)
+    let bounded = usize::try_from(count).map_or(limit, |count| count.min(limit));
+    let string = |part: &[u8]| {
+        Scalar::Str(
+            crate::PythonString::from_utf8_surrogatepass(part)
+                .expect("a part is bounded by Python code points"),
+        )
     };
-    let parts: Vec<Scalar> = match (&text, &delimiter) {
-        (Scalar::Str(text), None) => {
-            if text.len() > MAX_TEXT_FACT_LENGTH {
-                return None;
-            }
-            python_whitespace_split(text, bounded)
+    let parts: Vec<Scalar> = match (text, delimiter) {
+        (Scalar::Str(text), None) if text.len() <= MAX_TEXT_FACT_LENGTH => {
+            let bytes = text.as_surrogatepass_bytes();
+            unicode
+                .whitespace_parts(bytes, bounded as i64, false)
                 .into_iter()
-                .map(Scalar::Str)
+                .map(|(start, end)| string(&bytes[start..end]))
                 .collect()
         }
-        (Scalar::Str(text), Some(Scalar::Str(delimiter))) => {
-            if text.len() > MAX_TEXT_FACT_LENGTH || delimiter.is_empty() {
-                return None;
-            }
+        (Scalar::Str(text), Some(Scalar::Str(delimiter)))
+            if text.len() <= MAX_TEXT_FACT_LENGTH && !delimiter.is_empty() =>
+        {
             bytes_split(
                 text.as_surrogatepass_bytes(),
                 delimiter.as_surrogatepass_bytes(),
                 bounded,
             )
             .into_iter()
-            .map(|part| {
-                Scalar::Str(
-                    crate::PythonString::from_utf8_surrogatepass(part)
-                        .expect("a complete encoded delimiter bounds Python code points"),
-                )
-            })
+            .map(string)
             .collect()
         }
-        (Scalar::Bytes(text), None) => {
-            if text.len() > MAX_TEXT_FACT_LENGTH {
-                return None;
-            }
+        (Scalar::Bytes(text), None) if text.len() <= MAX_TEXT_FACT_LENGTH => {
             bytes_whitespace_split(text, bounded)
                 .into_iter()
                 .map(|part| Scalar::Bytes(part.into()))
                 .collect()
         }
-        (Scalar::Bytes(text), Some(Scalar::Bytes(delimiter))) => {
-            if text.len() > MAX_TEXT_FACT_LENGTH || delimiter.is_empty() {
-                return None;
-            }
+        (Scalar::Bytes(text), Some(Scalar::Bytes(delimiter)))
+            if text.len() <= MAX_TEXT_FACT_LENGTH && !delimiter.is_empty() =>
+        {
             bytes_split(text, delimiter, bounded)
                 .into_iter()
                 .map(|part| Scalar::Bytes(part.into()))
@@ -944,9 +937,25 @@ fn split_items(
         }
         _ => return None,
     };
-    if parts.len() > limit {
-        return None;
-    }
+    (parts.len() <= limit).then_some(parts)
+}
+
+/// The parts as the known items of a list result.
+fn split_items(
+    results: &mut Results,
+    unicode: &UnicodeData,
+    receiver: ResultId,
+    separator: Option<ResultId>,
+    maxsplit: Option<ResultId>,
+) -> Option<super::result::Items> {
+    let parts = split_parts(
+        results,
+        unicode,
+        receiver,
+        separator,
+        maxsplit,
+        MAX_SPLIT_FACT_ITEMS,
+    )?;
     let items = parts
         .into_iter()
         .map(|part| super::result::Item {
@@ -955,44 +964,6 @@ fn split_items(
         })
         .collect();
     Some(results.intern_items(items))
-}
-
-/// `str.isspace` for one character: Unicode whitespace plus the four
-/// information separators U+001C..U+001F that Python also counts.
-fn python_space(point: u32) -> bool {
-    char::from_u32(point).is_some_and(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-}
-
-/// `str.split(None, maxsplit)`: runs of Unicode whitespace separate parts.
-fn python_whitespace_split(
-    text: &crate::PythonString,
-    maxsplit: usize,
-) -> Vec<crate::PythonString> {
-    let bytes = text.as_surrogatepass_bytes();
-    let mut points = text.code_point_ranges().peekable();
-    let mut parts = Vec::new();
-    loop {
-        while points.next_if(|&(_, point)| python_space(point)).is_some() {}
-        let Some((first, _)) = points.peek() else {
-            break;
-        };
-        let start = first.start;
-        let end = if parts.len() == maxsplit {
-            bytes.len()
-        } else {
-            points
-                .find(|&(_, point)| python_space(point))
-                .map_or(bytes.len(), |(range, _)| range.start)
-        };
-        parts.push(
-            crate::PythonString::from_utf8_surrogatepass(&bytes[start..end])
-                .expect("whitespace bounds Python code points"),
-        );
-        if end == bytes.len() {
-            break;
-        }
-    }
-    parts
 }
 
 /// `bytes.split(None, maxsplit)`: runs of ASCII whitespace separate parts.
@@ -1044,6 +1015,7 @@ fn bytes_split<'a>(text: &'a [u8], delimiter: &[u8], maxsplit: usize) -> Vec<&'a
 /// no catalogued shape.
 pub fn builtin_method_call_shape(
     results: &mut Results,
+    unicode: &UnicodeData,
     receiver: ResultId,
     method: &str,
     arguments: &[Argument<'_>],
@@ -1424,7 +1396,7 @@ pub fn builtin_method_call_shape(
                     }
                     .make(results);
                     let items = if valid {
-                        split_items(results, receiver, separator, maxsplit)
+                        split_items(results, unicode, receiver, separator, maxsplit)
                     } else {
                         None
                     };
@@ -1481,7 +1453,7 @@ pub fn builtin_method_call_shape(
                         };
                         let mut retained = text.code_point_ranges().filter_map(|(range, point)| {
                             let remove = match &set {
-                                None => python_space(point),
+                                None => unicode.is_space(point),
                                 Some(set) => set.contains(&point),
                             };
                             (!remove).then_some(range)
@@ -1614,9 +1586,10 @@ mod tests {
             _ => panic!("expected a known string, got {value:?}"),
         };
         let mut results = Results::new();
+        let unicode = crate::TargetMinor::Py315.unicode();
         let source = results.scalar(text(&[0xd800, 0x7c, 0xfffd]), false);
         let separator = results.scalar(Scalar::Str("|".into()), false);
-        let parts = split_items(&mut results, source, Some(separator), None).unwrap();
+        let parts = split_items(&mut results, unicode, source, Some(separator), None).unwrap();
         let values: Vec<_> = results
             .item_list(parts)
             .iter()
@@ -1626,7 +1599,7 @@ mod tests {
 
         let source = results.scalar(text(&[0x20, 0xd800, 0x1e, 0xfffd, 0x20]), false);
         let maxsplit = results.scalar(Scalar::Int(PyInt::Small(1)), false);
-        let parts = split_items(&mut results, source, None, Some(maxsplit)).unwrap();
+        let parts = split_items(&mut results, unicode, source, None, Some(maxsplit)).unwrap();
         let values: Vec<_> = results
             .item_list(parts)
             .iter()
@@ -1643,6 +1616,7 @@ mod tests {
         ] {
             let shape = builtin_method_call_shape(
                 &mut results,
+                unicode,
                 source,
                 method,
                 &[Argument {

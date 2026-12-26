@@ -19,6 +19,12 @@ pub enum TargetMinor {
 }
 
 impl TargetMinor {
+    /// The Unicode database of this target's `str` methods.
+    pub fn unicode(self) -> &'static molt_obj_model::unicode::UnicodeData {
+        molt_obj_model::unicode::UnicodeData::for_version((3, i64::from(self.minor())))
+            .expect("every supported target has a Unicode database")
+    }
+
     pub const ALL: [TargetMinor; 4] = [Self::Py312, Self::Py313, Self::Py314, Self::Py315];
 
     /// The minor as CPython spells it in `sys.version_info`.
@@ -69,6 +75,18 @@ pub enum ParseRefusal {
 pub struct ParsedModule {
     pub target: TargetMinor,
     pub parsed: Parsed<ModModule>,
+}
+
+/// Refuse a text that is not one expression, as `eval` compiles it.
+pub(crate) fn check_expression(source: &str, target: TargetMinor) -> Result<(), ParseRefusal> {
+    let options = ParseOptions::from(Mode::Expression).with_target_version(target.python_version());
+    match parse_unchecked(source, options).errors().first() {
+        Some(error) => Err(ParseRefusal::Syntax {
+            range: error.location,
+            message: error.error.to_string(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Parse `source` as a module for `target`, refusing exactly what CPython of

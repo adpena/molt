@@ -2,8 +2,8 @@
 //! generations needed to interpret its module IDs, source keys and obligations.
 use super::{
     CatalogReads, DemandDiscovery, DemandError, DemandOwner, DemandTransfers, LocalScans, ModuleId,
-    OpenSolve, OwnerEvaluationCache, OwnerQuery, ProgramCatalog, ProgramModule, ProgramScanCache,
-    ProgramSource, SourceAdmission,
+    OpenSolve, OwnedSourceIdentity, OwnerEvaluationCache, OwnerQuery, ProgramCatalog,
+    ProgramModule, ProgramScanCache, ProgramSource, SourceAdmission, SourceIdentity,
 };
 use crate::closed_world::premise::CallbackWritable;
 use crate::closed_world::transfer::UnitPolicyInputs;
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 pub struct SettledSource {
-    name: Box<str>,
+    identity: OwnedSourceIdentity,
     source: Arc<ProgramSource>,
     context: Option<Box<str>>,
     package: bool,
@@ -25,7 +25,7 @@ pub struct SettledSource {
 impl SettledSource {
     fn capture(module: &ProgramModule<'_, '_>, local: Option<LocalScans>) -> Self {
         Self {
-            name: module.name.into(),
+            identity: module.identity.to_owned(),
             source: Arc::clone(module.source),
             context: module.context.module_name.map(Into::into),
             package: module.context.is_package,
@@ -37,7 +37,7 @@ impl SettledSource {
     }
 
     fn same_policy(&self, module: &ProgramModule<'_, '_>) -> bool {
-        self.name.as_ref() == module.name
+        self.identity.borrowed() == module.identity
             && self.context.as_deref() == module.context.module_name
             && self.package == module.context.is_package
             && self.policy == module.policy.into()
@@ -45,8 +45,8 @@ impl SettledSource {
             && self.opaque.as_deref() == module.opaque_activation_sources
     }
 
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn identity(&self) -> SourceIdentity<&str> {
+        self.identity.borrowed()
     }
     pub fn source(&self) -> &ProgramSource {
         &self.source
@@ -320,7 +320,7 @@ impl ProgramScanCache {
             // old observation on an edit. An unchanged generation never
             // reopens an owner or holds its prior scan here.
             let old = ProgramModule {
-                name: module.name,
+                identity: module.identity,
                 source: &generation.source,
                 context: module.context.clone(),
                 policy: module.policy,
@@ -494,7 +494,7 @@ impl ProgramScanCache {
                 .hash(&mut key);
             for (id, module) in catalog.modules.iter().collect::<BTreeMap<_, _>>() {
                 id.hash(&mut key);
-                module.name.hash(&mut key);
+                module.identity.hash(&mut key);
                 profile.context(module, module.policy).hash(&mut key);
             }
             evaluation.profile_us += hashing.elapsed().as_micros() as u64;

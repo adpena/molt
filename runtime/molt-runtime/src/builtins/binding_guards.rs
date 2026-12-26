@@ -58,6 +58,12 @@ unsafe fn namespace_state(dict: *mut u8) -> Option<u64> {
     (state & NAMESPACE_TRACKED != 0).then_some(state)
 }
 
+/// Whether a module owns this namespace dictionary. A read-only dictionary
+/// subclass or any other object is not one.
+pub(crate) unsafe fn is_module_namespace(dict: *mut u8) -> bool {
+    unsafe { namespace_state(dict) }.is_some()
+}
+
 /// Record `bits` in a tracked namespace's state word. Bits only accumulate,
 /// so a snapshot that already holds them is current and needs no write.
 #[inline]

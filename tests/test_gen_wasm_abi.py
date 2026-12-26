@@ -1868,7 +1868,12 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         "name": "importlib_import_transaction",
         "boxed_call": True,
         "runtime_name": "molt_importlib_import_transaction",
-        "runtime_roots": ["_warnings", "importlib.machinery", "sys", "zipimport"],
+        "runtime_roots": [
+            "_frozen_importlib_external",
+            "_warnings",
+            "sys",
+            "zipimport",
+        ],
         "callable_arity": 5,
         "callable_dispatch": "trampoline",
     }
@@ -3142,22 +3147,26 @@ def test_pure_profile_keeps_every_intrinsic_core_stdlib_modules_require() -> Non
     from molt.cli.module_import_scanner import _RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
     from molt.cli.module_stdlib_policy import _core_stdlib_module_names
     from molt.cli.module_resolution import _resolve_module_path, _stdlib_root_path
+    from molt.stdlib_sources import source_index
     from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
     # Resolve both provider sources and upstream Python, including the
     # runtime-support modules covered by this ABI check.
-    roots = [_stdlib_root_path(), _upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION).lib]
+    upstream = _upstream_lib(_DEFAULT_TARGET_PYTHON_VERSION)
+    roots = [_stdlib_root_path(), upstream.lib]
+    # CPython freezes some modules from a Lib source of another name.
+    frozen = source_index(upstream.release).frozen
     core_modules = {
         *_core_stdlib_module_names(),
         *_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES,
         "__future__",
         "_intrinsics",
     }
-    assert {"builtins", "sys", "_io", "importlib.machinery"} <= core_modules
+    assert {"builtins", "sys", "_io", "_frozen_importlib_external"} <= core_modules
     assert "copyreg" not in core_modules
     required = set()
     for module in sorted(core_modules):
-        source_path = _resolve_module_path(module, roots)
+        source_path = _resolve_module_path(frozen.get(module, module), roots)
         assert source_path is not None, module
         source = source_path.read_text(encoding="utf-8")
         required.update(
