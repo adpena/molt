@@ -261,7 +261,7 @@ def test_daily_cargo_targets_do_not_repeat_the_selected_root(tmp_path: Path) -> 
         target = root / "target/checkouts/idle"
         target.mkdir(parents=True)
         (target / "CACHEDIR.TAG").write_text(
-            "Signature: 8a477f597d28d172789f06886806bc55\n"
+            "Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8"
         )
     _bind(extra, hot)
     env = {"MOLT_EXT_ROOT": str(selected), "MOLT_EXTERNAL_ARTIFACT_ROOTS": str(extra)}
