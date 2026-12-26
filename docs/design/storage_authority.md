@@ -797,10 +797,20 @@ Slice 1 has typed thresholds. Host budgets and the full farm lifecycle
   files.
 - A record holds identity only: kind (`cargo-target`), the path relative to
   the index anchor, and the leasing checkout or none. The record file's
-  mtime is the last use. Size lives only in the collector's decision.
+  mtime is the last use. A producer registers the coordinate without reading
+  the lease back. This keeps a changing use stamp out of the program's input
+  record. Only the lock acquisition is excluded from input observation.
+  A read of the same file remains a dependency. Adoption considers only
+  its own successful publications.
+  A race winner enters through the next inventory, which validates both
+  ownership and activity. Size lives only in the collector's decision.
 - The key is the first 32 hex digits of `sha256(kind NUL relative)`.
-  Publication is exclusive (`write_exact(exclusive=True)`, an atomic
-  exclusive rename), so one target has one record.
+  The publisher sets the initial use time on the staged record, then
+  publishes it with `durable_publish_exclusive`. A concurrent stamp on
+  the winner survives even when adoption uses an old activity time.
+  Until first publication a user stamps the existing Cargo directory.
+  The exclusive retirement check observes both times, including a use
+  that finishes while the record is staged.
 - Paths take their on-disk spelling before a key is derived: links resolve,
   and on a case-insensitive volume each name takes its stored case
   (`F_GETPATH` on Darwin, `realpath` elsewhere). A located target that does

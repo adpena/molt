@@ -20,8 +20,9 @@ import os
 import stat
 import sys
 import threading
+from contextlib import contextmanager
 from enum import IntFlag, StrEnum
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from importlib.util import source_from_cache
 from pathlib import Path
 from typing import (
@@ -369,6 +370,17 @@ def _observe(entry: tuple[str, str]) -> None:
             _worker_log([WorkerFactKind.OBSERVED, kind, observed])
 
 
+@contextmanager
+def acquiring_artifact_lock(path: Path) -> Generator[None]:
+    """The shared lock uses a read-write descriptor without consuming bytes."""
+    previous = getattr(_READ_CAPTURE, "lock", None)
+    _READ_CAPTURE.lock = (os.fspath(path), _RECORDING_SESSION)
+    try:
+        yield
+    finally:
+        _READ_CAPTURE.lock = previous
+
+
 def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
     if event not in _HOOK_EVENTS or (_SINK is None and _WORKER_LOG_DIR is None):
         return
@@ -386,6 +398,14 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
                 flags
             ):
                 name = os.path.abspath(os.fsdecode(path))
+                if (
+                    _mode is None
+                    and flags & _O_RDWR
+                    and flags & os.O_CREAT
+                    and getattr(_READ_CAPTURE, "lock", None)
+                    == (name, _RECORDING_SESSION)
+                ):
+                    return
                 pending = getattr(_READ_CAPTURE, "pending", None)
                 if (
                     pending is not None

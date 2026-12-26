@@ -2021,7 +2021,7 @@ def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypa
     assert not any(path.exists() for path in retired_roots.values())
     # Only a separate maintenance pass may touch these, even after the window.
     assert (interrupted / "payload").read_bytes() == b"preserved"
-    assert index.record_path(ghost.key).is_file()
+    assert ghost.is_file()
     assert all(path.is_dir() for path in earlier_roots.values())
     assert forged.is_dir(), "selection must not replace target-address binding"
     assert retired_roots["cargo-target"] in resolved_owners
