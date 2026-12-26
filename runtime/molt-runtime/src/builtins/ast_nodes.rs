@@ -3,9 +3,7 @@
 //! `AST` has the only native methods. Each other type is an ordinary heap type
 //! that `type()` builds from one row of the pinned ASDL file, as `make_type`
 //! does in Python/Python-ast.c.
-use crate::builtins::classes::{
-    class_fully_qualified_name, class_name_for_error, class_tp_name, class_tp_name_text,
-};
+use crate::builtins::classes::{class_fully_qualified_name, class_short_name, class_tp_name};
 use crate::builtins::collections::attached;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
@@ -21,9 +19,11 @@ use crate::object::class_storage::{
     ClassDeclaration, ClassSlotPolicy, class_declare, class_declares,
 };
 use crate::object::ops_arith::union_slot_result;
+use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
 use crate::object::ops_format::{ReprGuard, string_obj_bytes};
+use crate::object::ops_set::{SetContainsPolicy, set_contains, set_snapshot};
 use crate::object::ops_sys::runtime_target_minor;
-use crate::object::seq_access::{PinnedTuple, pin_tuple};
+use crate::object::seq_access::{PinnedSequenceSnapshot, PinnedTuple, pin_tuple};
 use crate::*;
 use molt_runtime_core::ProtectedRuntimeValue as Owned;
 use std::sync::atomic::Ordering;
@@ -99,9 +99,9 @@ fn bits_of(values: &[Owned<'_>]) -> Vec<u64> {
     values.iter().map(Owned::bits).collect()
 }
 
-fn type_error<T>(py: &PyToken<'_>, message: &str) -> Option<T> {
-    raise_exception::<u64>(py, BuiltinExc::TypeError, message);
-    None
+/// Messages are bytes, so a lone surrogate in a name stays.
+fn type_error<T>(py: &PyToken<'_>, message: &[&[u8]]) -> Option<T> {
+    raise_exception_bytes(py, BuiltinExc::TypeError, &message.concat())
 }
 
 /// `getattr(value, name)`.
@@ -165,12 +165,12 @@ fn is_instance_of(py: &PyToken<'_>, value: u64, class: u64) -> bool {
 }
 
 /// The `%T` spelling of the type of `value`.
-fn qualified_type(py: &PyToken<'_>, value: u64) -> String {
-    String::from_utf8_lossy(&class_fully_qualified_name(py, type_of_bits(py, value))).into_owned()
+fn qualified_type(py: &PyToken<'_>, value: u64) -> Vec<u8> {
+    class_fully_qualified_name(py, type_of_bits(py, value))
 }
 
-fn plural(count: usize) -> &'static str {
-    if count == 1 { "" } else { "s" }
+fn plural(count: usize) -> &'static [u8] {
+    if count == 1 { b"" } else { b"s" }
 }
 
 fn repr_text(py: &PyToken<'_>, value: u64) -> Option<Vec<u8>> {
@@ -178,24 +178,61 @@ fn repr_text(py: &PyToken<'_>, value: u64) -> Option<Vec<u8>> {
     string_obj_bytes(obj_from_bits(text.bits()))
 }
 
-fn quoted(py: &PyToken<'_>, value: u64) -> Option<String> {
-    repr_text(py, value).map(|text| String::from_utf8_lossy(&text).into_owned())
-}
-
 /// CPython's `'%U'`: the text between quotes, without escapes.
-fn plain(py: &PyToken<'_>, value: u64) -> Option<String> {
-    match string_obj_to_owned(obj_from_bits(value)) {
-        Some(text) => Some(format!("'{text}'")),
+fn plain(py: &PyToken<'_>, value: u64) -> Option<Vec<u8>> {
+    match string_obj_bytes(obj_from_bits(value)) {
+        Some(text) => Some([b"'", text.as_slice(), b"'"].concat()),
         // CPython 3.15 reads a name of another type as a str, and can crash.
-        None => quoted(py, value),
+        None => repr_text(py, value),
     }
 }
 
-/// The storage of a dict or of a dict subclass. An inner None says that
-/// `value` is neither.
+/// The storage of a `dict`, a `frozendict` or a subclass of `dict`. An inner
+/// None says that `value` is none of them.
 fn dict_table(py: &PyToken<'_>, value: u64) -> Option<Option<*mut u8>> {
-    let storage = crate::object::ops::dict_backing_bits(py, value).ok()?;
+    let storage = crate::object::ops::dict_read_backing_bits(py, value).ok()?;
     Some(storage.and_then(|bits| obj_from_bits(bits).as_ptr()))
+}
+
+/// What `PyDict_GetItemRef` does for an object that is not a dict.
+fn not_a_dict<T>(py: &PyToken<'_>) -> Option<T> {
+    raise_exception(
+        py,
+        BuiltinExc::SystemError,
+        "bad argument to internal function",
+    )
+}
+
+/// The names that still need a value. CPython keeps them in a set, which
+/// decides their count, their order and which name has no hash.
+struct Remaining<'a, 'py> {
+    py: &'a PyToken<'py>,
+    set: Owned<'a>,
+    storage: *mut u8,
+}
+
+impl<'a, 'py> Remaining<'a, 'py> {
+    fn new(py: &'a PyToken<'py>, names: &[u64]) -> Option<Self> {
+        let storage = alloc_set_with_entries(py, names);
+        object(py, storage).map(|set| Self { py, set, storage })
+    }
+
+    /// Whether the set had `name`.
+    fn discard(&self, name: u64) -> Option<bool> {
+        unsafe { crate::object::ops::set_del_in_place(self.py, self.storage, name) }.ok()
+    }
+
+    fn contains(&self, name: u64) -> Option<bool> {
+        set_contains(self.py, self.set.bits(), name, SetContainsPolicy::ExactKey).ok()
+    }
+
+    fn len(&self) -> usize {
+        unsafe { set_len(self.storage) }
+    }
+
+    fn names(&self) -> Option<PinnedSequenceSnapshot<'a, 'py>> {
+        unsafe { set_snapshot(self.py, self.storage) }
+    }
 }
 
 /// The `AST` base type.
@@ -478,127 +515,131 @@ fn init(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<()> {
     }
     let fields = attribute(py, class, NameId::PrivateFields)?;
     let fields = items(py, fields.bits())?;
+    // Python 3.12 does not look for the names that get no value.
+    let remaining = if minor >= 13 {
+        Some(Remaining::new(py, &fields)?)
+    } else {
+        None
+    };
     let values = call.values();
     if values.len() > fields.len() {
         return type_error(
             py,
-            &format!(
-                "{} constructor takes at most {} positional argument{}",
-                class_name_for_error(class),
-                fields.len(),
-                plural(fields.len())
-            ),
+            &[
+                &class_short_name(class),
+                b" constructor takes at most ",
+                fields.len().to_string().as_bytes(),
+                b" positional argument",
+                plural(fields.len()),
+            ],
         );
     }
-    let mut given = vec![false; fields.len()];
-    for (index, (&name, &value)) in fields.iter().zip(values).enumerate() {
+    for (&name, &value) in fields.iter().zip(values) {
         set_attribute(py, node, name, value)?;
-        given[index] = true;
+        if let Some(remaining) = &remaining {
+            remaining.discard(name)?;
+        }
     }
     let mut attributes = None;
     for (key, value) in call.keyword_pairs() {
-        match position(py, &fields, key)? {
-            Some(index) if given[index] => {
+        if let Some(index) = position(py, &fields, key)? {
+            let twice = match &remaining {
+                Some(remaining) => !remaining.discard(key)?,
+                None => index < values.len(),
+            };
+            if twice {
                 let owner = if minor >= 15 {
                     qualified_type(py, node)
                 } else {
-                    class_tp_name_text(py, class)
+                    class_tp_name(py, class)
                 };
                 let key = if minor >= 13 {
-                    quoted(py, key)?
+                    repr_text(py, key)?
                 } else {
                     plain(py, key)?
                 };
-                return type_error(
-                    py,
-                    &format!("{owner} got multiple values for argument {key}"),
-                );
+                return type_error(py, &[&owner, b" got multiple values for argument ", &key]);
             }
-            Some(index) => given[index] = true,
-            None if minor >= 13 => {
-                if attributes.is_none() {
-                    let names = attribute(py, class, NameId::PrivateAttributes)?;
-                    attributes = Some(items(py, names.bits())?);
-                }
-                if position(py, attributes.as_ref()?, key)?.is_none() {
-                    unexpected_keyword(py, minor, node, key)?;
-                }
+        } else if minor >= 13 {
+            if attributes.is_none() {
+                let names = attribute(py, class, NameId::PrivateAttributes)?;
+                attributes = Some(items(py, names.bits())?);
             }
-            None => {}
+            if position(py, attributes.as_ref()?, key)?.is_none() {
+                unexpected_keyword(py, minor, node, key)?;
+            }
         }
         set_attribute(py, node, key, value)?;
     }
-    if minor >= 13 {
-        let absent = fields
-            .iter()
-            .zip(&given)
-            .filter_map(|(&name, &given)| (!given).then_some(name))
-            .collect::<Vec<_>>();
-        if !absent.is_empty() {
-            complete(py, minor, node, &absent)?;
-        }
+    match remaining {
+        Some(remaining) if remaining.len() > 0 => complete(py, minor, node, &fields, &remaining),
+        _ => Some(()),
     }
-    Some(())
 }
 
-fn warn(py: &PyToken<'_>, message: &str) -> Option<()> {
-    emit_deprecation_warning(py, message).then_some(())
+fn warn(py: &PyToken<'_>, message: &[&[u8]]) -> Option<()> {
+    emit_deprecation_warning(py, message.concat()).then_some(())
 }
 
 fn unexpected_keyword(py: &PyToken<'_>, minor: i64, node: u64, key: u64) -> Option<()> {
-    let key = quoted(py, key)?;
+    let key = repr_text(py, key)?;
+    let unexpected = b".__init__ got an unexpected keyword argument ";
     if minor >= 15 {
-        let owner = qualified_type(py, node);
-        return type_error(
-            py,
-            &format!("{owner}.__init__ got an unexpected keyword argument {key}"),
-        );
+        return type_error(py, &[&qualified_type(py, node), unexpected, &key]);
     }
-    let owner = class_tp_name_text(py, type_of_bits(py, node));
     warn(
         py,
-        &format!(
-            "{owner}.__init__ got an unexpected keyword argument {key}. Support for \
-             arbitrary keyword arguments is deprecated and will be removed in Python 3.15."
-        ),
+        &[
+            &class_tp_name(py, type_of_bits(py, node)),
+            unexpected,
+            &key,
+            b". Support for arbitrary keyword arguments is deprecated and will be removed in \
+              Python 3.15.",
+        ],
     )
 }
 
-/// Gives each absent field its default from `_field_types`.
-fn complete(py: &PyToken<'_>, minor: i64, node: u64, absent: &[u64]) -> Option<()> {
+/// Gives each remaining field its default from `_field_types`.
+fn complete(
+    py: &PyToken<'_>,
+    minor: i64,
+    node: u64,
+    fields: &[u64],
+    remaining: &Remaining<'_, '_>,
+) -> Option<()> {
     let class = type_of_bits(py, node);
     // A user's subclass can lack `_field_types`. Its absent fields stay absent.
     let Some(types) = optional(py, class, NameId::PrivateFieldTypes)? else {
         return Some(());
     };
     let Some(table) = dict_table(py, types.bits())? else {
-        let message = "bad argument to internal function";
-        raise_exception::<u64>(py, BuiltinExc::SystemError, message);
-        return None;
+        return not_a_dict(py);
     };
     let builtins = builtin_classes(py);
     let expr_context = node_type(py, schema::EXPR_CONTEXT)?;
-    let mut missing = Vec::new();
-    for &name in absent {
+    let in_set_order;
+    let names = if minor >= 15 {
+        fields
+    } else {
+        in_set_order = remaining.names()?;
+        &in_set_order
+    };
+    let soon = b" This will become an error in Python 3.15.";
+    for &name in names {
+        if !remaining.contains(name)? {
+            continue;
+        }
         let Some(kind) = entry(py, table, name)? else {
+            let name = repr_text(py, name)?;
+            let absent = b" is missing from ";
             if minor >= 15 {
-                return type_error(
-                    py,
-                    &format!(
-                        "Field {} is missing from {}._field_types",
-                        quoted(py, name)?,
-                        qualified_type(py, node)
-                    ),
-                );
+                let owner = qualified_type(py, node);
+                return type_error(py, &[b"Field ", &name, absent, &owner, b"._field_types"]);
             }
+            let owner = class_tp_name(py, class);
             warn(
                 py,
-                &format!(
-                    "Field {} is missing from {}._field_types. \
-                     This will become an error in Python 3.15.",
-                    quoted(py, name)?,
-                    class_tp_name_text(py, class)
-                ),
+                &[b"Field ", &name, absent, &owner, b"._field_types.", soon],
             )?;
             continue;
         };
@@ -611,33 +652,57 @@ fn complete(py: &PyToken<'_>, minor: i64, node: u64, absent: &[u64]) -> Option<(
         } else if kind == expr_context {
             set_attribute(py, node, name, load(py)?)?;
         } else if minor >= 15 {
-            missing.push(plain(py, name)?);
+            continue;
         } else {
             warn(
                 py,
-                &format!(
-                    "{}.__init__ missing 1 required positional argument: {}. \
-                     This will become an error in Python 3.15.",
-                    class_tp_name_text(py, class),
-                    quoted(py, name)?
-                ),
+                &[
+                    &class_tp_name(py, class),
+                    b".__init__ missing 1 required positional argument: ",
+                    &repr_text(py, name)?,
+                    b".",
+                    soon,
+                ],
             )?;
         }
+        remaining.discard(name)?;
     }
-    let list = match missing.as_slice() {
-        [] => return Some(()),
-        [only] => only.clone(),
-        [first, last] => format!("{first} and {last}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    };
+    let count = remaining.len();
+    if minor < 15 || count == 0 {
+        return Some(());
+    }
+    // The count is of the set, and the list is of `_fields`. A repeated name
+    // gets the text that CPython gives it.
+    let mut list = Vec::new();
+    let mut written = 0;
+    for &name in fields {
+        if !remaining.contains(name)? {
+            continue;
+        }
+        list.extend(plain(py, name)?);
+        written += 1;
+        let separator: &[u8] = if written == count {
+            b""
+        } else if count == 2 {
+            b" and "
+        } else if written + 1 == count {
+            b", and "
+        } else {
+            b", "
+        };
+        list.extend(separator);
+    }
     type_error(
         py,
-        &format!(
-            "{}.__init__ missing {} required positional argument{}: {list}",
-            qualified_type(py, node),
-            missing.len(),
-            plural(missing.len()),
-        ),
+        &[
+            &qualified_type(py, node),
+            b".__init__ missing ",
+            count.to_string().as_bytes(),
+            b" required positional argument",
+            plural(count),
+            b": ",
+            &list,
+        ],
     )
 }
 
@@ -656,9 +721,13 @@ fn reduce<'a>(py: &'a PyToken<'_>, node: u64) -> Option<Owned<'a>> {
     let mut leading = 0;
     if runtime_target_minor(py) >= 13
         && let Some(fields) = optional(py, class, NameId::PrivateFields)?
-        && let Some(table) = obj_from_bits(state.bits()).as_ptr()
     {
-        for &name in items(py, fields.bits())?.iter() {
+        let fields = items(py, fields.bits())?;
+        let table = dict_table(py, state.bits())?;
+        for &name in fields.iter() {
+            let Some(table) = table else {
+                return not_a_dict(py);
+            };
             if entry(py, table, name)?.is_none() {
                 break;
             }
@@ -680,49 +749,41 @@ fn replace<'a>(py: &'a PyToken<'_>, args: u64, kwargs: u64) -> Option<Owned<'a>>
     let call = NativeArguments::read(py, "__replace__", args, kwargs)?;
     let node = call.receiver(py)?;
     if !call.values().is_empty() {
-        return type_error(py, "__replace__() takes no positional arguments");
+        return type_error(py, &[b"__replace__() takes no positional arguments"]);
     }
     let class = type_of_bits(py, node);
+    let state = optional(py, node, NameId::DunderDict)?;
+    let table = match &state {
+        Some(state) => dict_table(py, state.bits())?,
+        None => None,
+    };
+    if runtime_target_minor(py) < 15 {
+        check_replacement(py, class, table, call.keyword_pairs().map(|(key, _)| key))?;
+    }
     let payload = object(py, alloc_dict_with_pairs(py, &[]))?;
     let target = obj_from_bits(payload.bits()).as_ptr()?;
-    let state = optional(py, node, NameId::DunderDict)?;
-    let state = state
-        .as_ref()
-        .and_then(|state| obj_from_bits(state.bits()).as_ptr());
-    // The names stay pinned until the check has read them.
-    let copy = |names: NameId| -> Option<Option<PinnedTuple<'_, '_>>> {
+    let set = |name: u64, value: u64| {
+        unsafe { crate::object::ops::dict_set_in_place(py, target, name, value) }.then_some(())
+    };
+    for names in [NameId::PrivateFields, NameId::PrivateAttributes] {
         let Some(names) = optional(py, class, names)? else {
-            return Some(None);
+            continue;
         };
         let names = items(py, names.bits())?;
-        for &name in names.iter() {
-            let Some(state) = state else {
-                break;
+        for &name in names.iter().filter(|_| state.is_some()) {
+            let Some(table) = table else {
+                return not_a_dict(py);
             };
-            let Some(value) = entry(py, state, name)? else {
+            let Some(value) = entry(py, table, name)? else {
                 continue;
             };
             // The hash of a name can run code that changes the state.
-            inc_ref_bits(py, value);
-            let value = owned(py, value)?;
-            if !unsafe { crate::object::ops::dict_set_in_place(py, target, name, value.bits()) } {
-                return None;
-            }
-        }
-        Some(Some(names))
-    };
-    let fields = copy(NameId::PrivateFields)?;
-    let attributes = copy(NameId::PrivateAttributes)?;
-    for (key, value) in call.keyword_pairs() {
-        if !unsafe { crate::object::ops::dict_set_in_place(py, target, key, value) } {
-            return None;
+            let value = Owned::retain(py.core_token(), value);
+            set(name, value.bits())?;
         }
     }
-    if runtime_target_minor(py) < 15 {
-        let fields = fields.as_deref().unwrap_or_default();
-        let attributes = attributes.as_deref().unwrap_or_default();
-        let keywords: Vec<u64> = call.keyword_pairs().map(|(key, _)| key).collect();
-        check_replacement(py, class, fields, attributes, &keywords, target)?;
+    for (key, value) in call.keyword_pairs() {
+        set(key, value)?;
     }
     owned(py, call_with_kwargs(py, class, &[], payload.bits()))
 }
@@ -731,51 +792,65 @@ fn replace<'a>(py: &'a PyToken<'_>, args: u64, kwargs: u64) -> Option<Owned<'a>>
 fn check_replacement(
     py: &PyToken<'_>,
     class: u64,
-    fields: &[u64],
-    attributes: &[u64],
-    keywords: &[u64],
-    payload: *mut u8,
+    state: Option<*mut u8>,
+    keywords: impl Iterator<Item = u64>,
 ) -> Option<()> {
-    let owner = class_tp_name_text(py, class);
-    for &key in keywords {
-        if position(py, fields, key)?.is_none() && position(py, attributes, key)?.is_none() {
-            let key = quoted(py, key)?;
-            return type_error(
-                py,
-                &format!("{owner}.__replace__ got an unexpected keyword argument {key}."),
-            );
-        }
-    }
-    let types = optional(py, class, NameId::PrivateFieldTypes)?;
-    let types = match &types {
-        Some(types) => dict_table(py, types.bits())?,
-        None => None,
+    let names = |name: NameId| match optional(py, class, name)? {
+        Some(names) => items(py, names.bits()).map(Some),
+        None => Some(None),
     };
-    let mut missing = std::collections::BTreeSet::new();
-    for &name in fields {
-        if entry(py, payload, name)?.is_some() || position(py, attributes, name)?.is_some() {
-            continue;
-        }
-        let kind = match types {
-            Some(types) => entry(py, types, name)?,
-            None => None,
-        };
-        // Only a field whose type holds None can stay absent.
-        if kind.is_none_or(|kind| type_of_bits(py, kind) != builtin_classes(py).union_type) {
-            missing.insert(quoted(py, name)?);
+    let fields = names(NameId::PrivateFields)?;
+    let attributes = names(NameId::PrivateAttributes)?;
+    let attributes = attributes.as_deref().unwrap_or_default();
+    let expected = [fields.as_deref().unwrap_or_default(), attributes].concat();
+    let remaining = Remaining::new(py, &expected)?;
+    let owner = class_tp_name(py, class);
+    for key in keywords {
+        if !remaining.discard(key)? {
+            let unexpected = b".__replace__ got an unexpected keyword argument ";
+            return type_error(py, &[&owner, unexpected, &repr_text(py, key)?, b"."]);
         }
     }
+    let entries = |table: *mut u8| unsafe { dict_snapshot(py, table, DictSnapshotKind::Entries) };
+    if let Some(state) = state {
+        for &[name, _] in entries(state)?.as_chunks::<2>().0 {
+            remaining.discard(name)?;
+        }
+    }
+    for &name in attributes {
+        remaining.discard(name)?;
+    }
+    // A field whose type holds None can stay absent.
+    if let Some(types) = optional(py, class, NameId::PrivateFieldTypes)?
+        && let Some(table) = dict_table(py, types.bits())?
+    {
+        for &[name, kind] in entries(table)?.as_chunks::<2>().0 {
+            if type_of_bits(py, kind) == builtin_classes(py).union_type {
+                remaining.discard(name)?;
+            }
+        }
+    }
+    let mut missing = remaining
+        .names()?
+        .iter()
+        .map(|&name| repr_text(py, name))
+        .collect::<Option<Vec<_>>>()?;
     if missing.is_empty() {
         return Some(());
     }
-    let count = missing.len();
-    let list = missing.into_iter().collect::<Vec<_>>().join(", ");
+    missing.sort();
     type_error(
         py,
-        &format!(
-            "{owner}.__replace__ missing {count} keyword argument{}: {list}.",
-            plural(count)
-        ),
+        &[
+            &owner,
+            b".__replace__ missing ",
+            missing.len().to_string().as_bytes(),
+            b" keyword argument",
+            plural(missing.len()),
+            b": ",
+            &missing.join(&b", "[..]),
+            b".",
+        ],
     )
 }
 
