@@ -118,6 +118,33 @@ class Broken(_ast.AST):
 
 attempt("failing name", lambda: Broken(b=1))
 
+
+class Types(dict):
+    pass
+
+
+def shape(fields, types=None):
+    namespace = {"_fields": fields, "_attributes": ()}
+    if types is not None:
+        namespace["_field_types"] = types
+    return type("Shape", (_ast.AST,), namespace)
+
+
+attempt("base unknown", lambda: _ast.AST(x=1))
+attempt("quote twice", lambda: shape(("a", "it's"))(1, 2, **{"it's": 3}))
+attempt("quote unknown", lambda: shape(("a",))(1, **{"it's": 3}))
+attempt("quote missing", lambda: shape(("it's",), {"it's": int})())
+attempt("subclass of dict", lambda: vars(shape(("a",), Types(a=int | None))()))
+attempt("subclass of dict, missing", lambda: shape(("a",), Types(a=int))())
+if sys.version_info >= (3, 13):
+    try:
+        shape(("a",), [1])()
+    except SystemError:
+        print("types that are not a dict")
+if (3, 13) <= sys.version_info < (3, 15):
+    # CPython 3.15 can crash here.
+    attempt("number missing", lambda: shape((1,), {1: int})())
+
 tree = _ast.BinOp(_ast.Name("x"), _ast.Add(), _ast.Constant(1), lineno=1, col_offset=0)
 print(tree.__reduce__()[1], sorted(tree.__reduce__()[2]))
 for other in (copy.copy(tree), copy.deepcopy(tree)):
@@ -158,6 +185,25 @@ if sys.version_info >= (3, 14):
         ("field and attribute", lambda: Both(z=1, k=2).__replace__(z=3)),
     ):
         attempt("replace " + label, lambda action=action: sorted(vars(action())))
+
+    class Fresh(type(_ast.AST)):
+        """Each read of `_fields` gives new strings that only the tuple holds."""
+
+        _attributes = ()
+
+        @property
+        def _fields(cls):
+            return tuple("".join(["na", end]) for end in ("me", "mf"))
+
+    for label, cls, changes in (
+        ("fresh names", Fresh("Fresh", (_ast.AST,), {}), {}),
+        ("quote", shape(("it's", "a\nb")), {}),
+        ("quote unknown", shape(("a",)), {"it's": 1}),
+        ("number", shape((1, "b")), {"b": 1}),
+        ("subclass of dict", shape(("a",), Types(a=int | None)), {}),
+    ):
+        node = cls.__new__(cls)
+        attempt("replace " + label, lambda node=node, changes=changes: vars(node.__replace__(**changes)))
     items = [_ast.Constant(value) for value in range(4)]
     for count in range(5):
         print(_ast.List(items[:count]))

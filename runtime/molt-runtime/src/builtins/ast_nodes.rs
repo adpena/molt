@@ -3,7 +3,9 @@
 //! `AST` has the only native methods. Each other type is an ordinary heap type
 //! that `type()` builds from one row of the pinned ASDL file, as `make_type`
 //! does in Python/Python-ast.c.
-use crate::builtins::classes::{class_fully_qualified_name, class_name_for_error};
+use crate::builtins::classes::{
+    class_fully_qualified_name, class_name_for_error, class_tp_name, class_tp_name_text,
+};
 use crate::builtins::collections::attached;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
@@ -178,6 +180,22 @@ fn repr_text(py: &PyToken<'_>, value: u64) -> Option<Vec<u8>> {
 
 fn quoted(py: &PyToken<'_>, value: u64) -> Option<String> {
     repr_text(py, value).map(|text| String::from_utf8_lossy(&text).into_owned())
+}
+
+/// CPython's `'%U'`: the text between quotes, without escapes.
+fn plain(py: &PyToken<'_>, value: u64) -> Option<String> {
+    match string_obj_to_owned(obj_from_bits(value)) {
+        Some(text) => Some(format!("'{text}'")),
+        // CPython 3.15 reads a name of another type as a str, and can crash.
+        None => quoted(py, value),
+    }
+}
+
+/// The storage of a dict or of a dict subclass. An inner None says that
+/// `value` is neither.
+fn dict_table(py: &PyToken<'_>, value: u64) -> Option<Option<*mut u8>> {
+    let storage = crate::object::ops::dict_backing_bits(py, value).ok()?;
+    Some(storage.and_then(|bits| obj_from_bits(bits).as_ptr()))
 }
 
 /// The `AST` base type.
@@ -481,20 +499,20 @@ fn init(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<()> {
     for (key, value) in call.keyword_pairs() {
         match position(py, &fields, key)? {
             Some(index) if given[index] => {
-                let message = if minor >= 15 {
-                    format!(
-                        "{} got multiple values for argument {}",
-                        qualified_type(py, node),
-                        quoted(py, key)?
-                    )
+                let owner = if minor >= 15 {
+                    qualified_type(py, node)
                 } else {
-                    format!(
-                        "{} got multiple values for argument '{}'",
-                        class_name_for_error(class),
-                        string_obj_to_owned(obj_from_bits(key))?
-                    )
+                    class_tp_name_text(py, class)
                 };
-                return type_error(py, &message);
+                let key = if minor >= 13 {
+                    quoted(py, key)?
+                } else {
+                    plain(py, key)?
+                };
+                return type_error(
+                    py,
+                    &format!("{owner} got multiple values for argument {key}"),
+                );
             }
             Some(index) => given[index] = true,
             None if minor >= 13 => {
@@ -536,7 +554,7 @@ fn unexpected_keyword(py: &PyToken<'_>, minor: i64, node: u64, key: u64) -> Opti
             &format!("{owner}.__init__ got an unexpected keyword argument {key}"),
         );
     }
-    let owner = class_name_for_error(type_of_bits(py, node));
+    let owner = class_tp_name_text(py, type_of_bits(py, node));
     warn(
         py,
         &format!(
@@ -553,18 +571,16 @@ fn complete(py: &PyToken<'_>, minor: i64, node: u64, absent: &[u64]) -> Option<(
     let Some(types) = optional(py, class, NameId::PrivateFieldTypes)? else {
         return Some(());
     };
-    let table = obj_from_bits(types.bits())
-        .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_DICT);
+    let Some(table) = dict_table(py, types.bits())? else {
+        let message = "bad argument to internal function";
+        raise_exception::<u64>(py, BuiltinExc::SystemError, message);
+        return None;
+    };
     let builtins = builtin_classes(py);
     let expr_context = node_type(py, schema::EXPR_CONTEXT)?;
     let mut missing = Vec::new();
     for &name in absent {
-        let kind = match table {
-            Some(table) => entry(py, table, name)?,
-            None => None,
-        };
-        let Some(kind) = kind else {
+        let Some(kind) = entry(py, table, name)? else {
             if minor >= 15 {
                 return type_error(
                     py,
@@ -581,7 +597,7 @@ fn complete(py: &PyToken<'_>, minor: i64, node: u64, absent: &[u64]) -> Option<(
                     "Field {} is missing from {}._field_types. \
                      This will become an error in Python 3.15.",
                     quoted(py, name)?,
-                    class_name_for_error(class)
+                    class_tp_name_text(py, class)
                 ),
             )?;
             continue;
@@ -595,24 +611,24 @@ fn complete(py: &PyToken<'_>, minor: i64, node: u64, absent: &[u64]) -> Option<(
         } else if kind == expr_context {
             set_attribute(py, node, name, load(py)?)?;
         } else if minor >= 15 {
-            missing.push(string_obj_to_owned(obj_from_bits(name))?);
+            missing.push(plain(py, name)?);
         } else {
             warn(
                 py,
                 &format!(
-                    "{}.__init__ missing 1 required positional argument: '{}'. \
+                    "{}.__init__ missing 1 required positional argument: {}. \
                      This will become an error in Python 3.15.",
-                    class_name_for_error(class),
-                    string_obj_to_owned(obj_from_bits(name))?
+                    class_tp_name_text(py, class),
+                    quoted(py, name)?
                 ),
             )?;
         }
     }
     let list = match missing.as_slice() {
         [] => return Some(()),
-        [only] => format!("'{only}'"),
-        [first, last] => format!("'{first}' and '{last}'"),
-        [rest @ .., last] => format!("'{}', and '{last}'", rest.join("', '")),
+        [only] => only.clone(),
+        [first, last] => format!("{first} and {last}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
     };
     type_error(
         py,
@@ -673,31 +689,38 @@ fn replace<'a>(py: &'a PyToken<'_>, args: u64, kwargs: u64) -> Option<Owned<'a>>
     let state = state
         .as_ref()
         .and_then(|state| obj_from_bits(state.bits()).as_ptr());
-    let mut declared = [Vec::new(), Vec::new()];
-    for (names, declared) in [NameId::PrivateFields, NameId::PrivateAttributes]
-        .into_iter()
-        .zip(&mut declared)
-    {
+    // The names stay pinned until the check has read them.
+    let copy = |names: NameId| -> Option<Option<PinnedTuple<'_, '_>>> {
         let Some(names) = optional(py, class, names)? else {
-            continue;
+            return Some(None);
         };
-        for &name in items(py, names.bits())?.iter() {
-            if let Some(state) = state
-                && let Some(value) = entry(py, state, name)?
-                && !unsafe { crate::object::ops::dict_set_in_place(py, target, name, value) }
-            {
+        let names = items(py, names.bits())?;
+        for &name in names.iter() {
+            let Some(state) = state else {
+                break;
+            };
+            let Some(value) = entry(py, state, name)? else {
+                continue;
+            };
+            // The hash of a name can run code that changes the state.
+            inc_ref_bits(py, value);
+            let value = owned(py, value)?;
+            if !unsafe { crate::object::ops::dict_set_in_place(py, target, name, value.bits()) } {
                 return None;
             }
-            declared.push(name);
         }
-    }
+        Some(Some(names))
+    };
+    let fields = copy(NameId::PrivateFields)?;
+    let attributes = copy(NameId::PrivateAttributes)?;
     for (key, value) in call.keyword_pairs() {
         if !unsafe { crate::object::ops::dict_set_in_place(py, target, key, value) } {
             return None;
         }
     }
     if runtime_target_minor(py) < 15 {
-        let [fields, attributes] = &declared;
+        let fields = fields.as_deref().unwrap_or_default();
+        let attributes = attributes.as_deref().unwrap_or_default();
         let keywords: Vec<u64> = call.keyword_pairs().map(|(key, _)| key).collect();
         check_replacement(py, class, fields, attributes, &keywords, target)?;
     }
@@ -713,21 +736,21 @@ fn check_replacement(
     keywords: &[u64],
     payload: *mut u8,
 ) -> Option<()> {
-    let owner = class_name_for_error(class);
+    let owner = class_tp_name_text(py, class);
     for &key in keywords {
         if position(py, fields, key)?.is_none() && position(py, attributes, key)?.is_none() {
-            let key = string_obj_to_owned(obj_from_bits(key))?;
+            let key = quoted(py, key)?;
             return type_error(
                 py,
-                &format!("{owner}.__replace__ got an unexpected keyword argument '{key}'."),
+                &format!("{owner}.__replace__ got an unexpected keyword argument {key}."),
             );
         }
     }
     let types = optional(py, class, NameId::PrivateFieldTypes)?;
-    let types = types
-        .as_ref()
-        .and_then(|types| obj_from_bits(types.bits()).as_ptr())
-        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_DICT);
+    let types = match &types {
+        Some(types) => dict_table(py, types.bits())?,
+        None => None,
+    };
     let mut missing = std::collections::BTreeSet::new();
     for &name in fields {
         if entry(py, payload, name)?.is_some() || position(py, attributes, name)?.is_some() {
@@ -739,7 +762,7 @@ fn check_replacement(
         };
         // Only a field whose type holds None can stay absent.
         if kind.is_none_or(|kind| type_of_bits(py, kind) != builtin_classes(py).union_type) {
-            missing.insert(format!("'{}'", string_obj_to_owned(obj_from_bits(name))?));
+            missing.insert(quoted(py, name)?);
         }
     }
     if missing.is_empty() {
@@ -764,12 +787,7 @@ attached!(ast_repr, py, (node), {
 
 fn repr_node(py: &PyToken<'_>, node: u64, depth: usize) -> Option<Vec<u8>> {
     let class = type_of_bits(py, node);
-    let base = types_state(py).ast_base.load(Ordering::Acquire);
-    let mut text = if class == base {
-        b"ast.AST".to_vec()
-    } else {
-        class_name_for_error(class).into_bytes()
-    };
+    let mut text = class_tp_name(py, class);
     let guard = (depth > 0).then(|| ReprGuard::new(py, obj_from_bits(node).as_ptr().unwrap()));
     if exception_pending(py) {
         return None;
