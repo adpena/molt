@@ -191,15 +191,14 @@ def run_workspace(env: Mapping[str, str] | None = None) -> Path | None:
     return path if path.is_relative_to(Path(owner).resolve()) else None
 
 
-def run_private_root(cache: Path, env: Mapping[str, str] | None = None) -> Path | None:
+def run_private_root(cache: Path) -> Path | None:
     """The run's workspace, when ``cache`` outlives the run.
 
     Bytes that no later build reads go there. The artifact root has no say: a
     test session binds its own root, yet keeps the host's cache for objects. A
     cache inside the workspace already ends with the run.
     """
-    view = os.environ if env is None else env
-    declared = view.get("MOLT_RUN_WORKSPACE")
+    declared = os.environ.get("MOLT_RUN_WORKSPACE")
     if not declared:
         return None
     workspace = Path(declared).resolve()
