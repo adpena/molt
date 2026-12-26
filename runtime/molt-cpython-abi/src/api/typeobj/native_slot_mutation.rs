@@ -86,21 +86,26 @@ unsafe fn runtime_builtin_slot(
     }
 }
 
-/// Whether the runtime constructor of `tp` is a Python one. The class owns that
-/// fact: a deleted `__new__` never gives the native slot back.
+/// Whether a Python `__new__` constructs `tp`. A deleted one never gives the
+/// native slot back. A runtime class owns that fact; a C type has it in its own
+/// `tp_new`, which CPython's `update_one_slot` keeps.
 unsafe fn has_python_constructor(
     bridge: &crate::bridge::ObjectBridge,
     tp: *mut PyTypeObject,
+    dispatcher: *mut c_void,
 ) -> bool {
-    bridge.type_uses_runtime_slots(tp)
-        && bridge
-            .molt_handle_for_pyobj(tp.cast())
-            .is_some_and(|class| {
-                let field = crate::hooks::TypeMetadataField::PythonConstructor;
-                let answer =
-                    unsafe { (crate::hooks::hooks_or_stubs().type_metadata)(class.bits(), field) };
-                matches!(answer.decode(), crate::hooks::DecodedHandleResult::Ok(_))
-            })
+    if !bridge.type_uses_runtime_slots(tp) {
+        let slot = SlotWrapper::Direct(DirectSlot::New);
+        return unsafe { slot_wrapper_ptr(tp, slot) } == dispatcher;
+    }
+    bridge
+        .molt_handle_for_pyobj(tp.cast())
+        .is_some_and(|class| {
+            let field = crate::hooks::TypeMetadataField::PythonConstructor;
+            let answer =
+                unsafe { (crate::hooks::hooks_or_stubs().type_metadata)(class.bits(), field) };
+            matches!(answer.decode(), crate::hooks::DecodedHandleResult::Ok(_))
+        })
 }
 
 /// Restrict only actual runtime native declarations. Ordinary Python classes
@@ -408,7 +413,7 @@ impl Mutation {
                             // preserves the already selected native constructor.
                             specific = slot_wrapper_ptr(current, *slot);
                         } else if *slot == SlotWrapper::Direct(DirectSlot::New)
-                            && has_python_constructor(bridge, current)
+                            && has_python_constructor(bridge, current, row.base.function)
                         {
                             use_generic = true;
                             generic = row.base.function;

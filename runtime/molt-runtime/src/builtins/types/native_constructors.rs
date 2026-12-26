@@ -478,7 +478,6 @@ fn codec_arguments(
                         type_of_bits(py, bits),
                     ))
                     .into_owned()
-                    .into()
                 }
             };
             raise_exception::<()>(

@@ -703,10 +703,6 @@ def _contextvars_provider_arities() -> dict[str, int]:
         3: (
             "new",
             "token_new",
-            "missing_new",
-            "keys_new",
-            "values_new",
-            "items_new",
             "var_new",
             "var_get",
             "get",
