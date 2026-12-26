@@ -48,17 +48,40 @@ unsafe fn lookup_current(
     }
 }
 
-/// A runtime wrapper retains its declared owner. Only that owner's actual
-/// non-managed C shell supplies native slots; a Python facade's dispatch table
-/// is never promoted to builtin authority. The pinned current MRO also admits
-/// explicitly copied builtin descriptors without trusting the lookup position.
-unsafe fn runtime_builtin_slot(
+/// A slot wrapper that a class finds under the name of a slot row.
+struct FoundWrapper {
+    /// The native function to use as it is: the wrapper has the row's adapter
+    /// and belongs to a base of the class.
+    function: Option<*mut c_void>,
+}
+
+/// None when the descriptor is no slot wrapper of the row's name. A runtime
+/// wrapper retains its declared owner. Only that owner's actual non-managed C
+/// shell supplies native slots; a Python facade's dispatch table is never
+/// promoted to builtin authority.
+unsafe fn found_wrapper(
     bridge: &crate::bridge::ObjectBridge,
     tp: *mut PyTypeObject,
     descriptor: *mut PyObject,
     row: &SlotWrapperDef,
-) -> Option<*mut c_void> {
+) -> Option<FoundWrapper> {
     unsafe {
+        if (*descriptor).ob_type == &raw mut PyWrapperDescr_Type {
+            let wrapper = descriptor.cast::<PyWrapperDescrObject>();
+            let base = (*wrapper).d_base;
+            if !base.is_null() && !(*base).name.is_null() {
+                let name = std::ffi::CStr::from_ptr((*base).name).to_bytes();
+                if NameId::from_bytes(name) != Some(row.name) {
+                    return None;
+                }
+                let usable = (*base).has_same_adapter(&row.base)
+                    && PyType_IsSubtype(tp, (*wrapper).d_common.d_type) != 0;
+                return Some(FoundWrapper {
+                    function: usable.then_some((*wrapper).d_wrapped),
+                });
+            }
+        }
+        // The runtime owns this wrapper: its class and name are its identity.
         let descriptor = bridge.molt_handle_for_pyobj(descriptor)?;
         let owner =
             (crate::hooks::hooks_or_stubs().builtin_slot_owner)(descriptor.bits(), row.name as u16);
@@ -79,10 +102,12 @@ unsafe fn runtime_builtin_slot(
             }
             let function = slot_wrapper_ptr(base, row.slot);
             if !function.is_null() && function != row.base.function {
-                return Some(function);
+                return Some(FoundWrapper {
+                    function: Some(function),
+                });
             }
         }
-        None
+        Some(FoundWrapper { function: None })
     }
 }
 
@@ -390,41 +415,19 @@ impl Mutation {
                             // CPython update_one_slot: the C __new__ wrapper
                             // preserves the already selected native constructor.
                             specific = slot_wrapper_ptr(current, *slot);
-                        } else if let Some(function) =
-                            runtime_builtin_slot(bridge, current, descriptor, row)
+                        } else if let Some(wrapper) =
+                            found_wrapper(bridge, current, descriptor, row)
                         {
-                            generic = row.base.function;
-                            if specific.is_null() || specific == function {
-                                specific = function;
-                            } else {
-                                use_generic = true;
-                            }
-                        } else if (*descriptor).ob_type == &raw mut PyWrapperDescr_Type {
-                            let wrapper = descriptor.cast::<PyWrapperDescrObject>();
-                            let base = (*wrapper).d_base;
-                            let same_name = !base.is_null()
-                                && !(*base).name.is_null()
-                                && NameId::from_bytes(
-                                    std::ffi::CStr::from_ptr((*base).name).to_bytes(),
-                                ) == Some(row.name);
-                            if same_name {
-                                if unique_existing_slot(current, row.name)
-                                    .is_none_or(|unique| unique == *slot)
-                                {
-                                    generic = row.base.function;
-                                }
-                                let compatible = (*base).has_same_adapter(&row.base)
-                                    && PyType_IsSubtype(current, (*wrapper).d_common.d_type) != 0;
-                                if compatible
-                                    && (specific.is_null() || specific == (*wrapper).d_wrapped)
-                                {
-                                    specific = (*wrapper).d_wrapped;
-                                } else {
-                                    use_generic = true;
-                                }
-                            } else {
-                                use_generic = true;
+                            if unique_existing_slot(current, row.name)
+                                .is_none_or(|unique| unique == *slot)
+                            {
                                 generic = row.base.function;
+                            }
+                            match wrapper.function {
+                                Some(function) if specific.is_null() || specific == function => {
+                                    specific = function;
+                                }
+                                _ => use_generic = true,
                             }
                         } else {
                             use_generic = true;

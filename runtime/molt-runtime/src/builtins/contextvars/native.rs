@@ -255,7 +255,18 @@ pub(crate) fn context_class(py: &PyToken<'_>) -> u64 {
         layout::<Context>(ObjectShapeId::Context, true),
         &methods,
         &[],
-        |_, dict| put(py, dict, NameId::DunderHash.owned_bits(py), none()),
+        |class, dict| {
+            use molt_cpython_abi::hooks::NativeProtocolSlot as P;
+            if let Some(class) = obj_from_bits(class).as_ptr() {
+                unsafe {
+                    crate::object::class_storage::class_declare_native_protocols(
+                        class,
+                        &[P::SequenceContains, P::MappingLength, P::MappingSubscript],
+                    );
+                }
+            }
+            put(py, dict, NameId::DunderHash.owned_bits(py), none())
+        },
     )
 }
 pub(crate) fn variable_class(py: &PyToken<'_>) -> u64 {

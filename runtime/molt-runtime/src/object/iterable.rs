@@ -94,32 +94,6 @@ pub(crate) unsafe fn builtin_receiver(py: &PyToken<'_>, ptr: *mut u8) -> bool {
                 || !crate::builtins::classes::builtin_classes(py).is_weak_proxy_class(class)))
 }
 
-/// The `__iter__` or `__contains__` of a slot that goes on without one. From
-/// 3.14 an `AttributeError` from the method's descriptor means that there is
-/// none. Before, `slot_tp_iter` cleared every error of its lookup and
-/// `slot_sq_contains` cleared none.
-pub(crate) fn optional_slot_method(
-    py: &PyToken<'_>,
-    receiver: u64,
-    name: crate::NameId,
-) -> Result<Option<u64>, ()> {
-    use crate::builtins::exceptions::{exception_class_bits, pending_exception_matches_type};
-    let found = unsafe { crate::builtins::attr::lookup_special_method(py, receiver, name) };
-    found.into_result().or_else(|()| {
-        let absent = if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-            let class = exception_class_bits(py, BuiltinExc::AttributeError);
-            pending_exception_matches_type(py, class)
-        } else {
-            name == crate::NameId::DunderIter
-        };
-        if !absent {
-            return Err(());
-        }
-        crate::clear_exception(py);
-        Ok(None)
-    })
-}
-
 /// The two messages of CPython's `_PySequence_IterSearch`.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum IterationSearch {

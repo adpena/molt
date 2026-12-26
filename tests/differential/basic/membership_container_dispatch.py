@@ -221,3 +221,68 @@ for search in (operator.contains, operator.countOf):
         search(long_name, 1)
     except TypeError as raised:
         print(len(str(raised)))
+
+
+# A special method whose descriptor fails. The slot of each operation decides
+# whether the class then counts as one without the method.
+def failing(error):
+    def read(self):
+        raise error
+
+    return property(read)
+
+
+def unpack(value):
+    first, second = value
+    return first, second
+
+
+def star(value):
+    first, *rest = value
+    return first, rest
+
+
+def outcome(read):
+    try:
+        value = read()
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+    return "default" if type(value) is str and " object at 0x" in value else value
+
+
+OPERATIONS = [
+    ("__bool__", bool, {}),
+    ("__bool__", bool, {"__len__": lambda self: 0}),
+    ("__len__", bool, {}),
+    ("__len__", len, {}),
+    ("__hash__", hash, {}),
+    ("__hash__", lambda value: {value}, {}),
+    ("__repr__", repr, {}),
+    ("__repr__", str, {}),
+    ("__str__", str, {}),
+    ("__eq__", lambda value: value == 1, {}),
+    ("__eq__", lambda value: value != 1, {}),
+    ("__lt__", lambda value: value < 1, {}),
+    ("__add__", lambda value: value + 1, {}),
+    ("__radd__", lambda value: 1 + value, {}),
+    ("__iter__", unpack, {}),
+    ("__iter__", star, {}),
+    ("__iter__", list, {}),
+    ("__iter__", lambda value: [*value], {}),
+    ("__iter__", list, {"__getitem__": lambda self, index: (1, 2)[index]}),
+    ("__iter__", unpack, {"__getitem__": lambda self, index: (1, 2)[index]}),
+    ("__iter__", list, {"__getitem__": failing(ZeroDivisionError("item"))}),
+    ("__getitem__", list, {}),
+    ("__contains__", lambda value: 1 in value, {"__iter__": lambda self: iter([1])}),
+]
+for name, operation, namespace in OPERATIONS:
+    for error in (AttributeError("descriptor"), ValueError("descriptor")):
+        cls = type("Failing", (), {**namespace, name: failing(error)})
+        print(name, type(error).__name__, outcome(lambda: operation(cls())))
+print(outcome(lambda: unpack(object())), outcome(lambda: star(3)))
+
+# CPython cuts a name at 200 bytes. From 3.14 a split character is dropped.
+wide = type("a" + "\u00e9" * 150, (), {"__contains__": None})
+for read in (lambda: 1 in wide(), lambda: iter(wide()), lambda: len(wide()), lambda: wide()[0]):
+    text = outcome(read)
+    print(len(text), ascii(text[-30:]))

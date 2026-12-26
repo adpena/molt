@@ -1013,20 +1013,17 @@ pub(crate) unsafe fn try_format_special_method_bits(
         let method =
             match lookup_special_method(py, MoltObject::from_ptr(ptr).bits(), slot).into_result() {
                 Ok(Some(method)) => method,
-                Ok(None) => return None,
-                Err(()) => {
-                    // Only failed descriptor binding is suppressed by the pre-3.14 repr rule.
-                    if slot == crate::NameId::DunderRepr
-                        && !super::ops_sys::runtime_target_at_least(py, 3, 14)
-                    {
-                        clear_exception(py);
-                        return Some(object_repr_slot(
-                            py.attached_context(),
-                            MoltObject::from_ptr(ptr).bits(),
-                        ));
-                    }
-                    return Some(MoltObject::none().bits());
+                Ok(None) => {
+                    let receiver = MoltObject::from_ptr(ptr).bits();
+                    // `slot_tp_repr` shows a method that is absent on the
+                    // object as `object.__repr__` does.
+                    return match crate::builtins::attr::has_special_method(py, receiver, slot) {
+                        Ok(false) => None,
+                        Ok(true) => Some(object_repr_slot(py.attached_context(), receiver)),
+                        Err(()) => Some(MoltObject::none().bits()),
+                    };
                 }
+                Err(()) => return Some(MoltObject::none().bits()),
             };
         let slot = match slot {
             crate::NameId::DunderStr => molt_cpython_abi::slot_result::SlotResult::Str,

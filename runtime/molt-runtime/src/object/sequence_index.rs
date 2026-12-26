@@ -243,23 +243,29 @@ unsafe fn item_method(py: &PyToken<'_>, class: *mut u8) -> Result<Option<(*mut u
 
 /// Managed sq_item admission is class-owned metadata: a native class declares
 /// or inherits the slot. A heap class follows CPython's `update_one_slot` over
-/// the `__getitem__` that it finds. A method, `dict.__getitem__` included,
-/// gives the slot. A slot wrapper gives none of its own, because the mapping
-/// slot of the same name takes it; the slot then exists only when a base has
-/// it. No descriptor is bound here.
+/// the `__getitem__` that it finds. Only a slot wrapper named `__getitem__` can
+/// carry a native slot. The wrapper of a class without a mapping slot carries
+/// its item slot. The wrapper of any other class carries the mapping slot; the
+/// item slot then exists only when a base has it, and calls the method. Every
+/// other value, `list.__getitem__` included, gives a slot that calls the
+/// method. No descriptor is bound here.
 pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<SequenceReadSlot> {
     let class = obj_from_bits(type_of_bits(py, receiver)).as_ptr()?;
     let has_item = |mask: NativeProtocolMask| mask.contains(NativeProtocolSlot::SequenceItem);
     if let Some(protocols) = native_protocols(py, class) {
         return has_item(protocols).then_some(SequenceReadSlot::Builtin);
     }
-    let wrapper = builtin_classes(py).wrapper_descriptor;
+    let is_wrapper = |method: u64| unsafe {
+        crate::cpython_abi_hooks::builtin_slot_owner(py, method, NameId::DunderGetitem).is_some()
+    };
     unsafe {
         let (owner, method) = item_method(py, class).ok()??;
-        if type_of_bits(py, method) != wrapper {
+        if !is_wrapper(method) {
             return Some(SequenceReadSlot::Special);
         }
-        if native_protocols(py, owner).is_some_and(has_item) {
+        if native_protocols(py, owner).is_some_and(|mask| {
+            has_item(mask) && !mask.contains(NativeProtocolSlot::MappingSubscript)
+        }) {
             return Some(SequenceReadSlot::Builtin);
         }
         for &base in crate::builtins::type_ops::class_mro_view(py, class)
@@ -273,7 +279,7 @@ pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<Sequ
                 Some(protocols) => has_item(protocols),
                 None => item_method(py, base)
                     .ok()?
-                    .is_some_and(|(_, method)| type_of_bits(py, method) != wrapper),
+                    .is_some_and(|(_, method)| !is_wrapper(method)),
             };
             if inherited {
                 return Some(SequenceReadSlot::Special);

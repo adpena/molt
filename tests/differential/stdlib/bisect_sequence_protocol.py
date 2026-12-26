@@ -91,6 +91,7 @@ for obj in (proxy, Readable()):
 # Which class shapes have the sequence slots. `ExceptionGroup` asks
 # `PySequence_Check`, `bisect` with `hi` reads an item, without it the length.
 import bisect
+import contextvars
 import types
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import MutableSequence
@@ -142,6 +143,9 @@ SHAPES = [
     shape("SetReads", set, Reads),
     object,
     Reads,
+    shape("Attributes", __getitem__=object.__getattribute__),
+    shape("TupleSubclass", tuple),
+    contextvars.Context,
 ]
 
 
@@ -176,4 +180,8 @@ class PlainAlias(types.GenericAlias):
 
 for value in (types.GenericAlias(list, (int,)), PlainAlias(list, (int,)), int | str):
     protocols(type(value).__name__, value)
-show("Alias", "group", lambda: ExceptionGroup("g", Alias(list, (int,))))
+show("Alias", "item", lambda: bisect.bisect_left(Alias(list, (int,)), 7, 0, 1))
+# A wrapper of another name is a method here. This one never ends an iteration.
+Times = shape("Times", int, __getitem__=int.__mul__)
+show("Times", "item", lambda: bisect.bisect_left(Times(3), 7, 0, 1))
+print(6 in Times(3))

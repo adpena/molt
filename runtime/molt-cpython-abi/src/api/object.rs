@@ -530,10 +530,45 @@ pub unsafe fn lookup_type_special(
     o: *mut PyObject,
     name: *mut PyObject,
 ) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
-    use crate::api::refcount::OwnedPyObject;
     let Some(lookup) = (unsafe { lookup_type_special_descriptor(o, name) })? else {
         return Ok(None);
     };
+    unsafe { bind_type_special(lookup) }
+}
+
+/// A special method that is ready for one call.
+pub(crate) struct TypeMethod {
+    pub(crate) callable: crate::api::refcount::OwnedPyObject,
+    /// The callable takes the receiver as its first argument.
+    pub(crate) unbound: bool,
+}
+
+/// CPython's `lookup_maybe_method`: a method descriptor is not bound, so its
+/// call checks the receiver.
+pub(crate) unsafe fn lookup_type_method(
+    o: *mut PyObject,
+    name: *mut PyObject,
+) -> Result<Option<TypeMethod>, crate::ErrorIndicatorSet> {
+    unsafe {
+        let Some(lookup) = lookup_type_special_descriptor(o, name)? else {
+            return Ok(None);
+        };
+        let kind = crate::bridge::semantic_type(lookup.descriptor.as_ptr());
+        let unbound = !kind.is_null()
+            && (*kind).tp_flags & crate::abi_types::Py_TPFLAGS_METHOD_DESCRIPTOR != 0;
+        let callable = if unbound {
+            Some(lookup.descriptor)
+        } else {
+            bind_type_special(lookup)?
+        };
+        Ok(callable.map(|callable| TypeMethod { callable, unbound }))
+    }
+}
+
+unsafe fn bind_type_special(
+    lookup: TypeSpecialDescriptor,
+) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
+    use crate::api::refcount::OwnedPyObject;
     match unsafe {
         crate::api::descriptor::get(
             lookup.descriptor.as_ptr(),

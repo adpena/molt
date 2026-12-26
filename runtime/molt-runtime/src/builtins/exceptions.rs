@@ -730,7 +730,9 @@ pub(crate) fn raise_not_iterable<T: ExceptionSentinel>(_py: &PyToken<'_>, bits: 
     } else {
         format!(
             "'{}' object is not iterable",
-            type_name(_py, obj_from_bits(bits))
+            crate::builtins::classes::c_message_name(
+                type_name(_py, obj_from_bits(bits)).as_bytes()
+            )
         )
     };
     raise_exception::<T>(_py, BuiltinExc::TypeError, &msg)

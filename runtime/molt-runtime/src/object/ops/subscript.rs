@@ -274,7 +274,9 @@ pub(crate) fn index_impl(
                             BuiltinExc::TypeError,
                             &format!(
                                 "'{}' object is not subscriptable",
-                                type_name(_py, obj_from_bits(obj_bits))
+                                crate::builtins::classes::c_message_name(
+                                    type_name(_py, obj_from_bits(obj_bits)).as_bytes()
+                                )
                             ),
                         );
                         return Err(());
@@ -1149,7 +1151,10 @@ pub(crate) fn index_impl(
                         class_name, obj_bits, key_bits
                     );
                 }
-                format!("type '{}' is not subscriptable", class_name)
+                format!(
+                    "type '{}' is not subscriptable",
+                    crate::builtins::classes::c_message_name(class_name)
+                )
             } else {
                 let tn = type_name(_py, obj);
                 let tid = unsafe { object_type_id(ptr) };
@@ -1159,7 +1164,10 @@ pub(crate) fn index_impl(
                         tn, tid, obj_bits, key_bits
                     );
                 }
-                format!("'{}' object is not subscriptable", tn)
+                format!(
+                    "'{}' object is not subscriptable",
+                    crate::builtins::classes::c_message_name(tn.as_bytes())
+                )
             };
             raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -2386,11 +2394,14 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                 if !builtin_only
                     && (object_type_id(ptr) == crate::TYPE_ID_FOREIGN
                         || !crate::object::iterable::builtin_receiver(_py, ptr))
-                    && let Some(method) = match crate::object::iterable::optional_slot_method(
-                        _py,
-                        container_bits,
-                        crate::NameId::DunderContains,
-                    ) {
+                    && let Some(method) = match unsafe {
+                        crate::builtins::attr::lookup_special_method(
+                            _py,
+                            container_bits,
+                            crate::NameId::DunderContains,
+                        )
+                        .into_result()
+                    } {
                         Ok(value) => value,
                         Err(()) => return MoltObject::none().bits(),
                     }
@@ -2488,11 +2499,14 @@ fn contains_impl(container_bits: u64, item_bits: u64, builtin_only: bool) -> u64
                     }
                     _ => {}
                 }
-                if let Some(call_bits) = match crate::object::iterable::optional_slot_method(
-                    _py,
-                    container_bits,
-                    crate::NameId::DunderContains,
-                ) {
+                if let Some(call_bits) = match unsafe {
+                    crate::builtins::attr::lookup_special_method(
+                        _py,
+                        container_bits,
+                        crate::NameId::DunderContains,
+                    )
+                    .into_result()
+                } {
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 } {

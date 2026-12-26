@@ -1649,10 +1649,14 @@ pub(crate) fn class_tp_name_text(py: &PyToken<'_>, class_bits: u64) -> String {
     String::from_utf8_lossy(&class_tp_name(py, class_bits)).into_owned()
 }
 
+/// A name in a message that CPython formats with `%.200s`.
+pub(crate) fn c_message_name(name: impl AsRef<[u8]>) -> String {
+    molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(name.as_ref(), 200)
+}
+
 /// [`class_tp_name`] in a message that CPython formats with `%.200s`.
 pub(crate) fn class_c_message_name(py: &PyToken<'_>, class_bits: u64) -> String {
-    let name = class_tp_name(py, class_bits);
-    String::from_utf8_lossy(&name[..name.len().min(200)]).into_owned()
+    c_message_name(class_tp_name(py, class_bits))
 }
 
 /// CPython's `%T` (`_PyType_GetFullyQualifiedName`): a static type shows its
