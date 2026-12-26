@@ -617,18 +617,8 @@ fn complete(
     };
     let builtins = builtin_classes(py);
     let expr_context = node_type(py, schema::EXPR_CONTEXT)?;
-    let in_set_order;
-    let names = if minor >= 15 {
-        fields
-    } else {
-        in_set_order = remaining.names()?;
-        &in_set_order
-    };
     let soon = b" This will become an error in Python 3.15.";
-    for &name in names {
-        if !remaining.contains(name)? {
-            continue;
-        }
+    for &name in remaining.names()?.iter() {
         let Some(kind) = entry(py, table, name)? else {
             let name = repr_text(py, name)?;
             let absent = b" is missing from ";

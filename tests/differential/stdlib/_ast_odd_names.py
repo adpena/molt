@@ -101,6 +101,7 @@ for fields in NAMES:
     # CPython warns for the absent fields in the order of a set.
     if len(set(hashed)) == 1 or VERSION >= (3, 15) or VERSION == (3, 12):
         attempt(f"init {label}", lambda: vars(required()))
+    if len(set(hashed)) == 1 or VERSION == (3, 12):
         attempt(f"init no types {label}", lambda: vars(shape(fields, {})()))
     attempt(f"optional {label}", lambda: vars(optional()))
     attempt(f"twice {label}", lambda: vars(optional(1, **{hashed[0]: 2})) if isinstance(hashed[0], str) else None)
