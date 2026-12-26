@@ -15,3 +15,46 @@ pub unsafe extern "C" fn molt_typing_idfunc(__context: u64, x_bits: u64) -> u64 
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_typing_idfunc_attached_body(_py, x_bits)
 }
+#[unsafe(export_name = "molt_type_parameter__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_type_parameter(
+    __context: u64,
+    kind: u64,
+    name: u64,
+    evaluate_bound: u64,
+    evaluate_constraints: u64,
+    evaluate_default: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_type_parameter);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_type_parameter_attached_body(
+        _py,
+        kind,
+        name,
+        evaluate_bound,
+        evaluate_constraints,
+        evaluate_default,
+    )
+}
+#[unsafe(export_name = "molt_type_alias__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_type_alias(
+    __context: u64,
+    name: u64,
+    type_params: u64,
+    evaluate_value: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_type_alias);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_type_alias_attached_body(_py, name, type_params, evaluate_value)
+}
+#[unsafe(export_name = "molt_generic_base__molt_context_b975588d9db84349")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_generic_base(__context: u64, params: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_generic_base);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_generic_base_attached_body(_py, params)
+}

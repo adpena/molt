@@ -8584,6 +8584,10 @@
       "context": "Attached",
       "physical_symbol": "molt_generic_alias_type_new__molt_context_b975588d9db84349"
     },
+    "molt_generic_base": {
+      "context": "Attached",
+      "physical_symbol": "molt_generic_base__molt_context_b975588d9db84349"
+    },
     "molt_generic_hash": {
       "context": "Boundary",
       "physical_symbol": "molt_generic_hash"
@@ -16376,6 +16380,10 @@
       "context": "Boundary",
       "physical_symbol": "molt_tuple_richcompare"
     },
+    "molt_type_alias": {
+      "context": "Attached",
+      "physical_symbol": "molt_type_alias__molt_context_b975588d9db84349"
+    },
     "molt_type_builtin": {
       "context": "Attached",
       "physical_symbol": "molt_type_builtin__molt_context_b975588d9db84349"
@@ -16423,6 +16431,10 @@
     "molt_type_of": {
       "context": "Attached",
       "physical_symbol": "molt_type_of__molt_context_b975588d9db84349"
+    },
+    "molt_type_parameter": {
+      "context": "Attached",
+      "physical_symbol": "molt_type_parameter__molt_context_b975588d9db84349"
     },
     "molt_type_prepare": {
       "context": "Attached",
@@ -19600,6 +19612,7 @@
     "generator_throw": "molt_generator_throw__molt_context_b975588d9db84349",
     "generator_throw_method": "molt_generator_throw_method__molt_context_b975588d9db84349",
     "generic_alias_new": "molt_generic_alias_new__molt_context_b975588d9db84349",
+    "generic_base": "molt_generic_base__molt_context_b975588d9db84349",
     "get_attr_generic": "molt_get_attr_generic__molt_context_b975588d9db84349",
     "get_attr_name": "molt_get_attr_name__molt_context_b975588d9db84349",
     "get_attr_name_default": "molt_get_attr_name_default__molt_context_b975588d9db84349",
@@ -22474,6 +22487,7 @@
     "molt_generic_alias_mro_entries__molt_context_b975588d9db84349": "molt_generic_alias_mro_entries__molt_context_b975588d9db84349",
     "molt_generic_alias_new__molt_context_b975588d9db84349": "molt_generic_alias_new__molt_context_b975588d9db84349",
     "molt_generic_alias_type_new__molt_context_b975588d9db84349": "molt_generic_alias_type_new__molt_context_b975588d9db84349",
+    "molt_generic_base__molt_context_b975588d9db84349": "molt_generic_base__molt_context_b975588d9db84349",
     "molt_generic_hash": "molt_generic_hash",
     "molt_get_attr_generic__molt_context_b975588d9db84349": "molt_get_attr_generic__molt_context_b975588d9db84349",
     "molt_get_attr_name__molt_context_b975588d9db84349": "molt_get_attr_name__molt_context_b975588d9db84349",
@@ -24514,6 +24528,7 @@
     "molt_tuple_index_range__molt_context_b975588d9db84349": "molt_tuple_index_range__molt_context_b975588d9db84349",
     "molt_tuple_new_bound__molt_context_b975588d9db84349": "molt_tuple_new_bound__molt_context_b975588d9db84349",
     "molt_tuple_richcompare": "molt_tuple_richcompare",
+    "molt_type_alias__molt_context_b975588d9db84349": "molt_type_alias__molt_context_b975588d9db84349",
     "molt_type_builtin__molt_context_b975588d9db84349": "molt_type_builtin__molt_context_b975588d9db84349",
     "molt_type_call__molt_context_b975588d9db84349": "molt_type_call__molt_context_b975588d9db84349",
     "molt_type_clear": "molt_type_clear",
@@ -24526,6 +24541,7 @@
     "molt_type_mro__molt_context_b975588d9db84349": "molt_type_mro__molt_context_b975588d9db84349",
     "molt_type_new__molt_context_b975588d9db84349": "molt_type_new__molt_context_b975588d9db84349",
     "molt_type_of__molt_context_b975588d9db84349": "molt_type_of__molt_context_b975588d9db84349",
+    "molt_type_parameter__molt_context_b975588d9db84349": "molt_type_parameter__molt_context_b975588d9db84349",
     "molt_type_prepare__molt_context_b975588d9db84349": "molt_type_prepare__molt_context_b975588d9db84349",
     "molt_type_ready": "molt_type_ready",
     "molt_type_ready__molt_context_b975588d9db84349": "molt_type_ready__molt_context_b975588d9db84349",
@@ -25705,10 +25721,12 @@
     "tuple_getitem": "molt_tuple_getitem__molt_context_b975588d9db84349",
     "tuple_getitem_borrowed": "molt_tuple_getitem_borrowed__molt_context_b975588d9db84349",
     "tuple_index": "molt_tuple_index__molt_context_b975588d9db84349",
+    "type_alias": "molt_type_alias__molt_context_b975588d9db84349",
     "type_call": "molt_type_call__molt_context_b975588d9db84349",
     "type_init": "molt_type_init__molt_context_b975588d9db84349",
     "type_new": "molt_type_new__molt_context_b975588d9db84349",
     "type_of": "molt_type_of__molt_context_b975588d9db84349",
+    "type_parameter": "molt_type_parameter__molt_context_b975588d9db84349",
     "types_bootstrap": "molt_types_bootstrap__molt_context_b975588d9db84349",
     "types_cell_contents_delete": "molt_types_cell_contents_delete__molt_context_b975588d9db84349",
     "types_cell_contents_get": "molt_types_cell_contents_get__molt_context_b975588d9db84349",

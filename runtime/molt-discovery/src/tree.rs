@@ -787,14 +787,22 @@ impl Tree {
         &self.nodes[id.index()]
     }
 
-    /// The original Python-visible function or class name, even when its
-    /// binding uses a private name.
+    /// The original Python-visible name of a function, class, type alias or
+    /// type parameter, even when its binding uses a private name.
     pub fn definition_name(&self, id: NodeId) -> Option<&str> {
         if let Some(name) = self.definition_names.get(&id) {
             return Some(name);
         }
         match self.node(id) {
-            Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => Some(name),
+            Node::FunctionDef { name, .. }
+            | Node::ClassDef { name, .. }
+            | Node::TypeVar { name, .. }
+            | Node::ParamSpec { name, .. }
+            | Node::TypeVarTuple { name, .. } => Some(name),
+            Node::TypeAlias { name, .. } => match self.node(*name) {
+                Node::Name { id, .. } => Some(id),
+                _ => None,
+            },
             _ => None,
         }
     }

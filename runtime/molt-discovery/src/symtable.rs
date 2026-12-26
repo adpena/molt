@@ -1684,7 +1684,8 @@ impl<'a> Builder<'a> {
                         self.type_param(param)?;
                     }
                 }
-                let entry = self.enter_block(Block::TypeAlias, alias, line)?;
+                let name = self.tree.definition_name(id).unwrap_or(alias);
+                let entry = self.enter_block(Block::TypeAlias, name, line)?;
                 self.writes.aliases.insert(id, entry);
                 self.ste().type_expression = Some(*value);
                 self.ste().can_see_class_scope = in_class;
@@ -2197,6 +2198,7 @@ impl<'a> Builder<'a> {
         };
         self.record_name(id, name);
         self.add_def(name, DEF_TYPE_PARAM | DEF_LOCAL, line)?;
+        let visible = self.tree.definition_name(id).unwrap_or(name);
         for expr in bounds.into_iter().flatten() {
             if name == "__classdict__" {
                 return error(
@@ -2206,7 +2208,7 @@ impl<'a> Builder<'a> {
             }
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let expr_line = self.line(expr);
-            self.enter_block(Block::TypeVariable, name, expr_line)?;
+            self.enter_block(Block::TypeVariable, visible, expr_line)?;
             self.ste().type_expression = Some(expr);
             self.ste().can_see_class_scope = in_class;
             if in_class {

@@ -127,38 +127,9 @@ impl<'t> Emitter<'t> {
         let generic = if params.is_empty() {
             None
         } else {
-            // The class cell carries the original parameters. Generic receives
-            // an Unpack subscription for each variadic one (typevarobject.c).
             let entries = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
             let tuple = self.emit_value(OpKind::TupleNew, entries, Some(position));
-            let generic = self.syntax_member(
-                molt_discovery::catalog_generated::SyntaxMember::Generic,
-                Some(position),
-            );
-            let arguments = if params.iter().any(|param| param.variadic) {
-                let unpack = self.syntax_member(
-                    molt_discovery::catalog_generated::SyntaxMember::Unpack,
-                    Some(position),
-                );
-                let entries = params
-                    .iter()
-                    .map(|param| {
-                        if param.variadic {
-                            self.emit_value(
-                                OpKind::Index,
-                                [unpack.clone(), param.value.clone()],
-                                Some(position),
-                            )
-                        } else {
-                            param.value.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                self.emit_value(OpKind::TupleNew, entries, Some(position))
-            } else {
-                tuple.clone()
-            };
-            let base = self.emit_value(OpKind::Index, [generic, arguments], Some(position));
+            let base = self.runtime_call(RuntimeFn::GenericBase, [tuple.clone()], Some(position));
             let cell = self.runtime_call(RuntimeFn::CellNew, [tuple.clone()], Some(position));
             Some((base, tuple, cell))
         };

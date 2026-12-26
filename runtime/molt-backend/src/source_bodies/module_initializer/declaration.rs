@@ -6,12 +6,12 @@ use super::{
     ModuleInitializerInput, Operand,
 };
 use crate::source_bodies::ModuleCallableContext;
+use molt_codegen_abi::TypeParameterKind;
 use molt_codegen_abi::exception_layout::BuiltinExc;
-use molt_discovery::catalog_generated::SyntaxMember;
 use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
 use molt_discovery::closed_world::scan::FunctionKind;
 use molt_discovery::closed_world::scope::CodeNameLayout;
-use molt_discovery::{Constant, Node, NodeId, Position};
+use molt_discovery::{Constant, Node, NodeId, Position, UnaryOp};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::frame_entry::FrameShape;
@@ -22,7 +22,6 @@ use molt_ir::{
 
 #[derive(Clone)]
 pub(in crate::source_bodies) struct TypeBinding {
-    pub(super) variadic: bool,
     pub(in crate::source_bodies) key: molt_discovery::symtable::BindingId,
     pub(in crate::source_bodies) value: String,
     pub(in crate::source_bodies) cell: String,
@@ -31,6 +30,13 @@ pub(in crate::source_bodies) struct TypeBinding {
 struct Annotations<'a> {
     qualname: Option<&'a str>,
     items: AnnotationItems<'a>,
+}
+
+/// The operand class of a constant, as the unary operators see it.
+enum Folded {
+    Integer,
+    Inexact,
+    Other,
 }
 
 enum AnnotationItems<'a> {
@@ -761,26 +767,16 @@ impl Emitter<'_> {
         let Node::Name { id: binding, .. } = self.tree.node(target) else {
             return Err(BodyRefusal::BindingStorage);
         };
-        let name = &self
-            .source
-            .type_evaluator(value)
-            .ok_or(BodyRefusal::EvaluatorPlan)?
-            .name;
-        let factory = self.syntax_member(SyntaxMember::Alias, pos);
         let params = self.type_parameters(parameters, position)?;
         let evaluator = self.type_value(value, &params)?;
         let args = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
         let tuple = self.emit_value(OpKind::TupleNew, args, pos);
-        let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
-        let module_key = self.string(molt_codegen_abi::NameId::DunderName.as_str());
-        let module = self.emit_value(OpKind::Index, [globals, module_key], pos);
-        let qualname = self.string(&self.type_qualname(name)?);
-        let simple = self.string(name);
-        let alias = self.emit_value(
-            OpKind::CallFunc,
-            [factory, simple, evaluator, tuple, module, qualname],
-            pos,
+        let name = self.string(
+            self.tree
+                .definition_name(site)
+                .ok_or(BodyRefusal::QualifiedName)?,
         );
+        let alias = self.runtime_call(RuntimeFn::TypeAlias, [name, tuple, evaluator], pos);
         self.store_declaration(target, binding, alias, position)
     }
 
@@ -793,72 +789,111 @@ impl Emitter<'_> {
             return Ok(Vec::new());
         }
         let pos = Some(position);
-        let factory = self.syntax_member(SyntaxMember::Parameter, pos);
+        // A bound or default can read any parameter, itself included. So every
+        // cell exists before the first evaluator captures one.
+        let missing = self.value(OpIR::new(OpKind::Missing), None).name;
         let mut params = Vec::with_capacity(parameters.len());
-        let mut evaluators = Vec::with_capacity(parameters.len());
         for &parameter in parameters {
-            let node = self.tree.node(parameter);
-            let (name, bound, default) = match node {
+            params.push(TypeBinding {
+                key: self.binding(parameter)?,
+                value: missing.clone(),
+                cell: self.runtime_call(RuntimeFn::CellNew, [missing.clone()], pos),
+            });
+        }
+        for (index, &parameter) in parameters.iter().enumerate() {
+            let (kind, bound, default) = match self.tree.node(parameter) {
                 Node::TypeVar {
-                    name,
                     bound,
                     default_value,
-                } => (name, *bound, *default_value),
-                Node::ParamSpec {
-                    name,
-                    default_value,
+                    ..
+                } => (TypeParameterKind::TypeVar, *bound, *default_value),
+                Node::ParamSpec { default_value, .. } => {
+                    (TypeParameterKind::ParamSpec, None, *default_value)
                 }
-                | Node::TypeVarTuple {
-                    name,
-                    default_value,
-                } => (name, None, *default_value),
+                Node::TypeVarTuple { default_value, .. } => {
+                    (TypeParameterKind::TypeVarTuple, None, *default_value)
+                }
                 Node::Module { .. }
                 | statements!()
                 | expressions!()
                 | auxiliary!()
                 | patterns!() => return Err(BodyRefusal::TypeParameterLayout),
             };
-            let spelling = self.string(name);
-            let kind = self.string(node.kind().as_str());
-            let value = self.emit_value(OpKind::CallFunc, [factory.clone(), spelling, kind], pos);
-            let cell = self.runtime_call(RuntimeFn::CellNew, [value.clone()], pos);
-            params.push(TypeBinding {
-                variadic: matches!(node, Node::TypeVarTuple { .. }),
-                key: self.binding(parameter)?,
-                value,
-                cell,
-            });
-            evaluators.push((bound, default));
-        }
-        // A bound or default may reference any parameter, including itself.
-        // Install lazy code only after all cells have been allocated.
-        let mut attach = None;
-        for (parameter, (bound, default)) in params.iter().zip(evaluators) {
-            if bound.is_none() && default.is_none() {
-                continue;
+            let name = self
+                .tree
+                .definition_name(parameter)
+                .ok_or(BodyRefusal::TypeParameterLayout)?;
+            let mut evaluators = [missing.clone(), missing.clone(), missing.clone()];
+            if let Some(expr) = bound {
+                let constraints = self.declares_constraints(expr)?;
+                evaluators[usize::from(constraints)] = self.type_value(expr, &params)?;
             }
-            let setter = attach
-                .get_or_insert_with(|| self.syntax_member(SyntaxMember::Evaluators, pos))
-                .clone();
-            let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
-            let (bound, constraints) = match bound {
-                Some(expr) if matches!(self.tree.node(expr), Node::Tuple { .. }) => {
-                    (none.clone(), self.type_value(expr, &params)?)
-                }
-                Some(expr) => (self.type_value(expr, &params)?, none.clone()),
-                None => (none.clone(), none.clone()),
-            };
-            let default = match default {
-                Some(expr) => self.type_value(expr, &params)?,
-                None => none,
-            };
-            self.emit_value(
-                OpKind::CallFunc,
-                [setter, parameter.value.clone(), bound, constraints, default],
+            if let Some(expr) = default {
+                evaluators[2] = self.type_value(expr, &params)?;
+            }
+            let [bound, constraints, default] = evaluators;
+            let kind = self.int(kind as i64);
+            let name = self.string(name);
+            let value = self.runtime_call(
+                RuntimeFn::TypeParameter,
+                [kind, name, bound, constraints, default],
                 pos,
             );
+            let cell = params[index].cell.clone();
+            self.runtime_call(RuntimeFn::CellSet, [cell, value.clone()], pos);
+            params[index].value = value;
         }
         Ok(params)
+    }
+
+    /// Whether `T: expression` lists constraints. Before 3.14 CPython folds
+    /// constants in the tree first (`ast_opt.c`), so a tuple of constants is
+    /// one constant, and that is a bound.
+    fn declares_constraints(&self, expression: NodeId) -> Lowered<bool> {
+        Ok(matches!(self.tree.node(expression), Node::Tuple { .. })
+            && (self.source.target().minor() >= 14 || self.folded(expression)?.is_none()))
+    }
+
+    /// The constant that CPython's tree optimizer makes of `expression`.
+    fn folded(&self, expression: NodeId) -> Lowered<Option<Folded>> {
+        Ok(match self.tree.node(expression) {
+            Node::Constant { value } => Some(match value {
+                Constant::Int(_) | Constant::True | Constant::False => Folded::Integer,
+                Constant::Float(_) | Constant::Complex(..) => Folded::Inexact,
+                Constant::Str(_) | Constant::Bytes(_) | Constant::None | Constant::Ellipsis => {
+                    Folded::Other
+                }
+            }),
+            Node::Name { id, .. } => (id.as_ref() == "__debug__").then_some(Folded::Integer),
+            Node::Tuple { elts, .. } => {
+                // One element that stays an expression decides the tuple.
+                let folds: Vec<_> = elts.iter().map(|&elt| self.folded(elt)).collect();
+                if folds.iter().any(|fold| matches!(fold, Ok(None))) {
+                    return Ok(None);
+                }
+                folds.into_iter().collect::<Lowered<Vec<_>>>()?;
+                Some(Folded::Other)
+            }
+            Node::UnaryOp { op, operand } => match (op, self.folded(*operand)?) {
+                (_, None) | (UnaryOp::Invert, Some(Folded::Inexact)) => None,
+                (UnaryOp::Not, Some(_)) => Some(Folded::Integer),
+                (_, Some(Folded::Other)) => None,
+                (_, folded) => folded,
+            },
+            // The value and its size decide these. Nothing here computes them.
+            Node::BinOp { left, right, .. }
+            | Node::Subscript {
+                value: left,
+                slice: right,
+                ..
+            } if ![*left, *right]
+                .iter()
+                .any(|&operand| matches!(self.folded(operand), Ok(None))) =>
+            {
+                return Err(BodyRefusal::syntax(self.tree, expression));
+            }
+            _ => None,
+        })
     }
 
     fn type_value(&mut self, expression: NodeId, parameters: &[TypeBinding]) -> Lowered<String> {
@@ -1089,7 +1124,10 @@ impl Emitter<'_> {
                     }
                 }
             } else {
-                emit.expression(expression)?
+                match emit.starred_item(expression)? {
+                    Some(item) => crate::source_bodies::Operand::owned(item),
+                    None => emit.expression(expression)?,
+                }
             };
             emit.exit(result, pos)
         })();
@@ -1198,6 +1236,17 @@ impl Emitter<'_> {
         self.push(OpIR::new(OpKind::EndIf), pos);
     }
 
+    /// A starred annotation or default unpacks exactly one item.
+    fn starred_item(&mut self, expression: NodeId) -> Lowered<Option<String>> {
+        let Node::Starred { value, .. } = self.tree.node(expression) else {
+            return Ok(None);
+        };
+        let value = self.captured_expression(*value)?;
+        Ok(self
+            .unpack_items(value.name, 1, None, self.tree.position(expression))
+            .next())
+    }
+
     fn annotation_mapping(
         &mut self,
         items: &[(&str, NodeId)],
@@ -1215,12 +1264,8 @@ impl Emitter<'_> {
                     .annotation_text(expr)
                     .ok_or(BodyRefusal::AnnotationText)?;
                 self.string(text)
-            } else if let Node::Starred { value, .. } = self.tree.node(expr) {
-                // A variadic annotation unpacks exactly one item.
-                let value = self.captured_expression(*value)?;
-                self.unpack_items(value.name, 1, None, self.tree.position(expr))
-                    .next()
-                    .expect("one unpack target")
+            } else if let Some(item) = self.starred_item(expr)? {
+                item
             } else {
                 self.captured_expression(expr)?.name
             };

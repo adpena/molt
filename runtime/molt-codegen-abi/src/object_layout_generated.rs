@@ -4109,6 +4109,32 @@ pub const BUILTIN_TYPE_TAGS_ABI: u64 = crate::fingerprint_words([
     BuiltinTypeTag::Complex as u64,
 ]);
 
+/// What a PEP 695 declaration makes.
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypeParameterKind {
+    TypeVar = 0,
+    ParamSpec = 1,
+    TypeVarTuple = 2,
+}
+
+impl TypeParameterKind {
+    pub const fn from_abi(kind: i64) -> Option<Self> {
+        match kind {
+            0 => Some(Self::TypeVar),
+            1 => Some(Self::ParamSpec),
+            2 => Some(Self::TypeVarTuple),
+            _ => None,
+        }
+    }
+}
+
+pub const TYPE_PARAMETER_KINDS_ABI: u64 = crate::fingerprint_words([
+    TypeParameterKind::TypeVar as u64,
+    TypeParameterKind::ParamSpec as u64,
+    TypeParameterKind::TypeVarTuple as u64,
+]);
+
 pub const METHOD_SITE_MAX_DEFAULTS: usize = 2;
 pub const METHOD_SITE_EMPTY_CLASS: u64 = 1;
 pub const METHOD_SITE_GENERIC_CLASS: u64 = 3;
@@ -7657,12 +7683,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8f5012610072f804;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x17555361eccd8c8b;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_8f5012610072f804_", $mode)
+        concat!("molt_generated_object_abi_17555361eccd8c8b_", $mode)
     };
 }

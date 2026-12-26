@@ -3705,7 +3705,7 @@ slice, so a new node kind, op meaning, region or exit fails to compile until it 
 | Family | Rows | Check |
 |---|---|---|
 | Node rules (`nodes::rules`) | 202 rules over 73 node kinds: 149 lowering, 53 refusal | exhaustive match; const assert that every kind has a rule |
-| Op meanings (`LoweringOp`) | 158; 150 map to an existing `OpCode` (with an `OpKind` origin where the carrier is `Copy`), 8 are `Emit::Missing` | const assert that every origin agrees with `kind_to_opcode_table` |
+| Op meanings (`LoweringOp`) | 158; each maps to an existing `OpCode` (with an `OpKind` origin where the carrier is `Copy`) or to a typed runtime entry (`Emit::Runtime`) | const assert that every origin agrees with `kind_to_opcode_table` |
 | Refusals (`RefusalKind`) | 64: 58 errors, 6 warnings, with CPython-exact text per minor | messages checked against 3.12.16, 3.13.18, 3.14.10 and 3.15.2 |
 | Regions (`region_exit`) | 13 regions x 7 exits = 91 cells over 29 actions | total tuple match |
 | Binding (`binding_route`) | 7 storage routes over the symbol table's scope, block, context and class view | total match |
@@ -3720,15 +3720,14 @@ Rows dropped as accidents of the Python frontend, with the reason:
 - Four parallel region stacks (loops, handlers, finally, with): one region stack and one table.
 - About 253 frontend op spellings fold to 158 meanings; one frontend spelling per alias is gone.
 
-The seven `Emit::Missing` meanings (`MatchSequenceTest`, `MatchMappingTest`, `MatchKeys`,
-`MatchClass`, `TemplateBuild`, `TypeAliasNew`, `TypeParamNew`) each become one late-TIR primitive
-in `op_kinds.toml` that every backend lowers, ordered by a census of CPython's pinned Lib and
-SQLGlot. 2026-12-07 census, sites/files, pinned 3.15.2 Lib (1,100 parsed files) then
-SQLGlot (184): `UnpackStar` 34/17, 17/10; `MatchClass` 74/5, 0; `TypeAliasNew` 23/6, 0;
-`MatchMappingTest` and `MatchKeys` 18/1, 0; `MatchSequenceTest` 7/1, 0; `TypeParamNew` 6/2, 0;
-`TemplateBuild` 3/3, 0. `UnpackStar` went first, the widest spread and the only SQLGlot use: it
-is now the `UnpackStar` primitive (CPython `UNPACK_EX`), whose `StarShape` payload holds the
-target count before the star; the results are the arity authority, as for `UnpackSequence`.
+Six meanings lower to a typed boxed call over the shared native and Wasm ABI (`Emit::Runtime`):
+`MatchSequenceTest`, `MatchMappingTest`, `MatchKeys`, `MatchClass`, `TypeAliasNew` (`RuntimeFn::TypeAlias`)
+and `TypeParamNew` (`RuntimeFn::TypeParameter`). Their work is an allocation or a protocol call, so a
+TIR primitive would give the backends nothing to select. A generic class also makes its implicit base
+in the type-parameter scope (`RuntimeFn::GenericBase`). It is a separate entry because it calls
+`typing._GenericAlias`, which a program can replace. `UnpackStar` is a TIR primitive (CPython
+`UNPACK_EX`), whose `StarShape` payload holds the target count before the star; the results are the
+arity authority, as for `UnpackSequence`. No meaning lacks an emission.
 
 ### Facts born in the front half
 

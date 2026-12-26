@@ -68,10 +68,13 @@ impl PrivateNames<'_> {
         let Some(mangled) = self.mangle(name) else {
             return;
         };
-        let (Node::ClassDef { name, .. } | Node::FunctionDef { name, .. }) =
-            &mut self.tree.nodes[id.index()]
+        let (Node::ClassDef { name, .. }
+        | Node::FunctionDef { name, .. }
+        | Node::TypeVar { name, .. }
+        | Node::ParamSpec { name, .. }
+        | Node::TypeVarTuple { name, .. }) = &mut self.tree.nodes[id.index()]
         else {
-            unreachable!("definition name belongs to a class or function");
+            unreachable!("definition name belongs to a class, function or type parameter");
         };
         let original = std::mem::replace(name, mangled);
         self.tree.definition_names.insert(id, original);
@@ -280,16 +283,9 @@ impl PrivateNames<'_> {
             | Node::ParamSpec { name, .. }
             | Node::TypeVarTuple { name, .. } => {
                 if let Some(parameters) = &mut self.type_parameters {
-                    parameters.insert(name);
+                    parameters.insert(name.clone());
                 }
-                self.resolve_node(id, |this, node| {
-                    if let Node::TypeVar { name, .. }
-                    | Node::ParamSpec { name, .. }
-                    | Node::TypeVarTuple { name, .. } = node
-                    {
-                        this.resolve(name);
-                    }
-                });
+                self.resolve_definition(id, &name);
                 self.generic(id);
             }
             Node::TypeAlias {
@@ -297,6 +293,11 @@ impl PrivateNames<'_> {
                 type_params,
                 value,
             } => {
+                if let Node::Name { id: alias, .. } = self.tree.node(name).clone()
+                    && self.mangle(&alias).is_some()
+                {
+                    self.tree.definition_names.insert(id, alias);
+                }
                 self.visit(name);
                 self.type_parameter_bindings(&type_params);
                 self.visit(value);

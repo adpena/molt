@@ -25,8 +25,8 @@ use crate::object::{
 };
 use crate::*;
 use molt_codegen_abi::{
-    TypingAliasPayload as Alias, TypingMember as Member, TypingParameterPayload as Parameter,
-    TypingSinglePayload as Single,
+    TypeParameterKind, TypingAliasPayload as Alias, TypingMember as Member,
+    TypingParameterPayload as Parameter, TypingSinglePayload as Single,
 };
 use molt_runtime_core::ProtectedRuntimeValue as Owned;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -533,6 +533,96 @@ pub(crate) fn molt_typing_types_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 }
 pub(crate) fn molt_typing_idfunc_attached_body(_py: &crate::PyToken<'_>, x_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, { retain(py, x_bits) })
+}
+/// A parameter with all its evaluators, as its declaration makes it. An absent
+/// operand is the missing value. The syntax always infers the variance.
+pub(crate) fn molt_type_parameter_attached_body(
+    _py: &crate::PyToken<'_>,
+    kind: u64,
+    name: u64,
+    evaluate_bound: u64,
+    evaluate_constraints: u64,
+    evaluate_default: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let kind = match to_i64(obj_from_bits(kind)).and_then(TypeParameterKind::from_abi) {
+            Some(TypeParameterKind::TypeVar) => TypeVar,
+            Some(TypeParameterKind::ParamSpec) => ParamSpec,
+            Some(TypeParameterKind::TypeVarTuple) => TypeVarTuple,
+            None => {
+                return raise_exception(py, BuiltinExc::SystemError, "unknown type parameter kind");
+            }
+        };
+        let missing = missing_bits(py);
+        let no = MoltObject::from_bool(false).bits();
+        publish(
+            py,
+            kind,
+            Payload::Parameter(Parameter {
+                name,
+                covariant: no,
+                contravariant: no,
+                infer_variance: MoltObject::from_bool(true).bits(),
+                bound: missing,
+                constraints: missing,
+                default_value: missing,
+                evaluate_bound,
+                evaluate_constraints,
+                evaluate_default,
+            }),
+        )
+    })
+}
+/// The alias of a `type` statement. Its module is the evaluator's at each read.
+/// Its qualified name is a copy, and it exists from 3.15 on.
+pub(crate) fn molt_type_alias_attached_body(
+    _py: &crate::PyToken<'_>,
+    name: u64,
+    type_params: u64,
+    evaluate_value: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let qualname = if runtime_target_minor(py) < 15 {
+            Some(Owned::retain(py.core_token(), name))
+        } else {
+            get(py, evaluate_value, NameId::DunderQualname)
+        };
+        let Some(qualname) = qualname else {
+            return none();
+        };
+        let missing = missing_bits(py);
+        publish(
+            py,
+            Class::Alias,
+            Payload::Alias(Alias {
+                name,
+                qualname: qualname.bits(),
+                module: missing,
+                type_params,
+                value: missing,
+                evaluate_value,
+            }),
+        )
+    })
+}
+/// The implicit base of a generic class. It calls the current
+/// `typing._GenericAlias` with the runtime's own `Generic`.
+pub(crate) fn molt_generic_base_attached_body(_py: &crate::PyToken<'_>, params: u64) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let Some(params) = unpack_parameters(py, params).and_then(|bits| owned(py, bits)) else {
+            return none();
+        };
+        let generic = Class::Generic.class(py);
+        if generic == 0 || exception_pending(py) {
+            return none();
+        }
+        typing_call(
+            py,
+            NameId::PrivateGenericAlias,
+            &[generic, params.bits()],
+            none(),
+        )
+    })
 }
 include!("../../attached_exports_generated/builtins/types/typing.rs");
 

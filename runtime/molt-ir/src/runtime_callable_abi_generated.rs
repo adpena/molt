@@ -18971,6 +18971,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_generic_alias_type_new__molt_context_b975588d9db84349",
         },
+        "molt_generic_base" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_generic_base__molt_context_b975588d9db84349",
+        },
         "molt_generic_hash" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Boundary,
             physical_symbol: "molt_generic_hash",
@@ -26763,6 +26767,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Boundary,
             physical_symbol: "molt_tuple_richcompare",
         },
+        "molt_type_alias" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_type_alias__molt_context_b975588d9db84349",
+        },
         "molt_type_builtin" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_type_builtin__molt_context_b975588d9db84349",
@@ -26810,6 +26818,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_type_of" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_type_of__molt_context_b975588d9db84349",
+        },
+        "molt_type_parameter" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_type_parameter__molt_context_b975588d9db84349",
         },
         "molt_type_prepare" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

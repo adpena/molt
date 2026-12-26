@@ -3361,6 +3361,41 @@ def render_rust_builtin_type_tags(data: dict) -> str:
     )
 
 
+def render_rust_type_parameter_kinds(data: dict) -> str:
+    kinds = data["type_parameter_kinds"]["kinds"]
+    if len(set(kinds)) != len(kinds) or not all(
+        re.fullmatch(r"[A-Z][A-Za-z0-9]*", kind) for kind in kinds
+    ):
+        raise WasmAbiManifestError("invalid type parameter kinds")
+    return "\n".join(
+        [
+            "/// What a PEP 695 declaration makes.",
+            "#[repr(i64)]",
+            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+            "pub enum TypeParameterKind {",
+            *(f"    {kind} = {index}," for index, kind in enumerate(kinds)),
+            "}",
+            "",
+            "impl TypeParameterKind {",
+            "    pub const fn from_abi(kind: i64) -> Option<Self> {",
+            "        match kind {",
+            *(
+                f"            {index} => Some(Self::{kind}),"
+                for index, kind in enumerate(kinds)
+            ),
+            "            _ => None,",
+            "        }",
+            "    }",
+            "}",
+            "",
+            "pub const TYPE_PARAMETER_KINDS_ABI: u64 = crate::fingerprint_words([",
+            *(f"    TypeParameterKind::{kind} as u64," for kind in kinds),
+            "]);",
+            "",
+        ]
+    )
+
+
 def render_python_builtin_type_tags(data: dict) -> str:
     rows = _builtin_type_tags(data)
     return "\n".join(

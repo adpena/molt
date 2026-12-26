@@ -1202,6 +1202,7 @@ pub enum RuntimeFn {
     GeneratorThrow,
     GeneratorThrowMethod,
     GenericAliasNew,
+    GenericBase,
     GetAttrGeneric,
     GetAttrName,
     GetAttrNameDefault,
@@ -2773,10 +2774,12 @@ pub enum RuntimeFn {
     TupleGetitem,
     TupleGetitemBorrowed,
     TupleIndex,
+    TypeAlias,
     TypeCall,
     TypeInit,
     TypeNew,
     TypeOf,
+    TypeParameter,
     TypesBootstrap,
     TypesCellContentsDelete,
     TypesCellContentsGet,
@@ -4051,6 +4054,7 @@ impl RuntimeFn {
         Self::GeneratorThrow,
         Self::GeneratorThrowMethod,
         Self::GenericAliasNew,
+        Self::GenericBase,
         Self::GetAttrGeneric,
         Self::GetAttrName,
         Self::GetAttrNameDefault,
@@ -5622,10 +5626,12 @@ impl RuntimeFn {
         Self::TupleGetitem,
         Self::TupleGetitemBorrowed,
         Self::TupleIndex,
+        Self::TypeAlias,
         Self::TypeCall,
         Self::TypeInit,
         Self::TypeNew,
         Self::TypeOf,
+        Self::TypeParameter,
         Self::TypesBootstrap,
         Self::TypesCellContentsDelete,
         Self::TypesCellContentsGet,
@@ -5829,7 +5835,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2845;
+    pub const COUNT: usize = 2848;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -23646,6 +23652,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
             key: 0xFFFFFF6E9E68FA67,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_generic_base",
+        linker_symbol: "molt_generic_base__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
@@ -49718,6 +49738,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_type_alias",
+        linker_symbol: "molt_type_alias__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 3,
+        param_types: PARAMS_WWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_type_call",
         linker_symbol: "molt_type_call__molt_context_b975588d9db84349",
         context: RuntimeExecutionContext::Attached,
@@ -49778,6 +49812,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Helper,
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_type_parameter",
+        linker_symbol: "molt_type_parameter__molt_context_b975588d9db84349",
+        context: RuntimeExecutionContext::Attached,
+        params: 5,
+        param_types: PARAMS_WWWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53303,7 +53351,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "f864bcda109c92e6c3a10882fa7499b3f2a372cb33b80c70258472a3f967dfec";
+    "16804c909792db8d1e35a1b28fb883ccf7697b2b17e315a0ba3387b3b3d2017a";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

@@ -977,22 +977,12 @@ pub const TEMPLATE_MODULE: &str = "string.templatelib";
 pub const TYPE_PARAMETERS: &str = "__type_params__";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyntaxMember {
-    Parameter,
-    Evaluators,
-    Alias,
-    Generic,
-    Unpack,
     Template,
     Interpolation,
 }
 impl SyntaxMember {
     pub const fn binding(self) -> (&'static str, &'static str) {
         match self {
-            Self::Parameter => (TYPING_MODULE, "_molt_type_param"),
-            Self::Evaluators => (TYPING_MODULE, "_molt_type_param_set_evaluators"),
-            Self::Alias => (TYPING_MODULE, "_molt_type_alias"),
-            Self::Unpack => (TYPING_MODULE, "Unpack"),
-            Self::Generic => (TYPING_MODULE, "Generic"),
             Self::Template => (TEMPLATE_MODULE, "Template"),
             Self::Interpolation => (TEMPLATE_MODULE, "Interpolation"),
         }

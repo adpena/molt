@@ -2381,6 +2381,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_await_iterator_poll": ("asyncio.futures",),
     "molt_copyreg_reduce_ex": ("copyreg",),
     "molt_email_utils_parsedate_to_datetime": ("datetime",),
+    "molt_generic_base": ("typing",),
     "molt_gpu_tensor__tensor_scatter_rows": ("molt.gpu.tensor",),
     "molt_gpu_tensor__tensor_take_rows": ("molt.gpu.tensor",),
     "molt_gpu_tensor__zeros": ("molt.gpu.tensor",),
@@ -2402,7 +2403,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0xb8fcc556e6db543b
+RUNTIME_ROOTS_FINGERPRINT = 0xd977904eb4e12769
 INTRINSIC_MANIFEST_FINGERPRINT = 0x7764dff332395d51
 
 

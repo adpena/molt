@@ -147,7 +147,7 @@ impl RuntimeRoot {
                 "molt_importlib_import_transaction",
                 "the completion of _frozen_importlib",
             ],
-            RuntimeRoot::Typing => &["molt_typing_types"],
+            RuntimeRoot::Typing => &["molt_generic_base", "molt_typing_types"],
             RuntimeRoot::Zipimport => &[
                 "molt_importlib_import_transaction",
                 "molt_importlib_zip_path_hook",
@@ -203,7 +203,7 @@ impl RuntimeRoot {
 
 /// Stamped into the module registry header; install refuses a runtime
 /// whose loader dependencies differ.
-pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xb8fcc556e6db543b;
+pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xd977904eb4e12769;
 impl crate::RuntimeCallable {
     pub const MOLT_OBJECT_REDUCE_MEMBER: crate::NameId = crate::NameId::DunderReduce;
     pub const MOLT_OBJECT_REDUCE_EX_MEMBER: crate::NameId = crate::NameId::DunderReduceEx;

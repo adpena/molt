@@ -1508,6 +1508,10 @@ DisallowInstantiation = 25
 AbstractSyntaxNode = 26
 NativeState = 27
 
+[type_parameter_kinds]
+# What a PEP 695 declaration makes. Operand 0 of `molt_type_parameter`.
+kinds = ["TypeVar", "ParamSpec", "TypeVarTuple"]
+
 [builtin_type_tags]
 # Frontend-emitted class queries first, followed by runtime-only query results.
 retired = [16]
@@ -1755,7 +1759,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "8f5012610072f804"
+fingerprint = "17555361eccd8c8b"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -3082,6 +3086,25 @@ name = "match_class"
 boxed_call = true
 type = 6
 runtime_name = "molt_match_class"
+
+[[import]]
+name = "type_parameter"
+boxed_call = true
+type = 10
+runtime_name = "molt_type_parameter"
+
+[[import]]
+name = "type_alias"
+boxed_call = true
+type = 4
+runtime_name = "molt_type_alias"
+
+[[import]]
+name = "generic_base"
+boxed_call = true
+type = 2
+runtime_name = "molt_generic_base"
+runtime_roots = ["typing"]
 
 [[import]]
 name = "isinstance"

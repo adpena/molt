@@ -1857,13 +1857,8 @@ def render_discovery_rust(schema: Schema) -> str:
         f'pub const TEMPLATE_MODULE: &str = "{template.module}";\n'
         f'pub const TYPE_PARAMETERS: &str = "{registry["DunderTypeParams"]}";\n'
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
-        "pub enum SyntaxMember { Parameter, Evaluators, Alias, Generic, Unpack, Template, Interpolation }\n"
+        "pub enum SyntaxMember { Template, Interpolation }\n"
         "impl SyntaxMember { pub const fn binding(self) -> (&'static str, &'static str) { match self {\n"
-        f'Self::Parameter => (TYPING_MODULE, "{typing.parameter}"),\n'
-        f'Self::Evaluators => (TYPING_MODULE, "{typing.evaluators}"),\n'
-        f'Self::Alias => (TYPING_MODULE, "{typing.alias}"),\n'
-        f'Self::Unpack => (TYPING_MODULE, "{typing.unpack}"),\n'
-        f'Self::Generic => (TYPING_MODULE, "{registry["Generic"]}"),\n'
         f'Self::Template => (TEMPLATE_MODULE, "{template.template}"),\n'
         f'Self::Interpolation => (TEMPLATE_MODULE, "{template.interpolation}"),\n'
         "} } }\n"

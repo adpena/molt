@@ -1298,7 +1298,16 @@ def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
     lines.append(
         "pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {\nmatch self {\n"
     )
+    # Only compiled code calls a boxed entry without a callable arity. It has
+    # no RuntimeCallable, so its roots reach the registry alone.
+    compiled_only = {
+        row.get("runtime_name")
+        for row in tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))["import"]
+        if row.get("boxed_call") and "callable_arity" not in row
+    }
     for symbol, targets in declarations.items():
+        if symbol in compiled_only:
+            continue
         targets_rs = ", ".join(
             f"RuntimeRoot::{runtime_root_variant(root)}" for root in targets
         )
