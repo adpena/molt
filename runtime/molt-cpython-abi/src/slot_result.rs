@@ -7,8 +7,9 @@
 //! per-method texts below, with C's `%.Ns` widths. Molt objects
 //! (molt-runtime) and native objects (this crate) raise the same errors, so
 //! both format them here; each caller names the types the way the target
-//! version does ([`SlotTypeNames`]). Names are bytes, so a class name with a
-//! lone surrogate reaches the message as CPython's `%U` keeps it.
+//! version does ([`SlotTypeNames`]). Names are bytes, so a
+//! `__qualname__` with a lone surrogate reaches the 3.15 message as `%T` keeps
+//! it. The earlier texts decode the C string `tp_name`.
 
 use molt_codegen_abi::NameId;
 use molt_lang_obj_model::TypeNameForm;
@@ -400,19 +401,26 @@ mod tests {
         );
     }
 
-    /// A name with a lone surrogate (UTF-8-encoded as CPython stores it)
-    /// reaches the text unchanged; only a name over the legacy width is cut.
+    /// Before 3.15 the name is the C string `tp_name`. `%s` decodes it, and
+    /// each byte that is no UTF-8 becomes U+FFFD. Only a static C type can hold
+    /// such a name: CPython 3.12 to 3.15 refuse it in `type()`, in a write of
+    /// `__name__` and in `PyType_FromSpec`. From 3.15 `%T` takes str objects, so
+    /// a lone surrogate of `__qualname__` stays.
     #[test]
-    fn names_keep_their_bytes() {
+    fn a_c_name_is_decoded_and_a_full_name_keeps_its_bytes() {
+        let names_of = |actual| SlotTypeNames {
+            owner: b"O",
+            actual,
+        };
         let surrogate = b"B\xed\xb0\x80";
-        let message = SlotResult::Str.type_error(
-            false,
-            SlotTypeNames {
-                owner: b"O",
-                actual: surrogate,
-            },
+        assert_eq!(
+            text(SlotResult::Str.type_error(false, names_of(surrogate))),
+            "__str__ returned non-string (type B\u{fffd}\u{fffd}\u{fffd})"
         );
-        assert_eq!(message, b"__str__ returned non-string (type B\xed\xb0\x80)");
+        assert_eq!(
+            SlotResult::Str.type_error(true, names_of(surrogate)),
+            b"O.__str__() must return a str, not B\xed\xb0\x80"
+        );
         let long = "x".repeat(60);
         let message = SlotResult::Float.type_error(false, names(&long, "int"));
         assert!(text(message).starts_with(&format!("{}.__float__", "x".repeat(50))));

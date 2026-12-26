@@ -3006,25 +3006,45 @@ mod float_conversion_tests {
             let unrelated = conversion_class(py, builtin_classes(py).object, true, false);
             let value = plain_instance(py, unrelated);
             reset_callbacks(MoltObject::from_float(1.25).bits(), false);
-            for descriptor in [
-                crate::molt_float_float,
-                crate::molt_float_conjugate,
-                crate::molt_float_is_integer,
-                crate::molt_float_as_integer_ratio,
-                crate::molt_float_hex,
+            // The call of the descriptor refuses the receiver. The body behind it
+            // asks no more, so the test calls what Python calls. The texts are
+            // those of CPython 3.12 to 3.15.
+            for (method, message) in [
+                (
+                    "__float__",
+                    "descriptor '__float__' requires a 'float' object but received a \
+                     'FloatConversionContract'",
+                ),
+                (
+                    "conjugate",
+                    "descriptor 'conjugate' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
+                (
+                    "is_integer",
+                    "descriptor 'is_integer' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
+                (
+                    "as_integer_ratio",
+                    "descriptor 'as_integer_ratio' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
+                (
+                    "hex",
+                    "descriptor 'hex' for 'float' objects doesn't apply to a \
+                     'FloatConversionContract' object",
+                ),
             ] {
-                let result = unsafe { descriptor(py.attached_context(), value) };
-                assert!(exception_pending(py));
-                let error =
-                    crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
-                assert!(crate::builtins::exceptions::exception_matches_kind(
-                    py,
-                    error,
-                    crate::BuiltinExc::TypeError
-                ));
-                clear_exception(py);
-                dec_ref_bits(py, error);
-                dec_ref_bits(py, result);
+                let name = dynamic_attr_name_bits(py, method.as_bytes()).unwrap();
+                let descriptor =
+                    crate::molt_get_attr_name_attached_body(py, builtin_classes(py).float, name);
+                assert!(!exception_pending(py));
+                let result = unsafe { crate::call_callable1(py, descriptor, value) };
+                assert_error(py, crate::BuiltinExc::TypeError, message);
+                for bits in [name, descriptor, result] {
+                    dec_ref_bits(py, bits);
+                }
             }
             assert_eq!(FLOAT_CALLS.load(Ordering::SeqCst), 0);
             reset_callbacks(0, false);
