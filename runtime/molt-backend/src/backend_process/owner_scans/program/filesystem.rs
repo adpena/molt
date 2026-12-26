@@ -32,10 +32,7 @@ use molt_source_capture::SourceCapture;
 use crate::backend_process::stdlib_members_generated::{Member, frozen_sources, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
 use diagnostic::refused_row;
-pub(super) use diagnostic::{
-    SourceDiagnostic, SyntaxDiagnostic, SyntaxErrorArgs, SyntaxErrorKind, SyntaxLocation,
-    SyntaxOverride,
-};
+pub(super) use diagnostic::{SourceDiagnostic, SyntaxDiagnostic, SyntaxErrorArgs, SyntaxErrorKind};
 use text_bodies::ProgramTextSources;
 
 use super::{
