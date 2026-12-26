@@ -2,7 +2,7 @@ use super::*;
 use crate::RuntimeName;
 use crate::object::builders::PtrDropGuard;
 
-/// An attribute or comparison result transfers one owned reference. Keep that
+/// An attribute result transfers one owned reference. Keep that
 /// ownership explicit across every later descriptor callback.
 pub(super) struct DcValue<'guard> {
     pub(super) bits: u64,

@@ -3617,7 +3617,7 @@ The run prints the time and the size of the library document, the steps and the 
 
 | Slice | Needs | Ends when |
 | --- | --- | --- |
-| **1. Delete the ten dead intrinsics. Built,** 2026-12-26. See "What goes" | Nothing | `cargo check` passes. No test has run |
+| **1. Delete the ten dead intrinsics. Built,** 2026-12-26. See "What goes" | Nothing | The Rust tests and the data class programs give what they give on main |
 | **2. A literal text over the globals of a module, with locals of its own** | Nothing | The programs of that section equal CPython on the four versions, native and WASM |
 | **3. The judge experiment** on the 50 Lib classes | `lane/native-typing-ast-3`, a provider of `_sre` (HF-1350), items 2 to 4 of the judge in the test host, the farm | The table above has a row |
 | **4. Class statements that are library-only,** and `make_dataclass` and `namedtuple` of known arguments | 2 and 3; item 5; the native statements | A data class of the Lib equals CPython on each version |
