@@ -3404,6 +3404,7 @@ macro_rules! attached_word_targets {
         OperatorImod(a0, a1) -> u64 = "molt_operator_imod__molt_context_b975588d9db84349",
         OperatorImul(a0, a1) -> u64 = "molt_operator_imul__molt_context_b975588d9db84349",
         OperatorIndex(a0) -> u64 = "molt_operator_index__molt_context_b975588d9db84349",
+        OperatorIndexof(a0, a1) -> u64 = "molt_operator_indexof__molt_context_b975588d9db84349",
         OperatorInvert(a0) -> u64 = "molt_operator_invert__molt_context_b975588d9db84349",
         OperatorIor(a0, a1) -> u64 = "molt_operator_ior__molt_context_b975588d9db84349",
         OperatorIpow(a0, a1) -> u64 = "molt_operator_ipow__molt_context_b975588d9db84349",

@@ -20,10 +20,8 @@ use crate::c_api::{c_dict_storage, new_set_from_iterable};
 use crate::object::class_storage::{
     ClassDeclaration, ClassSlotPolicy, class_declare, class_declares,
 };
-use crate::object::iterable::OwnedIterator;
 use crate::object::ops::dict_read_backing_bits;
 use crate::object::ops_arith::union_slot_result;
-use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
 use crate::object::ops_dict::{DictSnapshotKind, dict_snapshot};
 use crate::object::ops_format::{ReprGuard, string_obj_bytes};
 use crate::object::ops_hash::HashContext;
@@ -182,23 +180,7 @@ impl<'a, 'py> Names<'a, 'py> {
 
     /// `PySequence_Index`, which iterates.
     fn index(&self, name: u64) -> Option<usize> {
-        let mut names = OwnedIterator::new(self.py, self.value.bits())?;
-        let mut index = 0;
-        while let Some(candidate) = names.next().ok()? {
-            let candidate = owned(self.py, candidate)?;
-            let candidate = obj_from_bits(candidate.bits());
-            match compare_object_eq_bool(self.py, candidate, obj_from_bits(name)) {
-                CompareBoolOutcome::True => return Some(index),
-                CompareBoolOutcome::Error => return None,
-                CompareBoolOutcome::False | CompareBoolOutcome::NotComparable => {}
-            }
-            index += 1;
-        }
-        raise_exception(
-            self.py,
-            BuiltinExc::ValueError,
-            "sequence.index(x): x not in sequence",
-        )
+        crate::object::iterable::position(self.py, self.value.bits(), name)
     }
 }
 
@@ -680,7 +662,12 @@ fn complete(
     let builtins = builtin_classes(py);
     let expr_context = node_type(py, schema::EXPR_CONTEXT)?;
     let soon = b" This will become an error in Python 3.15.";
-    let missing = NameSet::new(py, None)?;
+    // From 3.15 the absent names go into one error. Older versions warn for each.
+    let missing = if minor >= 15 {
+        Some(NameSet::new(py, None)?)
+    } else {
+        None
+    };
     for &name in remaining.names()?.iter() {
         let Some(kind) = entry(py, types.bits(), name)? else {
             let absent = b" is missing from ";
@@ -705,7 +692,7 @@ fn complete(
             set_attribute(py, node, name, empty.bits())?;
         } else if kind == expr_context {
             set_attribute(py, node, name, load(py)?)?;
-        } else if minor >= 15 {
+        } else if let Some(missing) = &missing {
             missing.add(name)?;
         } else {
             warn(
@@ -720,10 +707,10 @@ fn complete(
             )?;
         }
     }
-    let count = missing.len();
-    if count == 0 {
+    let Some(missing) = missing.filter(|missing| missing.len() > 0) else {
         return Some(());
-    }
+    };
+    let count = missing.len();
     // The count is of the set, and the list is of `_fields`. A repeated name
     // gets the text that CPython gives it.
     let mut list = Vec::new();

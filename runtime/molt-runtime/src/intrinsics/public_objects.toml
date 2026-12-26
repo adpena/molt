@@ -1480,6 +1480,13 @@ qualname = "countOf"
 module = "_operator"
 bindings = ["_operator.countOf"]
 
+[object.molt_operator_indexof]
+kind = "builtin_function_or_method"
+name = "indexOf"
+qualname = "indexOf"
+module = "_operator"
+bindings = ["_operator.indexOf"]
+
 [object.molt_operator_delitem]
 kind = "builtin_function_or_method"
 name = "delitem"
@@ -2280,15 +2287,6 @@ module = "_operator"
 bindings = ["_operator.call"]
 producer = "compiled"
 publisher = "_operator.call"
-
-[object.molt_operator_index_of]
-kind = "builtin_function_or_method"
-name = "indexOf"
-qualname = "indexOf"
-module = "_operator"
-bindings = ["_operator.indexOf"]
-producer = "compiled"
-publisher = "_operator.indexOf"
 
 [object.molt_weakref_count]
 kind = "builtin_function_or_method"

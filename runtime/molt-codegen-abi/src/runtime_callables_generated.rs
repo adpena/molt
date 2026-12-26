@@ -2099,6 +2099,7 @@ pub enum RuntimeCallable {
     molt_operator_imod = 0xFFFFFFF4D02E27B0,
     molt_operator_imul = 0xFFFFFFB13453C003,
     molt_operator_index = 0xFFFFFF5379B42DB1,
+    molt_operator_indexof = 0xFFFFFFFDB5AE3354,
     molt_operator_invert = 0xFFFFFFBF32AC5D2C,
     molt_operator_ior = 0xFFFFFF69C64F5014,
     molt_operator_ipow = 0xFFFFFF9F068E7D97,
@@ -5537,6 +5538,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_operator_imod.key() == runtime_callable_key("molt_operator_imod"));
     assert!(RuntimeCallable::molt_operator_imul.key() == runtime_callable_key("molt_operator_imul"));
     assert!(RuntimeCallable::molt_operator_index.key() == runtime_callable_key("molt_operator_index"));
+    assert!(RuntimeCallable::molt_operator_indexof.key() == runtime_callable_key("molt_operator_indexof"));
     assert!(RuntimeCallable::molt_operator_invert.key() == runtime_callable_key("molt_operator_invert"));
     assert!(RuntimeCallable::molt_operator_ior.key() == runtime_callable_key("molt_operator_ior"));
     assert!(RuntimeCallable::molt_operator_ipow.key() == runtime_callable_key("molt_operator_ipow"));

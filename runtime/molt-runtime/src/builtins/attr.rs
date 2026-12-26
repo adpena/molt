@@ -9,6 +9,7 @@ pub(crate) use class_cache::ClassLookupCache;
 #[cfg(test)]
 mod foreign_descriptor_tests;
 use crate::builtins::functions::native_callable::NativeCallableSpec;
+use crate::object::ops::{dict_get_with_hash_in_place, dict_key_hash};
 use std::cell::RefCell;
 
 use molt_obj_model::{ExceptionTypedField, MoltObject};
@@ -829,15 +830,20 @@ pub(crate) unsafe fn class_namespace_lookup_raw(
     class: *mut u8,
     name: u64,
 ) -> Result<Option<u64>, ()> {
-    unsafe { class_namespace_lookup_stage(py, class, name).map_err(|_| ()) }
+    unsafe {
+        let hash = dict_key_hash(py, name).ok_or(())?;
+        class_namespace_lookup_stage(py, class, name, hash).map_err(|_| ())
+    }
 }
 
 /// Borrow one member of the actual declaring namespace. Native declarations
-/// materialize only the requested name into that same dictionary.
+/// materialize only the requested name into that same dictionary. `hash` is
+/// the name's: an MRO walk asks a name of a `str` subclass for it only once.
 unsafe fn class_namespace_lookup_stage(
     py: &PyToken<'_>,
     class: *mut u8,
     name: u64,
+    hash: u64,
 ) -> Result<Option<u64>, ClassNamespaceFailure> {
     unsafe {
         crate::gil_assert();
@@ -852,7 +858,7 @@ unsafe fn class_namespace_lookup_stage(
         if object_type_id(dictionary) != TYPE_ID_DICT {
             return Ok(None);
         }
-        if let Some(value) = dict_get_in_place(py, dictionary, name)
+        if let Some(value) = dict_get_with_hash_in_place(py, dictionary, name, hash)
             .map_err(|()| ClassNamespaceFailure::Dictionary)?
         {
             return Ok(Some(value));
@@ -967,6 +973,10 @@ unsafe fn resolve_class_namespace_mro(
         if name == 0 {
             return Err(());
         }
+        let Some(hash) = dict_key_hash(py, name) else {
+            crate::clear_exception(py);
+            return Ok(MroResolution::DictionaryFailure);
+        };
         if let Some(mro) = class_mro_pinned(py, class) {
             for bits in mro.iter() {
                 let Some(owner) = obj_from_bits(*bits).as_ptr() else {
@@ -975,7 +985,7 @@ unsafe fn resolve_class_namespace_mro(
                 if object_type_id(owner) != TYPE_ID_TYPE {
                     continue;
                 }
-                if let Some(value) = match class_namespace_lookup_stage(py, owner, name) {
+                if let Some(value) = match class_namespace_lookup_stage(py, owner, name, hash) {
                     Ok(value) => value,
                     Err(ClassNamespaceFailure::Dictionary) => {
                         // _PyType_Lookup stops the MRO and clears a probing error;
@@ -992,7 +1002,7 @@ unsafe fn resolve_class_namespace_mro(
         }
         let mut current = class;
         for _ in 0..=64 {
-            if let Some(value) = match class_namespace_lookup_stage(py, current, name) {
+            if let Some(value) = match class_namespace_lookup_stage(py, current, name, hash) {
                 Ok(value) => value,
                 Err(ClassNamespaceFailure::Dictionary) => {
                     // _PyType_Lookup stops the MRO and clears a probing error;

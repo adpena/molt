@@ -63,6 +63,7 @@ install_registry({{
     "molt_operator_setitem": lambda a, b, c: a.__setitem__(b, c),
     "molt_operator_delitem": lambda a, b: a.__delitem__(b),
     "molt_operator_countof": lambda a, b: list(a).count(b),
+    "molt_operator_indexof": lambda a, b: list(a).index(b),
     "molt_operator_length_hint": lambda a: len(a),
     "molt_operator_concat": lambda a, b: a + b,
     "molt_operator_iconcat": lambda a, b: a.__iadd__(b),

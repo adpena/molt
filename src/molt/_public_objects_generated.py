@@ -731,6 +731,9 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_operator_countof": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "countOf", "countOf", "_operator"
     ),
+    "molt_operator_indexof": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "indexOf", "indexOf", "_operator"
+    ),
     "molt_operator_delitem": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "delitem", "delitem", "_operator"
     ),
@@ -1111,9 +1114,6 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     ),
     "molt_operator_call": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "call", "call", "_operator"
-    ),
-    "molt_operator_index_of": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "indexOf", "indexOf", "_operator"
     ),
     "molt_weakref_count": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
@@ -1562,6 +1562,7 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "_operator.concat": "molt_operator_concat",
     "_operator.contains": "molt_operator_contains",
     "_operator.countOf": "molt_operator_countof",
+    "_operator.indexOf": "molt_operator_indexof",
     "_operator.delitem": "molt_operator_delitem",
     "_operator.eq": "molt_operator_eq",
     "_operator.floordiv": "molt_operator_floordiv",
