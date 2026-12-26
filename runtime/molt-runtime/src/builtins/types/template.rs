@@ -3,16 +3,19 @@
 //! template needs no Python module. The pinned library takes its two classes
 //! from a template value.
 //! Semantics: CPython v3.15.2 Objects/{templateobject,interpolationobject}.c.
-use super::native_descriptors::{AttributeCallbacks, NativeDescriptorFlavor, publish_attribute};
-use super::typing::{allocated, get, is_string, none, owned, retain, text, tuple, type_error};
+use super::native_class::{
+    self, Entry, Field, Row, allocated, get, is_string, method, none, owned, retain, row, slot,
+    text, tuple, type_error,
+};
+use super::native_descriptors::AttributeCallbacks;
+use super::native_descriptors::NativeDescriptorFlavor::{self, GetSet, Member as Stored};
 use super::{
     ClassSemanticPolicy, NativeDescriptorSelector, RuntimeClassLayout,
-    RuntimeClassMethodSpec as Method, configure_runtime_class_methods,
-    init_cached_runtime_class_configured, set_class_method, types_state,
+    init_cached_runtime_class_configured, types_state,
 };
 use crate::builtins::classes::class_fully_qualified_name;
-use crate::builtins::functions::RuntimeCallableRef;
-use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
+use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
+use crate::builtins::module_table::ensure_root;
 use crate::builtins::native_arguments::NativeArguments;
 use crate::builtins::type_ops::type_of_bits;
 use crate::object::ops_arith::native_slots;
@@ -26,14 +29,6 @@ use molt_codegen_abi::{
     InterpolationPayload, TemplateIteratorPayload, TemplateMember as Member, TemplatePayload,
 };
 use molt_runtime_core::{ProtectedRuntimeValue as Owned, RuntimeRoot};
-use std::sync::atomic::AtomicU64;
-
-const INTERPOLATION_FIELDS: [Member; 4] = [
-    Member::Value,
-    Member::Expression,
-    Member::Conversion,
-    Member::FormatSpec,
-];
 
 /// CPython's `%T` for the type of `value`.
 fn full_type_name(py: &PyToken<'_>, value: u64) -> String {
@@ -42,12 +37,11 @@ fn full_type_name(py: &PyToken<'_>, value: u64) -> String {
 
 /// A payload whose object shape identifies it.
 trait Payload: Sized {
-    const SHAPE: Shape;
-    const BYTES: usize;
+    const LAYOUT: (Shape, usize);
     fn pointer(value: u64) -> Option<*mut Self> {
         let ptr = obj_from_bits(value).as_ptr()?;
         (unsafe { object_type_id(ptr) } == TYPE_ID_OBJECT
-            && crate::object::object_shape_id(ptr) == Self::SHAPE)
+            && crate::object::object_shape_id(ptr) == Self::LAYOUT.0)
             .then(|| ptr.cast())
     }
     fn read<'a>(value: u64) -> Option<&'a Self> {
@@ -62,161 +56,116 @@ trait Payload: Sized {
     }
 }
 impl Payload for TemplatePayload {
-    const SHAPE: Shape = Shape::TypesTemplate;
-    const BYTES: usize = Self::INSTANCE_BYTES;
+    const LAYOUT: (Shape, usize) = (Shape::TypesTemplate, Self::INSTANCE_BYTES);
 }
 impl Payload for InterpolationPayload {
-    const SHAPE: Shape = Shape::TypesInterpolation;
-    const BYTES: usize = Self::INSTANCE_BYTES;
+    const LAYOUT: (Shape, usize) = (Shape::TypesInterpolation, Self::INSTANCE_BYTES);
 }
 impl Payload for TemplateIteratorPayload {
-    const SHAPE: Shape = Shape::TypesTemplateIterator;
-    const BYTES: usize = Self::INSTANCE_BYTES;
+    const LAYOUT: (Shape, usize) = (Shape::TypesTemplateIterator, Self::INSTANCE_BYTES);
 }
 
-fn class<T: Payload>(
-    py: &PyToken<'_>,
-    slot: &'static AtomicU64,
-    name: NameId,
-    doc: &str,
-    configure: impl FnOnce(u64, *mut u8) -> bool,
-) -> u64 {
-    init_cached_runtime_class_configured(
-        py,
-        slot,
-        name.as_str(),
-        RuntimeClassLayout {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Template,
+    Interpolation,
+    Iterator,
+}
+impl Class {
+    fn class(self, py: &PyToken<'_>) -> u64 {
+        let state = types_state(py);
+        let (slot, name, (shape, bytes)) = match self {
+            Self::Template => (
+                &state.template_class,
+                NameId::Template,
+                TemplatePayload::LAYOUT,
+            ),
+            Self::Interpolation => (
+                &state.interpolation_class,
+                NameId::Interpolation,
+                InterpolationPayload::LAYOUT,
+            ),
+            Self::Iterator => (
+                &state.template_iterator_class,
+                NameId::TemplateIter,
+                TemplateIteratorPayload::LAYOUT,
+            ),
+        };
+        let layout = RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: Some(RuntimeRoot::StringTemplatelib.name()),
-            layout_size: T::BYTES as i64,
-            native_state: Some(T::SHAPE),
+            layout_size: bytes as i64,
+            native_state: Some(shape),
             native_slots: Some(ClassSlotPolicy::default()),
-        },
-        |owner, dict| store(py, dict, NameId::DunderDoc, text(py, doc)) && configure(owner, dict),
-    )
-}
-/// Put a new value into a class namespace.
-fn store(py: &PyToken<'_>, dict: *mut u8, name: NameId, value: u64) -> bool {
-    owned(py, value).is_some_and(|value| set_class_method(py, dict, name, value.bits()))
-}
-fn constructor(py: &PyToken<'_>, owner: u64, dict: *mut u8, callable: RuntimeCallableRef) -> bool {
-    let function = crate::builtins::methods::builtin_variadic_func_bits(
-        py,
-        NativeCallableSpec::constructor(owner),
-        callable,
-    );
-    set_class_method(py, dict, NameId::DunderNew, function)
-}
-/// The name and the docstring of a member.
-fn described(member: Member) -> (NameId, &'static str) {
-    match member {
-        Member::Strings => (NameId::Strings, "Strings"),
-        Member::Interpolations => (NameId::Interpolations, "Interpolations"),
-        Member::Values => (NameId::Values, "Values of interpolations"),
-        Member::Value => (NameId::Value, "Value"),
-        Member::Expression => (NameId::Expression, "Expression"),
-        Member::Conversion => (NameId::Conversion, "Conversion"),
-        Member::FormatSpec => (NameId::FormatSpec, "Format specifier"),
+        };
+        init_cached_runtime_class_configured(py, slot, name.as_str(), layout, |owner, dict| {
+            native_class::install(py, self, SURFACE, owner, dict)
+        })
     }
 }
-fn member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: Member) -> bool {
-    let (name, doc) = described(member);
-    publish_attribute(
-        py,
-        owner,
-        dict,
+
+const fn member(
+    name: NameId,
+    flavor: NativeDescriptorFlavor,
+    field: Member,
+    doc: &'static str,
+) -> Entry {
+    Entry::Field(Field {
         name,
-        if member == Member::Values {
-            NativeDescriptorFlavor::GetSet
-        } else {
-            NativeDescriptorFlavor::Member
-        },
-        NativeDescriptorSelector::Template(member),
-        Some(doc),
-        AttributeCallbacks {
+        flavor,
+        operation: NativeDescriptorSelector::Template(field),
+        doc: Some(doc),
+        callbacks: AttributeCallbacks {
             getter: fn_ref!(template_get),
             writers: None,
         },
-    )
+    })
 }
-const fn slot(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Method<'static> {
-    Method::fixed(name, Kind::WrapperDescriptor, callable, arity)
-}
-const fn method(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Method<'static> {
-    Method::fixed(name, Kind::MethodDescriptor, callable, arity)
-}
-const CLASS_GETITEM: Method<'static> = Method::fixed(
-    NameId::DunderClassGetitem,
-    Kind::ClassMethodDescriptor,
-    fn_ref!(molt_generic_alias_new),
-    2,
-);
+/// The parameters of `Interpolation`, which are its fields too.
+const PARAMETERS: [NameId; 4] = [
+    NameId::Value,
+    NameId::Expression,
+    NameId::Conversion,
+    NameId::FormatSpec,
+];
+const TEMPLATE: &[Class] = &[Class::Template];
+const INTERPOLATION: &[Class] = &[Class::Interpolation];
+const ITERATOR: &[Class] = &[Class::Iterator];
+const VALUES: &[Class] = &[Class::Template, Class::Interpolation];
+const PARTS: &[Class] = &[Class::Template, Class::Iterator];
 
-fn template_class(py: &PyToken<'_>) -> u64 {
-    let methods = [
-        slot(NameId::DunderRepr, fn_ref!(template_repr), 1),
-        slot(NameId::DunderIter, fn_ref!(template_iter), 1),
-        slot(NameId::DunderAdd, fn_ref!(template_add), 2),
-        method(NameId::DunderReduce, fn_ref!(template_reduce), 1),
-        CLASS_GETITEM,
-    ];
-    class::<TemplatePayload>(
-        py,
-        &types_state(py).template_class,
-        NameId::Template,
-        "Template object",
-        |owner, dict| {
-            constructor(py, owner, dict, fn_ref!(template_new))
-                && configure_runtime_class_methods(py, owner, dict, &methods)
-                && [Member::Strings, Member::Interpolations, Member::Values]
-                    .into_iter()
-                    .all(|field| member(py, owner, dict, field))
-        },
-    )
-}
-fn interpolation_class(py: &PyToken<'_>) -> u64 {
-    let methods = [
-        slot(NameId::DunderRepr, fn_ref!(template_repr), 1),
-        method(NameId::DunderReduce, fn_ref!(interpolation_reduce), 1),
-        CLASS_GETITEM,
-    ];
-    class::<InterpolationPayload>(
-        py,
-        &types_state(py).interpolation_class,
-        NameId::Interpolation,
-        "Interpolation object",
-        |owner, dict| {
-            let names = INTERPOLATION_FIELDS.map(|field| described(field).0.bits(py));
-            !names.contains(&0)
-                && store(py, dict, NameId::DunderMatchArgs, tuple(py, &names))
-                && constructor(py, owner, dict, fn_ref!(interpolation_new))
-                && configure_runtime_class_methods(py, owner, dict, &methods)
-                && INTERPOLATION_FIELDS
-                    .into_iter()
-                    .all(|field| member(py, owner, dict, field))
-        },
-    )
-}
-fn iterator_class(py: &PyToken<'_>) -> u64 {
-    let methods = [
-        slot(NameId::DunderIter, fn_ref!(template_iter), 1),
-        slot(NameId::DunderNext, fn_ref!(template_iterator_next), 1),
-    ];
-    class::<TemplateIteratorPayload>(
-        py,
-        &types_state(py).template_iterator_class,
-        NameId::TemplateIter,
-        "Template iterator object",
-        |owner, dict| configure_runtime_class_methods(py, owner, dict, &methods),
-    )
-}
+#[rustfmt::skip]
+const SURFACE: &[Row<Class>] = &[
+    row(14, TEMPLATE, Entry::Text(NameId::DunderDoc, "Template object")),
+    row(14, INTERPOLATION, Entry::Text(NameId::DunderDoc, "Interpolation object")),
+    row(14, ITERATOR, Entry::Text(NameId::DunderDoc, "Template iterator object")),
+    row(14, TEMPLATE, Entry::Variadic(NameId::DunderNew, Kind::Constructor, fn_ref!(template_new))),
+    row(14, INTERPOLATION, Entry::Variadic(NameId::DunderNew, Kind::Constructor, fn_ref!(interpolation_new))),
+    row(14, VALUES, slot(NameId::DunderRepr, fn_ref!(template_repr), 1)),
+    row(14, PARTS, slot(NameId::DunderIter, fn_ref!(template_iter), 1)),
+    row(14, ITERATOR, slot(NameId::DunderNext, fn_ref!(template_iterator_next), 1)),
+    row(14, TEMPLATE, slot(NameId::DunderAdd, fn_ref!(template_add), 2)),
+    row(14, TEMPLATE, method(NameId::DunderReduce, fn_ref!(template_reduce), 1)),
+    row(14, INTERPOLATION, method(NameId::DunderReduce, fn_ref!(interpolation_reduce), 1)),
+    row(14, VALUES, Entry::Method(
+        NameId::DunderClassGetitem, Kind::ClassMethodDescriptor, fn_ref!(molt_generic_alias_new), 2,
+    )),
+    row(14, INTERPOLATION, Entry::Names(NameId::DunderMatchArgs, &PARAMETERS)),
+    row(14, TEMPLATE, member(NameId::Strings, Stored, Member::Strings, "Strings")),
+    row(14, TEMPLATE, member(NameId::Interpolations, Stored, Member::Interpolations, "Interpolations")),
+    row(14, TEMPLATE, member(NameId::Values, GetSet, Member::Values, "Values of interpolations")),
+    row(14, INTERPOLATION, member(NameId::Value, Stored, Member::Value, "Value")),
+    row(14, INTERPOLATION, member(NameId::Expression, Stored, Member::Expression, "Expression")),
+    row(14, INTERPOLATION, member(NameId::Conversion, Stored, Member::Conversion, "Conversion")),
+    row(14, INTERPOLATION, member(NameId::FormatSpec, Stored, Member::FormatSpec, "Format specifier")),
+];
 
 /// A new object of `class`. `edges` are the owned values of `payload`.
 fn publish<T: Payload>(py: &PyToken<'_>, class: u64, edges: &[u64], payload: T) -> u64 {
     if class == 0 || exception_pending(py) {
         return none();
     }
-    let result = crate::object::builders::alloc_class_instance(py, T::BYTES, class);
+    let result = crate::object::builders::alloc_class_instance(py, T::LAYOUT.1, class);
     let Some(ptr) = obj_from_bits(result).as_ptr() else {
         return none();
     };
@@ -267,13 +216,9 @@ impl<'a> Parts<'a> {
             let bits: Vec<u64> = values.iter().map(Owned::bits).collect();
             owned(py, tuple(py, &bits))
         };
-        let strings = pack(&self.strings)?;
-        let interpolations = pack(&self.interpolations)?;
-        Some(molt_template_attached_body(
-            py,
-            strings.bits(),
-            interpolations.bits(),
-        ))
+        let (strings, fields) = (pack(&self.strings)?, pack(&self.interpolations)?);
+        let (strings, fields) = (strings.bits(), fields.bits());
+        Some(molt_template_attached_body(py, strings, fields))
     }
 }
 
@@ -299,15 +244,12 @@ pub(crate) fn molt_template_attached_body(
     interpolations: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        publish(
-            py,
-            template_class(py),
-            &[strings, interpolations],
-            TemplatePayload {
-                strings,
-                interpolations,
-            },
-        )
+        let payload = TemplatePayload {
+            strings,
+            interpolations,
+        };
+        let class = Class::Template.class(py);
+        publish(py, class, &payload.owned_values(), payload)
     })
 }
 /// The value of one replacement field of a template string.
@@ -319,17 +261,14 @@ pub(crate) fn molt_interpolation_attached_body(
     format_spec: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        publish(
-            py,
-            interpolation_class(py),
-            &[value, expression, conversion, format_spec],
-            InterpolationPayload {
-                value,
-                expression,
-                conversion,
-                format_spec,
-            },
-        )
+        let payload = InterpolationPayload {
+            value,
+            expression,
+            conversion,
+            format_spec,
+        };
+        let class = Class::Interpolation.class(py);
+        publish(py, class, &payload.owned_values(), payload)
     })
 }
 
@@ -339,7 +278,7 @@ pub(crate) extern "C" fn template_new(context: u64, args: u64, kwargs: u64) -> u
         let Some(call) = NativeArguments::read(py, "Template", args, kwargs) else {
             return none();
         };
-        if call.new_receiver(py, template_class(py)).is_none() {
+        if call.new_receiver(py, Class::Template.class(py)).is_none() {
             return none();
         }
         if !call.keyword_view().is_empty() {
@@ -350,12 +289,11 @@ pub(crate) extern "C" fn template_new(context: u64, args: u64, kwargs: u64) -> u
             .iter()
             .find(|&&value| !is_string(value) && InterpolationPayload::read(value).is_none())
         {
+            let given = full_type_name(py, wrong);
+            let expected = "need to be of type 'str' or 'Interpolation'";
             return type_error(
                 py,
-                &format!(
-                    "Template.__new__ *args need to be of type 'str' or 'Interpolation', got {}",
-                    full_type_name(py, wrong)
-                ),
+                &format!("Template.__new__ *args {expected}, got {given}"),
             );
         }
         let mut parts = Parts::default();
@@ -372,10 +310,11 @@ pub(crate) extern "C" fn interpolation_new(context: u64, args: u64, kwargs: u64)
         let Some(call) = NativeArguments::read(py, "Interpolation", args, kwargs) else {
             return none();
         };
-        if call.new_receiver(py, interpolation_class(py)).is_none() {
+        let class = Class::Interpolation.class(py);
+        if call.new_receiver(py, class).is_none() {
             return none();
         }
-        let names = INTERPOLATION_FIELDS.map(|field| described(field).0.as_str());
+        let names = PARAMETERS.map(NameId::as_str);
         let Some(bound) = call.named(py, "Interpolation", names, 1) else {
             return none();
         };
@@ -388,7 +327,7 @@ pub(crate) extern "C" fn interpolation_new(context: u64, args: u64, kwargs: u64)
         // converter names a class with its module.
         for index in 1..names.len() {
             let (name, value) = (names[index], fields[index]);
-            let conversion = INTERPOLATION_FIELDS[index] == Member::Conversion;
+            let conversion = PARAMETERS[index] == NameId::Conversion;
             if conversion && value == none() {
                 continue;
             }
@@ -480,12 +419,11 @@ pub(crate) extern "C" fn template_add(context: u64, left: u64, right: u64) -> u6
         };
         let Some(second) = TemplatePayload::read(right) else {
             let library = RuntimeRoot::StringTemplatelib.name();
+            let given = full_type_name(py, right);
+            let message = format!("(not \"{given}\") to {library}.Template");
             return type_error(
                 py,
-                &format!(
-                    "can only concatenate {library}.Template (not \"{}\") to {library}.Template",
-                    full_type_name(py, right)
-                ),
+                &format!("can only concatenate {library}.Template {message}"),
             );
         };
         let mut parts = Parts::default();
@@ -505,12 +443,9 @@ pub(crate) extern "C" fn template_reduce(context: u64, value: u64) -> u64 {
         let Some(template) = TemplatePayload::receive(py, value) else {
             return none();
         };
-        let library =
-            crate::builtins::module_table::ensure_root(py, RuntimeRoot::StringTemplatelib);
-        let Some(library) = owned(py, library) else {
-            return none();
-        };
-        let Some(rebuild) = get(py, library.bits(), NameId::PrivateTemplateUnpickle) else {
+        let rebuild = owned(py, ensure_root(py, RuntimeRoot::StringTemplatelib))
+            .and_then(|library| get(py, library.bits(), NameId::PrivateTemplateUnpickle));
+        let Some(rebuild) = rebuild else {
             return none();
         };
         reduction(py, rebuild.bits(), &template.owned_values())
@@ -522,7 +457,8 @@ pub(crate) extern "C" fn interpolation_reduce(context: u64, value: u64) -> u64 {
         let Some(interpolation) = InterpolationPayload::receive(py, value) else {
             return none();
         };
-        reduction(py, interpolation_class(py), &interpolation.owned_values())
+        let class = Class::Interpolation.class(py);
+        reduction(py, class, &interpolation.owned_values())
     })
 }
 fn reduction(py: &PyToken<'_>, callable: u64, arguments: &[u64]) -> u64 {
@@ -542,15 +478,11 @@ pub(crate) extern "C" fn template_iter(context: u64, value: u64) -> u64 {
         if TemplatePayload::receive(py, value).is_none() {
             return none();
         }
-        publish(
-            py,
-            iterator_class(py),
-            &[value],
-            TemplateIteratorPayload {
-                template: value,
-                position: MoltObject::from_int(0).bits(),
-            },
-        )
+        let payload = TemplateIteratorPayload {
+            template: value,
+            position: MoltObject::from_int(0).bits(),
+        };
+        publish(py, Class::Iterator.class(py), &[value], payload)
     })
 }
 /// The next part that is an interpolation or a string with text.

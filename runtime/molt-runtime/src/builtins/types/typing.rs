@@ -2,17 +2,17 @@
 //! including deferred functions and their successful results, are ordinary GC
 //! edges of the parameter or alias. No Python module is imported at publication.
 //! Semantics: CPython v3.15.2 Objects/{typevarobject,unionobject}.c.
-use super::native_descriptors::{
-    NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
+use super::native_class::{
+    self, Entry, Field, Row, allocated, get, is_string, method, none, owned, retain, row, slot,
+    text, tuple, type_error,
 };
+use super::native_descriptors::{AttributeCallbacks, NativeDescriptorFlavor};
 use super::{
-    ClassSemanticPolicy, NativeDescriptorSelector, RuntimeClassLayout,
-    RuntimeClassMethodSpec as Method, call_with_kwargs, configure_runtime_class_methods,
-    init_cached_runtime_class_configured, set_class_method, types_state,
+    ClassSemanticPolicy, NativeDescriptorSelector, RuntimeClassLayout, call_with_kwargs,
+    init_cached_runtime_class_configured, types_state,
 };
 use crate::builtins::functions::RuntimeCallableRef;
-use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
-use crate::builtins::methods::{alloc_builtin_function, builtin_variadic_func_bits};
+use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::{NamedBinding, NativeArguments, bind_named_slots};
 use crate::builtins::type_ops::type_of_bits;
 use crate::object::ops_sys::runtime_target_minor;
@@ -30,43 +30,6 @@ use molt_codegen_abi::{
 };
 use molt_runtime_core::ProtectedRuntimeValue as Owned;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-pub(super) fn none() -> u64 {
-    MoltObject::none().bits()
-}
-pub(super) fn retain(py: &PyToken<'_>, bits: u64) -> u64 {
-    inc_ref_bits(py, bits);
-    bits
-}
-pub(super) fn owned<'a>(py: &'a PyToken<'_>, bits: u64) -> Option<Owned<'a>> {
-    let value = unsafe { Owned::from_owned_bits(py.core_token(), bits) };
-    (!exception_pending(py)).then_some(value)
-}
-pub(super) fn allocated(ptr: *mut u8) -> u64 {
-    if ptr.is_null() {
-        none()
-    } else {
-        MoltObject::from_ptr(ptr).bits()
-    }
-}
-pub(super) fn text(py: &PyToken<'_>, value: &str) -> u64 {
-    if exception_pending(py) {
-        return none();
-    }
-    allocated(alloc_string(py, value.as_bytes()))
-}
-pub(super) fn tuple(py: &PyToken<'_>, values: &[u64]) -> u64 {
-    if exception_pending(py) {
-        return none();
-    }
-    allocated(alloc_tuple(py, values))
-}
-pub(super) fn type_error<T: crate::builtins::exceptions::ExceptionSentinel>(
-    py: &PyToken<'_>,
-    message: &str,
-) -> T {
-    raise_exception(py, BuiltinExc::TypeError, message)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
@@ -171,48 +134,59 @@ impl Class {
         )
     }
     fn configure(self, py: &PyToken<'_>, owner: u64, dict: *mut u8) -> bool {
-        let minor = runtime_target_minor(py);
-        SURFACE
-            .iter()
-            .filter(|row| row.since <= minor && row.classes.contains(&self))
-            .all(|row| row.entry.install(py, owner, dict))
+        native_class::install(py, self, SURFACE, owner, dict)
     }
 }
 
-/// One entry of a class namespace.
-#[derive(Clone, Copy)]
-enum Entry {
-    /// A `PyMemberDef`.
-    Slot(Member),
-    /// A `PyGetSetDef` with no setter.
-    Computed(Member),
-    /// A `PyGetSetDef` with a setter.
-    Writable(Member),
-    Method(NameId, Kind, RuntimeCallableRef, u64),
-    /// A callable that reads its own argument tuple and keywords.
-    Variadic(NameId, Kind, RuntimeCallableRef),
-    Unhashable,
+const fn member(
+    member: Member,
+    flavor: NativeDescriptorFlavor,
+    writers: Option<[RuntimeCallableRef; 2]>,
+) -> Entry {
+    let name = match member {
+        Member::Name => NameId::DunderName,
+        Member::Module => NameId::DunderModule,
+        Member::Bound => NameId::DunderBound,
+        Member::Constraints => NameId::DunderConstraints,
+        Member::Default => NameId::DunderDefault,
+        Member::Covariant => NameId::DunderCovariant,
+        Member::Contravariant => NameId::DunderContravariant,
+        Member::InferVariance => NameId::DunderInferVariance,
+        Member::EvaluateBound => NameId::EvaluateBound,
+        Member::EvaluateConstraints => NameId::EvaluateConstraints,
+        Member::EvaluateDefault => NameId::EvaluateDefault,
+        Member::Args => NameId::Args,
+        Member::Kwargs => NameId::Kwargs,
+        Member::Origin => NameId::DunderOrigin,
+        Member::Qualname => NameId::DunderQualname,
+        Member::TypeParams => NameId::DunderTypeParams,
+        Member::Parameters => NameId::DunderParameters,
+        Member::Value => NameId::DunderValue,
+        Member::EvaluateValue => NameId::EvaluateValue,
+    };
+    Entry::Field(Field {
+        name,
+        flavor,
+        operation: NativeDescriptorSelector::Typing(member),
+        doc: None,
+        callbacks: AttributeCallbacks {
+            getter: fn_ref!(typing_get),
+            writers,
+        },
+    })
 }
-
-/// `entry` belongs to `classes` from CPython 3.`since` on. A later row replaces
-/// an earlier one of the same name.
-struct Row {
-    since: i64,
-    classes: &'static [Class],
-    entry: Entry,
+/// A `PyMemberDef`.
+const fn stored(field: Member) -> Entry {
+    member(field, NativeDescriptorFlavor::Member, None)
 }
-const fn row(since: i64, classes: &'static [Class], entry: Entry) -> Row {
-    Row {
-        since,
-        classes,
-        entry,
-    }
+/// A `PyGetSetDef` with no setter.
+const fn computed(field: Member) -> Entry {
+    member(field, NativeDescriptorFlavor::GetSet, None)
 }
-const fn slot(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Entry {
-    Entry::Method(name, Kind::WrapperDescriptor, callable, arity)
-}
-const fn method(name: NameId, callable: RuntimeCallableRef, arity: u64) -> Entry {
-    Entry::Method(name, Kind::MethodDescriptor, callable, arity)
+/// A `PyGetSetDef` with a setter.
+const fn writable(field: Member) -> Entry {
+    let writers = [fn_ref!(typing_set), fn_ref!(typing_delete)];
+    member(field, NativeDescriptorFlavor::GetSet, Some(writers))
 }
 
 const PARAMETERS: &[Class] = &[TypeVar, ParamSpec, TypeVarTuple];
@@ -221,7 +195,7 @@ const COMPONENTS: &[Class] = &[Class::Args, Class::Kwargs];
 const NAMED: &[Class] = &[TypeVar, ParamSpec, TypeVarTuple, Class::Alias];
 
 /// The class surfaces of Objects/typevarobject.c, 3.12 to 3.15.
-const SURFACE: &[Row] = &[
+const SURFACE: &[Row<Class>] = &[
     row(
         12,
         &[
@@ -265,7 +239,7 @@ const SURFACE: &[Row] = &[
         &[TypeVar, ParamSpec, TypeVarTuple, Class::Args, Class::Kwargs],
         method(NameId::DunderMroEntries, fn_ref!(typing_mro_entries), 2),
     ),
-    row(12, NAMED, Entry::Slot(Member::Name)),
+    row(12, NAMED, stored(Member::Name)),
     row(
         12,
         &[TypeVar, ParamSpec, Class::Alias],
@@ -277,22 +251,22 @@ const SURFACE: &[Row] = &[
         slot(NameId::DunderRor, fn_ref!(typing_ror), 2),
     ),
     // The parameters.
-    row(12, &[TypeVar], Entry::Computed(Member::Bound)),
-    row(12, &[ParamSpec], Entry::Slot(Member::Bound)),
-    row(12, SCALAR_PARAMETERS, Entry::Slot(Member::Covariant)),
-    row(12, SCALAR_PARAMETERS, Entry::Slot(Member::Contravariant)),
-    row(12, SCALAR_PARAMETERS, Entry::Slot(Member::InferVariance)),
-    row(15, &[TypeVarTuple], Entry::Slot(Member::Bound)),
-    row(15, &[TypeVarTuple], Entry::Slot(Member::Covariant)),
-    row(15, &[TypeVarTuple], Entry::Slot(Member::Contravariant)),
-    row(15, &[TypeVarTuple], Entry::Slot(Member::InferVariance)),
-    row(12, &[TypeVar], Entry::Computed(Member::Constraints)),
-    row(12, &[ParamSpec], Entry::Computed(Member::Args)),
-    row(12, &[ParamSpec], Entry::Computed(Member::Kwargs)),
-    row(13, PARAMETERS, Entry::Computed(Member::Default)),
-    row(14, &[TypeVar], Entry::Computed(Member::EvaluateBound)),
-    row(14, &[TypeVar], Entry::Computed(Member::EvaluateConstraints)),
-    row(14, PARAMETERS, Entry::Computed(Member::EvaluateDefault)),
+    row(12, &[TypeVar], computed(Member::Bound)),
+    row(12, &[ParamSpec], stored(Member::Bound)),
+    row(12, SCALAR_PARAMETERS, stored(Member::Covariant)),
+    row(12, SCALAR_PARAMETERS, stored(Member::Contravariant)),
+    row(12, SCALAR_PARAMETERS, stored(Member::InferVariance)),
+    row(15, &[TypeVarTuple], stored(Member::Bound)),
+    row(15, &[TypeVarTuple], stored(Member::Covariant)),
+    row(15, &[TypeVarTuple], stored(Member::Contravariant)),
+    row(15, &[TypeVarTuple], stored(Member::InferVariance)),
+    row(12, &[TypeVar], computed(Member::Constraints)),
+    row(12, &[ParamSpec], computed(Member::Args)),
+    row(12, &[ParamSpec], computed(Member::Kwargs)),
+    row(13, PARAMETERS, computed(Member::Default)),
+    row(14, &[TypeVar], computed(Member::EvaluateBound)),
+    row(14, &[TypeVar], computed(Member::EvaluateConstraints)),
+    row(14, PARAMETERS, computed(Member::EvaluateDefault)),
     row(
         13,
         PARAMETERS,
@@ -319,7 +293,7 @@ const SURFACE: &[Row] = &[
         slot(NameId::DunderIter, fn_ref!(typing_iter), 1),
     ),
     // `P.args` and `P.kwargs`.
-    row(12, COMPONENTS, Entry::Slot(Member::Origin)),
+    row(12, COMPONENTS, stored(Member::Origin)),
     row(
         12,
         COMPONENTS,
@@ -352,10 +326,10 @@ const SURFACE: &[Row] = &[
     ),
     row(12, COMPONENTS, Entry::Unhashable),
     // The type alias.
-    row(12, &[Class::Alias], Entry::Computed(Member::TypeParams)),
-    row(12, &[Class::Alias], Entry::Computed(Member::Parameters)),
-    row(12, &[Class::Alias], Entry::Computed(Member::Value)),
-    row(12, &[Class::Alias], Entry::Computed(Member::Module)),
+    row(12, &[Class::Alias], computed(Member::TypeParams)),
+    row(12, &[Class::Alias], computed(Member::Parameters)),
+    row(12, &[Class::Alias], computed(Member::Value)),
+    row(12, &[Class::Alias], computed(Member::Module)),
     row(
         12,
         &[Class::Alias],
@@ -366,9 +340,9 @@ const SURFACE: &[Row] = &[
         &[Class::Alias],
         slot(NameId::DunderIter, fn_ref!(typing_iter), 1),
     ),
-    row(14, &[Class::Alias], Entry::Computed(Member::EvaluateValue)),
-    row(15, &[Class::Alias], Entry::Slot(Member::Qualname)),
-    row(15, &[Class::Alias], Entry::Writable(Member::Module)),
+    row(14, &[Class::Alias], computed(Member::EvaluateValue)),
+    row(15, &[Class::Alias], stored(Member::Qualname)),
+    row(15, &[Class::Alias], writable(Member::Module)),
     // The constant evaluator and `Generic`.
     row(
         14,
@@ -399,101 +373,6 @@ const SURFACE: &[Row] = &[
         ),
     ),
 ];
-
-impl Entry {
-    fn install(self, py: &PyToken<'_>, owner: u64, dict: *mut u8) -> bool {
-        let member =
-            |member, flavor, writable| install_member(py, owner, dict, member, flavor, writable);
-        match self {
-            Self::Slot(field) => member(field, NativeDescriptorFlavor::Member, false),
-            Self::Computed(field) => member(field, NativeDescriptorFlavor::GetSet, false),
-            Self::Writable(field) => member(field, NativeDescriptorFlavor::GetSet, true),
-            Self::Method(name, kind, callable, arity) => configure_runtime_class_methods(
-                py,
-                owner,
-                dict,
-                &[Method::fixed(name, kind, callable, arity)],
-            ),
-            Self::Variadic(name, kind, callable) => {
-                let spec = if kind == Kind::Constructor {
-                    NativeCallableSpec::constructor(owner)
-                } else {
-                    NativeCallableSpec::declared(kind, owner, name)
-                };
-                let function = builtin_variadic_func_bits(py, spec, callable);
-                set_class_method(py, dict, name, function)
-            }
-            Self::Unhashable => unsafe {
-                dict_set_in_place(py, dict, NameId::DunderHash.bits(py), none())
-            },
-        }
-    }
-}
-
-fn install_member(
-    py: &PyToken<'_>,
-    owner: u64,
-    dict: *mut u8,
-    member: Member,
-    flavor: NativeDescriptorFlavor,
-    writable: bool,
-) -> bool {
-    let name = match member {
-        Member::Name => NameId::DunderName,
-        Member::Module => NameId::DunderModule,
-        Member::Bound => NameId::DunderBound,
-        Member::Constraints => NameId::DunderConstraints,
-        Member::Default => NameId::DunderDefault,
-        Member::Covariant => NameId::DunderCovariant,
-        Member::Contravariant => NameId::DunderContravariant,
-        Member::InferVariance => NameId::DunderInferVariance,
-        Member::EvaluateBound => NameId::EvaluateBound,
-        Member::EvaluateConstraints => NameId::EvaluateConstraints,
-        Member::EvaluateDefault => NameId::EvaluateDefault,
-        Member::Args => NameId::Args,
-        Member::Kwargs => NameId::Kwargs,
-        Member::Origin => NameId::DunderOrigin,
-        Member::Qualname => NameId::DunderQualname,
-        Member::TypeParams => NameId::DunderTypeParams,
-        Member::Parameters => NameId::DunderParameters,
-        Member::Value => NameId::DunderValue,
-        Member::EvaluateValue => NameId::EvaluateValue,
-    }
-    .bits(py);
-    if name == 0 {
-        return false;
-    }
-    let mut callbacks = [none(); 3];
-    callbacks[0] = alloc_builtin_function(py, fn_ref!(typing_get), 2);
-    if writable && !exception_pending(py) {
-        callbacks[1] = alloc_builtin_function(py, fn_ref!(typing_set), 3);
-        if !exception_pending(py) {
-            callbacks[2] = alloc_builtin_function(py, fn_ref!(typing_delete), 2);
-        }
-    }
-    let mut ok = false;
-    if !exception_pending(py) && !callbacks.contains(&0) {
-        let descriptor = alloc_native_descriptor(
-            py,
-            NativeDescriptorSpec {
-                flavor,
-                operation: NativeDescriptorSelector::Typing(member),
-                owner,
-                name,
-                doc: none(),
-                getter: callbacks[0],
-                setter: callbacks[1],
-                deleter: callbacks[2],
-            },
-        );
-        ok = !exception_pending(py) && unsafe { dict_set_in_place(py, dict, name, descriptor) };
-        dec_ref_bits(py, descriptor);
-    }
-    for value in callbacks {
-        dec_ref_bits(py, value);
-    }
-    ok
-}
 
 pub(crate) fn molt_typing_types_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
@@ -714,25 +593,10 @@ fn instance(bits: u64) -> Option<Instance> {
 fn bad_receiver<T: crate::builtins::exceptions::ExceptionSentinel>(py: &PyToken<'_>) -> T {
     type_error(py, "invalid typing descriptor receiver")
 }
-pub(super) fn is_string(value: u64) -> bool {
-    obj_from_bits(value)
-        .as_ptr()
-        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
-}
 fn tuple_ptr(value: u64) -> Option<*mut u8> {
     obj_from_bits(value)
         .as_ptr()
         .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TUPLE })
-}
-pub(super) fn get<'a>(py: &'a PyToken<'_>, value: u64, name: NameId) -> Option<Owned<'a>> {
-    let key = name.bits(py);
-    if key == 0 {
-        return None;
-    }
-    owned(
-        py,
-        crate::molt_getattr_builtin_attached_body(py, value, key, crate::missing_bits(py)),
-    )
 }
 fn typing_attr<'a>(py: &'a PyToken<'_>, name: NameId) -> Option<Owned<'a>> {
     let module = owned(

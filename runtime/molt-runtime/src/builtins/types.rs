@@ -39,6 +39,7 @@ pub(crate) mod descriptor_objects;
 pub(crate) mod dynamic_class_attr;
 pub(crate) mod keyword_metadata;
 pub(crate) mod module_spec;
+pub(crate) mod native_class;
 pub(crate) mod native_constructors;
 pub(crate) mod native_descriptors;
 mod pinned_members;
