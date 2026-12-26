@@ -681,7 +681,13 @@ fn indexed_reads_share_inherited_slots_and_normalize_negative_indices_once() {
             to_i64(obj_from_bits(sequence_item_at_index(py, list, -1))),
             Some(33)
         );
-        let _ = sequence_item_at_index(py, list, -4);
+        // The slot of a list subclass calls `list.__getitem__`, which counts a
+        // negative index from the end once more.
+        assert_eq!(
+            to_i64(obj_from_bits(sequence_item_at_index(py, list, -4))),
+            Some(33)
+        );
+        let _ = sequence_item_at_index(py, list, -7);
         assert_eq!(
             errors::PyErr_ExceptionMatches((&raw mut abi_types::PyExc_IndexError).cast()),
             1
@@ -694,7 +700,7 @@ fn indexed_reads_share_inherited_slots_and_normalize_negative_indices_once() {
             b"__len__",
             indexed_read_short_length as *const (),
         );
-        // Inherited native sq_item uses the new length, then reads raw storage.
+        // The slot adds the new length; `list.__getitem__` reads raw storage.
         assert_eq!(
             to_i64(obj_from_bits(sequence_item_at_index(py, list, -1))),
             Some(11)
@@ -703,7 +709,7 @@ fn indexed_reads_share_inherited_slots_and_normalize_negative_indices_once() {
         assert!(!result.is_null());
         assert_eq!(numbers::PyLong_AsLongLong(result), 11);
         refcount::Py_DECREF(result);
-        assert!(abstract_sequence::PySequence_GetItem(view, -2).is_null());
+        assert!(abstract_sequence::PySequence_GetItem(view, -5).is_null());
         assert_eq!(
             errors::PyErr_ExceptionMatches((&raw mut abi_types::PyExc_IndexError).cast()),
             1

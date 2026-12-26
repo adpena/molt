@@ -171,6 +171,17 @@ impl Class {
         )
     }
     fn configure(self, py: &PyToken<'_>, owner: u64, dict: *mut u8) -> bool {
+        if self == Self::Alias
+            && let Some(class) = obj_from_bits(owner).as_ptr()
+        {
+            use molt_cpython_abi::hooks::NativeProtocolSlot::MappingSubscript;
+            unsafe {
+                crate::object::class_storage::class_declare_native_protocols(
+                    class,
+                    &[MappingSubscript],
+                )
+            };
+        }
         let minor = runtime_target_minor(py);
         SURFACE
             .iter()

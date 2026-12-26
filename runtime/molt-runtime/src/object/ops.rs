@@ -1509,9 +1509,24 @@ fn unpack_too_many_message(_py: &PyToken<'_>, expected: usize, actual: usize) ->
     }
 }
 
-fn unpack_non_iterable_message(_py: &PyToken<'_>, seq_bits: u64) -> String {
-    let type_name = class_name_for_error(type_of_bits(_py, seq_bits));
-    format!("cannot unpack non-iterable {type_name} object")
+/// A class with an `__iter__` that is absent on the object keeps the text of
+/// `iter`. None when the look at the class raised.
+fn unpack_non_iterable_message(_py: &PyToken<'_>, seq_bits: u64) -> Option<String> {
+    let name =
+        crate::builtins::classes::c_message_name(class_name_for_error(type_of_bits(_py, seq_bits)));
+    let iter = crate::NameId::DunderIter;
+    let declared = unsafe { crate::builtins::attr::has_special_method(_py, seq_bits, iter) };
+    Some(if declared.ok()? {
+        format!("'{name}' object is not iterable")
+    } else {
+        format!("cannot unpack non-iterable {name} object")
+    })
+}
+
+fn raise_unpack_non_iterable(py: &PyToken<'_>, seq_bits: u64) {
+    if let Some(message) = unpack_non_iterable_message(py, seq_bits) {
+        raise_exception::<u64>(py, BuiltinExc::TypeError, &message);
+    }
 }
 
 /// Outlined transactional sequence-unpacking authority. It initializes every
@@ -1588,8 +1603,7 @@ pub(crate) unsafe fn unpack_sequence_into(
     let no_value = MoltObject::none().bits();
     let obj = obj_from_bits(seq_bits);
     let Some(ptr) = obj.as_ptr() else {
-        let msg = unpack_non_iterable_message(py, seq_bits);
-        raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+        raise_unpack_non_iterable(py, seq_bits);
         return false;
     };
     unsafe {
@@ -1652,8 +1666,7 @@ pub(crate) unsafe fn unpack_sequence_into(
                 if exception_pending(py) {
                     return false;
                 }
-                let msg = unpack_non_iterable_message(py, seq_bits);
-                raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+                raise_unpack_non_iterable(py, seq_bits);
                 return false;
             }
             let mut count = 0usize;
@@ -1785,8 +1798,7 @@ unsafe fn unpack_star_into(
 ) -> bool {
     let minimum = before + after;
     let Some(ptr) = obj_from_bits(seq_bits).as_ptr() else {
-        let msg = unpack_non_iterable_message(py, seq_bits);
-        raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+        raise_unpack_non_iterable(py, seq_bits);
         return false;
     };
     unsafe {
@@ -1827,8 +1839,7 @@ unsafe fn unpack_star_into(
         let iter_bits = molt_iter_attached_body(py, seq_bits);
         if obj_from_bits(iter_bits).is_none() {
             if !exception_pending(py) {
-                let msg = unpack_non_iterable_message(py, seq_bits);
-                raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+                raise_unpack_non_iterable(py, seq_bits);
             }
             return false;
         }

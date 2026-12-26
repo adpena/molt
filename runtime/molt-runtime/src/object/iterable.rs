@@ -128,7 +128,7 @@ impl<'a, 'py> OwnedIterator<'a, 'py> {
     }
 
     /// The iterator of a search. A `TypeError` from the request, the user's own
-    /// included, becomes the search's message. Other errors stay.
+    /// included, becomes the search's message. Other errors of the request stay.
     pub(crate) fn for_search(
         py: &'a PyToken<'py>,
         iterable: u64,
@@ -141,7 +141,7 @@ impl<'a, 'py> OwnedIterator<'a, 'py> {
         {
             crate::clear_exception(py);
             let class = type_of_bits(py, iterable);
-            let name = crate::builtins::classes::class_tp_name_text(py, class);
+            let name = crate::builtins::classes::class_c_message_name(py, class);
             let wanted = if search == IterationSearch::Contains
                 && crate::object::ops_sys::runtime_target_at_least(py, 3, 14)
             {

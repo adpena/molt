@@ -5,6 +5,7 @@ use crate::abi_types::*;
 use crate::api::{
     abstract_number, errors, memory, numbers, object, refcount::OwnedPyObject, sequences, strings,
 };
+use crate::slot_lookup::DescriptorCallPolicy;
 
 #[path = "native_slot_buffer.rs"]
 mod buffer;
@@ -146,34 +147,94 @@ pub(super) const fn dispatcher(slot: SlotWrapper) -> *mut c_void {
     }
 }
 
-unsafe fn name<const SLOT: c_int>(variant: usize) -> OwnedPyObject {
+fn declaration<const SLOT: c_int>(variant: usize) -> &'static super::slot_wrappers::SlotWrapperDef {
     let slot = stable_slot_wrapper(ts::TypeSlotCode::from_abi(SLOT)).expect("declared slot id");
-    let declaration = SLOT_WRAPPER_DEFS
+    SLOT_WRAPPER_DEFS
         .iter()
         .filter(|row| row.slot == slot)
         .nth(variant)
-        .expect("declared slot variant");
-    unsafe { OwnedPyObject::from_owned(strings::PyUnicode_FromString(declaration.base.name)) }
+        .expect("declared slot variant")
 }
 
+unsafe fn name<const SLOT: c_int>(variant: usize) -> OwnedPyObject {
+    let name = declaration::<SLOT>(variant).base.name;
+    unsafe { OwnedPyObject::from_owned(strings::PyUnicode_FromString(name)) }
+}
+
+/// Look up the special method of a slot. `policy` says which failures of its
+/// descriptor count as a missing method.
+unsafe fn find<const SLOT: c_int, T>(
+    variant: usize,
+    policy: DescriptorCallPolicy,
+    lookup: impl FnOnce(*mut PyObject) -> Result<Option<T>, crate::ErrorIndicatorSet>,
+) -> Result<Option<T>, crate::ErrorIndicatorSet> {
+    unsafe {
+        let key = name::<SLOT>(variant);
+        if key.as_ptr().is_null() {
+            return Err(crate::ErrorIndicatorSet);
+        }
+        let found = lookup(key.as_ptr());
+        let modern = crate::hooks::target_python_version().at_least(3, 14);
+        if found.is_err()
+            && policy.drops(modern, || {
+                errors::PyErr_ExceptionMatches((&raw mut PyExc_AttributeError).cast()) != 0
+            })
+        {
+            errors::PyErr_Clear();
+            return Ok(None);
+        }
+        found
+    }
+}
+
+/// The bound special method of a slot, under the lookup rule of its name.
 unsafe fn special<const SLOT: c_int>(
     receiver: *mut PyObject,
     variant: usize,
 ) -> Result<Option<OwnedPyObject>, crate::ErrorIndicatorSet> {
-    let key = unsafe { name::<SLOT>(variant) };
-    if key.as_ptr().is_null() {
-        return Err(crate::ErrorIndicatorSet);
+    let policy = DescriptorCallPolicy::of_slot(declaration::<SLOT>(variant).name);
+    unsafe {
+        find::<SLOT, _>(variant, policy, |key| {
+            object::lookup_type_special(receiver, key)
+        })
     }
-    unsafe { object::lookup_type_special(receiver, key.as_ptr()) }
 }
 
+/// CPython's `vectorcall_method`. `optional` answers NotImplemented for a
+/// missing method.
 unsafe fn invoke<const SLOT: c_int>(
     receiver: *mut PyObject,
     variant: usize,
     arguments: &[*mut PyObject],
     optional: bool,
 ) -> *mut PyObject {
-    match unsafe { special::<SLOT>(receiver, variant) } {
+    let policy = DescriptorCallPolicy::of_slot(declaration::<SLOT>(variant).name);
+    unsafe { invoke_with::<SLOT>(receiver, variant, arguments, optional, policy) }
+}
+
+/// One side of a binary operator, CPython's `vectorcall_maybe`.
+unsafe fn invoke_operand<const SLOT: c_int>(
+    receiver: *mut PyObject,
+    variant: usize,
+    arguments: &[*mut PyObject],
+) -> *mut PyObject {
+    let policy = DescriptorCallPolicy::Optional;
+    unsafe { invoke_with::<SLOT>(receiver, variant, arguments, true, policy) }
+}
+
+unsafe fn invoke_with<const SLOT: c_int>(
+    receiver: *mut PyObject,
+    variant: usize,
+    arguments: &[*mut PyObject],
+    optional: bool,
+    policy: DescriptorCallPolicy,
+) -> *mut PyObject {
+    let method = unsafe {
+        find::<SLOT, _>(variant, policy, |key| {
+            object::lookup_type_method(receiver, key)
+        })
+    };
+    match method {
         Err(crate::ErrorIndicatorSet) => ptr::null_mut(),
         Ok(None) if optional => unsafe { object::Py_NewRef(&raw mut Py_NotImplementedSentinel) },
         Ok(None) => {
@@ -187,14 +248,19 @@ unsafe fn invoke<const SLOT: c_int>(
             ptr::null_mut()
         }
         Ok(Some(method)) => unsafe {
-            let method = method.into_ptr();
+            // No slot passes more than two arguments beside the receiver.
+            let mut full = [receiver, ptr::null_mut(), ptr::null_mut()];
+            let end = 1 + arguments.len();
+            full[1..end].copy_from_slice(arguments);
+            let passed = &full[usize::from(!method.unbound)..end];
+            let callable = method.callable.into_ptr();
             let result = object::PyObject_VectorcallDict(
-                method,
-                arguments.as_ptr().cast_mut(),
-                arguments.len(),
+                callable,
+                passed.as_ptr().cast_mut(),
+                passed.len(),
                 ptr::null_mut(),
             );
-            crate::api::refcount::Py_DECREF(method);
+            crate::api::refcount::Py_DECREF(callable);
             result
         },
     }
@@ -209,14 +275,12 @@ unsafe extern "C" fn repr(receiver: *mut PyObject) -> *mut PyObject {
                 crate::api::refcount::Py_DECREF(method);
                 result
             }
-            Err(crate::ErrorIndicatorSet) | Ok(None) => {
-                errors::PyErr_Clear();
-                errors::PyUnicode_FromFormat(
-                    c"<%s object at %p>".as_ptr(),
-                    (*crate::bridge::semantic_type(receiver)).tp_name,
-                    receiver,
-                )
-            }
+            Err(crate::ErrorIndicatorSet) => ptr::null_mut(),
+            Ok(None) => errors::PyUnicode_FromFormat(
+                c"<%s object at %p>".as_ptr(),
+                (*crate::bridge::semantic_type(receiver)).tp_name,
+                receiver,
+            ),
         }
     }
 }
@@ -327,9 +391,9 @@ unsafe fn binary_dispatch<const SLOT: c_int>(
             left_type != right_type && slot_wrapper_ptr(right_type, slot) == target;
         let call = |receiver, other, reverse| {
             if let Some(modulo) = modulo {
-                invoke::<SLOT>(receiver, reverse, &[other, modulo], true)
+                invoke_operand::<SLOT>(receiver, reverse, &[other, modulo])
             } else {
-                invoke::<SLOT>(receiver, reverse, &[other], true)
+                invoke_operand::<SLOT>(receiver, reverse, &[other])
             }
         };
         if left_dispatches {
@@ -385,7 +449,7 @@ unsafe extern "C" fn power(
             if slot_wrapper_ptr(ty, slot) != dispatcher(slot) {
                 return object::Py_NewRef(&raw mut Py_NotImplementedSentinel);
             }
-            invoke::<{ ts::Py_nb_power.as_abi() }>(left, 0, &[right, modulo], true)
+            invoke_operand::<{ ts::Py_nb_power.as_abi() }>(left, 0, &[right, modulo])
         }
     }
 }
@@ -485,6 +549,7 @@ unsafe extern "C" fn truth(receiver: *mut PyObject) -> c_int {
 unsafe extern "C" fn hash(receiver: *mut PyObject) -> isize {
     unsafe {
         let method = match special::<{ ts::Py_tp_hash.as_abi() }>(receiver, 0) {
+            Err(crate::ErrorIndicatorSet) => return -1,
             Ok(Some(method)) if method.as_ptr() != &raw mut Py_None => method,
             _ => return PyObject_HashNotImplemented(receiver),
         };
@@ -663,6 +728,7 @@ unsafe fn not_iterable(receiver: *mut PyObject) -> *mut PyObject {
 unsafe extern "C" fn iter(receiver: *mut PyObject) -> *mut PyObject {
     unsafe {
         match special::<{ ts::Py_tp_iter.as_abi() }>(receiver, 0) {
+            Err(crate::ErrorIndicatorSet) => ptr::null_mut(),
             Ok(Some(method)) if method.as_ptr() != &raw mut Py_None => {
                 let method = method.into_ptr();
                 let result = object::PyObject_CallNoArgs(method);
@@ -670,18 +736,13 @@ unsafe extern "C" fn iter(receiver: *mut PyObject) -> *mut PyObject {
                 result
             }
             Ok(Some(_)) => not_iterable(receiver),
-            Err(crate::ErrorIndicatorSet) | Ok(None) => {
-                // slot_tp_iter clears a failed __iter__ lookup before trying
-                // the sequence protocol, including descriptor lookup errors.
-                errors::PyErr_Clear();
-                match special::<{ ts::Py_sq_item.as_abi() }>(receiver, 0) {
-                    Ok(Some(method)) => {
-                        crate::api::refcount::Py_DECREF(method.into_ptr());
-                        object::PySeqIter_New(receiver)
-                    }
-                    Err(crate::ErrorIndicatorSet) | Ok(None) => not_iterable(receiver),
+            Ok(None) => match special::<{ ts::Py_sq_item.as_abi() }>(receiver, 0) {
+                Ok(Some(method)) => {
+                    crate::api::refcount::Py_DECREF(method.into_ptr());
+                    object::PySeqIter_New(receiver)
                 }
-            }
+                Err(crate::ErrorIndicatorSet) | Ok(None) => not_iterable(receiver),
+            },
         }
     }
 }

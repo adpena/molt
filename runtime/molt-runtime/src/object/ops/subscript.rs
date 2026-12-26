@@ -274,7 +274,9 @@ pub(crate) fn index_impl(
                             BuiltinExc::TypeError,
                             &format!(
                                 "'{}' object is not subscriptable",
-                                type_name(_py, obj_from_bits(obj_bits))
+                                crate::builtins::classes::c_message_name(
+                                    type_name(_py, obj_from_bits(obj_bits)).as_bytes()
+                                )
                             ),
                         );
                         return Err(());
@@ -285,6 +287,16 @@ pub(crate) fn index_impl(
                         crate::object::tuple_storage::TupleStorage::from_bits(_py, obj_bits)
                             .unwrap();
                     return tuple.getitem(key_bits, normalize_negative);
+                }
+                if builtin_only
+                    && let Some(item) = crate::builtins::collections::deque::native_item(
+                        _py,
+                        obj_bits,
+                        key_bits,
+                        normalize_negative,
+                    )
+                {
+                    return item;
                 }
                 // list_int: flat i64 storage — delegate to specialized getitem
                 let tid = object_type_id(obj_ptr);
@@ -1139,7 +1151,10 @@ pub(crate) fn index_impl(
                         class_name, obj_bits, key_bits
                     );
                 }
-                format!("type '{}' is not subscriptable", class_name)
+                format!(
+                    "type '{}' is not subscriptable",
+                    crate::builtins::classes::c_message_name(class_name)
+                )
             } else {
                 let tn = type_name(_py, obj);
                 let tid = unsafe { object_type_id(ptr) };
@@ -1149,7 +1164,10 @@ pub(crate) fn index_impl(
                         tn, tid, obj_bits, key_bits
                     );
                 }
-                format!("'{}' object is not subscriptable", tn)
+                format!(
+                    "'{}' object is not subscriptable",
+                    crate::builtins::classes::c_message_name(tn.as_bytes())
+                )
             };
             raise_exception::<()>(_py, BuiltinExc::TypeError, &msg);
             return Err(());
@@ -2337,7 +2355,7 @@ fn iterable_contains(_py: &PyToken<'_>, container_bits: u64, item_bits: u64) -> 
 fn call_contains(py: &PyToken<'_>, container: u64, method: u64, item: u64) -> u64 {
     if obj_from_bits(method).is_none() {
         let class = type_of_bits(py, container);
-        let name = crate::builtins::classes::class_tp_name_text(py, class);
+        let name = crate::builtins::classes::class_c_message_name(py, class);
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,

@@ -1045,6 +1045,11 @@ unsafe fn cached_class_namespace_mro(
         {
             return Ok(value);
         }
+        // The hash and equality of a name can run code that drops the class.
+        let _class = molt_runtime_core::ProtectedRuntimeValue::retain(
+            py.core_token(),
+            MoltObject::from_ptr(class).bits(),
+        );
         let (value, complete) = match resolve_class_namespace_mro(py, class, name)? {
             MroResolution::Complete(value) => (value, true),
             MroResolution::Uncacheable(value) => (value, false),
@@ -1244,6 +1249,7 @@ pub(crate) unsafe fn has_special_method(
 }
 
 /// Special methods bypass instance attributes and use a closed runtime protocol identity.
+/// A descriptor that fails follows the rule of the name's slot function.
 /// Found is distinct from Missing, including a descriptor result of float +0.0.
 pub(crate) unsafe fn lookup_special_method(
     py: &PyToken<'_>,
@@ -1251,6 +1257,7 @@ pub(crate) unsafe fn lookup_special_method(
     name: crate::NameId,
 ) -> AttributeLookup {
     AttributeLookup::from_result((|| unsafe {
+        let policy = DescriptorCallPolicy::of_slot(name);
         let name = name.bits(py);
         if name == 0 {
             return Err(());
@@ -1292,14 +1299,18 @@ pub(crate) unsafe fn lookup_special_method(
                         py,
                         "special-method descriptor lookup",
                     );
-                    Err(())
+                    descriptor_hook_result(py, Err(()), policy)
                 }
             };
         }
         let Some(class) = obj_from_bits(type_of_bits(py, bits)).as_ptr() else {
             return Ok(None);
         };
-        class_attr_lookup(py, class, class, Some(instance), name).into_result()
+        let Some(method) = class_attr_lookup_raw_mro(py, class, name)? else {
+            return Ok(None);
+        };
+        let owner = MoltObject::from_ptr(class).bits();
+        bind_descriptor(py, method, Some(owner), Some(bits), policy)
     })())
 }
 
@@ -1643,16 +1654,7 @@ pub(crate) unsafe fn descriptor_bind(
     unsafe { bind_descriptor(py, value, owner, instance, DescriptorCallPolicy::Required) }
 }
 
-/// These contracts apply to descriptor binding, never to the body of the
-/// resulting callable. Generic attribute suppression is version-independent;
-/// CPython changed optional special-method lookup in 3.14.
-#[derive(Clone, Copy)]
-pub(crate) enum DescriptorCallPolicy {
-    Required,
-    AttributeLookup,
-    Optional,
-    RichComparison,
-}
+pub(crate) use molt_cpython_abi::slot_lookup::DescriptorCallPolicy;
 
 fn descriptor_hook_result(
     py: &PyToken<'_>,
@@ -1662,23 +1664,19 @@ fn descriptor_hook_result(
     if let Ok(value) = result {
         return Ok(Some(value));
     }
-    let suppress = match policy {
-        DescriptorCallPolicy::Required => false,
-        DescriptorCallPolicy::AttributeLookup => clear_attribute_error_if_pending(py),
-        DescriptorCallPolicy::Optional => {
-            crate::object::ops_sys::runtime_target_at_least(py, 3, 14)
-                && clear_attribute_error_if_pending(py)
-        }
-        DescriptorCallPolicy::RichComparison => {
-            if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-                clear_attribute_error_if_pending(py)
-            } else {
-                clear_exception(py);
-                true
-            }
-        }
-    };
-    if suppress { Ok(None) } else { Err(()) }
+    let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    let dropped = policy.drops(modern, || {
+        let class = crate::builtins::exceptions::exception_class_bits(
+            py,
+            crate::BuiltinExc::AttributeError,
+        );
+        crate::builtins::exceptions::pending_exception_matches_type(py, class)
+    });
+    if !dropped {
+        return Err(());
+    }
+    clear_exception(py);
+    Ok(None)
 }
 
 unsafe fn bind_descriptor(
@@ -1920,13 +1918,8 @@ unsafe fn descriptor_invoke(
         {
             use crate::builtins::functions::native_callable::NativeCallableKind;
             let direct = match object_type_id(pointer) {
-                TYPE_ID_FUNCTION => matches!(
-                    NativeCallableKind::from_class(py, object_class_bits(pointer)),
-                    Some(
-                        NativeCallableKind::MethodDescriptor
-                            | NativeCallableKind::WrapperDescriptor
-                    )
-                ),
+                TYPE_ID_FUNCTION => NativeCallableKind::from_class(py, object_class_bits(pointer))
+                    .is_some_and(NativeCallableKind::is_method_descriptor),
                 crate::TYPE_ID_FOREIGN => molt_cpython_abi::bridge::foreign_is_method_descriptor(
                     crate::object::foreign::foreign_ptr_from_obj(pointer),
                 ),

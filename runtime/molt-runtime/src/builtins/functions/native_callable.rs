@@ -176,6 +176,12 @@ impl NativeCallableKind {
         })
     }
 
+    /// CPython's `Py_TPFLAGS_METHOD_DESCRIPTOR`: a call through the type passes
+    /// the receiver as the first argument and does not bind.
+    pub(crate) fn is_method_descriptor(self) -> bool {
+        matches!(self, Self::MethodDescriptor | Self::WrapperDescriptor)
+    }
+
     pub(crate) fn is_descriptor(self) -> bool {
         matches!(
             self,

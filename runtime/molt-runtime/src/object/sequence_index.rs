@@ -1,6 +1,7 @@
 //! Indexed sequence reads shared by IMPORT_STAR and the boxed C-API.
 //! Mapping subscription and iterator exhaustion have different contracts.
 use crate::BuiltinExc;
+use crate::builtins::classes::class_c_message_name;
 use crate::object::class_storage::class_native_protocols;
 use crate::object::foreign::NativeObjectOwner;
 use crate::*;
@@ -53,10 +54,10 @@ impl<'py> SequenceIndexReader<'py> {
         {
             let class = type_of_bits(py, receiver);
             if let Some(class_ptr) = obj_from_bits(class).as_ptr()
-                && let Some(protocols) = unsafe { class_native_protocols(class_ptr) }
+                && let Some(protocols) = native_protocols(py, class_ptr)
             {
                 if !protocols.contains(NativeProtocolSlot::SequenceItem) {
-                    let name = class_name_for_error(class);
+                    let name = class_c_message_name(py, class);
                     let message = if protocols.contains(NativeProtocolSlot::MappingSubscript) {
                         format!("{name} is not a sequence")
                     } else {
@@ -127,7 +128,7 @@ pub(crate) fn sequence_length(py: &PyToken<'_>, receiver: u64) -> Option<i64> {
         }
         let class = type_of_bits(py, receiver);
         if let Some(class_ptr) = obj_from_bits(class).as_ptr()
-            && let Some(protocols) = unsafe { class_native_protocols(class_ptr) }
+            && let Some(protocols) = native_protocols(py, class_ptr)
         {
             return builtin_sequence_length(py, receiver, class, protocols);
         }
@@ -156,7 +157,7 @@ fn builtin_sequence_length(
     protocols: NativeProtocolMask,
 ) -> Option<i64> {
     if !protocols.contains(NativeProtocolSlot::SequenceLength) {
-        let name = class_name_for_error(class);
+        let name = class_c_message_name(py, class);
         let message = if protocols.contains(NativeProtocolSlot::MappingLength) {
             format!("{name} is not a sequence")
         } else {
@@ -197,45 +198,90 @@ pub(crate) enum SequenceReadSlot {
     Special,
 }
 
-/// Managed sq_item admission is class-owned metadata. A native class declares or
-/// inherits the slot. A heap class gets sq_item from the `__getitem__` that
-/// it finds, as CPython's `update_one_slot` rules: its own declaration, or an
-/// inherited method such as `dict.__getitem__`. An inherited wrapper of the
-/// mapping slot gives it none. No descriptor is bound here.
-pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<SequenceReadSlot> {
-    let class = obj_from_bits(type_of_bits(py, receiver)).as_ptr()?;
+/// The slots of a native class, its own and those it inherits. None for a heap
+/// class, whose slots follow its special methods.
+fn native_protocols(py: &PyToken<'_>, class: *mut u8) -> Option<NativeProtocolMask> {
     unsafe {
-        let native = class_native_protocols(class).is_some();
+        class_native_protocols(class)?;
+        let bits = crate::builtins::type_ops::class_mro_view(py, class)
+            .iter()
+            .filter_map(|&base| obj_from_bits(base).as_ptr())
+            .filter_map(|base| class_native_protocols(base))
+            .fold(0, |bits, protocols| bits | protocols.bits());
+        NativeProtocolMask::from_word(bits)
+    }
+}
+
+/// The `__getitem__` that a class finds, with the class that declares it.
+unsafe fn item_method(py: &PyToken<'_>, class: *mut u8) -> Result<Option<(*mut u8, u64)>, ()> {
+    unsafe {
         for &base in crate::builtins::type_ops::class_mro_view(py, class).iter() {
             let Some(base) = obj_from_bits(base).as_ptr() else {
                 continue;
             };
-            if let Some(protocols) = class_native_protocols(base) {
-                if protocols.contains(NativeProtocolSlot::SequenceItem) {
-                    return Some(SequenceReadSlot::Builtin);
-                }
-                if native {
-                    continue;
-                }
+            let method = if class_native_protocols(base).is_some() {
                 let name = NameId::DunderGetitem.bits(py);
-                let declared =
-                    crate::builtins::attr::class_namespace_lookup_raw(py, base, name).ok()?;
-                if let Some(method) = declared {
-                    let kind = type_of_bits(py, method);
-                    return (kind == builtin_classes(py).method_descriptor)
-                        .then_some(SequenceReadSlot::Special);
-                }
-            } else if obj_from_bits(class_dict_bits(base))
-                .as_ptr()
-                .is_some_and(|namespace| {
-                    dict_get_str_bytes_borrowed(
-                        py,
-                        namespace,
-                        NameId::DunderGetitem.as_str().as_bytes(),
-                    )
-                    .is_some()
-                })
-            {
+                crate::builtins::attr::class_namespace_lookup_raw(py, base, name)?
+            } else {
+                obj_from_bits(class_dict_bits(base))
+                    .as_ptr()
+                    .and_then(|namespace| {
+                        dict_get_str_bytes_borrowed(
+                            py,
+                            namespace,
+                            NameId::DunderGetitem.as_str().as_bytes(),
+                        )
+                    })
+            };
+            if let Some(method) = method {
+                return Ok(Some((base, method)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Managed sq_item admission is class-owned metadata: a native class declares
+/// or inherits the slot. A heap class follows CPython's `update_one_slot` over
+/// the `__getitem__` that it finds. Only a slot wrapper named `__getitem__` can
+/// carry a native slot. The wrapper of a class without a mapping slot carries
+/// its item slot. The wrapper of any other class carries the mapping slot; the
+/// item slot then exists only when a base has it, and calls the method. Every
+/// other value, `list.__getitem__` included, gives a slot that calls the
+/// method. No descriptor is bound here.
+pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<SequenceReadSlot> {
+    let class = obj_from_bits(type_of_bits(py, receiver)).as_ptr()?;
+    let has_item = |mask: NativeProtocolMask| mask.contains(NativeProtocolSlot::SequenceItem);
+    if let Some(protocols) = native_protocols(py, class) {
+        return has_item(protocols).then_some(SequenceReadSlot::Builtin);
+    }
+    let is_wrapper = |method: u64| unsafe {
+        crate::cpython_abi_hooks::builtin_slot_owner(py, method, NameId::DunderGetitem).is_some()
+    };
+    unsafe {
+        let (owner, method) = item_method(py, class).ok()??;
+        if !is_wrapper(method) {
+            return Some(SequenceReadSlot::Special);
+        }
+        if native_protocols(py, owner).is_some_and(|mask| {
+            has_item(mask) && !mask.contains(NativeProtocolSlot::MappingSubscript)
+        }) {
+            return Some(SequenceReadSlot::Builtin);
+        }
+        for &base in crate::builtins::type_ops::class_mro_view(py, class)
+            .iter()
+            .skip(1)
+        {
+            let Some(base) = obj_from_bits(base).as_ptr() else {
+                continue;
+            };
+            let inherited = match native_protocols(py, base) {
+                Some(protocols) => has_item(protocols),
+                None => item_method(py, base)
+                    .ok()?
+                    .is_some_and(|(_, method)| !is_wrapper(method)),
+            };
+            if inherited {
                 return Some(SequenceReadSlot::Special);
             }
         }
@@ -288,7 +334,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
             Ok(present) => present,
             Err(()) => return MoltObject::none().bits(),
         };
-        let name = class_name_for_error(type_of_bits(py, receiver));
+        let name = class_c_message_name(py, type_of_bits(py, receiver));
         let message = if mapping {
             format!("{name} is not a sequence")
         } else {
@@ -348,7 +394,7 @@ pub(crate) fn sequence_item_at_index(py: &PyToken<'_>, receiver: u64, mut index:
                 Err(()) => return MoltObject::none().bits(),
             };
             let Some(method) = method else {
-                let name = class_name_for_error(type_of_bits(py, receiver));
+                let name = class_c_message_name(py, type_of_bits(py, receiver));
                 return raise_exception::<_>(
                     py,
                     BuiltinExc::TypeError,

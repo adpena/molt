@@ -1290,7 +1290,7 @@ fn descriptor_call_policies_are_versioned_only_for_binding_errors() {
                         minor < 14 || kind == crate::BuiltinExc::RuntimeError,
                     ),
                     (
-                        DescriptorCallPolicy::RichComparison,
+                        DescriptorCallPolicy::OptionalCleared,
                         minor >= 14 && kind == crate::BuiltinExc::RuntimeError,
                     ),
                 ] {

@@ -1041,11 +1041,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                     return res;
                 }
                 if !builtin_only
-                    && match crate::builtins::attr::has_special_method(
-                        _py,
-                        iter_bits,
-                        crate::NameId::DunderGetitem,
-                    ) {
+                    && match reads_as_sequence(_py, iter_bits) {
                         Ok(present) => present,
                         Err(()) => return MoltObject::none().bits(),
                     }
@@ -1073,6 +1069,34 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
         }
         MoltObject::none().bits()
     })
+}
+
+/// Whether an object that gave no iterator is read by index. `slot_tp_iter`
+/// takes any `__getitem__` that binds when the class has an `__iter__` that is
+/// absent on the object. A class without `__iter__` needs the sequence slot.
+fn reads_as_sequence(py: &PyToken<'_>, receiver: u64) -> Result<bool, ()> {
+    use crate::builtins::attr::has_special_method;
+    if unsafe { has_special_method(py, receiver, crate::NameId::DunderIter) }? {
+        let method = unsafe {
+            crate::builtins::attr::lookup_special_method(py, receiver, crate::NameId::DunderGetitem)
+        };
+        return Ok(match method.into_result() {
+            Ok(Some(method)) => {
+                dec_ref_bits(py, method);
+                true
+            }
+            Ok(None) => false,
+            Err(()) => {
+                crate::clear_exception(py);
+                false
+            }
+        });
+    }
+    let sequence = crate::object::ops::sequence_check_bits(py, receiver) != 0;
+    if exception_pending(py) {
+        return Err(());
+    }
+    Ok(sequence)
 }
 
 pub(super) fn iter_checked(_py: &PyToken<'_>, iter_bits: u64) -> u64 {
@@ -2802,7 +2826,9 @@ unsafe fn sequence_iterator_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationRes
                     Ok(SpecialIterationStep::Missing) => {
                         let message = format!(
                             "'{}' object is not subscriptable",
-                            type_name(py, obj_from_bits(target_bits))
+                            crate::builtins::classes::c_message_name(
+                                type_name(py, obj_from_bits(target_bits)).as_bytes()
+                            )
                         );
                         raise_exception::<()>(py, BuiltinExc::TypeError, &message);
                         Err(())
