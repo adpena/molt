@@ -761,7 +761,7 @@ impl ObjectBridge {
             if !allocation.sealed || allocation.items != allocation.shadow {
                 return None;
             }
-            allocation.items.clear();
+            allocation.items = Vec::new();
             let pointers = std::mem::take(&mut allocation.shadow);
             allocation.initialized.clear();
             allocation.uninitialized_count = 0;

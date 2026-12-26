@@ -1230,13 +1230,13 @@ fn direct_c_length_and_slot_writes_move_no_reference_count() {
         assert_eq!(refs(items[1]), 1);
 
         // Take the last item out, as Cython pops: C now owns its reference.
-        let owned = refs(items[0]);
         let last = *slot(list, 1);
         resize(list, 1);
         assert_eq!(sequences::PyList_Size(list), 1);
         assert_eq!(last, items[0]);
-        assert_eq!(refs(items[0]), owned);
+        assert_eq!(refs(items[0]), 2);
         refcount::Py_DECREF(last);
+        assert_eq!(refs(items[0]), 1);
 
         // Append inside `allocated`, as Cython does in a comprehension.
         for item in items {
