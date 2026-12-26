@@ -997,7 +997,7 @@ reviewed semantic delta and explicit rejection until admission. The existing
 projection tests distinguish equal minors in different majors; they prove
 identity transport without claiming compatibility with an unknown release.
 The snapshot retains unmodified upstream text under the existing
-[CPython license](../src/molt/stdlib/collections/LICENSE.cpython).
+[CPython license](https://docs.python.org/3/license.html).
 
 Generated token and module-union tables contain semantic data and a stable
 pointer to that snapshot. Exact tags, commits and source hashes stay in the

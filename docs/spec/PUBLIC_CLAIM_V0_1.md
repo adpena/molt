@@ -33,9 +33,11 @@ and the [public contract](PUBLIC_CONTRACT_V1.md) snapshots them.
 - **Tier 1** cells block the release. v0.1 publishes release artifacts only for their two build hosts,
   macOS arm64 and Linux x86_64. It publishes no sdist and no platform-independent wheel. On any other
   target, building from the git source is possible but unsupported in v0.1.
-- **Tier 2** is every other cell: Python 3.12, 3.13 and 3.14, the LLVM backend, the JIT tier, the browser and
+- **Tier 2** is every other cell: Python 3.12, 3.13 and 3.14, the native LLVM backend, the JIT tier, the browser and
   split-runtime WASM hosts, WebGPU, C extensions, and free-threaded builds. Coverage varies by configuration. The
   [status page](STATUS.md) describes the available execution evidence.
+  The Tier 1 Falcon OCR witness uses LLVM to emit wasm32 and runs under `workerd`.
+  That result cannot qualify a native LLVM program.
 - The other four release targets are Tier 2 and **not published in v0.1**: macOS x86_64, Linux aarch64,
   Windows x86_64 and Windows arm64.
 - **No experimental emitter remains:** the Luau and Rust source emitters were deleted on

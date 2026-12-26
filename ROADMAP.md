@@ -54,6 +54,11 @@ owns the current work and evidence.
   and extension boundaries. Measure emitted code against the C reference.
   See [whole-program type flow](docs/design/foundation/78_whole_program_type_flow.md)
   and [call anatomy](docs/design/foundation/call_anatomy.md).
+- **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)
+  must carry hello and the flagship workloads through whole-image binding,
+  sealing and judgment. Require the same reachable modules, bodies and refusals
+  under different work orders. Count any unexamined stage explicitly. A clean
+  fragment alone cannot authorize publication or retirement of Python lowering.
 - **Reuse the work that survives an edit.** Keep the dependencies of a semantic
   summary, optimized body, target object and linked product explicit. Changing a
   callee's body invalidates callers that inline it. A caller that reads only an
