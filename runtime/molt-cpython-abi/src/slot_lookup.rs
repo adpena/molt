@@ -28,6 +28,7 @@ impl DescriptorCallPolicy {
     /// The rule of the operation that serves `name`. Two names depend on their
     /// caller: a binary operator is optional in `a + b`, and `__len__` is
     /// optional for a truth test whose `__bool__` is absent on the object.
+    /// The callers of `__fspath__` and `__del__` drop every error themselves.
     pub const fn of_slot(name: NameId) -> Self {
         match name {
             NameId::DunderIter
