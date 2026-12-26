@@ -1236,6 +1236,13 @@ qualname = "countOf"
 module = "_operator"
 bindings = ["_operator.countOf"]
 
+[object.molt_operator_indexof]
+kind = "builtin_function_or_method"
+name = "indexOf"
+qualname = "indexOf"
+module = "_operator"
+bindings = ["_operator.indexOf"]
+
 [object.molt_operator_delitem]
 kind = "builtin_function_or_method"
 name = "delitem"
@@ -2037,15 +2044,6 @@ bindings = ["_operator.call"]
 producer = "compiled"
 publisher = "_operator.call"
 
-[object.molt_operator_index_of]
-kind = "builtin_function_or_method"
-name = "indexOf"
-qualname = "indexOf"
-module = "_operator"
-bindings = ["_operator.indexOf"]
-producer = "compiled"
-publisher = "_operator.indexOf"
-
 [object.molt_weakref_count]
 kind = "builtin_function_or_method"
 name = "getweakrefcount"
@@ -2202,6 +2200,14 @@ qualname = "_get_cpu_count_config"
 module = "sys"
 bindings = ["sys._get_cpu_count_config"]
 min_python_minor = 13
+
+[object.molt_ast_is_abstract]
+kind = "builtin_function_or_method"
+name = "_is_abstract"
+qualname = "_is_abstract"
+module = "_ast"
+bindings = ["_ast._is_abstract"]
+min_python_minor = 15
 
 [object.molt_os_setsid]
 kind = "builtin_function_or_method"

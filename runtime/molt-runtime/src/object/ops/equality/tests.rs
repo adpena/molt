@@ -415,17 +415,18 @@ fn descriptor_bind_error_follows_binary_target_version_policy() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(_py, {
         let state = crate::runtime_state(_py);
-        let version_snapshot = *state.sys_version_info.lock().unwrap();
+        let version_snapshot = state.sys_version_info.get();
 
         for minor in [12, 13, 14] {
-            *state.sys_version_info.lock().unwrap() =
-                Some(molt_obj_model::python_version::PythonVersionInfo {
+            state.sys_version_info.replace(Some(
+                molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
                     releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
-                });
+                },
+            ));
 
             for kind in [
                 crate::BuiltinExc::AttributeError,
@@ -487,7 +488,7 @@ fn descriptor_bind_error_follows_binary_target_version_policy() {
                 assert!(!exception_pending(_py));
             }
         }
-        *state.sys_version_info.lock().unwrap() = version_snapshot;
+        state.sys_version_info.replace(version_snapshot);
         DESCRIPTOR_ATTRIBUTE_ERROR.store(0, Ordering::SeqCst);
     });
 }

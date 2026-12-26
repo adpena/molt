@@ -1812,7 +1812,7 @@ pub(crate) fn number_power(a: u64, b: u64, modulus: u64, inplace: bool) -> u64 {
                     binary_type_error(py, obj_from_bits(a), obj_from_bits(b), symbol)
                 } else {
                     let message = format!(
-                        "unsupported operand type(s) for pow(): '{}', '{}', '{}'",
+                        "unsupported operand type(s) for {symbol}: '{}', '{}', '{}'",
                         type_name(py, obj_from_bits(a)),
                         type_name(py, obj_from_bits(b)),
                         type_name(py, obj_from_bits(modulus))
@@ -3032,13 +3032,13 @@ mod tests {
         crate::with_gil_entry_nopanic!(_py, {
             let _ = crate::molt_exception_clear_attached_body(_py);
             let state = runtime_state(_py);
-            let saved = *state.sys_version_info.lock().unwrap();
+            let saved = state.sys_version_info.get();
             let mut target = crate::object::ops_sys::runtime_target_python_info(state);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 for minor in [12, 13, 14, 15] {
                     target.major = 3;
                     target.minor = minor;
-                    *state.sys_version_info.lock().unwrap() = Some(target);
+                    state.sys_version_info.replace(Some(target));
                     let integer = MoltObject::from_int(7).bits();
                     let float = MoltObject::from_float(7.0).bits();
                     let zero = MoltObject::from_bool(false).bits();
@@ -3189,7 +3189,7 @@ mod tests {
                     }
                 }
             }));
-            *state.sys_version_info.lock().unwrap() = saved;
+            state.sys_version_info.replace(saved);
             if let Err(payload) = result {
                 std::panic::resume_unwind(payload);
             }

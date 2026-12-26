@@ -176,6 +176,12 @@ impl NativeCallableKind {
         })
     }
 
+    /// CPython's `Py_TPFLAGS_METHOD_DESCRIPTOR`: a call through the type passes
+    /// the receiver as the first argument and does not bind.
+    pub(crate) fn is_method_descriptor(self) -> bool {
+        matches!(self, Self::MethodDescriptor | Self::WrapperDescriptor)
+    }
+
     pub(crate) fn is_descriptor(self) -> bool {
         matches!(
             self,
@@ -1045,7 +1051,6 @@ pub(crate) unsafe fn native_descriptor_receiver<'guard>(
 
 /// Repr reads public identity without exposing private binder storage.
 pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> Option<Vec<u8>> {
-    use crate::object::ops_format::format_class_name_bytes;
     unsafe {
         let kind = NativeCallableKind::from_class(py, object_class_bits(public))?;
         let bound = object_type_id(public) == TYPE_ID_BOUND_METHOD;
@@ -1062,7 +1067,7 @@ pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> 
             let owner = if obj_from_bits(declaring).is_none() {
                 Vec::new()
             } else {
-                format_class_name_bytes(declaring)
+                crate::builtins::classes::class_tp_name(py, declaring)
             };
             let label = if kind == NativeCallableKind::WrapperDescriptor {
                 b"<slot wrapper '".as_slice()
@@ -1089,7 +1094,7 @@ pub(crate) unsafe fn native_callable_repr(py: &PyToken<'_>, public: *mut u8) -> 
                     return None;
                 }
             };
-            let receiver_type = format_class_name_bytes(class);
+            let receiver_type = crate::builtins::classes::class_tp_name(py, class);
             dec_ref_bits(py, class);
             let address = obj_from_bits(receiver)
                 .as_ptr()

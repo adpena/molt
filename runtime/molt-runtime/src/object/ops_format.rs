@@ -2,7 +2,9 @@
 #![allow(clippy::items_after_test_module)]
 
 use crate::BuiltinExc;
-use crate::builtins::attr::lookup_special_method;
+use crate::builtins::attr::{
+    DescriptorCallPolicy, SlotMethod, lookup_slot_method, lookup_special_method,
+};
 use crate::builtins::numbers::{index_bigint_integral_bits, index_integral_payload_bits};
 use crate::object::ops::as_float_extended;
 use crate::*;
@@ -1003,6 +1005,16 @@ pub(crate) unsafe fn invoke_format_method(
     }
 }
 
+/// The text of `slot_tp_repr` for a method that is absent on the object. It
+/// has the C name of the class, where `object.__repr__` adds the module.
+unsafe fn absent_repr(py: &PyToken<'_>, ptr: *mut u8) -> u64 {
+    let class = type_of_bits(py, MoltObject::from_ptr(ptr).bits());
+    let mut out = FormatBuffer::from("<");
+    out.push_bytes(&format_class_name_bytes(class));
+    out.push_str(&format!(" object at 0x{:x}>", ptr as usize));
+    FormatOutput::from(out).into_bits(py)
+}
+
 /// Resolve a formatting slot on the type and preserve binding/call failures.
 pub(crate) unsafe fn try_format_special_method_bits(
     py: &PyToken<'_>,
@@ -1010,24 +1022,14 @@ pub(crate) unsafe fn try_format_special_method_bits(
     slot: crate::NameId,
 ) -> Option<u64> {
     unsafe {
-        let method =
-            match lookup_special_method(py, MoltObject::from_ptr(ptr).bits(), slot).into_result() {
-                Ok(Some(method)) => method,
-                Ok(None) => return None,
-                Err(()) => {
-                    // Only failed descriptor binding is suppressed by the pre-3.14 repr rule.
-                    if slot == crate::NameId::DunderRepr
-                        && !super::ops_sys::runtime_target_at_least(py, 3, 14)
-                    {
-                        clear_exception(py);
-                        return Some(object_repr_slot(
-                            py.attached_context(),
-                            MoltObject::from_ptr(ptr).bits(),
-                        ));
-                    }
-                    return Some(MoltObject::none().bits());
-                }
-            };
+        let receiver = MoltObject::from_ptr(ptr).bits();
+        let policy = DescriptorCallPolicy::of_slot(slot);
+        let method = match lookup_slot_method(py, receiver, slot, policy) {
+            Ok(SlotMethod::Found(method)) => method,
+            Ok(SlotMethod::Undeclared) => return None,
+            Ok(SlotMethod::Absent) => return Some(absent_repr(py, ptr)),
+            Err(()) => return Some(MoltObject::none().bits()),
+        };
         let slot = match slot {
             crate::NameId::DunderStr => molt_cpython_abi::slot_result::SlotResult::Str,
             crate::NameId::DunderRepr => molt_cpython_abi::slot_result::SlotResult::Repr,

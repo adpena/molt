@@ -2,7 +2,9 @@
 
 use crate::token_metadata_generated::TokenConstant;
 use memchr::memchr;
-pub use molt_python_codec::source_encoding::{EncodingDetection, detect_source_encoding};
+pub use molt_python_codec::source_encoding::{
+    EncodingDetection, decode_source, detect_source_encoding,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenRecord {

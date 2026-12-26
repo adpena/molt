@@ -440,10 +440,7 @@ struct RuntimeTargetPython<'transaction, 'token, 'gil> {
 impl Drop for RuntimeTargetPython<'_, '_, '_> {
     fn drop(&mut self) {
         let state = crate::runtime_state(self.py);
-        *state
-            .sys_version_info
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.prior.take();
+        state.sys_version_info.replace(self.prior.take());
         state.gc.restore_test_target(self.prior_gc_policy);
     }
 }
@@ -519,13 +516,7 @@ impl RuntimeTestTransaction {
         operation: impl FnOnce() -> R,
     ) -> R {
         let state = crate::runtime_state(py);
-        let prior = std::mem::replace(
-            &mut *state
-                .sys_version_info
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            target,
-        );
+        let prior = state.sys_version_info.replace(target);
         // The collector adopts the target's policy as the compiled startup's
         // commit does (`GcRuntimeState::adopt_target`).
         let prior_gc_policy = state
@@ -994,7 +985,7 @@ fn target_python_custody_restores_missing_and_complete_targets_after_unwind() {
     let transaction = RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let state = crate::runtime_state(py);
-        let original = *state.sys_version_info.lock().unwrap();
+        let original = state.sys_version_info.get();
         let prior = PythonVersionInfo {
             major: 3,
             minor: 13,
@@ -1021,7 +1012,7 @@ fn target_python_custody_restores_missing_and_complete_targets_after_unwind() {
                 });
                 assert_eq!((&*returned as *const u64).addr(), marker_address);
                 assert_eq!(*returned, 7);
-                assert!(state.sys_version_info.lock().unwrap().as_ref() == Some(&prior));
+                assert!(state.sys_version_info.get() == Some(prior));
 
                 let marker = Box::new(42_u64);
                 let marker_address = (&*marker as *const u64).addr();
@@ -1035,9 +1026,9 @@ fn target_python_custody_restores_missing_and_complete_targets_after_unwind() {
                 let restored_marker = failure.downcast::<u64>().expect("original panic payload");
                 assert_eq!((&*restored_marker as *const u64).addr(), marker_address);
                 assert_eq!(*restored_marker, 42);
-                assert!(state.sys_version_info.lock().unwrap().as_ref() == Some(&prior));
+                assert!(state.sys_version_info.get() == Some(prior));
             });
-            assert!(state.sys_version_info.lock().unwrap().is_none());
+            assert!(state.sys_version_info.get().is_none());
 
             let marker = Box::new(99_u64);
             let marker_address = (&*marker as *const u64).addr();
@@ -1053,9 +1044,9 @@ fn target_python_custody_restores_missing_and_complete_targets_after_unwind() {
             let restored_marker = failure.downcast::<u64>().expect("original panic payload");
             assert_eq!((&*restored_marker as *const u64).addr(), marker_address);
             assert_eq!(*restored_marker, 99);
-            assert!(state.sys_version_info.lock().unwrap().is_none());
+            assert!(state.sys_version_info.get().is_none());
         });
-        assert!(*state.sys_version_info.lock().unwrap() == original);
+        assert!(state.sys_version_info.get() == original);
     });
 }
 

@@ -984,11 +984,19 @@ pub(crate) unsafe fn iter_search(
             )
         } != 0
         {
+            let format = if matches!(mode, IterSearch::Contains)
+                && crate::hooks::target_python_version().at_least(3, 14)
+            {
+                c"argument of type '%.200s' is not a container or iterable"
+            } else {
+                c"argument of type '%.200s' is not iterable"
+            };
             unsafe {
-                set_type_error(format!(
-                    "argument of type '{}' is not iterable",
-                    type_name(o)
-                ));
+                crate::api::errors::PyErr_Format(
+                    (&raw mut crate::abi_types::PyExc_TypeError).cast(),
+                    format.as_ptr(),
+                    (*crate::bridge::semantic_type(o)).tp_name,
+                );
             }
         }
         return -1;

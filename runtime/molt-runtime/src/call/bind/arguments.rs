@@ -165,6 +165,22 @@ pub(crate) enum ReceiverOrigin {
     TypeCall,
 }
 
+impl ReceiverOrigin {
+    /// A native descriptor binds as `builtin_function_or_method`. A plain
+    /// `method` passes its receiver as the first argument of the function.
+    ///
+    /// # Safety
+    /// `method` is a live bound method.
+    pub(super) unsafe fn of_method(py: &PyToken<'_>, method: *mut u8) -> Self {
+        let class = unsafe { object_class_bits(method) };
+        if builtin_classes(py).is_native_callable_class(class) {
+            Self::Bound
+        } else {
+            Self::Explicit
+        }
+    }
+}
+
 /// The consuming call's arguments: CPython's value-stack operands of a CALL,
 /// or the positional tuple and keyword mapping of a CALL_FUNCTION_EX. The
 /// consuming entry moves the heap builder's edges here (T1). A CALL's inlined
@@ -466,9 +482,8 @@ impl<'a, 'py> CallArguments<'a, 'py> {
         arguments.custody = Some(ArgumentCustody::Capi);
         arguments.release = ReleaseOrder::Capi;
         if let Some(receiver) = receiver {
-            arguments.prepend_positional(receiver)?;
             // An explicitly supplied C-API receiver is an unbound ABI operand.
-            arguments.receiver_origin = ReceiverOrigin::Explicit;
+            arguments.prepend_positional(receiver, ReceiverOrigin::Explicit)?;
         }
         Ok(arguments)
     }
@@ -730,7 +745,11 @@ impl<'a, 'py> CallArguments<'a, 'py> {
     }
 
     /// Bound-method dispatch owns its receiver as the first positional value.
-    pub(super) fn prepend_positional(&mut self, bits: u64) -> Result<(), u64> {
+    pub(super) fn prepend_positional(
+        &mut self,
+        bits: u64,
+        origin: ReceiverOrigin,
+    ) -> Result<(), u64> {
         debug_assert_eq!(
             self.positional_start, 0,
             "receivers bind before any transfer"
@@ -766,7 +785,7 @@ impl<'a, 'py> CallArguments<'a, 'py> {
                 std::sync::atomic::Ordering::Relaxed,
             );
             self.positional = PositionalArguments::Owned(owned);
-            self.receiver_origin = ReceiverOrigin::Bound;
+            self.receiver_origin = origin;
             return Ok(());
         }
         if self.positional.owned_mut().try_reserve(1).is_err() {
@@ -778,7 +797,7 @@ impl<'a, 'py> CallArguments<'a, 'py> {
         }
         inc_ref_bits(self.py, bits);
         self.positional.owned_mut().insert(0, bits);
-        self.receiver_origin = ReceiverOrigin::Bound;
+        self.receiver_origin = origin;
         Ok(())
     }
 

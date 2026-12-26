@@ -553,7 +553,7 @@ pub(crate) fn molt_float_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bi
         }
         let msg = format!(
             "float() argument must be a string or a real number, not '{}'",
-            class_name_for_error(type_of_bits(_py, val_bits))
+            crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, val_bits))
         );
         raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
     })
@@ -1183,7 +1183,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
                 }
                 && !crate::builtins::warnings_ext::emit_deprecation_warning(
                     py,
-                    &format!(
+                    format!(
                         "complex() argument 'real' must be a real number, not {}",
                         complex_argument_type_name(py, val_bits)
                     ),
@@ -1195,7 +1195,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
                 && complex_ptr_from_bits(imag_bits).is_some()
                 && !crate::builtins::warnings_ext::emit_deprecation_warning(
                     py,
-                    &format!(
+                    format!(
                         "complex() argument 'imag' must be a real number, not {}",
                         complex_argument_type_name(py, imag_bits)
                     ),
@@ -1619,7 +1619,7 @@ pub(crate) fn molt_int_from_obj_attached_body(
             BuiltinExc::TypeError,
             &format!(
                 "int() argument must be a string, a bytes-like object or a real number, not '{}'",
-                class_name_for_error(type_of_bits(_py, val_bits))
+                crate::builtins::classes::class_c_message_name(_py, type_of_bits(_py, val_bits))
             ),
         )
     })

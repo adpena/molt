@@ -328,7 +328,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         symbol: "molt_ast_is_abstract",
         arity: 1,
         defaults: &[],
-        public: None,
+        public: Some(super::public_objects_generated::PublicObjectId::AstIsAbstract),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_ast_is_abstract),
     },
     IntrinsicSpec {
@@ -10980,6 +10980,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_operator_index),
     },
     IntrinsicSpec {
+        name: "molt_operator_indexof",
+        symbol: "molt_operator_indexof",
+        arity: 2,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::OperatorIndexof),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_operator_indexof),
+    },
+    IntrinsicSpec {
         name: "molt_operator_inv",
         symbol: "molt_operator_invert",
         arity: 1,
@@ -18709,4 +18717,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xcaf1663ba8bca84c;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x5a76a5dd6eb4f466;

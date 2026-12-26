@@ -1,5 +1,6 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::builtins::attr::lookup_special_method;
 use crate::builtins::exceptions::{
     exception_layout_kind_for_class, exception_typed_fields_replace_internal,
     record_memory_error_without_allocation,
@@ -311,14 +312,11 @@ pub(crate) unsafe fn construct_exception_from_args(
             result
         };
 
-        let Some(inst_ptr) = obj_from_bits(inst_bits).as_ptr() else {
+        if obj_from_bits(inst_bits).as_ptr().is_none() {
             return inst_bits;
-        };
-        let init_name_bits = crate::NameId::DunderInit.bits(_py);
+        }
         let init_bits =
-            match class_attr_lookup(_py, class_ptr, class_ptr, Some(inst_ptr), init_name_bits)
-                .into_result()
-            {
+            match lookup_special_method(_py, inst_bits, crate::NameId::DunderInit).into_result() {
                 Ok(Some(value)) => value,
                 Ok(None) => return inst_bits,
                 Err(()) => {
@@ -574,19 +572,15 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
             }
             InitArgPolicy::ForwardArgs => {}
         }
-        let Some(instance_ptr) = obj_from_bits(instance).as_ptr() else {
-            return instance;
-        };
-        let init = match class_attr_lookup(py, actual, actual, Some(instance_ptr), init_name)
-            .into_result()
-        {
-            Ok(Some(value)) => value,
-            Ok(None) => return instance,
-            Err(()) => {
-                dec_ref_bits(py, instance);
-                return MoltObject::none().bits();
-            }
-        };
+        let init =
+            match lookup_special_method(py, instance, crate::NameId::DunderInit).into_result() {
+                Ok(Some(value)) => value,
+                Ok(None) => return instance,
+                Err(()) => {
+                    dec_ref_bits(py, instance);
+                    return MoltObject::none().bits();
+                }
+            };
         let result = match arguments.constructor_child(None, arguments.positional()) {
             Ok(child) => crate::call::bind::call_bind_with_arguments(py, init, child),
             Err(error) => error,

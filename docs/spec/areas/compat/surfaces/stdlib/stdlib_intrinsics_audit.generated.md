@@ -89,6 +89,7 @@
 - `time`
 
 ### Intrinsic-backed modules (partial lowering pending)
+- `_ast`
 - `_compatibility_errors`
 - `_contextvars`
 - `_functools`
@@ -119,7 +120,6 @@
 - `marshal`
 - `posix`
 - `sys`
-- `typing_extensions`
 - `unicodedata`
 - `zlib`
 
@@ -130,7 +130,6 @@
 - `_aix_support`
 - `_android_support`
 - `_apple_support`
-- `_ast`
 - `_ast_unparse`
 - `_blake2`
 - `_bz2`
@@ -793,6 +792,7 @@
 - `turtledemo.yinyang`
 - `types`
 - `typing`
+- `typing_extensions`
 - `unittest`
 - `unittest.__main__`
 - `unittest._log`
