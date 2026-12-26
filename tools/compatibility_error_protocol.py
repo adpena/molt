@@ -129,24 +129,6 @@ OUTCOMES = {
         "tests/differential/stdlib/logging_percent_style_intrinsic.py",
         pinned_source_paths=("Lib/logging/__init__.py",),
     ),
-    "DataclassReplaceInitFalse": Outcome(
-        ("dataclasses.replace", "dataclass.__replace__"),
-        TARGETS,
-        ("all",),
-        "an init=False non-ClassVar field is explicitly present in changes",
-        "Lib/dataclasses.py:replace (3.12),_replace (3.13+)",
-        "tests/differential/stdlib/copy_version_surface.py",
-        pinned_source_paths=("Lib/dataclasses.py",),
-    ),
-    "DataclassReplaceMissingInitVar": Outcome(
-        ("dataclasses.replace", "dataclass.__replace__"),
-        TARGETS,
-        ("all",),
-        "an init=True InitVar with default is MISSING is absent from changes",
-        "Lib/dataclasses.py:replace (3.12),_replace (3.13+)",
-        "tests/differential/stdlib/copy_version_surface.py",
-        pinned_source_paths=("Lib/dataclasses.py",),
-    ),
     "PathGlobNonRelative": Outcome(
         ("pathlib.Path.glob", "pathlib.Path.rglob"),
         TARGETS,
@@ -282,8 +264,6 @@ use crate::{
 pub(crate) enum CompatibilityError<'a> {
     MarshalCodeObject,
     EvaluatedTextNotCompiled { builtin: &'a str, reason: &'a str },
-    DataclassReplaceInitFalse { field: &'a str },
-    DataclassReplaceMissingInitVar { field_repr: &'a str },
     ImportlibCacheTagUnavailable {
         is_none: bool,
     },
@@ -323,7 +303,6 @@ impl CompatibilityError<'_> {
         let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(py));
         let target_version = (target.major, target.minor);
         let supported = match &self {
-            Self::DataclassReplaceInitFalse { .. } | Self::DataclassReplaceMissingInitVar { .. } => matches!(target_version, __DATACLASS_REPLACE_VERSIONS__),
             Self::RawIoBaseReadinto => matches!(target_version, __RAW_IO_VERSIONS__),
             Self::LoggingHandlerEmit => matches!(target_version, __LOGGING_HANDLER_VERSIONS__),
             Self::ImportlibCacheTagUnavailable { .. } => matches!(target_version, __CACHE_TAG_VERSIONS__),
@@ -335,12 +314,6 @@ impl CompatibilityError<'_> {
         let message = match self {
             Self::MarshalCodeObject => __MARSHAL_CODE_MESSAGE__.to_owned(),
             Self::EvaluatedTextNotCompiled { builtin, reason } => format!(__EVALUATED_TEXT_MESSAGE__),
-            Self::DataclassReplaceInitFalse { field } => {
-                format!("field {field} is declared with init=False, it cannot be specified with replace()")
-            }
-            Self::DataclassReplaceMissingInitVar { field_repr } => {
-                format!("InitVar {field_repr} must be specified with replace()")
-            }
             Self::ImportlibCacheTagUnavailable { is_none } if is_none => {
                 "sys.implementation.cache_tag is None".to_owned()
             }
@@ -400,24 +373,16 @@ impl CompatibilityError<'_> {
         Ok(message)
     }
 
-    fn exception_kind(&self, py: &PyToken<'_>) -> BuiltinExc {
+    fn exception_kind(&self) -> BuiltinExc {
         match self {
             Self::MarshalCodeObject => BuiltinExc::__MARSHAL_CODE_EXCEPTION__,
             Self::EvaluatedTextNotCompiled { .. } => BuiltinExc::__EVALUATED_TEXT_EXCEPTION__,
-            Self::DataclassReplaceInitFalse { .. } | Self::DataclassReplaceMissingInitVar { .. } => {
-                let target = crate::object::ops_sys::runtime_target_python_info(runtime_state(py));
-                if (target.major, target.minor) == (3, 12) {
-                    BuiltinExc::ValueError
-                } else {
-                    BuiltinExc::TypeError
-                }
-            }
             _ => BuiltinExc::NotImplementedError,
         }
     }
 
     pub(crate) fn raise<T: ExceptionSentinel>(self, py: &PyToken<'_>) -> T {
-        let kind = self.exception_kind(py);
+        let kind = self.exception_kind();
         match self.message(py) {
             Ok(message) => raise_exception(py, kind, &message),
             Err(message) => raise_exception(py, BuiltinExc::SystemError, message),
@@ -425,7 +390,7 @@ impl CompatibilityError<'_> {
     }
 
     fn exception(self, py: &PyToken<'_>) -> u64 {
-        let kind = self.exception_kind(py);
+        let kind = self.exception_kind();
         let message = match self.message(py) {
             Ok(message) => message,
             Err(message) => return raise_exception(py, BuiltinExc::SystemError, message),
@@ -605,10 +570,6 @@ mod tests {
         _version_pattern(OUTCOMES["MemoryviewLookup"].versions),
     )
     .replace("__SYNTHETIC_FOUR_ONLY__", _version_pattern(("4.0",)))
-    .replace(
-        "__DATACLASS_REPLACE_VERSIONS__",
-        _version_pattern(OUTCOMES["DataclassReplaceInitFalse"].versions),
-    )
     .replace(
         "__ARMS__",
         "\n".join(

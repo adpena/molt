@@ -193,12 +193,10 @@ def test_native_entry_search_path_matches_cpython(tmp_path: Path, module: bool) 
     entry = ModuleEntry("probe_pkg", source_root) if module else source_root / relative
     expected = run_cpython_reference(entry, cwd=source_root, check=False)
     assert expected.returncode == 1
-    # The lines between them show the metadata of `__main__`.
-    lines = expected.stdout.splitlines()
-    assert (lines[0], lines[-1]) == (
-        ("self-import-ok self-import-ok", "before-missing-helper")
+    assert expected.stdout.splitlines() == (
+        ["self-import-ok self-import-ok", "before-missing-helper"]
         if module
-        else ("self-import-ok", "before-missing-package")
+        else ["self-import-ok", "before-missing-package"]
     )
     missing = "helper" if module else "probe_pkg"
     assert f"ModuleNotFoundError: No module named '{missing}'" in expected.stderr
@@ -1857,10 +1855,14 @@ def test_native_package_main_entrypoint_preserves_main_module_identity(
     build must compile the package's whole closure. CPython is the oracle.
     """
     source = (
+        "ENTRY = [name for name in globals() if name.startswith('__')]\n"
         "import sys\n"
         "import pkg.helper as helper_alias\n"
         "from .helper import Helper as HelperAlias\n"
         "from .helper import ping as ping_alias\n"
+        "print(ENTRY, __loader__ is None, __file__.rpartition('/')[2])\n"
+        "print(__spec__.name, __spec__.parent, __spec__.has_location)\n"
+        "print(getattr(__spec__, '_initializing', 'absent'))\n"
         "print(__name__)\n"
         "print(__package__)\n"
         "print(sys.modules['__main__'] is sys.modules[__name__])\n"
@@ -1893,9 +1895,9 @@ def test_native_package_main_entrypoint_preserves_main_module_identity(
             "pkg/sibling.py": "SIBLING = 'sibling-ok'\n",
         },
     )
-    expected = _cpython_module_reference(tmp_path, "pkg")
-    assert expected.returncode == 0, expected.stderr
-    assert expected.stdout.splitlines() == [
+    expected = run_cpython_reference(ModuleEntry("pkg", tmp_path))
+    # The first three lines hold the metadata the entry module starts with.
+    assert expected.stdout.splitlines()[3:] == [
         "__main__",
         "pkg",
         "True",

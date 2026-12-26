@@ -62,11 +62,10 @@ What is genuinely built and load-bearing:
   `__getattr__`. This is the hard part of supporting attrs/pydantic/SQLAlchemy
   class machinery and **most of it is done** (⚠️CORRECTS-17, which calls
   metaclass support "likely unsupported, not documented").
-- **dataclasses without `exec`** (`src/molt/stdlib/dataclasses.py`): CPython
-  builds `__init__` by `exec`-ing a generated source string; molt synthesizes the
-  same dunders structurally and rebuilds the class via `types.new_class` +
-  an `_exec_body` namespace callback — a **typed-shim around CPython's controlled
-  codegen**. This is the template for the whole "compatible-via-typed-shim" tier.
+- **dataclasses**: the pinned library builds `__init__` by `exec` of a text that it
+  makes. Molt's own `dataclasses.py`, which built the methods without `exec`, is
+  gone. The build will compile the text of the library (HF-1479). Until then a data
+  class cannot get its methods.
 - **typing runtime**: `get_type_hints` is implemented
   (`src/molt/stdlib/typing.py:1260`), `@runtime_checkable` exists (`:873`),
   `inspect.signature` is intrinsic-backed
@@ -137,20 +136,11 @@ implemented in the runtime**, which is why attrs/click/jinja2/werkzeug import an
 
 ### A.3 dataclasses: controlled codegen without `exec` (the shim template)
 
-CPython's `dataclasses` literally `exec()`s a generated `__init__` source string.
-molt cannot (`exec` is excluded). Instead `src/molt/stdlib/dataclasses.py`:
-
-- Walks `cls.__annotations__` and synthesizes `__init__`/`__repr__`/`__eq__`/
-  `__hash__`/order dunders **structurally**, installing them via `setattr`
-  (module docstring `:1`–`:11`; `_molt_apply_dataclass` `:541`).
-- For `slots=True` and for `make_dataclass`, rebuilds the class via
-  `types.new_class(name, bases, {}, _exec_body)` where `_exec_body(ns)` populates
-  the namespace from a snapshot dict (`:510`–`:515`, `:883`). This routes through
-  the **real metaclass** and the runtime's class-creation path (A.2) rather than
-  a string `exec`.
-- Backed by intrinsics for the heavy operations:
-  `molt_dataclasses_make_dataclass`, `_fields`, `_asdict`, `_replace`, `_eq`,
-  `_hash_fn`, `_field_flags`, `_post_init` (`:22`–`:43`).
+**Retired by 6997c9ea0d.** Molt had its own `dataclasses.py`, which built the
+methods from the fields with runtime intrinsics. The pinned library replaces it, and
+the intrinsics that no code calls are deleted. The build will compile the text that the
+library makes, and does not do so yet: `docs/design/rust_compiler_pipeline.md`, "A class that the library
+completes" (HF-1479). The rest of this section records the old shape.
 
 **This is the canonical "compatible-via-typed-shim" pattern**: a library feature
 that *requires* a dynamism feature molt forbids (here, `exec`-codegen) is made
@@ -282,7 +272,7 @@ requires at the import + supported-call-path it exercises*. (A library that
 | D11 | Forward-ref *string* annotation eval (`get_type_hints` on `"Foo"`) | **incompatible-by-design** (subset: `eval`) — *unless* a typed resolver shim lands | excluded feature = `eval` of annotation strings; mitigated by `from __future__ import annotations` + resolver | pydantic v2 (heavy), SQLAlchemy 2.0 mapped[] |
 | D12 | `inspect.signature` / Parameter binding | **compatible** | `inspect.py:48,85,97` (AOT-derived) | click, FastAPI-style DI, pytest |
 | D13 | `inspect.getsource` / frame/source reflection | **incompatible-by-design** (unrestricted reflection) | excluded feature = source/frame reflection; no source object in AOT binary | IPython, some test libs |
-| D14 | Controlled string-`exec` codegen (dataclasses/namedtuple/attrs-`__init__`) | **compatible-via-typed-shim** | shim = structural synthesis + `types.new_class` (`dataclasses.py:510,883`) | dataclasses, NamedTuple, attrs (slotted) |
+| D14 | Controlled string-`exec` codegen (dataclasses/namedtuple/attrs-`__init__`) | **open: HF-1479, HF-1408** | The old shim is deleted. The build will compile the text of the library: HF-1479 for data classes, HF-1408 for `namedtuple` | dataclasses, NamedTuple; attrs is not in the first step |
 | D15 | Arbitrary user `exec`/`eval`/`compile` | **incompatible-by-design** | excluded feature = `exec`/`eval`/`compile` (`builtins.py:300`) | jinja2 *compiled-template* path, simpleeval, marshmallow custom |
 | D16 | Module-level `__getattr__` (PEP 562) — lazy top-level imports | **incompatible-by-design (TODAY)** → **shim-able (PRIORITY)** | **no module-level dispatch in runtime** (gap); intent = lazy submodule binding, expressible via static graph + a module-getattr hook | numpy, scipy, tensorflow, rich, sqlalchemy top-level |
 | D17 | Import-time monkeypatching (`module.__dict__[x]=…` at import) | PARTIAL | static graph cannot reflect *runtime* mutation; import-time mutation that is *deterministic* may be capturable | six, future, eventlet (import-time patch) |
@@ -320,7 +310,7 @@ blocker, once fixed, unblocks many (cross-ref Lane D).
 | charset-normalizer | **compatible** | D2 | — | pure-Python detection |
 | packaging | **compatible** | D2/D10 | — | import-green (`test_packaging.py`); version/marker parsing |
 | python-dateutil | **compatible** | D2 | — | pure-Python; relativedelta |
-| attrs | **compatible-via-shim** | D14 (slotted `__init__` codegen) | high (D14) | **functionally tested** (`test_attrs.py` builds + reads); same shim family as dataclasses |
+| attrs | **compatible-via-shim** | D14 (slotted `__init__` codegen) | high (D14) | **functionally tested** (`test_attrs.py` builds + reads); recorded with the old shim; the D14 part is open and no row owns it |
 | click | **compatible** | D12 signature + D1 decorators | high (D12) | import-green; decorator-driven CLI; `inspect.signature` present |
 | pyyaml | PARTIAL | D26 regex (resolver) + D22 (C `_yaml` optional) | high (D26) | pure-Python `SafeLoader` likely OK; C-accel via Track-2/1; regex resolver patterns may hit D26 |
 | markupsafe | **compatible-via-bridge** (C) or PARTIAL | D23 (C speedups) | high (D23) | pure-Python fallback exists in the package; C path needs extension track |
@@ -335,8 +325,8 @@ blocker, once fixed, unblocks many (cross-ref Lane D).
 | sqlalchemy | **incompatible-by-design (today)** | D19 (lazy-load generators) + D11 (2.0 `Mapped[]`) + D4 | very high (D19) | decl-base metaclass works (D4); query/lazy patterns + Mapped typing are the wall |
 | rich | PARTIAL | D16 (lazy submodule `__getattr__`) + D12 | high (D16) | rich uses module-level lazy attrs; D16 gap bites at import |
 | tqdm | **compatible** | D1 + D21 (optional thread) | — | core is pure-Python; iterator wrapper |
-| marshmallow | **compatible-via-shim** | D14/D10 | high (D14) | import-green (`test_marshmallow.py`); schema = declarative class synthesis |
-| dataclasses-json | **compatible-via-shim** | D14 + D10 | high (D14) | builds on dataclasses shim + type hints |
+| marshmallow | **compatible-via-shim** | D14/D10 | high (D14) | import-green (`test_marshmallow.py`), recorded with the old shim; the D14 part is open; schema = declarative class synthesis |
+| dataclasses-json | **open: HF-1479** | D14 + D10 | high (D14) | builds on data classes + type hints |
 | toml / tomli | **compatible** | none | — | import-green (`test_toml.py`,`test_tomli.py`); pure-Python parse |
 
 **Triage summary (today, on the import + common-use path):**
@@ -364,7 +354,7 @@ ecosystem) they unblock when fixed**. This is the five-year prioritization spine
 | 7 | **D9/D8 Protocol `runtime_checkable` + `__subclasshook__`** | pydantic, beartype-style | 20+ | Medium | YES |
 | 8 | **D25 Exception `__traceback__` object model** | logging, pytest, sentry-style | 30+ | Medium | YES |
 | 9 | **D22 ctypes/cffi FFI completeness** | cryptography, bcrypt | 50+ if cffi-class works | High | partial |
-| 10 | **D14 controlled-codegen shim breadth** (NamedTuple, attrs-slotted, enum functional API) | attrs, marshmallow, dataclasses-json | broad | Low (extend existing shim) | YES — extend `dataclasses.py` template |
+| 10 | **D14 controlled-codegen shim breadth** (NamedTuple, attrs-slotted, enum functional API) | attrs, marshmallow, dataclasses-json | broad | HF-1479 owns data classes only; no row owns slotted attrs and the enum API | NO: the `dataclasses.py` template is deleted |
 
 **Leverage headline:** the **top two ranks (D19 generators, D23 C-extensions) are
 the same two the stdlib/GPU audit (doc 16) and doc 17 surfaced** — convergent
