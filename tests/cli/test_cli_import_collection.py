@@ -16237,7 +16237,7 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
     archive_dir, _lock = shared_stdlib_cache_entry(isolated_molt_cache, "a" * 64)
     archive_dir.mkdir(parents=True)
     stdlib_archive = archive_dir / "stdlib.a"
-    stdlib_archive.write_bytes(b"!<arch>\n")
+    stdlib_archive.write_bytes(static_archive_bytes(b"first"))
 
     output_wasm = tmp_path / "out" / "output.wasm"
     output_wasm.parent.mkdir(parents=True, exist_ok=True)
@@ -16533,6 +16533,11 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         "--preserve-debug-sections",
     ]
 
+    # Private workspaces issue a fresh projection for each identical build.
+    moved = tmp_path / "next-projection" / "stdlib.a"
+    moved.parent.mkdir()
+    stdlib_archive.rename(moved)
+    common_kwargs["stdlib_archive"] = moved
     second_phase_starts: dict[str, float] = {}
     second, second_err = cli_non_native_output._prepare_non_native_build_result(
         validate_inputs=lambda: None, **common_kwargs, phase_starts=second_phase_starts
@@ -16542,6 +16547,15 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
     assert len(link_calls) == 1
     # A skipped relink runs no link, so it claims no link phase.
     assert "wasm_link" not in second_phase_starts
+
+    if os.name != "nt":
+        alias = tmp_path / "alias.a"
+        alias.symlink_to(moved)
+        rejected, error = cli_non_native_output._prepare_non_native_build_result(
+            validate_inputs=lambda: None, **{**common_kwargs, "stdlib_archive": alias}
+        )
+        assert rejected is None and error is not None and len(link_calls) == 1
+        assert "not one stable regular file" in capsys.readouterr().out
 
     # Changed receipt coordinates do not relink equal, freshly admitted members.
     prior_admissions = len(admission_calls)
@@ -16675,6 +16689,21 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
     )
     assert relinked_err is None and relinked is not None
     assert len(link_calls) == 3
+
+    saved = moved.stat()
+    moved.write_bytes(static_archive_bytes(b"other"))
+    os.utime(moved, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+    changed, error = cli_non_native_output._prepare_non_native_build_result(
+        validate_inputs=lambda: None, **common_kwargs
+    )
+    assert changed is not None and error is None and len(link_calls) == 4
+    assert fingerprints[-1]["hash"] != fingerprints[-2]["hash"]
+
+    moved.write_bytes(b"!<arch>\ncorrupt")
+    broken, error = cli_non_native_output._prepare_non_native_build_result(
+        validate_inputs=lambda: None, **common_kwargs
+    )
+    assert broken is None and error is not None and len(link_calls) == 4
 
 
 @pytest.mark.parametrize(
