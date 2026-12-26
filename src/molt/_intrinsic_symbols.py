@@ -1246,13 +1246,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_function_defaults_version": ("molt_function_defaults_version", 1),
     "molt_builtin_class_lookup": ("molt_builtin_class_lookup", 1),
     "molt_class_new": ("molt_class_new", 1),
-    "molt_dataclasses_make_dataclass": ("molt_dataclasses_make_dataclass", 7),
-    "molt_dataclasses_is_dataclass": ("molt_dataclasses_is_dataclass", 1),
-    "molt_dataclasses_fields": ("molt_dataclasses_fields", 2),
-    "molt_dataclasses_asdict": ("molt_dataclasses_asdict", 3),
-    "molt_dataclasses_astuple": ("molt_dataclasses_astuple", 3),
-    "molt_dataclasses_replace": ("molt_dataclasses_replace", 5),
-    "molt_dataclasses_set_field_metadata": ("molt_dataclasses_set_field_metadata", 2),
     "molt_class_set_base": ("molt_class_set_base", 2),
     "molt_class_apply_set_name": ("molt_class_apply_set_name", 1),
     "molt_classmethod_new": ("molt_classmethod_new", 1),
@@ -2223,9 +2216,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_ast_iter_child_nodes": ("molt_ast_iter_child_nodes", 1),
     "molt_linecache_detect_encoding": ("molt_linecache_detect_encoding", 2),
     "molt_csv_normalize_row": ("molt_csv_normalize_row", 1),
-    "molt_dataclasses_eq": ("molt_dataclasses_eq", 3),
-    "molt_dataclasses_hash_fn": ("molt_dataclasses_hash_fn", 1),
-    "molt_dataclasses_repr": ("molt_dataclasses_repr", 1),
     "molt_datetime_as_int": ("molt_datetime_as_int", 1),
     "molt_datetime_date_repr": ("molt_datetime_date_repr", 3),
     "molt_datetime_format_time": ("molt_datetime_format_time", 5),
@@ -2414,7 +2404,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xb8fcc556e6db543b
-INTRINSIC_MANIFEST_FINGERPRINT = 0xa4ec9aaf6b5fea4f
+INTRINSIC_MANIFEST_FINGERPRINT = 0xb88e31a66cc960b0
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

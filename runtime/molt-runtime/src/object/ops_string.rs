@@ -21,7 +21,6 @@ use super::ops::{
 #[path = "ops_string_predicates.rs"]
 mod ops_string_predicates;
 pub(crate) use ops_string_predicates::is_identifier_bytes;
-pub(crate) use ops_string_predicates::molt_string_isidentifier_attached_body;
 pub use {
     ops_string_predicates::molt_string_isalnum, ops_string_predicates::molt_string_isalpha,
     ops_string_predicates::molt_string_isascii, ops_string_predicates::molt_string_isdecimal,

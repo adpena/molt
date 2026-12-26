@@ -20,8 +20,7 @@ raw `NotImplementedError` sites remain implementation obligations.
 
 Dataclass replacement does not use this authority. The pinned `dataclasses.py` of
 the target raises both field-validation errors: `ValueError` on 3.12 and
-`TypeError` from 3.13. The runtime still holds the two outcomes and
-`molt_dataclasses_replace`, which has no caller; HF-1479 deletes them.
+`TypeError` from 3.13.
 
 The structural audit validates both complete runtime projections, pinned source
 coordinates, and the presence of the existing differential witnesses. It
@@ -48,7 +47,6 @@ covers the complete Windows loop inheritance chain and these operation owners:
 
 | Operation | CPython authority | Relevant behavior |
 | --- | --- | --- |
-| Dataclass replacement field admission | pinned `Lib/dataclasses.py`, `replace` (3.12) and `_replace` (3.13+) | `init=False` and required InitVar errors change from ValueError to TypeError in 3.13 |
 | importlib cache path with unavailable tag | `Lib/importlib/_bootstrap_external.py`, `cache_from_source`, `_get_cached` | The public cache API raises when the live implementation tag is `None`; lazy ModuleSpec cache derivation catches that precise outcome |
 | Counter.fromkeys | `Lib/collections/__init__.py`, `Counter.fromkeys` | Exact exception/message, no argument consumption |
 | Windows add/remove signal handler | `Lib/asyncio/events.py`, `AbstractEventLoop`; `windows_events.py`, `selector_events.py`, `proactor_events.py`, `base_events.py` | Windows loop classes inherit the unconditional bare refusal |

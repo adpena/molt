@@ -3,20 +3,6 @@
 #[cold]
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
-        "molt_dataclasses_make_dataclass" => {
-            Some(crate::molt_dataclasses_make_dataclass as *const ())
-        }
-        "molt_dataclasses_is_dataclass" => Some(crate::molt_dataclasses_is_dataclass as *const ()),
-        "molt_dataclasses_fields" => Some(crate::molt_dataclasses_fields as *const ()),
-        "molt_dataclasses_asdict" => Some(crate::molt_dataclasses_asdict as *const ()),
-        "molt_dataclasses_astuple" => Some(crate::molt_dataclasses_astuple as *const ()),
-        "molt_dataclasses_replace" => Some(crate::molt_dataclasses_replace as *const ()),
-        "molt_dataclasses_set_field_metadata" => {
-            Some(crate::molt_dataclasses_set_field_metadata as *const ())
-        }
-        "molt_dataclasses_eq" => Some(crate::molt_dataclasses_eq as *const ()),
-        "molt_dataclasses_hash_fn" => Some(crate::molt_dataclasses_hash_fn as *const ()),
-        "molt_dataclasses_repr" => Some(crate::molt_dataclasses_repr as *const ()),
         "molt_dataclasses_set_init_template" => {
             Some(crate::molt_dataclasses_set_init_template as *const ())
         }
