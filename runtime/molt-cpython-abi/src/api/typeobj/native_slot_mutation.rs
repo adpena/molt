@@ -101,8 +101,8 @@ unsafe fn found_wrapper(
             {
                 continue;
             }
-            // Only a C shell holds native functions. The slots of a class that
-            // the runtime declares hold dispatchers, and its mask names them.
+            // The shell of a runtime class can hold dispatchers or nothing. Its
+            // declared mask then says which slots the class fills.
             let shell = !bridge.type_uses_runtime_slots(base);
             let c_function = |made: &SlotWrapperDef| {
                 let function = slot_wrapper_ptr(base, made.slot);
@@ -117,7 +117,7 @@ unsafe fn found_wrapper(
             // `add_operators` makes the wrapper from the first slot of the name
             // that the base fills. A later slot takes its function when the
             // adapters agree: a dict subclass gets both length slots.
-            let mask = native_protocols(bridge, base)?;
+            let mask = declared_protocols(owner)?;
             let made = declarations_for_name(row.name).find(|made| {
                 c_function(made).is_some()
                     || protocol_slot(made.slot)
@@ -143,12 +143,19 @@ unsafe fn native_protocols(
     if !bridge.type_uses_runtime_slots(tp) {
         return Ok(None);
     }
-    let Some(class) = bridge.molt_handle_for_pyobj(tp.cast()) else {
-        return Ok(None);
-    };
+    match bridge.molt_handle_for_pyobj(tp.cast()) {
+        Some(class) => unsafe { declared_protocols(class.bits()) },
+        None => Ok(None),
+    }
+}
+
+/// The slots that a native class declares for itself. None for a heap class.
+unsafe fn declared_protocols(
+    class: u64,
+) -> Result<Option<NativeProtocolMask>, crate::ErrorIndicatorSet> {
     unsafe {
         match (crate::hooks::hooks_or_stubs().type_metadata)(
-            class.bits(),
+            class,
             crate::hooks::TypeMetadataField::NativeProtocolSlots,
         )
         .decode()
@@ -198,13 +205,39 @@ pub(crate) fn slot_name(bytes: &[u8]) -> Option<NameId> {
     NameId::from_bytes(bytes).filter(|&name| declarations_for_name(name).next().is_some())
 }
 
+/// The masks of the native classes that `tp` inherits from.
+unsafe fn inherited_protocols(
+    bridge: &crate::bridge::ObjectBridge,
+    tp: *mut PyTypeObject,
+) -> Result<Vec<NativeProtocolMask>, crate::ErrorIndicatorSet> {
+    let mut masks = Vec::new();
+    unsafe {
+        let mro = (*tp).tp_mro;
+        for index in 0..sequences::PyTuple_Size(mro) {
+            if let Some(base) = bridge.molt_handle_for_pyobj(sequences::PyTuple_GetItem(mro, index))
+            {
+                masks.extend(declared_protocols(base.bits())?);
+            }
+        }
+    }
+    Ok(masks)
+}
+
 /// A wrapper for one ABI must not manufacture another when exactly one of the
-/// same-name declaring slots currently exists (CPython resolve_slotdups).
-unsafe fn unique_existing_slot(tp: *mut PyTypeObject, name: NameId) -> Option<SlotWrapper> {
+/// same-name declaring slots currently exists (CPython resolve_slotdups). A
+/// slot that a native base declares exists, also when its shell is empty.
+unsafe fn unique_existing_slot(
+    tp: *mut PyTypeObject,
+    inherited: &[NativeProtocolMask],
+    name: NameId,
+) -> Option<SlotWrapper> {
     unsafe {
         let mut unique = None;
         for row in declarations_for_name(name) {
-            if !slot_wrapper_ptr(tp, row.slot).is_null() {
+            if !slot_wrapper_ptr(tp, row.slot).is_null()
+                || protocol_slot(row.slot)
+                    .is_some_and(|slot| inherited.iter().any(|mask| mask.contains(slot)))
+            {
                 if unique.is_some_and(|slot| slot != row.slot) {
                     return None;
                 }
@@ -368,6 +401,10 @@ impl Mutation {
                     Ok(protocols) => protocols,
                     Err(crate::ErrorIndicatorSet) => return -1,
                 };
+                let inherited = match inherited_protocols(bridge, current) {
+                    Ok(masks) => masks,
+                    Err(crate::ErrorIndicatorSet) => return -1,
+                };
                 if !self.root_is_bound(bridge, class) {
                     return 0;
                 }
@@ -448,7 +485,7 @@ impl Mutation {
                             Err(crate::ErrorIndicatorSet) => return -1,
                         } {
                             if protocols.is_some()
-                                || unique_existing_slot(current, row.name)
+                                || unique_existing_slot(current, &inherited, row.name)
                                     .is_none_or(|unique| unique == *slot)
                             {
                                 generic = row.base.function;
