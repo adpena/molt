@@ -219,7 +219,11 @@ def render_rust(schema: DeclarationSchema) -> str:
         if field.kind == "flags":
             mask = sum(1 << bit for _, bit in field.bits)
             reads.append(f"        let {field.name} = reader.byte()?;\n")
-            reads.append(f"        if {field.name} & !{mask} != 0 {{ return None; }}\n")
+            # A full byte has no unknown flag to refuse.
+            if mask != 0xFF:
+                reads.append(
+                    f"        if {field.name} & !{mask} != 0 {{ return None; }}\n"
+                )
             for name, bit in field.bits:
                 fields.append((name, "bool"))
                 reads.append(f"        let {name} = {field.name} & {1 << bit} != 0;\n")

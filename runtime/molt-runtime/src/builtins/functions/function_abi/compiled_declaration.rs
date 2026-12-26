@@ -464,8 +464,10 @@ mod tests {
         assert!(declaration.module_scope);
         assert!(declaration.method);
         assert!(declaration.has_docstring);
-        data[17] |= 0b1000_0000;
-        assert!(Declaration::read(&data).is_none());
+        assert!(!declaration.type_parameters && !declaration.nested);
+        data[17] |= 0b1100_0000;
+        let declaration = Declaration::read(&data).expect("every bit has a meaning");
+        assert!(declaration.type_parameters && declaration.nested);
     }
 
     #[test]
@@ -507,7 +509,6 @@ mod tests {
         let bytes = fixture();
         for (index, value) in [
             (16, 4),    // unknown execution kind
-            (17, 128),  // unknown flag
             (18, 255),  // invalid required string length
             (22, 255),  // invalid WTF-8
             (24, 255),  // invalid qualified name length
