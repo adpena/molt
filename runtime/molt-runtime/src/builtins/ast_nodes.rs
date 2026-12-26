@@ -5,6 +5,7 @@
 //! does in Python/Python-ast.c.
 use crate::builtins::classes::{class_fully_qualified_name, class_short_name, class_tp_name};
 use crate::builtins::collections::attached;
+use crate::builtins::exceptions::raise_exception_bytes;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
 use crate::builtins::type_ops::type_of_bits;
@@ -500,18 +501,15 @@ fn init(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<()> {
     let call = NativeArguments::read(py, "AST", args, kwargs)?;
     let node = call.receiver(py)?;
     let class = type_of_bits(py, node);
-    if minor >= 15
-        && is_abstract(class)
-        && !emit_deprecation_warning(
+    if minor >= 15 && is_abstract(class) {
+        warn(
             py,
-            &format!(
-                "Instantiating abstract AST node class {} is deprecated. \
-                 This will become an error in Python 3.20",
-                qualified_type(py, node)
-            ),
-        )
-    {
-        return None;
+            &[
+                b"Instantiating abstract AST node class ",
+                &qualified_type(py, node),
+                b" is deprecated. This will become an error in Python 3.20",
+            ],
+        )?;
     }
     let fields = attribute(py, class, NameId::PrivateFields)?;
     let fields = items(py, fields.bits())?;
