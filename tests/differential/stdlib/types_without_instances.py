@@ -1263,10 +1263,8 @@ with tempfile.TemporaryDirectory() as directory:
             raw.hook = ("write", restart)
             stream = cls(raw)
             stream.write(b"XY")
-            try:
-                stream.flush()
-            except (RuntimeError, ValueError):
-                stream.close()
+            attempt("flush", stream.flush)
+            attempt("close", stream.close)
             print(content("file"))
             raw.log.clear()
 
@@ -1441,7 +1439,8 @@ for cls in [collections.OrderedDict, type(ordered.keys()), type(iter(ordered))]:
     print(cls.__flags__ & (1 << 9) != 0, cls.__module__, cls.__qualname__)
 copied = pickle.loads(pickle.dumps(ordered))
 print(type(copied) is collections.OrderedDict, copied == ordered)
-print([part for part in ordered.__reduce__()[:4]])
+made, *parts, items = ordered.__reduce__()
+print(made, parts, list(items))
 
 
 # A FrameLocalsProxy, from 3.13, of a function, a class body and the module.
@@ -1522,9 +1521,7 @@ def python_new(cls, *arguments):
 
 def constructions(label, cls, base):
     print(label, outcome(cls))
-    if base is not types.SimpleNamespace:
-        # 3.13 changed the text of this type.
-        print("  argument", outcome(cls, 1))
+    print("  argument", outcome(cls, 1))
     print("  object", outcome(object.__new__, cls))
     print("  base", outcome(base.__new__, cls))
 
@@ -1676,12 +1673,46 @@ for first in PARENTS:
         try:
             pair = type("Pair", (first, second), {})
         except TypeError as error:
-            # 3.12 breaks the line in the text of an inconsistent MRO.
-            text = str(error).split("\n")[0].split(" order ")[0]
-            refusals.setdefault(text, []).append(second.__name__)
+            refusals.setdefault(str(error), []).append(second.__name__)
         else:
             print(first.__name__, "+", second.__name__, "is a", pair.__base__.__name__)
     for text, names in refusals.items():
         print(first.__name__, "refuses", *names, "with", text)
 for parents in [(Plain, Weak, _ast.AST), (Weak, Plain, _io._IOBase), (Slot, Plain, Weak)]:
     print(type("Three", parents, {}).__base__.__name__)
+
+
+# The text of an inconsistent MRO asks each class for its name, in the order of
+# the merge, and ends after 999 bytes.
+class Named(type):
+    @property
+    def __name__(cls):
+        if isinstance(cls.label, Exception):
+            raise cls.label
+        return cls.label
+
+
+def below(*names):
+    return [type(name, (Plain,), {}) for name in names]
+
+
+Renamed = type("Renamed", (Plain,), {})
+Renamed.__name__ = "other"
+Second = type("Second", (Weak,), {})
+for bases in [
+    (Plain, Renamed),
+    (Plain, type("Inner", (Renamed,), {}), Weak, Second),
+    (Plain, *below("n" * 2000)),
+    (Plain, *below("n" * 929, "last")),
+    (Plain, *below("n" * 930, "last")),
+    (Plain, *below("n" * 931, "last")),
+    (Plain, *below("n" * 932, "last")),
+    (Plain, *below(*[f"n{index}" for index in range(200)])),
+    (Plain, *below("\u00e9" * 400)),
+    (Plain, *below("\u00e9" * 600)),
+    (Plain, *below("n" + "\u00e9" * 600)),
+]:
+    print(outcome(type, "Mixed", bases, {}))
+for label in ["shown", 3, "a\0b", "a\udc80", AttributeError("gone"), ValueError("no")]:
+    bases = (Plain, Named("Label", (Plain,), {"label": label}))
+    print(ascii(label), outcome(type, "Mixed", bases, {}))

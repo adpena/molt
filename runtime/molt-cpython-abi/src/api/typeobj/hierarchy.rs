@@ -122,7 +122,7 @@ unsafe fn compute_mro(tp: *mut PyTypeObject) -> c_int {
             mro_owners.push(mro);
         }
         sequences.push(direct);
-        let Some(merged) = molt_lang_obj_model::hierarchy::c3_merge(&sequences) else {
+        let Ok(merged) = molt_lang_obj_model::hierarchy::c3_merge(&sequences) else {
             return reject_type_layout(c"cannot create a consistent method resolution order (MRO)");
         };
         let mro = OwnedPyObject::from_owned(PyTuple_New((merged.len() + 1) as Py_ssize_t));

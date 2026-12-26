@@ -5,7 +5,8 @@ use crate::object::class_layout::{BestBase, NativeLayout};
 use crate::object::seq_access::snapshot;
 use crate::runtime_flags::{self, RuntimeFlag};
 
-fn compute_mro(class_bits: u64, bases: &[u64]) -> Option<Vec<u64>> {
+/// The MRO, or the classes that no order can place.
+fn compute_mro(class_bits: u64, bases: &[u64]) -> Result<Vec<u64>, Vec<u64>> {
     let mut seqs = Vec::with_capacity(bases.len() + 1);
     for base in bases {
         seqs.push(class_mro_vec(*base));
@@ -14,7 +15,56 @@ fn compute_mro(class_bits: u64, bases: &[u64]) -> Option<Vec<u64>> {
     let mut out = vec![class_bits];
     let merged = molt_obj_model::hierarchy::c3_merge(&seqs)?;
     out.extend(merged);
-    Some(out)
+    Ok(out)
+}
+
+/// CPython's `set_mro_error`: it asks each class for `__name__` and writes the
+/// names as C strings into a buffer of 1000 bytes.
+fn raise_mro_error(py: &PyToken<'_>, classes: &[u64]) {
+    const TEXT_BYTES: usize = 999;
+    let space = if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        ' '
+    } else {
+        '\n'
+    };
+    let mut text =
+        format!("Cannot create a consistent method resolution{space}order (MRO) for bases")
+            .into_bytes();
+    for (index, &class) in classes.iter().enumerate() {
+        if text.len() > TEXT_BYTES {
+            break;
+        }
+        if index != 0 {
+            text.push(b',');
+        }
+        text.push(b' ');
+        let name = match crate::lookup_attribute(py, class, crate::NameId::DunderName.bits(py))
+            .into_result()
+        {
+            Ok(Some(name)) => name,
+            Ok(None) => crate::molt_repr_from_obj_attached_body(py, class),
+            Err(()) => return,
+        };
+        if crate::exception_pending(py) {
+            dec_ref_bits(py, name);
+            return;
+        }
+        let value = crate::object::ops_format::string_obj_bytes(obj_from_bits(name));
+        let strict = value.is_none() || crate::object::ops_string::require_strict_utf8(py, name);
+        dec_ref_bits(py, name);
+        if !strict {
+            return;
+        }
+        let value = value.unwrap_or_else(|| b"?".to_vec());
+        text.extend(value.iter().copied().take_while(|&byte| byte != 0));
+    }
+    text.truncate(TEXT_BYTES);
+    match crate::object::ops_encoding::decode_bytes_text("utf-8", "strict", &text) {
+        Ok((text, _)) => {
+            crate::builtins::exceptions::raise_exception_bytes(py, BuiltinExc::TypeError, &text)
+        }
+        Err(error) => error.raise(py, &text),
+    }
 }
 
 /// `__bases__` assignment is outside Molt's verified subset (spec 0216): class
@@ -258,13 +308,9 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
     }
 
     let mro = match compute_mro(class_bits, &bases_vec) {
-        Some(val) => val,
-        None => {
-            raise_exception::<()>(
-                _py,
-                BuiltinExc::TypeError,
-                "Cannot create a consistent method resolution order (MRO) for bases",
-            );
+        Ok(mro) => mro,
+        Err(classes) => {
+            raise_mro_error(_py, &classes);
             return Err(());
         }
     };
