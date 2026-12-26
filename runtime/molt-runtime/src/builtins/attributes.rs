@@ -1662,14 +1662,8 @@ mod tests {
             );
             dec_ref_bits(_py, attr_bits);
         }
-        let class_bits = crate::builtins::types::molt_type_new_attached_body(
-            _py,
-            builtins.type_obj,
-            name_bits,
-            MoltObject::none().bits(),
-            namespace_bits,
-            MoltObject::none().bits(),
-        );
+        let class_bits =
+            crate::test_support::new_class(_py, builtins.type_obj, name_bits, &[], namespace_bits);
         assert!(!obj_from_bits(class_bits).is_none());
         assert!(!crate::exception_pending(_py));
         dec_ref_bits(_py, namespace_bits);

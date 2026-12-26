@@ -1879,13 +1879,12 @@ fn class_creation_doc_is_private_traced_and_independent_of_mutable_namespace() {
                 } else {
                     let namespace =
                         MoltObject::from_ptr(alloc_dict_with_pairs(py, &[key, doc])).bits();
-                    let class = crate::builtins::types::molt_type_new_attached_body(
+                    let class = crate::test_support::new_class(
                         py,
                         builtin_classes(py).type_obj,
                         name,
-                        MoltObject::none().bits(),
+                        &[],
                         namespace,
-                        MoltObject::none().bits(),
                     );
                     dec_ref_bits(py, namespace);
                     class

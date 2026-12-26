@@ -1209,13 +1209,12 @@ mod tests {
         assert!(!name_ptr.is_null() && !getitem_ptr.is_null());
         assert!(!namespace_ptr.is_null());
         let namespace_bits = MoltObject::from_ptr(namespace_ptr).bits();
-        let class_bits = crate::builtins::types::molt_type_new_attached_body(
+        let class_bits = crate::test_support::new_class(
             _py,
             builtin_classes(_py).type_obj,
             MoltObject::from_ptr(name_ptr).bits(),
-            MoltObject::none().bits(),
+            &[],
             namespace_bits,
-            MoltObject::none().bits(),
         );
         assert!(!obj_from_bits(class_bits).is_none());
         let class_ptr = obj_from_bits(class_bits).as_ptr().expect("sequence class");

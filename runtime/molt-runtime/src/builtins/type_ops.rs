@@ -899,13 +899,12 @@ mod tests {
             ),
             0
         );
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             builtin_classes(py).type_obj,
             name.bits(),
-            MoltObject::none().bits(),
+            &[],
             namespace.bits(),
-            MoltObject::none().bits(),
         );
         assert!(!exception_pending(py));
         ExceptionValue::adopt(py, class)

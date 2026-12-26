@@ -2444,13 +2444,12 @@ mod tests {
                     MoltObject::from_ptr(qual_ptr).bits(),
                 ));
             }
-            let class_bits = crate::builtins::types::molt_type_new_attached_body(
+            let class_bits = crate::test_support::new_class(
                 _py,
                 crate::builtin_classes(_py).type_obj,
                 name_bits,
-                MoltObject::none().bits(),
+                &[],
                 dict_bits,
-                MoltObject::none().bits(),
             );
             let class_ptr = obj_from_bits(class_bits).as_ptr().expect("class");
             assert!(!crate::exception_pending(_py));
