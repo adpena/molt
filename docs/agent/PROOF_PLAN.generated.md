@@ -372,7 +372,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `stdlib-intrinsic-contracts` | 9 | 1 |
 | `host-capability-authority` | 10 | 0 |
 | `backend-protocol-schema-authority` | 13 | 2 |
-| `namespace-discovery-consumers` | 6 | 0 |
+| `namespace-discovery-consumers` | 8 | 0 |
 | `source-graph-filesystem-publication` | 4 | 1 |
 | `runtime-profile-schema-authority` | 6 | 0 |
 | `op-kind-registry` | 18 | 1 |
@@ -459,7 +459,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `native-callable-abi` | 22 | 0 |
 | `native-callable-lowering-projection` | 2 | 1 |
 | `native-launch-abi` | 9 | 1 |
-| `runtime-regex` | 19 | 2 |
+| `runtime-regex` | 21 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
 | `pending-call-source-authority` | 16 | 1 |

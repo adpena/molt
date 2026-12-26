@@ -2965,6 +2965,65 @@ ref()",
     }
 
     #[test]
+    fn registry_projections_follow_writes_across_star_cycles_and_edits() {
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let sources = [
+            "import sys, replacement\nsys.modules[input()] = replacement\nfrom facade import run\nrun()\n",
+            "import sys, replacement\nsys.modules['other'] = replacement\nfrom facade import run\nrun()\n",
+            "from bridge import *\n",
+            "from facade import *\ndef run(): import ordinary\n",
+            "def run(): import redirected\n",
+            "",
+        ].map(|s| Arc::new(ProgramSource::parse(s, TargetMinor::Py312).unwrap()));
+        let mut cache = ProgramScanCache::default();
+        let mut open = None;
+        let mut evaluation = OwnerEvaluationCache::default();
+        for entry in [0, 1, 0] {
+            let modules = [
+                ("entry", entry),
+                ("facade", 2),
+                ("bridge", 3),
+                ("replacement", 4),
+                ("ordinary", 5),
+                ("redirected", 5),
+                ("sys", 5),
+            ]
+            .map(|(name, id)| ProgramModule {
+                identity: SourceIdentity::Module(name),
+                source: &sources[id],
+                context: ModuleContext {
+                    module_name: Some(name),
+                    is_package: false,
+                },
+                policy: &policy,
+                opaque_activation_sources: None,
+            });
+            // Admit the provider after subscribing the importer, then change
+            // and restore the writer. The live solve must equal a fresh one.
+            let partial = ProgramCatalog::new(&modules[..3]).unwrap();
+            cache
+                .settle_open(&mut open, &partial, &[ENTRY], &mut evaluation, None)
+                .unwrap();
+            let solves = cache.settled.solves;
+            let catalog = ProgramCatalog::new(&modules).unwrap();
+            let answer = cache
+                .settle_open(&mut open, &catalog, &[ENTRY], &mut evaluation, None)
+                .unwrap()
+                .discovery();
+            assert_eq!(cache.settled.solves, solves);
+            assert_eq!(
+                answer,
+                ProgramScanCache::default()
+                    .discover_demands(&modules, &[ENTRY])
+                    .unwrap()
+            );
+            assert!(answer.modules.contains_key(&ModuleId(4)));
+            assert_eq!(answer.modules.contains_key(&ModuleId(5)), entry == 0);
+        }
+    }
+
+    #[test]
     fn program_demand_executes_reexported_string_calls_under_current_roots() {
         let target = TargetMinor::from_minor(12).unwrap();
         let definitions = [
