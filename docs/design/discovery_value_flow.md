@@ -1572,6 +1572,55 @@ target and diagnostic contract. Retain final source revalidation and
 exclusive publication. This result qualifies neither installed CLI
 speed nor the public frontend switch.
 
+## Native imports from admitted members
+
+A runtime entry has two names here. The ABI declares a symbol such as
+`molt_object_reduce`. Lookup supplies a method with a defining class,
+such as `object.__reduce__` even when read from a list. Match both at
+solver construction using the generated declarations. A read can bind
+a method. A call or escape activates its roots once. Consume the pending
+requests before loading sources, retaining the identity for later
+operands beside an open value. A provider must establish the member.
+A list row can name the defining class without supplying a separate
+object row. With an open receiver beside the list, dropping that row
+lost the import in the oldest-first run. Both orders now retain it.
+An absent row in a partial inventory cannot prove an attribute missing.
+
+Provider reuse shares an answer. The obligation belongs to the use.
+A caught import can observe absence. An activated runtime import needs
+a source even on a cache hit. A namespace may supply a package parent
+but cannot implement the requested runtime module. The diagnostic
+oracle joins observed operations to ABI declarations independently
+and checks the exact native and root pairs against the sealed image.
+
+On arm64 macOS with 4,133 member rows from CPython 3.15.2, all six
+controls agreed across work orders on providers, live bodies, import
+causes, reads, writers, open natives, roots and totals. The controls
+were a direct call, alias, inherited call, descriptor read, list call
+and an unrelated Python function with the same name. Five passed the
+CPython trace comparison. The list call raises `TypeError` on CPython
+and was used only for order comparison. The read alone reached 419
+modules in this inventory. An unmodelled native can observe published
+globals and invoke the method. This remains a precision failure.
+
+**The product boundary remains open.** With the real SDK, `--image`
+admits builtin functions at startup and lacks the object member rows.
+Both `object().__reduce_ex__(0)[0].__name__` and the unbound alias
+`f = object.__reduce__; f(object())[0].__name__` print
+`_reconstructor` on CPython. With the expressions printed, the linked
+Cranelift guests built six modules and failed on missing `copyreg`.
+A method read followed by printing 42 and a plain print matched CPython.
+Assigning the dependency by spelling or inventing an implicit member
+made unrelated controls reach 419 modules and 649 required refusals,
+including a user override. Both experiments were rejected.
+
+Before the switch, publish positive builtin type and descriptor facts
+from the runtime, separately from inventory completeness. Account for
+rebinding, computed selectors, callback escape and class overrides.
+Require both linked calls, the read and override controls, an unknown
+selector and provider withdrawal and recovery on native and Wasm.
+Do not reinstate the old graph to supply missing rows.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For

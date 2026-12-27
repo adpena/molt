@@ -7,6 +7,11 @@ impl Solver<'_> {
     /// import handling. Retain a more specific failure from the provider.
     pub(super) fn require_root(&mut self, name: u32, usage: Use) -> bool {
         let why = match self.import_for(name, Some(usage)) {
+            Known::Module(module)
+                if usage == Use::Native && self.modules[module as usize].origin.is_none() =>
+            {
+                image::RootRefusal::Namespace
+            }
             Known::Module(_) => return true,
             Known::Absent => image::RootRefusal::Absent,
             Known::Invalid => image::RootRefusal::Invalid,

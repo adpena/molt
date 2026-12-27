@@ -219,6 +219,10 @@ fn bind(
     };
     let start = std::time::Instant::now();
     let mut solver = Solver::new(&mut sources, members, options);
+    let oracle = std::env::var_os("VALUE_FLOW_ORACLE");
+    if oracle.is_some() {
+        solver.observe_natives();
+    }
     let mut starts = vec![root.to_owned()];
     starts.extend(extra);
     solver.solve(&starts);
@@ -234,35 +238,33 @@ fn bind(
     for site in solver.report().bottom.iter().take(10) {
         println!("  BOTTOM {}", solver.bottom_site(site));
     }
-    let report = std::env::var_os("VALUE_FLOW_ORACLE")
-        .filter(|_| !solver.report().unfinished)
-        .map(|_| {
-            let hash = solver.fingerprint();
-            println!(
-                "FINGERPRINT {name} {:016x} unkeyed {}",
-                hash.hash(),
-                hash.unkeyed
-            );
-            println!("  PARTS {name} {:x?}", hash.parts);
-            if std::env::var_os("VALUE_FLOW_PARTS").is_some() {
-                for (module, part) in &hash.modules {
-                    println!("  PART {name} {module} {part:016x}");
-                }
+    let report = oracle.filter(|_| !solver.report().unfinished).map(|_| {
+        let hash = solver.fingerprint();
+        println!(
+            "FINGERPRINT {name} {:016x} unkeyed {}",
+            hash.hash(),
+            hash.unkeyed
+        );
+        println!("  PARTS {name} {:x?}", hash.parts);
+        if std::env::var_os("VALUE_FLOW_PARTS").is_some() {
+            for (module, part) in &hash.modules {
+                println!("  PART {name} {module} {part:016x}");
             }
-            let report = solver.finish();
-            let edges: usize = report.edges.iter().map(|row| row.1).sum();
-            println!(
-                "EVENTS {name} modules {} steps {} edges {edges} values {} objects {} words {} \
+        }
+        let report = solver.finish();
+        let edges: usize = report.edges.iter().map(|row| row.1).sum();
+        println!(
+            "EVENTS {name} modules {} steps {} edges {edges} values {} objects {} words {} \
                  cost {}",
-                report.modules.len(),
-                report.steps,
-                report.values,
-                report.objects,
-                report.words,
-                report.cost
-            );
-            report
-        });
+            report.modules.len(),
+            report.steps,
+            report.values,
+            report.objects,
+            report.words,
+            report.cost
+        );
+        report
+    });
     let survey = solver.seal().and_then(|image| {
         parsed.validate()?;
         Ok(image)
@@ -575,21 +577,46 @@ fn coverage(
             first.insert(alias, row.split_once('\t').expect("registry target").1);
         }
     }
-    let mut missing_roots = BTreeSet::new();
-    for root in molt_codegen_abi::RuntimeRoot::ALL {
-        for native in root.declared_by() {
-            if report.natives.iter().any(|item| item.as_str() == *native) {
-                let target = root.name();
-                say!(
-                    "RUNTIME_ROOT\t{name}\t{native}\t{target}\t{}",
-                    modules.contains(target)
-                );
-                if !modules.contains(target) && missing_roots.insert(target) {
-                    say!("MISS\t{name}\tM\t{target}\t{native}");
+    // The request log alone cannot witness a missing request. Independently
+    // join observed native identities to the ABI declarations.
+    use molt_codegen_abi::{RuntimeCallable, RuntimeRoot, runtime_callable_key};
+    let mut expected = BTreeSet::new();
+    for root in RuntimeRoot::ALL {
+        for symbol in root.declared_by() {
+            let mut require = |native: &str| {
+                if let Ok(index) = report
+                    .natives
+                    .binary_search_by(|id| id.as_str().cmp(native))
+                {
+                    expected.insert((report.natives[index].as_str(), root.name()));
                 }
-                demanded.insert(target);
+            };
+            require(symbol);
+            for &(member, callable) in RuntimeCallable::ROOTED_OBJECT_METHODS {
+                if callable.key() == runtime_callable_key(symbol) {
+                    require(&format!("object.{}", member.as_str()));
+                }
             }
         }
+    }
+    // Resolving a dotted name can also request a namespace parent. Its
+    // presence depends on whether the provider answer was already cached.
+    let roots = RuntimeRoot::ALL.map(RuntimeRoot::name);
+    let requested: BTreeSet<_> = image
+        .native_imports()
+        .filter(|(_, target)| roots.contains(target))
+        .collect();
+    assert_eq!(requested, expected, "runtime requests in {name}");
+    let mut missing_roots = BTreeSet::new();
+    for (native, target) in expected {
+        say!(
+            "RUNTIME_ROOT\t{name}\t{native}\t{target}\t{}",
+            modules.contains(target)
+        );
+        if !modules.contains(target) && missing_roots.insert(target) {
+            say!("MISS\t{name}\tM\t{target}\t{native}");
+        }
+        demanded.insert(target);
     }
     // CPython has these modules before the program starts. A guest has one
     // only if its own code asks for it, so a request makes the row count.

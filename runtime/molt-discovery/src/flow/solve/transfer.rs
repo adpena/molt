@@ -36,7 +36,7 @@ impl Solver<'_> {
             }
             (_, C::ImportArgument { .. })
             | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
-            | (Kind::Class, C::Inherit { .. })
+            | (Kind::Class, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
             | (Kind::Instance, C::Call { .. })
             | (Kind::Space, C::Item { .. } | C::SetItem { .. })
             | (Kind::Module, C::Attribute { .. } | C::ImportStar { .. } | C::Submodules { .. })
@@ -74,6 +74,13 @@ impl Solver<'_> {
                 );
                 Absorbed
             }
+            (
+                Kind::Native,
+                C::Attribute { .. }
+                | C::Inherit { .. }
+                | C::InheritAfter { .. }
+                | C::InheritAll { .. },
+            ) if self.a[object as usize] == self.words.object => Transfer,
             (Kind::Class, C::Attribute { name, dst, from }) => {
                 let found = self.lookup(object, name);
                 self.bind(found, name, NONE, object, dst, from);
@@ -632,6 +639,7 @@ impl Solver<'_> {
                     Kind::Class => self.construct(object, arguments, dst, from).into(),
                     Kind::Native => self.native(a, b, arguments, dst, from).into(),
                     Kind::Star => {
+                        self.demand_native(self.words.call, NativeDemand::Slot);
                         let callee = self.words.callee;
                         self.native(callee, NONE, arguments, dst, from).into()
                     }
@@ -1445,6 +1453,12 @@ impl Solver<'_> {
             Kind::Star => {
                 self.demand_native(name, NativeDemand::Attribute);
                 let given = self.open(dst);
+                // An open receiver can select an inherited native descriptor.
+                // Keep only provider-confirmed import operands alongside it.
+                if let Some(&method) = self.rooted_methods.get(&name) {
+                    let bound = self.unique(Kind::Native, method, STAR);
+                    self.add(dst, bound);
+                }
                 // A `__getattr__` that unseen code holds gets the name.
                 let key = self.name_value(name);
                 self.edge(key, self.held_values, CALL);
