@@ -194,7 +194,9 @@ impl Solver<'_> {
         self.report.bytes = set_bytes
             + self.parent.capacity() * 13
             + self.links.capacity() * size_of::<Link>()
-            + self.constraints.capacity() * size_of::<Constraint>()
+            + self.constraints.capacity() * size_of::<(u32, Constraint)>()
+            + self.constraint_cause.capacity() * size_of::<u32>()
+            + self.done.capacity() * size_of::<u64>()
             + self.kind.capacity() * 19
             + self.cell_rows.capacity() * 12
             + self.arguments.capacity() * size_of::<Argument>()

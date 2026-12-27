@@ -237,8 +237,8 @@ struct Module {
 pub struct Bindings {
     modules: Vec<Module>,
     names: Names,
-    /// How many native operations live code can reach.
-    natives: usize,
+    /// Runtime import obligations, sorted by native and requested name.
+    native_imports: Vec<(u32, u32)>,
     /// Stores through the globals of an unknown frame: each writes every
     /// module.
     every: usize,
@@ -509,6 +509,22 @@ impl Solver<'_> {
             rows.dedup();
             module.foreign = rows;
         }
+        // Which modeled natives ran depends on the work order. Keep their
+        // observable import requests, including those for absent modules.
+        let mut native_imports: Vec<_> = self
+            .asked
+            .iter()
+            .filter_map(|&(asker, name)| {
+                if let super::Asker::Native(native) = asker {
+                    Some((native, name))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        native_imports.sort_unstable_by_key(|&(native, name)| {
+            (self.names.text(native), self.names.text(name))
+        });
         Bindings {
             modules,
             every: self.every_writes.len(),
@@ -516,7 +532,7 @@ impl Solver<'_> {
                 .then(|| ModuleId(rank[self.a[self.builtins as usize] as usize])),
             open_stores,
             names: std::mem::take(&mut self.names),
-            natives: self.reached.len(),
+            native_imports,
         }
     }
 
@@ -701,6 +717,32 @@ impl Image {
         }
     }
 
+    /// Which native operation requested which module, including failed requests.
+    pub fn native_imports(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.facts
+            .native_imports
+            .iter()
+            .map(|&(native, name)| (self.facts.names.text(native), self.facts.names.text(name)))
+    }
+
+    /// Each global with a live named store, including globals without a reader.
+    /// Both indexes are grouped by interned name. A foreign store can add
+    /// a global only if the module has no store of its own to that global.
+    pub fn stored_cells(&self, module: ModuleId) -> impl Iterator<Item = CellId> {
+        let rows = &self.facts.modules[module.0 as usize];
+        let own = rows.writers.chunk_by(|a, b| a.0 == b.0).map(|run| run[0].0);
+        let foreign = rows
+            .foreign
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|run| run[0].0)
+            .take_while(|&key| key != NONE)
+            .filter(|key| rows.writers.binary_search_by_key(key, |row| row.0).is_err());
+        own.chain(foreign).map(move |key| CellId {
+            module,
+            name: NameId(key),
+        })
+    }
+
     /// The text of a name, for a message.
     pub fn text(&self, name: NameId) -> &str {
         self.facts.names.text(name.0)
@@ -781,7 +823,7 @@ impl Image {
             absent: self.absent.len(),
             invalid: self.invalid.len(),
             excluded: self.excluded.len(),
-            natives: self.facts.natives,
+            native_imports: self.facts.native_imports.len(),
             open_natives: self.open_natives.len(),
             every_stores: self.facts.every,
             open_stores: self.facts.open_stores,
@@ -798,29 +840,14 @@ impl Image {
             }
             let own = &self.facts.modules[module.0 as usize];
             row.global_stores += own.writers.len();
-            row.foreign_stores += own.foreign.iter().filter(|row| row.0 != NONE).count();
-            row.wide_stores += own.foreign.iter().filter(|row| row.0 == NONE).count();
-            let mut names: Vec<u32> = own
-                .writers
-                .iter()
-                .map(|row| row.0)
-                .chain(own.foreign.iter().map(|row| row.0))
-                .filter(|&name| name != NONE)
-                .collect();
-            names.sort_unstable();
-            names.dedup();
-            row.stored_globals += names.len();
-            row.closed_stored_globals += if closed { names.len() } else { 0 };
-            row.rebound_globals += names
-                .iter()
-                .filter(|&&name| {
-                    let cell = CellId {
-                        module,
-                        name: NameId(name),
-                    };
-                    self.writers(cell).nth(1).is_some()
-                })
-                .count();
+            let named = own.foreign.partition_point(|row| row.0 < NONE);
+            row.foreign_stores += named;
+            row.wide_stores += own.foreign.len() - named;
+            for cell in self.stored_cells(module) {
+                row.stored_globals += 1;
+                row.closed_stored_globals += usize::from(closed);
+                row.rebound_globals += usize::from(self.writers(cell).nth(1).is_some());
+            }
             for (site, reference) in self.sites(module) {
                 let answer = self.read(site).expect("a listed site");
                 row.references[reference as usize][answer.column()] += 1;
@@ -851,9 +878,9 @@ pub struct Row {
     pub absent: usize,
     pub invalid: usize,
     pub excluded: usize,
-    /// Native operations that live code can reach.
-    pub natives: usize,
-    /// Those of them with no rule in the solve. Each is unseen code.
+    /// Distinct native operation and import name pairs.
+    pub native_imports: usize,
+    /// Native operations with no rule in the solve. Each is unseen code.
     pub open_natives: usize,
     pub bodies: usize,
     pub live_bodies: usize,
@@ -907,6 +934,48 @@ mod tests {
     struct Program(&'static str);
 
     const MAIN: SourceId = SourceId(0);
+
+    #[test]
+    fn a_second_merge_keeps_the_open_receiver_of_a_late_delivery() {
+        use crate::flow::solve::{Constraint, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let object = solver.object(Kind::Container, solver.words.object, NONE);
+            let [left, right, last] = std::array::from_fn(|_| solver.value());
+            let mut sent = Vec::new();
+            for value in [left, right, last] {
+                solver.open(value);
+                solver.sets.take_delta(value, &mut sent);
+            }
+            let dst = solver.value();
+            solver.watch(left, Constraint::Contents { dst });
+            // Two readers make the last representative survive the second merge.
+            for _ in 0..2 {
+                let dst = solver.value();
+                solver.watch(last, Constraint::Contents { dst });
+            }
+            for value in [left, right, last] {
+                solver.add(value, object);
+            }
+            // Only right has forwarded the concrete member. Its history
+            // has to reach left's reader after both copy cycles collapse.
+            solver.sets.take_delta(right, &mut sent);
+            assert!(!sent.is_empty());
+            solver.merge(left, right);
+            solver.merge(last, left);
+            assert_eq!(solver.root(left), last);
+            assert!(solver.sets.full(left).is_empty());
+            assert!(solver.catch_up());
+            while solver.catch_up() {}
+            assert!(solver.sets.contains(last, STAR));
+            let rest = solver.cell(object, solver.words.rest);
+            assert!(solver.edge_seen.contains(&(rest, dst)));
+            // A projected container exposes its operands. A closed receiver
+            // would enumerate all keys and send the contents to the heap.
+            assert_eq!(solver.every[object as usize], NONE);
+        }
+    }
 
     macro_rules! witness {
         ($path:literal) => {
@@ -1140,6 +1209,27 @@ mod tests {
         computed: false,
         definer: "builtins",
     }];
+
+    #[test]
+    fn write_only_names_and_native_imports_survive_sealing() {
+        use molt_codegen_abi::RuntimeRoot;
+        let mut sources = Program("x = 1\nx = 2\n");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let root = RuntimeRoot::Copyreg;
+        let native = root.declared_by()[0];
+        let id = solver.names.id(native);
+        solver.reach(id);
+        solver.reach(id);
+        let image = solver.seal().unwrap();
+        assert!(image.native_imports().eq([(native, root.name())]));
+        assert_eq!(image.row().native_imports, 1);
+        let mut cells = image.stored_cells(ModuleId(0));
+        let cell = cells.next().unwrap();
+        assert_eq!(image.text(cell.name), "x");
+        assert_eq!(image.writers(cell).count(), 2);
+        assert_eq!(cells.next(), None);
+    }
 
     #[test]
     fn providers_preserve_the_bound_import_obligations() {
@@ -1544,25 +1634,37 @@ mod tests {
     #[test]
     fn a_failed_provider_stops_reads_and_cannot_publish_a_partial_image() {
         struct ReadFault {
+            program: Program,
             failed: bool,
         }
         impl Sources for ReadFault {
             fn load(&mut self, name: &str, usage: Use) -> Load {
                 assert!(!self.failed, "read after provider failure: {name}");
-                if name == "helper" {
+                if matches!(name, "helper" | "pkg") {
                     self.failed = true;
                     return Load::Failed("source disappeared".into());
                 }
-                Program("import helper\nimport pkg\n").load(name, usage)
+                self.program.load(name, usage)
             }
         }
-        let mut sources = ReadFault { failed: false };
-        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
-        solver.solve(&["__main__".into()]);
-        assert!(
-            matches!(solver.seal(),Err(ImageRefusal::SourceFailure{module,reason})
-            if &*module=="helper" && &*reason=="source disappeared")
-        );
+        // A stack of ordinary copy jobs reports the second dynamic import first.
+        for (program, first) in [
+            ("import helper\nimport pkg\n", "helper"),
+            ("__import__('helper')\n__import__('pkg')\n", "helper"),
+            ("__import__('pkg')\n__import__('helper')\n", "pkg"),
+        ] {
+            let mut sources = ReadFault {
+                program: Program(program),
+                failed: false,
+            };
+            let mut solver = Solver::new(&mut sources, &IMPORTER, SolveOptions::default());
+            solver.solve(&["__main__".into()]);
+            assert!(
+                matches!(solver.seal(), Err(ImageRefusal::SourceFailure{module,reason})
+                if &*module == first && &*reason == "source disappeared"),
+                "{program}"
+            );
+        }
     }
 
     #[test]

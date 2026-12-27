@@ -642,10 +642,12 @@ pub struct Report {
     pub unknown_imports: usize,
     /// Native operations without a rule here that live code calls.
     pub unmodelled: IntSet<u32>,
+    /// Modeled and open operations visited during this scheduling order.
     pub natives: Vec<String>,
     pub open_natives: Vec<String>,
     pub solve: Duration,
     pub load: Duration,
+    /// Estimated logical payload capacity for the principal tables, excluding allocator and hash index overhead.
     pub bytes: usize,
     pub values: usize,
     pub objects: usize,
@@ -731,7 +733,12 @@ pub struct Solver<'a> {
     links: Vec<Link>,
     edge_seen: IntSet<(u32, u32)>,
     cycle_tried: IntSet<(u32, u32)>,
-    constraints: Vec<Constraint>,
+    /// The registration key owns the rule. Its insertion index is the watcher
+    /// ID even if later merges retire the original receiving value.
+    constraints: indexmap::IndexSet<
+        (u32, Constraint),
+        std::hash::BuildHasherDefault<crate::flow::IntHasher>,
+    >,
     queue: std::collections::VecDeque<u32>,
 
     // Objects.
@@ -766,8 +773,6 @@ pub struct Solver<'a> {
     displays: IntMap<u32, (u32, Run)>,
     called: IntMap<Invocation, u32>,
     effects: effects::Effects,
-    /// `(value, constraint id)`: each constraint has one id.
-    constraint_ids: IntMap<(u32, Constraint), u32>,
     derived: IntMap<Derived, u32>,
     /// Original lookup key for a value fed back through key comparison.
     /// Derivation identity stays fixed even when copy cycles merge values.
@@ -848,7 +853,6 @@ pub struct Solver<'a> {
     order_reads: IntMap<(u32, u32), Vec<(u32, u32)>>,
     /// Classes with an assignment to `__bases__`.
     rebased: IntSet<u32>,
-    applying: (u32, u32, u32),
     /// By constraint: the sorts of objects that it is done with. The type of
     /// such an object decides all that the constraint does.
     done: Vec<u64>,
@@ -858,8 +862,8 @@ pub struct Solver<'a> {
     asked: IntSet<(Asker, u32)>,
     /// The modules that the run time loads for each program.
     support: Vec<u32>,
-    /// The shared value or dispatch whose effects belong to every requester.
-    sharing: Option<effects::Origin>,
+    /// The watcher, shared value or dispatch that owns nested effects.
+    origin: Option<effects::Origin>,
     /// The operation that runs now, and the native whose modules load now.
     site: u32,
     rooted: u32,
@@ -1023,7 +1027,7 @@ impl<'a> Solver<'a> {
             links: Vec::new(),
             edge_seen: IntSet::default(),
             cycle_tried: IntSet::default(),
-            constraints: Vec::new(),
+            constraints: indexmap::IndexSet::default(),
             queue: std::collections::VecDeque::new(),
             kind: Vec::new(),
             fed: 0,
@@ -1051,7 +1055,6 @@ impl<'a> Solver<'a> {
             displays: IntMap::default(),
             called: IntMap::default(),
             effects: effects::Effects::default(),
-            constraint_ids: IntMap::default(),
             derived: IntMap::default(),
             entry_keys: IntMap::default(),
             runs: IntMap::default(),
@@ -1113,12 +1116,11 @@ impl<'a> Solver<'a> {
             order_users: IntMap::default(),
             order_reads: IntMap::default(),
             rebased: IntSet::default(),
-            applying: (NONE, NONE, NONE),
             done: Vec::new(),
             typed: false,
             asked: IntSet::default(),
             support: Vec::new(),
-            sharing: None,
+            origin: None,
             site: NONE,
             rooted: NONE,
             starting: false,
@@ -1236,6 +1238,7 @@ impl<'a> Solver<'a> {
     fn settle(&mut self) {
         let mut members = std::mem::take(&mut self.members);
         let mut delta = Vec::new();
+        let mut subscribers = Vec::new();
         while !self.late() {
             if self.propagate_effect() || self.catch_up() {
                 continue;
@@ -1271,20 +1274,23 @@ impl<'a> Solver<'a> {
             self.report.steps += 1;
             // These have the delta from here on, so a merge counts it as seen
             // by them. The merge links the lists anew, so read them first.
-            let edges = self.list(self.edges[value as usize]);
-            let watchers = self.list(self.watchers[value as usize]);
-            for target in edges {
-                self.sets.asker = 0;
+            subscribers.clear();
+            subscribers.extend(self.list(self.edges[value as usize]));
+            let split = subscribers.len();
+            subscribers.extend(self.list(self.watchers[value as usize]));
+            let (edges, watchers) = subscribers.split_at(split);
+            for &target in edges {
                 self.join(target, &delta);
-                self.sets.asker = 2;
                 let (source, reached) = (self.find(value), self.find(target));
                 if self.sets.full(reached) == self.sets.full(source) {
                     self.try_cycle(value, target);
                 }
             }
+            if watchers.is_empty() {
+                continue;
+            }
             sets::members(&delta, &mut members);
-            let value = self.find(value);
-            for constraint in watchers {
+            for &constraint in watchers {
                 self.feed(value, constraint, &delta, &members);
             }
         }

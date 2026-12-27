@@ -109,7 +109,7 @@ impl Solver<'_> {
         }
     }
 
-    pub(super) fn apply(&mut self, id: u32, object: u32, projected: bool) {
+    pub(super) fn apply(&mut self, id: u32, constraint: Constraint, object: u32, projected: bool) {
         let sort = self.sort(object);
         if self.done[id as usize] & sort != 0 {
             return;
@@ -117,20 +117,18 @@ impl Solver<'_> {
         let typed = std::mem::replace(&mut self.typed, false);
         let cause = self.constraint_cause[id as usize];
         let outer = std::mem::replace(&mut self.now, cause);
-        let applying = self.applying;
-        let sharing = self.sharing.take();
-        self.applying = (applying.0, id, object);
+        let origin = self.origin.replace(effects::Origin::Watch(id));
         let flow = if projected
             && matches!(
-                self.project_operand(object, self.constraints[id as usize]),
+                self.project_operand(object, constraint),
                 Projection::Absorbed
             ) {
             Flow::Before
         } else {
-            self.transfer(id, object);
-            self.apply_one(id, object)
+            self.transfer(constraint, object);
+            self.apply_one(id, constraint, object)
         };
-        if let Some(dst) = self.constraints[id as usize].result()
+        if let Some(dst) = constraint.result()
             && !flow.reaches(dst)
         {
             // No rule spoke for the result.
@@ -139,16 +137,15 @@ impl Solver<'_> {
         if std::mem::replace(&mut self.typed, typed) {
             self.done[id as usize] |= sort;
         }
-        self.applying = applying;
-        self.sharing = sharing;
+        self.origin = origin;
         self.now = outer;
     }
 
     #[allow(clippy::too_many_lines)]
-    fn apply_one(&mut self, id: u32, object: u32) -> Flow {
+    fn apply_one(&mut self, id: u32, constraint: Constraint, object: u32) -> Flow {
         let kind = self.kind[object as usize];
         let (a, b) = (self.a[object as usize], self.b[object as usize]);
-        match self.constraints[id as usize] {
+        match constraint {
             Constraint::Member {
                 target,
                 access,

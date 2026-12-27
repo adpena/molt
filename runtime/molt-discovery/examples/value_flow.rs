@@ -17,7 +17,7 @@ use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::filesystem::{
     FilesystemProvider, FilesystemResolver, LookupError, PlannedSearch, SearchPlan,
 };
-use molt_discovery::flow::solve::image::{Image, ImageRefusal};
+use molt_discovery::flow::solve::image::{Image, ImageRefusal, ModuleId};
 use molt_discovery::flow::solve::{
     Load, Loaded, NativeMember, Report, SolveOptions, Solver, SourceId, Sources, Use, WorkOrder,
 };
@@ -940,13 +940,26 @@ fn compare_images(name: &str, a: &Image, b: &Image) -> bool {
             };
             live(a) == live(b)
         });
-    let mut checked = std::collections::HashSet::new();
-    let mut writers = modules
+    fn same_stores(a: &Image, b: &Image, module: ModuleId) -> bool {
+        let cells = |image: &Image| {
+            let mut cells = image.stored_cells(module).collect::<Vec<_>>();
+            cells.sort_unstable_by_key(|cell| image.text(cell.name));
+            cells
+        };
+        let (left, right) = (cells(a), cells(b));
+        left.len() == right.len()
+            && left
+                .into_iter()
+                .zip(right)
+                .all(|(x, y)| a.text(x.name) == b.text(y.name) && a.writers(x).eq(b.writers(y)))
+    }
+    let writers = modules
         && a.modules().all(|m| {
             a.closed(m) == b.closed(m)
                 && a.unseen_writer(m) == b.unseen_writer(m)
                 && a.any_name_stored(m) == b.any_name_stored(m)
                 && a.wide_stores(m).eq(b.wide_stores(m))
+                && same_stores(a, b, m)
         });
     let reads = modules
         && a.modules().all(|m| {
@@ -955,14 +968,7 @@ fn compare_images(name: &str, a: &Image, b: &Image) -> bool {
             }
             a.sites(m).all(|(site, _)| {
                 let same_global = match (a.global(site), b.global(site)) {
-                    (Some(x), Some(y))
-                        if x.module == y.module && a.text(x.name) == b.text(y.name) =>
-                    {
-                        if checked.insert(x) {
-                            writers &= a.writers(x).eq(b.writers(y));
-                        }
-                        true
-                    }
+                    (Some(x), Some(y)) => x.module == y.module && a.text(x.name) == b.text(y.name),
                     (None, None) => true,
                     _ => false,
                 };
@@ -977,8 +983,10 @@ fn compare_images(name: &str, a: &Image, b: &Image) -> bool {
     let invalid = a.invalid() == b.invalid();
     let excluded = a.excluded() == b.excluded();
     let natives = a.open_natives() == b.open_natives();
+    let roots = a.native_imports().eq(b.native_imports());
+    let totals = a.row() == b.row();
     println!(
-        "ORDERS {name} modules={modules} providers={providers} asked={asked} bodies={bodies} causes={causes} absent={absent} invalid={invalid} excluded={excluded} reads={reads} writers={writers} natives={natives}"
+        "ORDERS {name} modules={modules} providers={providers} asked={asked} bodies={bodies} causes={causes} absent={absent} invalid={invalid} excluded={excluded} reads={reads} writers={writers} natives={natives} roots={roots} totals={totals}"
     );
     if !natives {
         for (this, other) in [(a, b), (b, a)] {
@@ -1001,6 +1009,8 @@ fn compare_images(name: &str, a: &Image, b: &Image) -> bool {
         && reads
         && writers
         && natives
+        && roots
+        && totals
 }
 
 /// Equal observations cannot qualify a pair that missed the same import.
@@ -1071,12 +1081,12 @@ fn image(
     let kept = LIVE.load(Relaxed) - before;
     let row = image.row();
     println!(
-        "IMAGE {name}: modules {} absent {} invalid {} excluded {} natives {} open_natives {} bodies {} live_bodies {} held_namespaces {} global_stores {} foreign_stores {} wide_stores {} every_stores {} open_stores {} stored_globals {} rebound_globals {} bound_by_name {} solve_ms {:.2} seal_ms {:.2} peak_bytes {peak} image_and_trees_bytes {kept}",
+        "IMAGE {name}: modules {} absent {} invalid {} excluded {} native_imports {} open_natives {} bodies {} live_bodies {} held_namespaces {} global_stores {} foreign_stores {} wide_stores {} every_stores {} open_stores {} stored_globals {} rebound_globals {} bound_by_name {} solve_ms {:.2} seal_ms {:.2} peak_bytes {peak} image_and_trees_bytes {kept}",
         row.modules,
         row.absent,
         row.invalid,
         row.excluded,
-        row.natives,
+        row.native_imports,
         row.open_natives,
         row.bodies,
         row.live_bodies,
