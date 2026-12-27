@@ -403,7 +403,7 @@ impl Solver<'_> {
                             .iter()
                             .any(|&(key, _)| key == name)
                     {
-                        let sources = self.derive(Derived::Forwarded(object)).0;
+                        let sources = self.forwarded_sources(object, name);
                         self.watch(sources, Constraint::Keyword { name, dst: field });
                     }
                     let unmatched = self.derive(Derived::UnknownEntry(object)).0;
@@ -418,24 +418,53 @@ impl Solver<'_> {
                 }
             }
             Constraint::Resume { rest, dst, pack } => {
-                self.first_argument(rest, dst, pack);
+                self.first_argument(rest, dst, pack, 0);
                 Given::to(dst).into()
             }
-            Constraint::First { rest, dst, pack } => {
+            Constraint::First {
+                rest,
+                dst,
+                pack,
+                skip,
+            } => {
                 let site = self.display(object);
-                if let Some((_, Site::Args(_))) = site {
+                if skip == 0
+                    && let Some((_, Site::Args(_))) = site
+                {
                     let head = self.derive(Derived::PackHead(object)).0;
                     if rest.length != 0 || pack != NONE {
                         let empty = self.derive(Derived::EmptyPack(object)).0;
                         self.watch(empty, Constraint::Resume { rest, dst, pack });
                     }
                     self.edge(head, dst, LOAD).into()
-                } else if let Some((module, Site::Tuple(_, initial))) = site {
+                } else if let Some((_, Site::Tuple(_, initial))) = site
+                    && skip >= initial.length
+                {
+                    self.first_argument(rest, dst, pack, skip - initial.length);
+                    Given::to(dst).into()
+                } else if let Some((module, Site::Tuple(_, initial) | Site::TupleHead(_, initial))) =
+                    site
+                    && (skip == 0 || matches!(site, Some((_, Site::Tuple(..)))))
+                {
                     let row = &self.modules[module];
-                    let first = row.value + row.extent.elements[initial.start as usize];
+                    let first = row.value + row.extent.elements[(initial.start + skip) as usize];
                     self.edge(first, dst, LOAD).into()
+                } else if skip != 0 {
+                    // An unknown length can straddle the fixed parameters.
+                    // Its aggregate bounds the head. Definite positions in
+                    // the suffix can still rule out an empty surplus.
+                    let aggregate = self.cell(pack, self.words.rest);
+                    let head = u32::from(matches!(site, Some((_, Site::TupleHead(..)))));
+                    let tail = self.arguments[rest.range()]
+                        .iter()
+                        .filter(|row| row.0 == Pass::Positional)
+                        .count();
+                    if tail <= (skip - head) as usize {
+                        self.empty_pack(pack);
+                    }
+                    self.edge(aggregate, dst, LOAD).into()
                 } else {
-                    self.first_argument(rest, dst, pack);
+                    self.first_argument(rest, dst, pack, 0);
                     if kind == Kind::Container {
                         let source = self.cell(object, self.words.rest);
                         self.edge(source, dst, LOAD).into()

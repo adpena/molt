@@ -1529,13 +1529,22 @@ watcher ids. Its first named expansion activates those stores and the
 initial fields. Later writes go straight to key cells. A packed keyword
 also reaches the aggregate cell used by projected item access.
 
-A keyword pack retains its contributing mappings. Look up each requested
-key in those mappings unless a named parameter consumed it. Positional-only
-parameters leave the key in the pack. Writes to the pack itself still reach
-its readers. A positional pack records possible first values and positive
-evidence of an empty alternative separately. Only that evidence admits the
-next positional argument. A call from unseen code admits both an open head
-and an empty pack. The aggregate remains available for general iteration.
+A keyword pack retains the argument runs that supplied its mappings.
+Join a requested key with each run where an explicit keyword did not
+already supply it. A later call can admit a key excluded at an earlier
+one. The result must be the same whether the call or the field reader
+arrives first. Named parameters consume their keywords. Positional-only
+parameters leave the key in the pack. Writes to the pack itself still
+reach its readers.
+
+A positional pack records possible first values and possible emptiness
+separately. Consume fixed parameters across consecutive operands and
+known-length tuples before selecting the head. A tuple with a spread
+after the first item guarantees a head, but its length is uncertain.
+At an uncertain split retain the aggregate values and use the count
+of definite positions to rule out empty packs. Only a possible empty
+pack admits the next positional argument. A call from unseen code admits
+both an open head and an empty pack. The aggregate remains available for general iteration.
 A projection on an already delivered value uses the solver's catch-up
 queue, so a flat list of spreads takes no recursive stack per spread.
 

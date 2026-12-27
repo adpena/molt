@@ -195,6 +195,8 @@ impl Solver<'_> {
         self.report.bytes = set_bytes
             + self.cycle_search.bytes()
             + self.fields.capacity() * (size_of::<(u32, FieldDemand)>() + 1)
+            + self.forwarding.capacity() * (size_of::<(u32, u32)>() + 1)
+            + self.forwarded_runs.capacity() * size_of::<(Run, u32)>()
             + self.parent.capacity() * 13
             + self.links.capacity() * size_of::<Link>()
             + self.constraints.capacity() * size_of::<(u32, Constraint)>()

@@ -75,7 +75,7 @@ impl Solver<'_> {
                 return first;
             }
             self.memo(Derived::FirstArgument(arguments), |this, dst| {
-                this.first_argument(arguments, dst, NONE);
+                this.first_argument(arguments, dst, NONE, 0);
             })
         });
         self.watch(name, Constraint::Find { finder, dst });
@@ -84,10 +84,11 @@ impl Solver<'_> {
 
     /// Continue along a call only when the previous spread has an
     /// alternative that can be empty. A later assignment can add one.
-    pub(super) fn first_argument(&mut self, arguments: Run, dst: u32, pack: u32) {
+    pub(super) fn first_argument(&mut self, arguments: Run, dst: u32, pack: u32, mut skip: u32) {
         for i in arguments.range() {
             let (pass, value) = self.arguments[i];
             match pass {
+                Pass::Positional if skip > 0 => skip -= 1,
                 Pass::Positional => {
                     self.edge(value, dst, CALL);
                     return;
@@ -98,7 +99,15 @@ impl Solver<'_> {
                         start,
                         length: arguments.start + arguments.length - start,
                     };
-                    self.watch(value, Constraint::First { rest, dst, pack });
+                    self.watch(
+                        value,
+                        Constraint::First {
+                            rest,
+                            dst,
+                            pack,
+                            skip,
+                        },
+                    );
                     return;
                 }
                 Pass::Mapping if pack == NONE => {
@@ -124,30 +133,70 @@ impl Solver<'_> {
         self.add(empty, pack);
     }
 
-    fn bind_head(&mut self, pack: u32, aggregate: u32, positional: usize, rows: &[Argument]) {
+    fn bind_head(&mut self, pack: u32, positional: u32, rows: &[Argument]) {
         let head = self.derive(Derived::PackHead(pack)).0;
-        if rows
+        let mut skip = positional;
+        for (i, &(pass, value)) in rows.iter().enumerate() {
+            match pass {
+                Pass::Positional if skip > 0 => skip -= 1,
+                Pass::Positional => {
+                    self.edge(value, head, CALL);
+                    return;
+                }
+                Pass::Star | Pass::Each => {
+                    let args = self.pass(&rows[i..]);
+                    self.first_argument(args, head, pack, skip);
+                    return;
+                }
+                Pass::Mapping | Pass::Keyword(_) => {}
+            }
+        }
+        self.empty_pack(pack);
+    }
+
+    fn supplied(&self, arguments: Run, name: u32) -> bool {
+        self.arguments[arguments.range()]
             .iter()
-            .take(positional)
-            .any(|(pass, _)| matches!(pass, Pass::Star | Pass::Each))
-        {
-            // The split between the fixed parameters and the pack depends
-            // on the length of a spread. Preserve all possible assignments.
-            self.edge(aggregate, head, CALL);
-            self.empty_pack(pack);
-            return;
-        }
-        let surplus = &rows[positional.min(rows.len())..];
-        match surplus.first() {
-            Some(&(Pass::Positional, value)) => {
-                self.edge(value, head, CALL);
+            .any(|row| row.0 == Pass::Keyword(name))
+    }
+
+    fn forward_key(&mut self, arguments: Run, name: u32, sources: u32) {
+        if !self.supplied(arguments, name) {
+            for i in arguments.range() {
+                if let (Pass::Mapping, value) = self.arguments[i] {
+                    self.edge(value, sources, CALL);
+                }
             }
-            Some((Pass::Star | Pass::Each, _)) => {
-                let args = self.pass(surplus);
-                self.first_argument(args, head, pack);
-            }
-            _ => self.empty_pack(pack),
         }
+    }
+
+    /// Join a new call to the fields already observed on this pack.
+    fn forward_mapping(&mut self, pack: u32, arguments: Run) {
+        let id = u32::try_from(self.forwarded_runs.len()).expect("too many mapping calls");
+        let previous = self.forwarding.insert(pack, id).unwrap_or(NONE);
+        self.forwarded_runs.push((arguments, previous));
+        let mut at = self.object_cells[pack as usize];
+        while at != NONE {
+            let (name, _, next) = self.cell_rows[at as usize];
+            if let Some(&sources) = self.derived.get(&Derived::Forwarded(pack, name)) {
+                self.forward_key(arguments, name, sources);
+            }
+            at = next;
+        }
+    }
+
+    /// Join a newly requested field to earlier calls, once per pack and name.
+    pub(super) fn forwarded_sources(&mut self, pack: u32, name: u32) -> u32 {
+        let (sources, fresh) = self.derive(Derived::Forwarded(pack, name));
+        if fresh {
+            let mut at = self.forwarding.get(&pack).copied().unwrap_or(NONE);
+            while at != NONE {
+                let (arguments, next) = self.forwarded_runs[at as usize];
+                self.forward_key(arguments, name, sources);
+                at = next;
+            }
+        }
+        sources
     }
 
     /// An unknown argument can be both any named field of the keyword
@@ -192,9 +241,10 @@ impl Solver<'_> {
         if let Some(identity) = import {
             self.import_call(identity, &rows, dst, from);
         }
-        if let (Some(pack), Some(aggregate)) = (pack, star) {
-            self.bind_head(pack, aggregate, positional, &rows);
+        if let Some(pack) = pack {
+            self.bind_head(pack, function.positional, &rows);
         }
+        let mut forwarded = false;
         for (pass, value) in rows {
             match pass {
                 Pass::Positional if !spread => {
@@ -245,7 +295,11 @@ impl Solver<'_> {
                 }
                 Pass::Mapping => {
                     let element = self.expanded_argument(Pass::Mapping, value);
-                    for &(name, parameter) in function.named_parameters() {
+                    let first_named = function.positional_only.max(at.min(positional) as u32);
+                    for &(name, parameter) in &function.parameters[first_named as usize..] {
+                        if self.supplied(arguments, name) {
+                            continue;
+                        }
                         self.watch(
                             value,
                             Constraint::Keyword {
@@ -258,8 +312,10 @@ impl Solver<'_> {
                         // General indexing observes the aggregate. Preserve
                         // the original mappings for later named projections.
                         self.edge(element, rest, CALL);
-                        let sources = self.derive(Derived::Forwarded(mapping)).0;
-                        self.edge(value, sources, CALL);
+                        if !forwarded {
+                            self.forward_mapping(mapping, arguments);
+                            forwarded = true;
+                        }
                     }
                 }
             }

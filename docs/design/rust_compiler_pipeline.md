@@ -817,8 +817,9 @@ were 1,069 to 866 ms, 69 to 63 ms and 309 to 257 ms. The closure went
 from 303 to 262 ms and its repeat from 75 to 69 ms of wall time. The
 shared host precludes a release speed claim.
 
-After integrating direct assembly, a fresh comparison against `f858b106b5`
-used 16 balanced pairs after warmup. The table gives medians in ms. All
+After integrating direct assembly, a fresh comparison of `f858b106b5`
+with `3b719a199b` used 16 balanced pairs after warmup. This pair predates
+the final refinement of [forwarded arguments](discovery_value_flow.md#call-operands-and-provider-demand-hf-981-2026-12-27). The table gives medians in ms. All
 eight objects in each build matched their respective versions before the
 merge byte for byte. The four refusal probes also reproduced their
 respective answers, excluding timing and memory.

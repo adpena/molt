@@ -311,6 +311,7 @@ enum Constraint {
         dst: u32,
     },
     First {
+        skip: u32,
         rest: Run,
         dst: u32,
         pack: u32,
@@ -604,7 +605,7 @@ enum Derived {
     /// Values assigned to keys with no concrete spelling.
     UnknownEntry(u32),
     /// Source mappings contributing to a keyword pack.
-    Forwarded(u32),
+    Forwarded(u32, u32),
     /// First argument of one acquisition, before interpreting its name.
     FirstArgument(Run),
     /// Head values and the existence of an empty alternative for *args.
@@ -893,6 +894,10 @@ pub struct Solver<'a> {
     /// records the shape and range of the initial operands.
     displays: IntMap<u32, u32>,
     fields: IntMap<u32, FieldDemand>,
+    /// Mapping calls by destination pack. Keep argument runs so that a
+    /// keyword supplied directly excludes that key only on its own call.
+    forwarding: IntMap<u32, u32>,
+    forwarded_runs: Vec<(Run, u32)>,
     called: IntMap<Invocation, u32>,
     effects: effects::Effects,
     derived: IntMap<Derived, u32>,
@@ -1189,6 +1194,8 @@ impl<'a> Solver<'a> {
             star_targets: IntMap::default(),
             displays: IntMap::default(),
             fields: IntMap::default(),
+            forwarding: IntMap::default(),
+            forwarded_runs: Vec::new(),
             called: IntMap::default(),
             effects: effects::Effects::default(),
             derived: IntMap::default(),

@@ -237,7 +237,7 @@ impl Keys<'_, '_> {
             D::Sliced(key, dst) => (19, self.value(key), self.value(dst), 0),
             D::Spread(value) => (27, self.value(value), 0, 0),
             D::UnknownEntry(object) => (29, self.object(object), 0, 0),
-            D::Forwarded(object) => (30, self.object(object), 0, 0),
+            D::Forwarded(object, name) => (30, self.object(object), mix(&self.text(name)), 0),
             D::PackHead(object) => (31, self.object(object), 0, 0),
             D::EmptyPack(object) => (32, self.object(object), 0, 0),
             D::FirstArgument(arguments) => {

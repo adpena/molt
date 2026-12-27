@@ -245,8 +245,10 @@ pub enum Site {
     Class(u32),
     /// A display, generator or argument pack, with the native type's name.
     Container(u32, Run),
-    /// An immutable sequence with a known first element.
+    /// A fixed-length immutable sequence, including the empty tuple.
     Tuple(u32, Run),
+    /// The first element is known, but a spread can change the length.
+    TupleHead(u32, Run),
     /// A dictionary display with adjacent key and value operands.
     Pairs(u32, Run),
     /// A tuple of surplus positional arguments.
@@ -260,7 +262,9 @@ impl Site {
     pub(super) fn initial(self) -> Option<Run> {
         match self {
             Self::Container(_, initial) if initial.length != 0 => Some(initial),
-            Self::Tuple(_, initial) | Self::Pairs(_, initial) => Some(initial),
+            Self::Tuple(_, initial) | Self::TupleHead(_, initial) | Self::Pairs(_, initial) => {
+                Some(initial)
+            }
             Self::Args(_)
             | Self::Kwargs(..)
             | Self::Container(..)
@@ -1998,14 +2002,16 @@ impl<'a> Builder<'a> {
             }
             Node::List { elts, .. } => self.display("list", elts),
             Node::Tuple { elts, .. } => {
-                if let Some(&head) = elts.first()
-                    && !matches!(self.tree.node(head), Node::Starred { .. })
+                let site = match elts
+                    .iter()
+                    .position(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
                 {
-                    let parts = self.expressions(elts.iter().copied());
-                    self.allocate_container("tuple", &parts, Site::Tuple)
-                } else {
-                    self.display("tuple", elts)
-                }
+                    None => Site::Tuple,
+                    Some(0) => Site::Container,
+                    Some(_) => Site::TupleHead,
+                };
+                let parts = self.expressions(elts.iter().copied());
+                self.allocate_container("tuple", &parts, site)
             }
             Node::ListComp { elt, generators } => {
                 self.comprehension(node, "list", &[*elt], generators)

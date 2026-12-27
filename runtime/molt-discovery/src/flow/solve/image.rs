@@ -1282,6 +1282,9 @@ mod tests {
         for text in [
             "from _intrinsics import require_intrinsic as get\nargs=('molt_runtime_active_runtime',)\nget(*args, 'molt_copyreg_reduce_ex')",
             "from _intrinsics import require_intrinsic as get\ndef relay(*xs): get(*xs, 'molt_copyreg_reduce_ex')\nrelay('molt_runtime_active_runtime')",
+            "from _intrinsics import require_intrinsic as get\ndef relay(dummy,*xs): get(*xs, 'molt_copyreg_reduce_ex')\na=()\nrelay(*a,'molt_runtime_active_runtime','molt_runtime_active_runtime')",
+            "from _intrinsics import require_intrinsic as get\ndef relay(dummy,*xs): get(*xs, 'molt_copyreg_reduce_ex')\na=('molt_copyreg_reduce_ex','molt_runtime_active_runtime')\nrelay(*a)",
+            "from _intrinsics import require_intrinsic as get\ndef relay(dummy,*xs): get(*xs, 'molt_copyreg_reduce_ex')\na=[]\nrelay(*a,'molt_runtime_active_runtime','molt_runtime_active_runtime')",
         ] {
             for order in [WorkOrder::Oldest, WorkOrder::Newest] {
                 let mut sources = Program(text);
@@ -1320,6 +1323,18 @@ mod tests {
             (
                 "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)()\nrelay(name='molt_runtime_active_runtime', namespace='molt_copyreg_reduce_ex')",
                 None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(name, **kw): get(name)()\nd={}\nrelay(name='molt_runtime_active_runtime', **d)\nd['name']='molt_copyreg_reduce_ex'",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)()\nd={}\nrelay(**d, name='molt_runtime_active_runtime')\nd['name']='molt_copyreg_reduce_ex'",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)(None,0)\nd={}\nrelay(**d, name='molt_runtime_active_runtime')\nd['name']='molt_copyreg_reduce_ex'\nrelay(**d)",
+                selected,
             ),
             (
                 "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)()\nd={'name':'molt_runtime_active_runtime','namespace':'molt_copyreg_reduce_ex'}\nrelay(**d)",
