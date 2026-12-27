@@ -60,9 +60,9 @@ pub fn activation_partition(
     definition: NodeId,
     mut evidence: impl FnMut(NodeId) -> Option<CallEvidence>,
 ) -> Vec<ParameterClass> {
-    let (args, body): (NodeId, Vec<NodeId>) = match tree.node(definition) {
-        Node::FunctionDef { args, body, .. } => (*args, body.clone()),
-        Node::Lambda { args, body } => (*args, vec![*body]),
+    let (args, body): (NodeId, &[NodeId]) = match tree.node(definition) {
+        Node::FunctionDef { args, body, .. } => (*args, body),
+        Node::Lambda { args, body } => (*args, std::slice::from_ref(body)),
         _ => return Vec::new(),
     };
     let parameters: Vec<Box<str>> = match tree.node(args) {
@@ -83,7 +83,7 @@ pub fn activation_partition(
     }
     let unknown = vec![None; parameters.len()];
     let mut unsafe_messages = HashSet::new();
-    for &root in &body {
+    for &root in body {
         for node in tree.walk(root) {
             if !matches!(tree.node(node), Node::Call { .. }) {
                 continue;
@@ -122,7 +122,7 @@ pub fn activation_partition(
                 literals: BTreeSet::new(),
                 collapsible: true,
             };
-            let candidate = classifier.classify(&body, lambda)?;
+            let candidate = classifier.classify(body, lambda)?;
             candidate
                 .message_calls
                 .is_disjoint(&unsafe_messages)
@@ -298,7 +298,7 @@ impl Classifier<'_> {
             if self.positive_literal_test(*test).is_none() {
                 return false;
             }
-            if let [only] = orelse.as_slice()
+            if let [only] = orelse.as_ref()
                 && matches!(tree.node(*only), Node::If { .. })
             {
                 statement = *only;
@@ -368,7 +368,7 @@ impl Classifier<'_> {
         else {
             return None;
         };
-        let ([operator], [right]) = (ops.as_slice(), comparators.as_slice()) else {
+        let ([operator], [right]) = (ops.as_ref(), comparators.as_ref()) else {
             return None;
         };
         let names =

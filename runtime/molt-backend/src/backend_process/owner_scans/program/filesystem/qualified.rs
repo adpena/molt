@@ -112,7 +112,7 @@ fn exports(input: &Input) -> Result<BTreeMap<&str, Option<PythonIdentity>>, Refu
                         keywords,
                     } if keywords.is_empty()
                         && matches!(tree.node(*func),Node::Name{id,..} if resolvers.contains(id.as_ref()))
-                        && matches!(args.as_slice(),[key] if matches!(tree.node(*key),Node::Constant{value} if value.as_str().and_then(RuntimeFn::from_symbol).is_some())) =>
+                        && matches!(args.as_ref(),[key] if matches!(tree.node(*key),Node::Constant{value} if value.as_str().and_then(RuntimeFn::from_symbol).is_some())) =>
                     {
                         let Node::Constant { value } = tree.node(args[0]) else {
                             return Err(Refusal::Initializer);

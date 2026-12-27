@@ -658,8 +658,8 @@ impl MappingSink {
                 left,
                 ops,
                 comparators,
-            } if comparators.as_slice() == [value]
-                && matches!(ops.as_slice(), [CmpOp::In | CmpOp::NotIn]) =>
+            } if comparators.as_ref() == [value]
+                && matches!(ops.as_ref(), [CmpOp::In | CmpOp::NotIn]) =>
             {
                 Self::Read(parent, Some(*left))
             }
@@ -1879,7 +1879,7 @@ impl<'t> Collector<'t> {
                     if matches!(ctx, Ctx::Store)
                         && let Some(assign) = tree.parent(node)
                         && let Node::Assign { targets, value, .. } = tree.node(assign)
-                        && targets.as_slice() == [node]
+                        && targets.as_ref() == [node]
                         && matches!(tree.node(*value), Node::Lambda { .. })
                         && statement_function(tree, assign) == Some(function)
                     {

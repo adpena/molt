@@ -451,6 +451,21 @@ pub enum Evaluation {
     DeclarationOnly,
 }
 
+/// A symbol in the lexical table. Graphs admit a different subset of names
+/// in evaluation order, so their local ordinals cannot be used here.
+#[derive(Clone, Copy)]
+pub(crate) struct LexicalName(LocalSymbol);
+
+impl LexicalName {
+    pub(crate) fn index(self) -> usize {
+        self.0.index()
+    }
+
+    pub(crate) fn spelling(self, table: &SymbolTable) -> &str {
+        table.writes.names.get(self.0)
+    }
+}
+
 /// Identity within one analyzed tree. The lexical owner survives inlining.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BindingId(usize, LocalSymbol);
@@ -537,12 +552,18 @@ impl SymbolTable {
     /// A syntactic occurrence stays attached to its lexical block even
     /// when its code is emitted into another block (PEP 709).
     pub fn resolve(&self, node: NodeId) -> NameAccess {
+        self.occurrence(node).1
+    }
+
+    pub(crate) fn occurrence(&self, node: NodeId) -> (Option<LexicalName>, NameAccess) {
         let Some(&(block, symbol, _)) = self.site(node) else {
-            return NameAccess::UNRESOLVED;
+            return (None, NameAccess::UNRESOLVED);
         };
-        self.entry(block)
+        let access = self
+            .entry(block)
             .access(symbol)
-            .unwrap_or(NameAccess::UNRESOLVED)
+            .unwrap_or(NameAccess::UNRESOLVED);
+        (Some(LexicalName(symbol)), access)
     }
 
     pub fn owner_block(&self, id: usize) -> Option<usize> {
@@ -762,7 +783,11 @@ impl SymbolTable {
     /// An isolated comprehension local needs a host frame home even
     /// when a nested function captures it in a cell.
     pub(crate) fn inline_owner(&self, node: NodeId) -> Option<NodeId> {
-        let owner = self.entry(self.resolve(node).owner?);
+        self.inline_access_owner(self.resolve(node))
+    }
+
+    pub(crate) fn inline_access_owner(&self, access: NameAccess) -> Option<NodeId> {
+        let owner = self.entry(access.owner?);
         owner.comprehension.filter(|_| owner.comp_inlined)
     }
 
@@ -795,9 +820,10 @@ impl SymbolTable {
             })
     }
 
-    pub(crate) fn uses(&self, block: usize) -> impl Iterator<Item = (&str, Storage<usize>)> {
-        self.spelled(block).filter_map(|(name, b)| {
-            (b.flags & (USE | DEF_NONLOCAL) != 0 || b.augmented).then_some((name, b.access.storage))
+    pub(crate) fn uses(&self, block: usize) -> impl Iterator<Item = (LexicalName, Storage<usize>)> {
+        self.entry(block).declared().filter_map(|(name, b)| {
+            (b.flags & (USE | DEF_NONLOCAL) != 0 || b.augmented)
+                .then_some((LexicalName(name), b.access.storage))
         })
     }
 
@@ -1820,9 +1846,9 @@ impl<'a> Builder<'a> {
                         this.stmts(body)?;
                         // CPython 3.12 binds the else suite before handlers.
                         let (before_handlers, after_handlers) = if this.minor == 12 {
-                            (orelse.as_slice(), &[][..])
+                            (orelse.as_ref(), &[][..])
                         } else {
-                            (&[][..], orelse.as_slice())
+                            (&[][..], orelse.as_ref())
                         };
                         this.stmts(before_handlers)?;
                         for &handler in handlers {

@@ -2975,8 +2975,10 @@ second resolver.
    - `LocalSymbol(u32)` belongs to its source table. Lexical analysis
      records the mangled identifier once for the occurrence and reuses
      its ID for definition, classification and storage. The CFG builder
-     still fills a separate `ModuleTable.names` in `closed_world/table.rs`.
-     Dynamic IDs from those two tables cannot be exchanged.
+     fills a separate `ModuleTable.names` in evaluation order. A temporary
+     relocation owned by `cfg::ModuleGraphs` maps lexical IDs to graph IDs
+     on first use. Captures carry lexical IDs from their actual bindings.
+     An event's reported location alone cannot identify its variable.
    - `Symbol(u32)`, one domain per build. The catalog generator reserves
      `[0, K)` with every catalogued spelling: builtin names, the member
      names of each catalog column, and the names the language fixes. Each
@@ -3136,6 +3138,31 @@ request for a local helper, binding went from 3.21 to 2.99 ms while
 total wall stayed at 201 ms. Object emission dominates this small case.
 These measurements leave installed CLI, edit and SQLGlot goals open.
 
+#### Syntax storage and traversal (HF-981, 2026-12-27)
+
+Keep the tree's dense node arena and 32-bit child IDs. Store completed
+child lists as boxed slices. A growable list in a wide enum variant
+charges its capacity field to every node. Fixed lengths preserve direct
+indexing and avoid adding an indirection to the node itself. Building
+an initially unsized list can still require a final resize. The child
+arrays and nonempty strings still own separate allocations.
+
+On macOS arm64 with Rust 1.100, the node stride fell from 144 to 104
+bytes. The pinned 688 library files contain 842,458 nodes, saving
+32.1 MiB of aggregate node payload. Peak resident memory depends on
+which trees are live together. On the 419-module `functools` request,
+the median peak reported by the backend fell from 733 to 695 MiB
+after the lexical changes. Both versions refused the same 649 imports.
+
+Readers borrow the lists, including control-flow construction. The
+private-name visitor borrows a node exclusively while visiting its
+children and restores it in place. Annotation rewriting reuses its work
+stack. Across the 4,286 library and differential sources, all 1,860,999
+canonical nodes, positions, parents, definition names and import bindings
+matched the earlier projection. Median cumulative canonicalization fell
+from 113 to 36 ms across five runs per version after warmup, excluding
+parsing, symbol collection and output.
+
 #### Three kinds of spelled site
 
 | Kind | Sites at `4a151d4447` | Answer |
@@ -3215,9 +3242,13 @@ with no catalog row: callee 515 (exception classes 197, `int` 69, `bool` 45,
 
 #### Compile cost (owner: "1000x")
 
-- The target is one local interning operation per identifier occurrence.
-  A miss in the dynamic table also probes the shared catalog. The CFG
-  still interns names separately from lexical analysis.
+- A dynamic lookup miss also probes the shared catalog. During graph
+  construction a matching lexical identifier requires interning only on
+  first graph use. Absent sites, changed canonical spellings and explicit
+  dictionary keys enter by spelling. Storage still follows the lexical
+  site. On the 4,286-source run this reduced graph interner calls from
+  923,006 to 155,332, preserving all 155,318 admitted names in order and
+  the complete sequence of blocks and events.
 - The build interns each distinct dynamic spelling once per module.
   Subsequent uses resolve by the catalog identity or one array load.
 - Per name or attribute node: one 8-byte `Resolved`, written once.

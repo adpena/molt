@@ -61,7 +61,7 @@ fn facade(tree: &Tree, body: &[NodeId]) -> Option<Vec<SourceKey>> {
     // A forwarding module may leave exports to its providers. When it
     // declares them itself, each must correspond to exactly one binding.
     let (imports, exports) = match tree.node(last) {
-        Node::Assign { targets, value, .. } if matches!(targets.as_slice(), [target] if name(tree, *target) == Some("__all__")) => {
+        Node::Assign { targets, value, .. } if matches!(targets.as_ref(), [target] if name(tree, *target) == Some("__all__")) => {
             (prefix, Some(SourceAllExports::literal_names(tree, *value)?))
         }
         Node::ImportFrom { .. } => (body, None),
@@ -170,7 +170,7 @@ impl<'a> Scan<'a> {
                     .push((intrinsic.into(), tree.line(call)));
                 return;
             }
-            Some(Node::Assign { targets, value, .. }) if *value == call => targets.as_slice(),
+            Some(Node::Assign { targets, value, .. }) if *value == call => targets.as_ref(),
             Some(Node::AnnAssign {
                 target,
                 value: Some(value),
@@ -294,7 +294,7 @@ impl ProgramSource {
         result
             .discarded
             .sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
-        let body = match body.as_slice() {
+        let body = match body.as_ref() {
             [first, rest @ ..] if tree.statement_docstring(*first).is_some() => rest,
             body => body,
         };

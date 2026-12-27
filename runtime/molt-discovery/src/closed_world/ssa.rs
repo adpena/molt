@@ -943,8 +943,9 @@ mod tests {
             tree.symbol_table().unwrap().clone(),
             lexical::module_annotation_execution(&tree, target),
         );
-        let mut names = LocalSymbols::default();
-        let graph = cfg::build(&tree, &scopes, ScopeId::MODULE, &mut names);
+        let mut builder = cfg::ModuleGraphs::new(&tree, &scopes);
+        let graph = builder.build(ScopeId::MODULE);
+        let names = builder.into_names();
         (tree, graph, names)
     }
 

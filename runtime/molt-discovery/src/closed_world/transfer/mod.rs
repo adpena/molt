@@ -656,7 +656,7 @@ struct SolvedScope {
     /// The module or another module may bind `__builtins__`.
     builtins_rebindable: bool,
     /// Reads a class definition makes of the enclosing scope's bindings for
-    /// its body (`cfg::build`'s captures), by (class statement, storage identity).
+    /// its body (`cfg::ModuleGraphs::build`), by (class statement, storage identity).
     captures: HashMap<(NodeId, Var), ValueId>,
     /// Per own cell: the events where a nested definition captures it
     /// (`cell_exposed`), built on first use.
@@ -1172,7 +1172,7 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            let [decorator] = decorator_list.as_slice() else {
+            let [decorator] = decorator_list.as_ref() else {
                 continue;
             };
             let (decorator, args, returns) = (*decorator, *args, *returns);

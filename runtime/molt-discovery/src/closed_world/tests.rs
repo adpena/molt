@@ -17,7 +17,6 @@ use super::premise::ANY_CALLBACK_WITHOUT_STORES;
 use super::program::{ModuleDiscovery, ModuleId, ProgramInputError, SourceAdmission};
 use super::scope::{ScopeId, ScopeTree, Storage};
 use super::ssa::{self, EventRef, Ssa, ValueDef, ValueId};
-use crate::symbol::LocalSymbols;
 use crate::tree::{Node, Tree};
 use crate::{TargetMinor, canonical, lexical, lower, parse_module};
 
@@ -732,9 +731,9 @@ fn assert_ssa_matches_dataflow(source: &str, minor: u8, label: &str) -> usize {
     let tree = tree_of(source, minor);
     let scopes = scopes_of(&tree, minor);
     let mut checked = 0;
+    let mut graphs = cfg::ModuleGraphs::new(&tree, &scopes);
     for index in 0..scopes.scopes.len() {
-        let mut names = LocalSymbols::default();
-        let graph = cfg::build(&tree, &scopes, ScopeId(index as u32), &mut names);
+        let graph = graphs.build(ScopeId(index as u32));
         let form = ssa::build(&tree, &graph);
         ssa::assert_program_order(&graph, &form);
         assert_captured_bindings(&graph, &form, label, index);
@@ -771,8 +770,9 @@ fn reaching_lines(source: &str, scope_name: Option<&str>, name: &str) -> Vec<Vec
             })
             .expect("the named scope"),
     };
-    let mut names = LocalSymbols::default();
-    let graph = cfg::build(&tree, &scopes, scope, &mut names);
+    let mut builder = cfg::ModuleGraphs::new(&tree, &scopes);
+    let graph = builder.build(scope);
+    let mut names = builder.into_names();
     let form = ssa::build(&tree, &graph);
     let wanted = names.intern(name.into());
     let mut out = Vec::new();

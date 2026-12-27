@@ -914,24 +914,27 @@ pub fn scan_unit(
     };
     out.callables = callables;
     out.reads_import_cache = reads_import_cache;
-    let roots: Vec<NodeId> = match unit {
+    let generated;
+    let roots: &[NodeId] = match unit {
         ScanUnit::Module => match tree.node(Tree::ROOT) {
-            Node::Module { body } => body.clone(),
-            _ => Vec::new(),
+            Node::Module { body } => body,
+            _ => &[],
         },
         ScanUnit::Owner(owner) => match tree.node(owner) {
-            Node::FunctionDef { body, .. } => body.clone(),
-            Node::Lambda { body, .. } => vec![*body],
+            Node::FunctionDef { body, .. } => body,
+            Node::Lambda { body, .. } => std::slice::from_ref(body),
             Node::GeneratorExp { .. } => {
-                crate::lexical::regions(tree, owner, table.scopes.annotation_execution).body
+                generated =
+                    crate::lexical::regions(tree, owner, table.scopes.annotation_execution).body;
+                &generated
             }
-            _ => Vec::new(),
+            _ => &[],
         },
     };
     let regions = execution_regions(
         tree,
         evaluation,
-        &roots,
+        roots,
         unit == ScanUnit::Module,
         table.scopes.annotation_execution,
     );
@@ -960,7 +963,7 @@ pub fn scan_unit(
     let reachable_calls = calls.iter().copied();
     for (site, func) in reachable_calls.clone() {
         if let Node::Call { args, keywords, .. } = tree.node(site)
-            && let [arg] = args.as_slice()
+            && let [arg] = args.as_ref()
             && keywords.is_empty()
             && !matches!(tree.node(*arg), Node::Starred { .. })
             // A proved scalar cannot be a namespace mapping. Keeping
@@ -1889,14 +1892,14 @@ impl Demands<'_, '_, '_> {
         }
         // A loop's iteration fact (`demand_iteration`): a `for` statement,
         // or each clause of an inline comprehension.
-        let loops: Vec<NodeId> = match data {
-            Node::For { .. } => vec![node],
+        let loops: &[NodeId] = match data {
+            Node::For { .. } => std::slice::from_ref(&node),
             Node::ListComp { generators, .. }
             | Node::SetComp { generators, .. }
-            | Node::DictComp { generators, .. } => generators.clone(),
-            _ => Vec::new(),
+            | Node::DictComp { generators, .. } => generators,
+            _ => &[],
         };
-        for clause in loops {
+        for &clause in loops {
             self.iteration(clause, self.owner);
         }
         match data {

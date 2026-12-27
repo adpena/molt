@@ -272,9 +272,9 @@ impl Sets<'_, '_> {
 
     fn function_binding(&mut self, function: NodeId, id: &str, container: bool) -> Option<Binding> {
         let tree = self.tree;
-        let (args, body) = match tree.node(function) {
-            Node::FunctionDef { args, body, .. } => (*args, body.clone()),
-            Node::Lambda { args, body } => (*args, vec![*body]),
+        let (args, body): (NodeId, &[NodeId]) = match tree.node(function) {
+            Node::FunctionDef { args, body, .. } => (*args, body),
+            Node::Lambda { args, body } => (*args, std::slice::from_ref(body)),
             _ => return None,
         };
         if crate::lexical::parameter_names(tree, args)
