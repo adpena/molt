@@ -242,6 +242,42 @@ fn a_resolved_call_has_one_wire_identity_across_program_orders() {
 }
 
 #[test]
+fn complete_compiler_program_binds_in_place_like_a_lease() {
+    let mut source = three_functions();
+    let mut call = op(crate::OpKind::Call);
+    call.s_value = Some("helper_a".to_owned());
+    source.ir.functions[0].ops.insert(0, call);
+    for target in [1, 2] {
+        let input = source.clone();
+        let operations = input.ir.functions[0].ops.as_ptr();
+        let leased = decode(&encode_complete_lease(&input).unwrap())
+            .unwrap()
+            .into_complete_document()
+            .unwrap();
+        let direct = resolve_compiler_document(input).unwrap();
+        let caller = &direct.ir.functions[0];
+        assert_eq!(caller.ops.as_ptr(), operations);
+        assert_eq!(caller.ops[0].callee, Some(crate::FunctionId(target)));
+        assert_eq!(
+            encode_complete_lease(&direct).unwrap(),
+            encode_complete_lease(&leased).unwrap()
+        );
+        assert!(
+            resolve_compiler_document(direct)
+                .unwrap_err()
+                .contains("document-local callee")
+        );
+        source.ir.functions.swap(1, 2);
+    }
+    source.ir.functions[2] = source.ir.functions[1].clone();
+    assert!(
+        resolve_compiler_document(source)
+            .unwrap_err()
+            .contains("multiple owners")
+    );
+}
+
+#[test]
 fn compiler_bodies_keep_their_addresses_and_owned_operations() {
     let source = three_functions();
     let wire = decode(&encode_complete_lease(&source).unwrap()).unwrap();
@@ -542,10 +578,11 @@ fn bodies_pass_their_own_contract_on_admission_and_programs_on_assembly() {
         function("callee", vec![op(crate::OpKind::RetVoid)]),
     ]);
     let program = decode(&encode_complete_lease(&source).unwrap()).unwrap();
+    let direct = resolve_compiler_document(source).unwrap_err();
     match program.assemble(|_, _| None) {
         Err(ProgramAssemblyError::Invalid(reason)) => {
             assert!(
-                reason.contains("targets non-inherited function `callee`"),
+                reason == direct && reason.contains("targets non-inherited function `callee`"),
                 "{reason}"
             )
         }
@@ -560,6 +597,11 @@ fn bodies_pass_their_own_contract_on_admission_and_programs_on_assembly() {
             ..crate::OpIR::new(crate::OpKind::Ret)
         }],
     )]);
+    assert!(
+        resolve_compiler_document(void_with_value.clone())
+            .unwrap_err()
+            .contains("invalid SimpleIR contract")
+    );
     let error = decode(&encode_complete_lease(&void_with_value).unwrap())
         .err()
         .unwrap();

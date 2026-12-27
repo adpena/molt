@@ -242,9 +242,18 @@ struct ShippedBody {
 }
 
 fn require_symbolic_body(function: &FunctionIR) -> Result<(), String> {
-    if let Some(site) = function.ops.iter().position(|op| op.callee.is_some()) {
+    for (site, op) in function.ops.iter().enumerate() {
+        // Both facts depend on this program. A new registry can withdraw
+        // a builtin even if the body contains no document-local callee.
+        let fact = if op.callee.is_some() {
+            "document-local callee"
+        } else if op.cold().builtin_load.is_some() {
+            "builtin load from a prior resolution"
+        } else {
+            continue;
+        };
         return Err(format!(
-            "addressed function `{}` op#{site} carries a document-local callee",
+            "addressed function `{}` op#{site} carries a {fact}",
             function.name
         ));
     }
@@ -462,8 +471,7 @@ struct ResolvedRow {
     digest: FunctionDigest,
     source: Option<ProgramBodySource>,
     facts: Arc<FunctionAdmissionFacts>,
-    bindings: Vec<FunctionBinding>,
-    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
+    bindings: BodyBindings,
 }
 
 #[derive(Clone)]
@@ -484,8 +492,7 @@ pub enum BodyOrigin {
 #[derive(Clone)]
 pub struct ResolvedBody {
     source: ProgramBodySource,
-    bindings: Vec<FunctionBinding>,
-    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
+    bindings: BodyBindings,
 }
 
 impl ResolvedBody {
@@ -497,7 +504,7 @@ impl ResolvedBody {
     }
 
     pub fn remap_callees(&mut self, mut remap: impl FnMut(FunctionId) -> FunctionId) {
-        for binding in &mut self.bindings {
+        for binding in &mut self.bindings.callees {
             binding.target = remap(binding.target);
         }
     }
@@ -509,10 +516,23 @@ impl ResolvedBody {
             }
             ProgramBodySource::Resident(body) => (body.decode()?, BodyOrigin::ResidentWire),
         };
+        self.bindings.apply(&mut function);
+        Ok((function, origin))
+    }
+}
+
+#[derive(Clone, Default)]
+struct BodyBindings {
+    callees: Vec<FunctionBinding>,
+    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
+}
+
+impl BodyBindings {
+    fn apply(self, function: &mut FunctionIR) {
         for load in &self.builtin_loads {
             load.stamp(&mut function.ops[load.index]);
         }
-        for binding in self.bindings {
+        for binding in self.callees {
             let op = &mut function.ops[binding.index];
             op.callee = Some(binding.target);
             if let Some(signature) = binding.publication {
@@ -521,7 +541,6 @@ impl ResolvedBody {
                 op.s_value = None;
             }
         }
-        Ok((function, origin))
     }
 }
 
@@ -546,7 +565,7 @@ impl ResolvedProgram {
     }
 
     pub fn builtin_load_proof(&self, id: FunctionId) -> BuiltinLoadProof {
-        BuiltinLoadProof::resolved(&self.rows[id.index()].builtin_loads)
+        BuiltinLoadProof::resolved(&self.rows[id.index()].bindings.builtin_loads)
     }
 
     pub fn operation_count(&self, id: FunctionId) -> usize {
@@ -574,6 +593,7 @@ impl ResolvedProgram {
     pub fn callees(&self, id: FunctionId) -> impl Iterator<Item = FunctionId> + '_ {
         self.rows[id.index()]
             .bindings
+            .callees
             .iter()
             .map(|entry| entry.target)
     }
@@ -590,6 +610,7 @@ impl ResolvedProgram {
     > {
         self.rows[id.index()]
             .bindings
+            .callees
             .iter()
             .map(|binding| (binding.index, binding.target, binding.publication.as_ref()))
     }
@@ -607,7 +628,6 @@ impl ResolvedProgram {
         Ok(ResolvedBody {
             source,
             bindings: std::mem::take(&mut row.bindings),
-            builtin_loads: std::mem::take(&mut row.builtin_loads),
         })
     }
 
@@ -627,6 +647,40 @@ impl ResolvedProgram {
             code_slots: self.code_slots,
         })
     }
+}
+
+fn admit_compiler_body(
+    function: &FunctionIR,
+) -> Result<Option<crate::tir::dominators::SimpleExecutionDominance>, String> {
+    require_symbolic_body(function)?;
+    validate_function_transport_execution(function)
+        .map_err(|error| format!("invalid SimpleIR contract: {error}"))
+}
+
+/// Resolve an entire compiler-owned program in its original allocation.
+/// No consumer addresses individual bodies. Use the functions themselves as
+/// declarations, with the same admission, binding and stamping as a lease.
+/// The symbol table rejects duplicate owners, including repeated bodies.
+pub fn resolve_compiler_document(
+    mut document: BackendIrDocument,
+) -> Result<BackendIrDocument, String> {
+    let functions = &mut document.ir.functions;
+    let mut uses = Vec::with_capacity(functions.len());
+    for function in functions.iter() {
+        let execution = admit_compiler_body(function)?;
+        uses.push(facts::ProgramUses::of(function, execution.as_ref()));
+    }
+    let bindings = facts::resolve(
+        &uses.iter().collect::<Vec<_>>(),
+        functions,
+        document.module_registry.as_ref(),
+        &document.code_slots,
+    )
+    .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
+    for (function, binding) in functions.iter_mut().zip(bindings) {
+        binding.apply(function);
+    }
+    Ok(document)
 }
 
 impl AddressedProgram {
@@ -659,9 +713,7 @@ impl AddressedProgram {
         let mut shipped = HashMap::with_capacity_and_hasher(functions.len(), Default::default());
         let mut observations = Vec::with_capacity(functions.len());
         for function in functions {
-            require_symbolic_body(&function)?;
-            let execution = validate_function_transport_execution(&function)
-                .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
+            let execution = admit_compiler_body(&function)?;
             let digest = FunctionDigest::of_function(&function)?;
             let facts = Arc::new(FunctionAdmissionFacts::of(&function, execution.as_ref()));
             observations.push(project(
@@ -955,17 +1007,13 @@ impl AddressedProgram {
                 digest,
                 source: Some(source),
                 facts,
-                bindings: Vec::new(),
-                builtin_loads: Vec::new(),
+                bindings: BodyBindings::default(),
             });
         }
         if !missing.is_empty() {
             return Err(ProgramAssemblyError::MissingFunctions(missing));
         }
-        let projection = rows
-            .iter()
-            .map(|row| row.facts.as_ref())
-            .collect::<Vec<_>>();
+        let projection = rows.iter().map(|row| &row.facts.uses).collect::<Vec<_>>();
         let bindings = facts::resolve(
             &projection,
             &declarations,
@@ -977,11 +1025,6 @@ impl AddressedProgram {
         })?;
         for (row, bindings) in rows.iter_mut().zip(bindings) {
             row.bindings = bindings;
-            row.builtin_loads = builtin_loads::BuiltinLoad::bind(
-                &row.facts.builtin_loads,
-                row.facts.declaration.module.as_deref(),
-                module_registry.as_ref(),
-            );
         }
         Ok(ResolvedProgram {
             declarations: declarations.into_iter().map(FunctionDeclaration).collect(),

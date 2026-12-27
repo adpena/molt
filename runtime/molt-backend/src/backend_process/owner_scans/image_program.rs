@@ -34,7 +34,7 @@ use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
 use molt_discovery::flow::solve::{Access, Load, NativeMember, SolveOptions, Solver, Sources, Use};
 use molt_ir::FunctionIR;
-use molt_ir::addressed_program::{AddressedProgram, encode_complete_lease};
+use molt_ir::addressed_program::{encode_complete_lease, resolve_compiler_document};
 use molt_ir::code_slots::{CodeSlotBindings, ProgramSlotKind};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::registry_catalog::{
@@ -280,9 +280,14 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR
 /// The symbols that own a slot of the program's code table, in the order of
 /// their text. A body names a slot by its symbol and only the whole program
 /// gives it a number.
-fn code_slots(functions: &[FunctionIR]) -> Result<CodeSlotBindings, Refusal> {
+fn code_slots(functions: &[FunctionIR], constants: &[OpIR]) -> Result<CodeSlotBindings, Refusal> {
     let mut owners = BTreeMap::new();
+    let mut installs = constants
+        .iter()
+        .filter(|op| op.kind == molt_ir::OpKind::CodeSlotSet)
+        .count();
     for op in functions.iter().flat_map(|function| &function.ops) {
+        installs += usize::from(op.kind == molt_ir::OpKind::CodeSlotSet);
         if let Some(class) = &op.cold().class_definition {
             owners.insert(class.clone(), 0);
         }
@@ -291,6 +296,9 @@ fn code_slots(functions: &[FunctionIR]) -> Result<CodeSlotBindings, Refusal> {
         {
             owners.insert(code.clone(), 0);
         }
+    }
+    if installs > owners.len() {
+        return Err(Refusal::Program("duplicate code slot definitions".into()));
     }
     for (index, slot) in owners.values_mut().enumerate() {
         *slot = index as u64;
@@ -488,7 +496,7 @@ fn lower_modules(
 
 /// The whole program: each module's row and initializer, the application
 /// entries, the code slots and the registry, admitted as one.
-fn program(lowered: Lowered, target: &Target<'_>) -> Result<AddressedProgram, Refusal> {
+fn program(lowered: Lowered, target: &Target<'_>) -> Result<BackendIrDocument, Refusal> {
     let Lowered {
         rows,
         mut bodies,
@@ -496,7 +504,7 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<AddressedProgram, Re
         entry: entry_symbol,
         system,
     } = lowered;
-    let slots = code_slots(&bodies)?;
+    let slots = code_slots(&bodies, &constants)?;
     let mut registry_imports = vec![wire::ProgramApplicationImport {
         module: MAIN.to_owned(),
         symbol: entry_symbol.clone(),
@@ -512,13 +520,7 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<AddressedProgram, Re
         version_micro: target.version_micro,
         version_release: target.version_release.to_owned(),
         version_serial: target.version_serial,
-        // The entry builder adds slots installed by the bodies. The remaining
-        // symbols (including class identities) also need space in the table.
-        code_slots: slots
-            .len()
-            .checked_sub(application_entries::bound_slots(&constants, &bodies))
-            .ok_or_else(|| Refusal::Program("duplicate code slot definitions".into()))?
-            as u64,
+        code_slots: slots.len() as u64,
         entry_symbol,
         trampoline_target: None,
         sys_initializer: system,
@@ -526,15 +528,17 @@ fn program(lowered: Lowered, target: &Target<'_>) -> Result<AddressedProgram, Re
         registry_imports,
         source_imports: None,
     };
-    let mut functions = application_entries::build(&entries, target.minor, constants, &bodies)
-        .map_err(Refusal::Program)?;
+    let mut functions = application_entries::build(
+        &entries,
+        target.minor,
+        constants,
+        application_entries::EntrySlots::Complete,
+    )
+    .map_err(Refusal::Program)?;
     functions.append(&mut bodies);
-    slots
-        .validate_functions(&functions)
-        .map_err(|diagnostic| Refusal::Program(diagnostic.to_string()))?;
     let registry = ApplicationRegistryPacker::pack(catalogue(rows))
         .map_err(|error| Refusal::Registry(error.to_string()))?;
-    AddressedProgram::from_compiler_document(BackendIrDocument {
+    resolve_compiler_document(BackendIrDocument {
         ir: SimpleIR {
             functions,
             profile: None,
@@ -597,7 +601,7 @@ struct Report {
     program_us: u64,
     /// The rows for a reader in another process, encoded into their file.
     write_us: u64,
-    /// The program that resolves its rows and opens them for the back end.
+    /// Count the resolved rows made available to the back end.
     open_us: u64,
     /// The entries that the runtime library defines, and their count.
     entries_us: u64,
@@ -731,7 +735,7 @@ fn publish(
     report.program_us = micros(started.elapsed());
     report.memory.push(memory("program"));
     match program {
-        Ok(program) => {
+        Ok(document) => {
             let started = Instant::now();
             let symbols =
                 RuntimeCallableSymbols::try_capture(&resources.environment).map_err(|error| {
@@ -749,13 +753,6 @@ fn publish(
             report.runtime_entries = entries.len();
             report.entries_us = micros(started.elapsed());
             let started = Instant::now();
-            let document = match program.into_complete_document() {
-                Ok(document) => document,
-                Err(cause) => {
-                    report.refusals.push(Refusal::Program(cause));
-                    return Err(io::Error::other("1 refusal gave no object"));
-                }
-            };
             report.functions = document.ir.functions.len();
             report.operations = (document.ir.functions.iter())
                 .map(|function| function.ops.len())
