@@ -1042,8 +1042,13 @@ def _gate_work_demand(
     workers = (
         worker_limit if requested is None else max(1, min(requested, worker_limit))
     )
+    # A direct farm cell passes the lease to pytest via --cpu-grant. Only
+    # automatic workers can shrink with live capacity, never an exact replay.
     return Demand(
-        workers, max(CONCURRENT_GATE_BYTES, worker_memory), memory_floor_bytes=floor
+        workers,
+        max(CONCURRENT_GATE_BYTES, worker_memory),
+        minimum_cpus=1 if requested is None and gate.pytest_grant is None else None,
+        memory_floor_bytes=floor,
     )
 
 
