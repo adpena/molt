@@ -990,17 +990,20 @@ def test_registry_fingerprint_binds_object_dispatch(
     module = gen_intrinsics
     before = module._registry([])
     left, right = list(before.methods.values())[:2]
-    original = module.RUNTIME_ABI_TOML.read_text()
+    original = module.RUNTIME_ABI_TOML.read_text(encoding="utf-8")
     path = tmp_path / "abi.toml"
     monkeypatch.setattr(module, "RUNTIME_ABI_TOML", path)
     first, second = (f'object_member = "{name}"' for name in (left, right))
     path.write_text(
-        original.replace(first, "@swap").replace(second, first).replace("@swap", second)
+        original.replace(first, "@swap")
+        .replace(second, first)
+        .replace("@swap", second),
+        encoding="utf-8",
     )
     after = module._registry([])
     assert before.declarations == after.declarations
     assert before.roots_fingerprint != after.roots_fingerprint
-    path.write_text(original.replace(first, second))
+    path.write_text(original.replace(first, second), encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate rooted object method"):
         module._registry([])
 
