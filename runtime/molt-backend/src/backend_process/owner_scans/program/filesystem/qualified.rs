@@ -51,7 +51,7 @@ fn exports(input: &Input) -> Result<BTreeMap<&str, Option<PythonIdentity>>, Refu
         || input
             .premise
             .foreign_writes
-            .as_ref()
+            .names()
             .is_none_or(|names| !names.is_empty())
     {
         return Err(Refusal::Writer);

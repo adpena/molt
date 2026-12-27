@@ -4,7 +4,7 @@ use crate::backend_process::syntax_facts::source_key;
 use molt_discovery::closed_world::program::{
     DemandOwner, ModuleId, OwnedSourceIdentity, ProgramModule,
 };
-use molt_discovery::namespace_graph::NamespacePremise;
+use molt_discovery::namespace_graph::{ForeignWrites, NamespacePremise};
 use std::sync::Arc;
 
 #[derive(PartialEq, Eq)]
@@ -48,7 +48,7 @@ impl Input {
             name: self.name(),
             table: self.source.table(),
             own_writes: self.namespace.own_writes.as_deref(),
-            foreign_writes: self.premise.foreign_writes.as_deref(),
+            foreign_writes: self.premise.foreign_writes.names(),
             code_rebinding: self.premise.code_rebinding,
             members: self.premise.member_writes,
             initializer_builtin_writes: self.namespace.initializer_builtin_writes,
@@ -82,7 +82,7 @@ impl Input {
             callback_member_writes: self.premise.member_writes,
             entry_invalid_members: self.premise.entry_member_writes,
             normal_none_intrinsics: self.analysis.normal_none_intrinsics,
-            foreign_writes_builtins: self.premise.foreign_writes.as_ref().is_some_and(|names| {
+            foreign_writes_builtins: self.premise.foreign_writes.names().is_some_and(|names| {
                 names
                     .iter()
                     .any(|name| name.as_ref() == molt_discovery::module_names::MODULE_BUILTINS)
@@ -246,17 +246,22 @@ impl OwnerSession {
         // with an unknown set would permanently expose every definition.
         // The caller of a text owns its globals, so any code may write them
         // and call what the text defines.
-        let owned = binding.identity.module().map(|_| Vec::new());
+        let owned = binding.identity.module().is_some();
         let premise = NamespacePremise {
-            foreign_writes: owned.clone(),
-            foreign_writer: None,
+            foreign_writes: if owned {
+                ForeignWrites::Named {
+                    names: Vec::new(),
+                    escaped: Vec::new(),
+                }
+            } else {
+                ForeignWrites::Open(None)
+            },
             noncanonical_imports: Vec::new(),
             code_rebinding: false,
-            opaque_activation_sources: owned.map(|_| Vec::new()),
+            opaque_activation_sources: owned.then(Vec::new),
             entry_member_writes: Bits::EMPTY,
             member_writes: Bits::EMPTY,
             namespace_reflected: false,
-            escape_writes: Vec::new(),
             replaced_hooks: Vec::new(),
             instance_class_writer: None,
             cell_writer: None,
@@ -264,7 +269,7 @@ impl OwnerSession {
         };
         let callback = CallbackWritable::from_spelled_premise(
             &revision.source.table().names,
-            premise.foreign_writes.as_deref(),
+            premise.foreign_writes.names(),
             None,
             namespace.own_writes.as_deref(),
         )

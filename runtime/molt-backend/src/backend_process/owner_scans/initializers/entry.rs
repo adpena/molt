@@ -8,7 +8,7 @@ use molt_ir::ParameterCustody;
 use molt_ir::compiled_declaration::CodeExecutionKind;
 use molt_ir::function_table::FunctionId;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(crate) type EntryBindings = BTreeMap<String, Binding>;
 
@@ -86,19 +86,14 @@ pub(in crate::backend_process::owner_scans) fn entry_bindings(
     // A live namespace mapping may be obtained by a dynamic call, so its
     // writes need not have a recognizable receiver in the operations below.
     let premise = row.premise;
-    let mut open = row.binding_writers.is_none()
-        || premise.foreign_writes.is_none()
+    let writers = row
+        .binding_writers
+        .as_deref()
+        .zip(premise.foreign_writes.names());
+    let mut open = writers.is_none()
         || premise.namespace_reflected
         || premise.code_rebinding
         || premise.frame_locals_writer.is_some();
-    let writers: BTreeSet<_> = row
-        .binding_writers
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .chain(premise.foreign_writes.iter().flatten().map(AsRef::as_ref))
-        .chain(premise.escape_writes.iter().map(|(name, _)| name.as_ref()))
-        .collect();
     let mut writes = BTreeMap::<&str, Writes>::new();
     visit_writes(
         function,
@@ -153,7 +148,17 @@ pub(in crate::backend_process::owner_scans) fn entry_bindings(
         let Some((_, mut decision)) = history.last else {
             continue;
         };
-        let uncertain = open || !history.ordered || !history.definite || writers.contains(name);
+        // Both sets are ordered by spelling. Foreign names already include
+        // the escaped stores. An open entry needs no per-name lookup.
+        let uncertain = open
+            || !history.ordered
+            || !history.definite
+            || writers.is_some_and(|(own, foreign)| {
+                own.binary_search(&name).is_ok()
+                    || foreign
+                        .binary_search_by(|candidate| candidate.as_ref().cmp(name))
+                        .is_ok()
+            });
         let mut superseded = history.definitions;
         let excluded_body = if uncertain {
             // No path-independent winner, so no definition is known displaced.

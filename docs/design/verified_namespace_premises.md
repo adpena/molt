@@ -30,6 +30,7 @@ are unchanged.
 | Change | Rule and work removed |
 | --- | --- |
 | Finite names | Carry the proved set to each reader. Drop the widening of every multi-name read to all members. |
+| Foreign writers | Keep the finite names and their escaped sites together. Once a computed write opens a target, retain its witness and discard per-name evidence for that target. A named store cannot replace the witness. |
 | Binding plans | Reuse the same scope bindings and carry settled demand through provider waves. Stop rebuilding identical binding plans for each visit. |
 | Imported values | Join stored fields with reached readers, including mapping aliases. Drop the assumption that an imported module exposes all fields on every use. |
 | Namespace effects | Separate storing into a mapping from observing its contents. Drop publication of operands for calls proved inert. |

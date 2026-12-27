@@ -1686,6 +1686,14 @@ writer or an uncertain final effect prevents selection. A conditional delete
 does not prove displacement. Capturing a type parameter changes argument
 custody even when the source signature looks ordinary.
 
+The binder borrows the ordered local and foreign writer names and searches
+each set directly. A finite foreign set includes escaped writes and keeps
+their sites for diagnostics. A computed key opens the target for this
+revision. Only a computed key can supply that witness. Entry binding then
+refuses selection for every name without enumerating escaped stores.
+Member and identity effects still apply. A new source revision can prove
+the set finite again.
+
 A candidate uses a fragment-local FunctionId. Only a verified fragment can
 report it. An empty table means the entry was examined and has no rows.
 A missing result means it was not verified. The whole-image solver must

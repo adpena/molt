@@ -676,9 +676,9 @@ fn context(
     let globals: BTreeSet<_> = row
         .initializer_bindings
         .iter()
-        .chain(row.binding_writers.iter().flatten())
+        .map(String::as_str)
+        .chain(row.binding_writers.iter().flatten().copied())
         .filter(|name| !(name.len() > 4 && name.starts_with("__") && name.ends_with("__")))
-        .cloned()
         .collect();
     Ok(wire::ProgramInitializerContext {
         module: row.name.to_owned(),
@@ -688,7 +688,7 @@ fn context(
         package_directory,
         symbol: format!("pyinit.{spelling}"),
         function_prefix: format!("py.{spelling}."),
-        global_layout: globals.into_iter().collect(),
+        global_layout: globals.into_iter().map(str::to_owned).collect(),
         import_hook: wire::ProgramImportHook::ObserveFrame,
         frame_locals: if premise.frame_locals_writer.is_some() {
             wire::ProgramFrameLocals::MayWrite

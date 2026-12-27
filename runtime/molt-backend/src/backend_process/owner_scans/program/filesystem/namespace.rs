@@ -10,8 +10,8 @@ use molt_discovery::catalog_generated::{
 };
 use molt_discovery::closed_world::program::{MappingOwner, MappingWrite, ReceiverFacts};
 use molt_discovery::namespace_graph::{
-    GraphWrites, ImportKey, ImportRedirects, ImportWriter, NamespacePremise, PremiseInputs, Writer,
-    canonical_member_writes_of,
+    ForeignWrites, GraphWrites, ImportKey, ImportRedirects, ImportWriter, NamespacePremise,
+    PremiseInputs, Writer, canonical_member_writes_of,
 };
 use molt_discovery::namespace_summary::{StringBound, WriteConstruct, WriteRow, WriteSite};
 use molt_discovery::string_set::SetPremises;
@@ -414,7 +414,7 @@ pub(super) fn close(
             changed = true;
             input.callback = CallbackWritable::from_spelled_premise(
                 &input.source.table().names,
-                input.premise.foreign_writes.as_deref(),
+                input.premise.foreign_writes.names(),
                 None,
                 input.namespace.own_writes.as_deref(),
             )
@@ -461,9 +461,23 @@ pub(super) fn wire_premise(
     receivers: Option<&ReceiverFacts>,
 ) -> wire::ProgramNamespacePremise {
     let writer = |writer: &Option<Writer>| writer.as_ref().map(ToString::to_string);
+    let (foreign_writer, escape_writes) = match &premise.foreign_writes {
+        ForeignWrites::Open(site) => (site.as_ref().map(ToString::to_string), Vec::new()),
+        ForeignWrites::Named { escaped, .. } => (
+            None,
+            escaped
+                .iter()
+                .map(|(name, site)| wire::ProgramNamedWriter {
+                    name: name.to_string(),
+                    writer: site.to_string(),
+                })
+                .collect(),
+        ),
+    };
     wire::ProgramNamespacePremise {
-        foreign_writes: premise.foreign_writes.as_deref().map(wire_names),
-        foreign_writer: writer(&premise.foreign_writer),
+        foreign_writes: premise.foreign_writes.names().map(wire_names),
+        foreign_writer,
+        escape_writes,
         member_writes: premise.member_writes.0.to_vec(),
         entry_member_writes: premise.entry_member_writes.0.to_vec(),
         noncanonical_imports: premise.noncanonical_imports.clone(),
@@ -473,14 +487,6 @@ pub(super) fn wire_premise(
             .map(|keys| keys.iter().map(|&key| source_key(key)).collect()),
         namespace_reflected: premise.namespace_reflected,
         code_rebinding: premise.code_rebinding,
-        escape_writes: premise
-            .escape_writes
-            .iter()
-            .map(|(name, site)| wire::ProgramNamedWriter {
-                name: name.to_string(),
-                writer: site.to_string(),
-            })
-            .collect(),
         instance_class_writer: writer(&premise.instance_class_writer),
         frame_locals_writer: writer(&premise.frame_locals_writer),
         cell_writer: writer(&premise.cell_writer),

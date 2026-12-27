@@ -11,17 +11,24 @@ use std::cell::OnceCell;
 impl Input {
     /// A computed initializer store invalidates forwarding just like a deferred
     /// writer. None is a write to an unknown key, distinct from no writes.
-    fn binding_writers(&self) -> Option<Vec<String>> {
+    /// Native fragments borrow each spelling. Only the protocol owns strings.
+    fn binding_writers<'a, T: From<&'a str> + Ord>(&'a self) -> Option<Vec<T>> {
         let namespace = &self.namespace;
         let mut names: Vec<_> = namespace
             .own_writes
             .as_ref()?
             .iter()
-            .map(ToString::to_string)
+            .map(|name| T::from(name.as_ref()))
             .collect();
         if !namespace.initializer_writes.is_empty() {
             for write in &namespace.initializer_writes {
-                names.extend(write.names.as_ref()?.iter().map(ToString::to_string));
+                names.extend(
+                    write
+                        .names
+                        .as_ref()?
+                        .iter()
+                        .map(|name| T::from(name.as_ref())),
+                );
             }
             names.sort_unstable();
             names.dedup();
@@ -215,7 +222,7 @@ pub(in crate::backend_process::owner_scans) struct FragmentInput<'a> {
     pub source: &'a ProgramSource,
     pub premise: &'a NamespacePremise,
     pub initializer_bindings: &'a [String],
-    pub binding_writers: Option<Vec<String>>,
+    pub binding_writers: Option<Vec<&'a str>>,
     pub deletes: Vec<SourceKey>,
     admitted: &'a AdmittedSource,
 }
