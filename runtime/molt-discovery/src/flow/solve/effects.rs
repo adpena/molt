@@ -200,10 +200,8 @@ impl Solver<'_> {
     }
 
     fn effect_origin(&self) -> Origin {
-        if let Some(origin) = self.sharing {
+        if let Some(origin) = self.origin {
             origin
-        } else if self.applying.1 != NONE {
-            Origin::Watch(self.applying.1)
         } else if self.site != NONE && self.now != NONE {
             Origin::Source(self.region_module[self.now as usize], self.site)
         } else {
@@ -214,7 +212,7 @@ impl Solver<'_> {
     pub(super) fn request_dispatch(&mut self, id: u32) {
         let origin = Origin::Dispatch(id);
         self.depend(origin);
-        self.sharing = Some(origin);
+        self.origin = Some(origin);
     }
 
     pub(super) fn requester(&mut self, id: u32) {
@@ -229,20 +227,18 @@ impl Solver<'_> {
     /// Run the shared computation of `value`, or more of it.
     pub(super) fn shared(&mut self, value: u32, body: impl FnOnce(&mut Self)) {
         self.request(value);
-        let outer = self.sharing.replace(Origin::Shared(value));
+        let outer = self.origin.replace(Origin::Shared(value));
         body(self);
-        self.sharing = outer;
+        self.origin = outer;
     }
 
     /// Run the work of the statement `at`, whatever asked for it.
     pub(super) fn statement(&mut self, module: u32, at: u32, body: impl FnOnce(&mut Self)) {
-        let applying = std::mem::replace(&mut self.applying, (NONE, NONE, NONE));
-        let sharing = self.sharing.take();
+        let outer = self.origin.take();
         let site = std::mem::replace(&mut self.site, at);
         debug_assert_eq!(self.region_module[self.now as usize], module);
         body(self);
-        self.applying = applying;
-        self.sharing = sharing;
+        self.origin = outer;
         self.site = site;
     }
 
@@ -265,9 +261,9 @@ impl Solver<'_> {
     }
     // An open value can stand for any callable, including a native with
     // no summary. No set of signatures observed so far bounds its effects.
-    pub(super) fn transfer(&mut self, id: u32, object: u32) {
+    pub(super) fn transfer(&mut self, constraint: Constraint, object: u32) {
         match self.kind[object as usize] {
-            Kind::Star => match self.constraints[id as usize] {
+            Kind::Star => match constraint {
                 // The sink only retains values. It executes no operation on STAR.
                 Constraint::Hold
                 | Constraint::ExportSequence { .. }

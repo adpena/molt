@@ -1504,6 +1504,74 @@ peak fell from a median 922,816 to 772,080 KiB. Binding still took
 3.03 s of 3.10 s. No change to image precision, flagship qualification
 or guest speed follows from these measurements.
 
+## First delivery and delayed readers
+
+Before first delivery a value has one sorted run. All of it is pending until the first
+dequeue. Thereafter only fresh members enter a separate pending run.
+Draining the allocation inventory releases its runs. Merging cycles
+preserves both sides' distinct histories. Snapshot the recipients before
+joining an edge, since a merge can relink them. A queued reader can
+survive another merge. Resolve its current representative at delivery
+before deciding whether the receiver is open. Reading the retired row
+incorrectly enumerated keys in the three-value regression.
+
+A registration owns one immutable receiver and rule in insertion order.
+Its index names the subscriber, including after a merge. Every requester
+subscribes to its effects. Only the first request installs the links and
+receives prior facts. The effect origin is scoped to the current watch,
+shared computation or dispatch. The solver accounts for offered words
+and delivered members even when it shares storage. The set test exhausts
+4,096 histories of overlapping and disjoint words on two values.
+
+The diagnostic compares actual native import requests and unresolved
+effects, all known global writers including write-only names, and image
+totals. A modeled native can run before an open value absorbs its input.
+Such visits belong in the work report. For example, only one schedule
+visited `constant.__or__` while solving the file that imported `functools`.
+Changing the production queue to newest first also reversed the reported
+failure for two consecutive `__import__` calls to denied providers. Both
+source orders reproduced it. Keep the original queue and stop at the
+first provider failure. All four refusal controls match the original
+backend. The successful-solve comparison alone missed this defect.
+
+On 2026-12-27, matched Darwin arm64 dev-fast `--image` processes against
+`bd5395f276` used the same pinned CPython 3.15.2 Lib, request bytes per
+mode, runtime and program in each pair. Times include backend startup
+and response. Rust compilation, linking, execution and the extra
+full-trace controls are outside the warm medians. Each arm had its own
+cache and one warm-up. The peak is the median of per-process stage highs.
+
+| File | Pairs | Wall before and after | Peak KiB before and after |
+| --- | ---: | ---: | ---: |
+| Import `functools` | 5 | 3382 and 3105 ms | 771,920 and 747,312 |
+| Corrected `unittest_mock_protocol.py` | 5 | 3586 and 3257 ms | 776,592 and 740,624 |
+| Import the running module and a local helper | 6 | 514 and 497 ms | 71,984 and 71,744 |
+
+The mock input is the HF-1243 candidate from tree `1ce2db795e8a`.
+It awaits the invalid autospec call. It is a calibration input only.
+The separate native differential exited 1 on import of `_sre` through
+`asyncio` before reaching the assertions. The repository fixture and
+its failing gate remain open for the provider work.
+
+The first two rows time refusal. Each gave 649 required refusals and
+zero objects. The trace arms agreed on all 388,849 and 395,095 import
+observations respectively. The two work orders agreed on both programs
+and the relative-import control. The independent CPython observer
+covered `functools` and the relative import. The mock probe still
+lacks providers for `_interpreters`, `_missing_stdlib_info`, `_sre`
+and `grp`, so the combined coverage command exits unsuccessfully.
+
+The helper emitted 16 objects with one digest. Four linked executions
+matched CPython. Its small timing difference is inconclusive.
+Publication took 423 ms of 497 ms. In one warm
+control, 113 machine-code hits left 305 ms in IR passes and 143 ms in
+Cranelift. The archive plan already validates object commitments before
+planning. The standalone object path needs equivalent admission with
+its own output kind, exact source, compiler, runtime, registry, slots,
+target and diagnostic contract. Retain final source revalidation and
+exclusive publication. This result qualifies neither installed CLI
+speed nor the public frontend switch.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For

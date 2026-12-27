@@ -145,9 +145,7 @@ impl Solver<'_> {
         let mut copied = std::mem::take(&mut self.copied);
         copied.clear();
         copied.extend_from_slice(self.sets.full(src));
-        self.sets.asker = 1;
         self.join(dst, &copied);
-        self.sets.asker = 2;
         self.copied = copied;
         given
     }
@@ -155,29 +153,21 @@ impl Solver<'_> {
     pub(super) fn watch(&mut self, value: u32, constraint: Constraint) -> Given {
         let given = Given::to(constraint.result().unwrap_or(self.void));
         let value = self.find(value);
-        let next = self.constraints.len() as u32;
-        let id = *self
-            .constraint_ids
-            .entry((value, constraint))
-            .or_insert(next);
-        if id == next {
-            self.constraints.push(constraint);
-            self.constraint_cause.push(self.now);
-            self.done.push(0);
-        }
+        let (index, fresh) = self.constraints.insert_full((value, constraint));
+        let id = u32::try_from(index).expect("watcher ID overflow");
         self.requester(id);
-        if id != next {
+        if !fresh {
             return given;
         }
+        self.constraint_cause.push(self.now);
+        self.done.push(0);
         self.links.push((id, self.watchers[value as usize]));
         self.watchers[value as usize] = self.links.len() as u32 - 1;
         // The queued delta reaches the new watcher; give it the rest now.
         let (mut seen, mut members) = (Vec::new(), Vec::new());
         self.sets.seen(value, &mut seen);
         sets::members(&seen, &mut members);
-        let outer = self.applying;
         self.feed(value, id, &seen, &members);
-        self.applying = outer;
         given
     }
 
@@ -218,14 +208,15 @@ impl Solver<'_> {
     }
 
     /// The payloads of a linked list.
-    pub(super) fn list(&self, mut at: u32) -> Vec<u32> {
-        let mut out = Vec::new();
-        while at != NONE {
+    pub(super) fn list(&self, mut at: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::from_fn(move || {
+            if at == NONE {
+                return None;
+            }
             let (payload, next) = self.links[at as usize];
-            out.push(payload);
             at = next;
-        }
-        out
+            Some(payload)
+        })
     }
 
     /// Does `first` have fewer edges and watchers than `second`? It walks no
@@ -260,6 +251,9 @@ impl Solver<'_> {
         for target in edges {
             self.join(target, &news);
         }
+        if watchers.is_empty() {
+            return true;
+        }
         let mut members = Vec::new();
         sets::members(&news, &mut members);
         for constraint in watchers {
@@ -270,11 +264,15 @@ impl Solver<'_> {
 
     /// Give `members`, which are the objects of `chunks`, to a constraint
     /// of `value`.
-    pub(super) fn feed(&mut self, value: u32, constraint: u32, chunks: &[Chunk], members: &[u32]) {
+    pub(super) fn feed(&mut self, value: u32, id: u32, chunks: &[Chunk], members: &[u32]) {
+        // A queued catch-up can outlive a second merge of its receiver.
+        let value = self.find(value);
         self.fed += members.len() as u64;
         let open = self.sets.contains(value, STAR)
             && ![self.root(self.held_values), self.root(self.allocated)].contains(&value);
-        let bind = match self.constraints[constraint as usize] {
+        // A transfer may register another watcher and move the index.
+        let (_, constraint) = self.constraints[id as usize];
+        let bind = match constraint {
             Constraint::Bind { dst, .. } => Some(dst),
             _ => None,
         };
@@ -282,20 +280,26 @@ impl Solver<'_> {
         if let Some(dst) = bind {
             // Most of what a lookup finds binds to itself, so it goes to the
             // result as one set.
-            let same: Vec<Chunk> = (chunks.iter())
-                .map(|&(high, bits)| (high, bits & plain(self, high)))
-                .filter(|row| row.1 != 0)
-                .collect();
-            if dst != self.void && !same.is_empty() {
-                self.join(dst, &same);
+            if dst != self.void {
+                let mut same = std::mem::take(&mut self.copied);
+                same.clear();
+                same.extend(
+                    chunks
+                        .iter()
+                        .map(|&(high, bits)| (high, bits & plain(self, high)))
+                        .filter(|row| row.1 != 0),
+                );
+                if !same.is_empty() {
+                    self.join(dst, &same);
+                }
+                self.copied = same;
             }
         }
         for &object in members {
             if bind.is_some() && plain(self, object >> 6) >> (object & 63) & 1 == 1 {
                 continue;
             }
-            self.applying.0 = self.find(value);
-            self.apply(constraint, object, open && object != STAR);
+            self.apply(id, constraint, object, open && object != STAR);
         }
     }
 
@@ -325,8 +329,8 @@ impl Solver<'_> {
         }
         if !of_gone.is_empty() {
             let news = [
-                self.list(self.edges[keep as usize]),
-                self.list(self.watchers[keep as usize]),
+                self.list(self.edges[keep as usize]).collect(),
+                self.list(self.watchers[keep as usize]).collect(),
             ];
             self.missed.push((keep, news, of_gone));
         }

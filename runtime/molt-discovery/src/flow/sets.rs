@@ -11,9 +11,27 @@ pub type Chunk = (u32, u64);
 struct Row {
     start: u32,
     length: u32,
-    /// The capacity is `1 << class`, or 0 while `length` is 0.
-    class: u8,
-    owned: bool,
+}
+
+/// Runs grow monotonically. Their current length determines the pool
+/// class, so a row needs no separate capacity or ownership flags.
+impl Row {
+    fn capacity(self) -> usize {
+        if self.length == 0 {
+            0
+        } else {
+            (self.length as usize).next_power_of_two()
+        }
+    }
+}
+
+/// Before the first dequeue, all known facts are pending. A subsequent
+/// arrival must never be visible through a row the solver is visiting.
+#[derive(Clone, Copy, Default)]
+enum Pending {
+    #[default]
+    First,
+    Since(Row),
 }
 
 #[derive(Default)]
@@ -22,29 +40,16 @@ pub struct Sets {
     free: [Vec<u32>; 32],
     full: Vec<Row>,
     /// The members of `full` that no edge and no constraint has seen.
-    delta: Vec<Row>,
+    delta: Vec<Pending>,
     fresh: Vec<Chunk>,
     pub words_joined: u64,
-    pub unions: [Unions; 3],
-    /// Who asks: 0 an edge that moves news, 1 a new edge, 2 one object.
-    pub asker: usize,
-}
-
-/// The unions of a run, for a diagnostic.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Unions {
-    pub all: u64,
-    pub empty: u64,
-    pub idle: u64,
-    pub offered: u64,
-    pub fresh: u64,
 }
 
 impl Sets {
     /// Give each value below `length` an empty set.
     pub fn grow(&mut self, length: usize) {
         self.full.resize(length, Row::default());
-        self.delta.resize(length, Row::default());
+        self.delta.resize(length, Pending::First);
     }
 
     fn run(&self, row: Row) -> &[Chunk] {
@@ -56,18 +61,33 @@ impl Sets {
     }
 
     pub fn delta(&self, value: u32) -> &[Chunk] {
-        self.run(self.delta[value as usize])
+        match self.delta[value as usize] {
+            Pending::First => self.full(value),
+            Pending::Since(row) => self.run(row),
+        }
+    }
+
+    fn reset_pending(&mut self, value: u32, next: Pending) {
+        if let Pending::Since(row) = std::mem::replace(&mut self.delta[value as usize], next) {
+            self.release(row);
+        }
+    }
+
+    fn clear(&mut self, value: u32) {
+        let row = std::mem::take(&mut self.full[value as usize]);
+        self.release(row);
+        self.reset_pending(value, Pending::First);
     }
 
     fn release(&mut self, row: Row) {
-        if row.owned {
-            self.free[row.class as usize].push(row.start);
+        if row.length != 0 {
+            self.free[row.capacity().trailing_zeros() as usize].push(row.start);
         }
     }
 
     /// Room for `length` chunks; the first `row.length` stay.
     fn reserve(&mut self, row: &mut Row, length: usize) {
-        if row.owned && length <= 1 << row.class {
+        if length <= row.capacity() {
             return;
         }
         let class = length.next_power_of_two().trailing_zeros() as u8;
@@ -79,16 +99,11 @@ impl Sets {
         let old = row.start as usize..(row.start + row.length) as usize;
         self.pool.copy_within(old, start as usize);
         self.release(*row);
-        *row = Row {
-            start,
-            length: row.length,
-            class,
-            owned: true,
-        };
+        row.start = start;
     }
 
     /// Add chunks to a run. Both are sorted.
-    fn add(&mut self, mut row: Row, added: &[Chunk]) -> Row {
+    fn add(&mut self, row: Row, added: &[Chunk]) -> Row {
         if added.is_empty() {
             return row;
         }
@@ -99,6 +114,10 @@ impl Sets {
             at += known[at..].partition_point(|chunk| chunk.0 < high);
             absent += usize::from(known.get(at).is_none_or(|chunk| chunk.0 != high));
         }
+        self.extend(row, added, absent)
+    }
+
+    fn extend(&mut self, mut row: Row, added: &[Chunk], absent: usize) -> Row {
         let length = row.length as usize;
         self.reserve(&mut row, length + absent);
         let start = row.start as usize;
@@ -125,11 +144,8 @@ impl Sets {
     /// Move out the pending allocation inventory at the first heap escape.
     /// This sink has no readers. New allocations go straight to the held set.
     pub(super) fn drain(&mut self, value: u32) -> Vec<Chunk> {
-        let row = std::mem::take(&mut self.full[value as usize]);
-        let entries = self.run(row).to_vec();
-        self.release(row);
-        let pending = std::mem::take(&mut self.delta[value as usize]);
-        self.release(pending);
+        let entries = self.full(value).to_vec();
+        self.clear(value);
         entries
     }
 
@@ -148,8 +164,11 @@ impl Sets {
         self.words_joined += added.len() as u64;
         let mut fresh = std::mem::take(&mut self.fresh);
         fresh.clear();
-        let known = self.full(value);
+        let id = value as usize;
+        let row = self.full[id];
+        let known = &mut self.pool[row.start as usize..][..row.length as usize];
         let mut at = 0;
+        let mut absent = 0;
         for &(high, bits) in added {
             let bits = match mask {
                 None => bits,
@@ -158,26 +177,30 @@ impl Sets {
             if bits == 0 {
                 continue;
             }
-            at += known[at..].partition_point(|chunk| chunk.0 < high);
-            let old = known.get(at).filter(|chunk| chunk.0 == high);
-            let bits = bits & !old.map_or(0, |chunk| chunk.1);
-            if bits != 0 {
+            if known.get(at).is_some_and(|word| word.0 < high) {
+                at += known[at..].partition_point(|chunk| chunk.0 < high);
+            }
+            if let Some((_, old)) = known.get_mut(at).filter(|chunk| chunk.0 == high) {
+                let news = bits & !*old;
+                if news != 0 {
+                    *old |= news;
+                    fresh.push((high, news));
+                }
+                at += 1;
+            } else {
                 fresh.push((high, bits));
+                absent += 1;
             }
         }
-        let grew = !fresh.is_empty();
-        let count = |chunks: &[Chunk]| -> u64 {
-            chunks.iter().map(|row| u64::from(row.1.count_ones())).sum()
-        };
-        let row = &mut self.unions[self.asker];
-        row.all += 1;
-        row.empty += u64::from(added.is_empty());
-        row.idle += u64::from(!grew && !added.is_empty());
-        row.offered += count(added);
-        row.fresh += count(&fresh);
-        if grew {
-            self.full[value as usize] = self.add(self.full[value as usize], &fresh);
-            self.delta[value as usize] = self.add(self.delta[value as usize], &fresh);
+        // The probe already updated every existing word. Only new word
+        // positions require a wider run. OR is idempotent on the overlaps.
+        if absent != 0 {
+            self.full[id] = self.extend(row, &fresh, absent);
+        }
+        if !fresh.is_empty()
+            && let Pending::Since(pending) = self.delta[id]
+        {
+            self.delta[id] = Pending::Since(self.add(pending, &fresh));
         }
         self.fresh = fresh;
     }
@@ -186,14 +209,15 @@ impl Sets {
     pub fn take_delta(&mut self, value: u32, out: &mut Vec<Chunk>) {
         out.clear();
         out.extend_from_slice(self.delta(value));
-        let row = std::mem::take(&mut self.delta[value as usize]);
-        self.release(row);
+        self.reset_pending(value, Pending::Since(Row::default()));
     }
 
     /// The members of `value` that constraints have seen.
     pub fn seen(&self, value: u32, out: &mut Vec<Chunk>) {
         out.clear();
-        subtract(self.full(value), self.delta(value), out);
+        if let Pending::Since(row) = self.delta[value as usize] {
+            subtract(self.full(value), self.run(row), out);
+        }
     }
 
     /// Put the set of `gone` into the set of `keep`. The delta is then what
@@ -212,15 +236,9 @@ impl Sets {
         let mut rest = Vec::new();
         subtract(self.delta(keep), &theirs, &mut rest);
         subtract(&rest, &ours, &mut news);
-        let old = std::mem::take(&mut self.delta[keep as usize]);
-        self.release(old);
-        self.delta[keep as usize] = self.add(Row::default(), &news);
-        for column in [&mut self.full, &mut self.delta] {
-            let row = std::mem::take(&mut column[gone as usize]);
-            if row.owned {
-                self.free[row.class as usize].push(row.start);
-            }
-        }
+        self.clear(gone);
+        let pending = self.add(Row::default(), &news);
+        self.reset_pending(keep, Pending::Since(pending));
         (of_gone, of_keep)
     }
 
@@ -245,7 +263,8 @@ impl Sets {
     /// The bytes of the pool and of the rows.
     pub fn bytes(&self) -> usize {
         self.pool.capacity() * size_of::<Chunk>()
-            + (self.full.capacity() + self.delta.capacity()) * size_of::<Row>()
+            + self.full.capacity() * size_of::<Row>()
+            + self.delta.capacity() * size_of::<Pending>()
     }
 }
 
@@ -269,5 +288,91 @@ pub fn members(chunks: &[Chunk], out: &mut Vec<u32>) {
             out.push(high << 6 | bits.trailing_zeros());
             bits &= bits - 1;
         }
+    }
+}
+
+// Exhaust all four histories (unseen and seen on each side) over words
+// that overlap, span distant positions, and leave a gap between chunks.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunks(bits: u8) -> Vec<Chunk> {
+        [
+            (0, (u64::from(bits & 1) << 63) | u64::from(bits >> 1 & 1)),
+            (4, u64::from(bits >> 2 & 1)),
+        ]
+        .into_iter()
+        .filter(|&(_, bits)| bits != 0)
+        .collect()
+    }
+
+    #[test]
+    fn cycles_keep_each_subscribers_history_and_release_each_run_once() {
+        let mut sets = Sets::default();
+        sets.grow(2);
+        let mut sent = Vec::new();
+        for state in 0u16..4096 {
+            let [left, right, more_left, more_right] =
+                [0, 3, 6, 9].map(|shift| ((state >> shift) & 7) as u8);
+            let before = sets.words_joined;
+            let mut offered = 0;
+            for (id, seen, next) in [(0, left, more_left), (1, right, more_right)] {
+                let first = chunks(seen);
+                let added = chunks(next);
+                offered += first.len() + added.len();
+                sets.join(id, &first);
+                if seen != 0 {
+                    assert!(std::ptr::eq(sets.full(id), sets.delta(id)));
+                    sets.take_delta(id, &mut sent);
+                    assert_eq!(sent, first);
+                }
+                sets.join(id, &added);
+                sets.seen(id, &mut sent);
+                assert_eq!(sent, first);
+                assert_eq!(sets.delta(id), chunks(next & !seen));
+            }
+            offered += sets.full(1).len();
+            let (to_left, to_right) = sets.merge(0, 1);
+            assert_eq!(to_left, chunks(right & !left));
+            assert_eq!(to_right, chunks(left & !right));
+            assert_eq!(sets.words_joined - before, offered as u64);
+            assert!(sets.full(1).is_empty() && sets.delta(1).is_empty());
+            sets.seen(0, &mut sent);
+            assert_eq!(sent, chunks(left | right));
+            sets.take_delta(0, &mut sent);
+            assert_eq!(sent, chunks((more_left | more_right) & !(left | right)));
+            assert_eq!(sets.drain(0), chunks(left | right | more_left | more_right));
+        }
+        let mut released = Vec::new();
+        for (class, starts) in sets.free.iter().enumerate() {
+            for &start in starts {
+                released.extend(start..start + (1 << class));
+            }
+        }
+        released.sort_unstable();
+        assert!(released.into_iter().eq(0..sets.pool.len() as u32));
+    }
+
+    #[test]
+    fn first_delivery_shares_relocated_words_and_drain_includes_later_facts() {
+        let mut sets = Sets::default();
+        sets.grow(1);
+        sets.join(0, &[(4, 2)]);
+        let mask = [3, 0, 0, 0, 7, 1];
+        let offered = [(0, 5), (1, 8), (4, 13), (5, 1)];
+        sets.join_operands(0, &offered, &mask);
+        assert_eq!(sets.delta(0), &[(0, 1), (4, 7), (5, 1)]);
+        assert!(std::ptr::eq(sets.full(0), sets.delta(0)));
+        let mut sent = Vec::new();
+        sets.take_delta(0, &mut sent);
+        sets.join_operands(0, &offered, &mask);
+        assert!(sets.delta(0).is_empty());
+        sets.join(0, &[(0, 2), (2, 1), (4, 8)]);
+        assert_eq!(sets.delta(0), &[(0, 2), (2, 1), (4, 8)]);
+        assert_eq!(sets.words_joined, 12);
+        assert_eq!(sets.drain(0), [(0, 3), (2, 1), (4, 15), (5, 1)]);
+        assert!(sets.delta(0).is_empty());
+        assert!(sets.full(0).is_empty());
     }
 }
