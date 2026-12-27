@@ -172,6 +172,7 @@ struct ImportEffect {
     source: SourceKey,
     identities: molt_python_identity::IdentityMask,
     modules: Box<[String]>,
+    star_owners: Box<[String]>,
     returned_modules: Box<[String]>,
     returned_sources: Box<[SourceKey]>,
 }
@@ -210,6 +211,7 @@ impl DemandInput {
                     source: row.site.source,
                     identities: row.identities,
                     modules: row.site.plan.modules.clone().into_boxed_slice(),
+                    star_owners: row.site.star_owners().unwrap_or_default().into(),
                     returned_modules: row.returned_modules.clone().into_boxed_slice(),
                     returned_sources: row.returned_sources.clone().into_boxed_slice(),
                 })
@@ -3647,7 +3649,13 @@ impl ProgramScanCache {
                 let site = demands.sites.get(index);
                 let importer = site.module;
                 let transfer = &site.variant(variant).imports[row];
-                program.admit_indirect(importer, &transfer.modules);
+                program.admit_indirect(
+                    importer,
+                    &transfer.modules,
+                    &transfer.star_owners,
+                    modules,
+                    &mut |module| self.evaluate(module),
+                );
             }
             for (id, owner) in std::mem::take(&mut demands.scheduled) {
                 if program.discovered[&id].demanded.contains_key(&owner) {

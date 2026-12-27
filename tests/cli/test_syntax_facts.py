@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import msgspec
 import pytest
 
 from molt.backend_protocol_generated import (
@@ -343,6 +344,7 @@ def test_inventory_binds_the_held_revision_and_separates_deferred_imports(
             ("bad", tmp_path / "bad.py", "if :\n", None),
             ("job", tmp_path / "job.py", lazy, None),
         ),
+        declarations=True,
     )
     assert delayed is not None
     assert delayed.immediate == ("on_read", "pkg", "pkg.left")
@@ -355,7 +357,7 @@ def test_inventory_binds_the_held_revision_and_separates_deferred_imports(
         "pkg.right",
     )
     assert refused is None
-    assert initial is not None
+    assert initial is not None and initial.declarations is not None
     assert [(row.name, row.line) for row in initial.declarations] == [
         ("eager", 1),
         ("deferred", 3),
@@ -363,6 +365,8 @@ def test_inventory_binds_the_held_revision_and_separates_deferred_imports(
     assert initial.immediate == initial.statements.modules == ("eager",)
     assert full.intrinsics is not None
     assert table.stats.inventory_waves == 2
+    (package,) = table.initialization_imports(PY315, batch)
+    assert package == msgspec.structs.replace(initial, declarations=None)
 
 
 def test_inventory_refills_a_replaced_slot_from_held_text_only(tmp_path: Path) -> None:
@@ -379,6 +383,17 @@ def test_inventory_refills_a_replaced_slot_from_held_text_only(tmp_path: Path) -
     assert [row.sites[0].plan.modules for row in rows] == [("old",), ("new",)]
     assert table.stats.inventory_waves == 2 and table.stats.inventory_resent == 1
     assert table.stats.inventory_sources == 2
+
+    # Distinct revisions of one slot can also arrive together without a
+    # preceding syntax query. Each row retains its own source during projection.
+    fresh = _table(None)
+    answers = fresh.initialization_imports(PY315, entries + entries[::-1])
+    assert [row.immediate if row else None for row in answers] == [
+        ("old",),
+        ("new",),
+        ("new",),
+        ("old",),
+    ]
 
 
 def test_callable_census_counts_sites_across_owners_and_preserves_region_size() -> None:

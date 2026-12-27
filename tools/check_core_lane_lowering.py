@@ -24,6 +24,7 @@ from molt.backend_protocol_generated import ImportInventory  # noqa: E402
 from molt.cli.module_source import PythonSourceSnapshot  # noqa: E402
 from molt.stdlib_intrinsic_policy import (  # noqa: E402
     complete_stdlib_imports,
+    import_site_unresolved,
     stdlib_module_intrinsic_facts,
 )
 from molt.compiler_analysis.python_imports import (  # noqa: E402
@@ -92,9 +93,9 @@ def _collect_seed_modules(manifest: Path, known_modules: dict[str, Path]) -> set
                 # This catalog cannot complete a project package's exports.
                 # Its unknown star topology is not a missing stdlib provider.
                 continue
-            if site.unresolved:
+            if import_site_unresolved(site):
                 raise UnresolvedStaticImportError(
-                    f"core-lane source {test_path}:{site.line} requires runtime import custody"
+                    f"core-lane source {test_path}:{site.source.line} requires runtime import custody"
                 )
             for raw_owner in site.owner_plan.modules:
                 owner = normalize_stdlib_module_name(raw_owner) or raw_owner

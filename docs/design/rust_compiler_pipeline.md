@@ -1549,7 +1549,7 @@ output, deleted, or donor only. The source inventory, native package support
 and provider-cycle consumers are accounted for below. The full lowering
 and launcher census remains open.
 
-**Import consumers on protocol 63.** The CLI holds the source revision.
+**Import consumers on protocol 64.** The CLI holds the source revision.
 The backend reuses the admitted Ruff program or requests exactly the missing
 text. Its ordered answer binds each module, target, package and namespace
 premise. An unreadable source is an explicit per-source refusal for the cycle
@@ -1573,10 +1573,58 @@ audit. A broken batch or a missing answer is a protocol error.
   operand uses ordinary name resolution, including class-local fallback.
   Joined candidates keep possible files without authorizing a static call.
   This projection cannot prove that a callback never runs.
+* A call can have a runtime obligation and still need files. A reaching
+  string and an exact package identify relative files. A known owner and
+  known members survive an open `fromlist`. They cannot close the site or
+  authorize static dispatch. A missing argument can take its default
+  only when no expansion can supply it. With an expanded fromlist a
+  dunder import may return the root or the named module. If several
+  importers reach a call, each signature contributes files to one
+  unresolved site. A class mapping can intercept an alias.
+  The reaching store supplies file candidates through alias assignments
+  and guarded member reads. An unconditional overwrite cuts off that path.
+  Relative star statements retain every reaching package for export
+  reads, even when the loader must select the owner at run time.
+  Independently joined names and packages do not establish a pairing. The lowering schedule observes both positive
+  and negative provider lookups independently of that site's obligations.
+  A relative call through the current globals uses the same package
+  observation in selection and scheduling. A known `*` still requires
+  reading the owner's exports when sibling operands are dynamic.
+  A package's initializer supplies possible files for this read. Only the
+  graph can prove exports against foreign writes. Direct and indirect
+  calls share the export reader. Indirect effects retain star owners
+  through a pending provider lookup and revisit them when a provider
+  arrives. A plain import does not activate the children. Provider-cycle
+  checks count the export read at the importing site and leave deferred
+  edges dormant. Only a demanded package star triggers the namespace
+  writer check over the captured sources. Unread owners, unknown exports
+  and possible external writes to `__all__` make the audit incomplete.
+* The cache publishes the same typed inventory on a hit and on a miss.
+  The classifier uses those sites directly. It holds graph-dependent
+  expansions separately and never writes them back to the source record.
+* The operation resolves source slots in request order. Projection shares
+  the syntax worker loop, reads immutable revisions and returns results in
+  request order. A singleton stays inline. Only the cycle audit requests
+  breadth-first declaration locations. Absence differs from an empty list.
+  The scope walk also collects star origins, eliminating a separate walk.
 * The Python owner queue, transfer wire and separate file record store are
   retired. The Python import scanner survives as a differential donor. There
   is no production import of it. This leaves semantic lowering and artifact
   emission as separate switch obligations.
+
+On arm64 macOS against `ecde597ab0`, five new operations per workload
+through `SyntaxFactsTable.initialization_imports` gave the following medians.
+The inputs were a single batch of UTF-8 sources, CPython 3.12.16 on the
+host and 3.12 as target, with the compiler built before timing. File reads
+preceded timing. Immediate, deferred and statement results agreed for
+every module. The serial experiment omitted locations and predated the new
+star fields. It took slightly longer than main. These timings cover
+inventory alone.
+
+| Workload | Main | Serial candidate | Parallel candidate | Reply bytes, main → candidate |
+| --- | ---: | ---: | ---: | ---: |
+| Installed SQLGlot, 184 modules | 620.58 ms | 641.87 ms | 259.89 ms | 339,033 → 235,512 |
+| Molt stdlib overlay, 97 modules | 61.27 ms | 62.13 ms | 29.19 ms | 62,690 → 49,438 |
 
 On arm64 macOS against `493f46a5b3`, with compiler products already built,
 the 786-module classification on the reviewed source (`795eccc829`)

@@ -127,6 +127,44 @@ impl PendingRecords {
     }
 }
 
+/// Independent work on held sources. The common single-source request
+/// stays inline. A worker claims only an index, never the session, and the
+/// caller publishes results in request order after all readers have exited.
+pub(super) fn source_wave<I: Sync, O: Send>(
+    owners: &mut OwnerSession,
+    inputs: &[I],
+    project: impl Fn(&I) -> O + Sync,
+) -> Vec<O> {
+    if inputs.len() <= 1 || owners.syntax_parallelism() == 1 {
+        return inputs.iter().map(project).collect();
+    }
+    let workers = owners.syntax_parallelism().min(inputs.len());
+    let slots: Vec<_> = inputs.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let run = || loop {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        let Some(input) = inputs.get(index) else {
+            break;
+        };
+        let answer = project(input);
+        *slots[index].lock().expect("result slot") = Some(answer);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(run);
+        }
+        run();
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .expect("result slot")
+                .expect("every source is described")
+        })
+        .collect()
+}
+
 /// Answer one wave, or refuse a malformed request.
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
@@ -157,37 +195,9 @@ pub(crate) fn serve_syntax_facts(
             .join(super::SOURCE_PUBLICATION_PRODUCER)
             .join(format!("py3{}", target.minor()))
     });
-    let described: Vec<Described> = if request.sources.len() == 1 {
-        // A one-source wave is most waves: no thread to wake.
-        vec![describe(&request.sources[0], target, store.as_deref())]
-    } else {
-        let slots: Vec<Mutex<Option<Described>>> =
-            request.sources.iter().map(|_| Mutex::new(None)).collect();
-        let next = AtomicUsize::new(0);
-        let workers = owners.syntax_parallelism().min(request.sources.len());
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| {
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(source) = request.sources.get(index) else {
-                            break;
-                        };
-                        let result = describe(source, target, store.as_deref());
-                        *slots[index].lock().expect("result slot") = Some(result);
-                    }
-                });
-            }
-        });
-        slots
-            .into_iter()
-            .map(|slot| {
-                slot.into_inner()
-                    .expect("result slot")
-                    .expect("every source is described")
-            })
-            .collect()
-    };
+    let described = source_wave(owners, &request.sources, |source| {
+        describe(source, target, store.as_deref())
+    });
     if let Some(operation) = request.operation {
         owners.begin(operation);
     }

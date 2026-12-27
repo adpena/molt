@@ -1685,6 +1685,7 @@ def test_native_support_uses_the_package_at_class_definition(
     (package / "sub").mkdir(parents=True)
     for child in ("__init__.py", "helper.py", "sub/__init__.py", "sub/helper.py"):
         (package / child).touch()
+    (package / "sub/__init__.py").write_text("__all__ = ['helper']\n", encoding="utf-8")
     provider = package / "provider.py"
     setup = "__package__ = 'pkg.sub'\n"
     body = "class C:\n    from . import helper\n"
@@ -1707,6 +1708,38 @@ def test_native_support_uses_the_package_at_class_definition(
         (
             setup
             + "class C:\n    x = [__import__('helper', globals(), level=1) for _ in (0,)]\n",
+            set() if statements_only else {nested},
+        ),
+        (
+            "from importlib import import_module\n"
+            "name = '.helper' if cond else supplied()\n"
+            "import_module(name, 'pkg.sub')\n"
+            "name = 'pkg.helper'\n",
+            set() if statements_only else {nested},
+        ),
+        (
+            "name = supplied() if cond else 'helper'\n"
+            "__import__(name, {'__package__': 'pkg'}, level=1)\n",
+            set() if statements_only else {direct},
+        ),
+        (
+            "__import__('pkg.sub', fromlist=(other, 'helper'))\n",
+            set() if statements_only else {nested},
+        ),
+        ("if flag: __package__ = 'pkg.sub'\nfrom . import *\n", {nested}),
+        ("import pkg.sub\n", set()),
+        (
+            "class C(metaclass=Meta):\n    from builtins import __import__ as load\n"
+            "    if flag: load = unknown()\n    load('pkg.sub', fromlist=('*',))\n",
+            set() if statements_only else {nested},
+        ),
+        ("from pkg.sub import *\n", {nested}),
+        (
+            "__import__('pkg.sub', fromlist=('*', other), level=0, **opts)\n",
+            set() if statements_only else {nested},
+        ),
+        (
+            "import pkg.sub\n__import__('pkg.sub', fromlist=('*', other))\n",
             set() if statements_only else {nested},
         ),
         (call + read, set() if statements_only else {direct}),
@@ -1744,11 +1777,12 @@ def test_stdlib_and_extension_support_share_package_resolution(
     if child != "child.py":
         (package / "child").mkdir()
         (package / child).touch()
-    assert "pkg.child" in stdlib_intrinsic_policy.stdlib_module_static_imports(
+    evidence = stdlib_intrinsic_policy.stdlib_module_import_evidence(
         "pkg",
         initializer,
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
+    assert "pkg.child" in evidence.proven_modules and not evidence.unresolved_sites
     errors: list[str] = []
     files = extension_support.module_attr_support_files(
         [],

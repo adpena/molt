@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 63
+version = 64
 
 [[enum]]
 name = "OpenNamespaceWrite"
@@ -485,13 +485,28 @@ fields = [
 ]
 
 [[struct]]
+name = "InitializationPolicy"
+doc = "Only the provider cycle audit needs declaration locations in dormant bodies."
+fields = [
+  { name = "declarations", type = "bool" },
+]
+
+[[union]]
+name = "ImportInventoryQuery"
+doc = "Select source-local policy evidence or an executable package inventory."
+variants = [
+  { name = "intrinsics", struct = "IntrinsicInventoryPolicy" },
+  { name = "initialization", struct = "InitializationPolicy" },
+]
+
+[[struct]]
 name = "ImportInventoryRequest"
 doc = "One wave of held source revisions in request order."
 fields = [
   { name = "operation", type = "u64" },
   { name = "target_minor", type = "u8" },
   { name = "target_sys_platform", type = "str?" },
-  { name = "intrinsics", type = "IntrinsicInventoryPolicy?", doc = "Full inventory with intrinsic evidence, or null for module initialization only." },
+  { name = "query", type = "ImportInventoryQuery" },
   { name = "sources", type = "[ImportInventorySource]" },
 ]
 
@@ -564,6 +579,7 @@ fields = [
   { name = "plan", type = "ImportCandidates" },
   { name = "owner_plan", type = "ImportCandidates" },
   { name = "bindings", type = "[ImportAlias]" },
+  { name = "star_owners", type = "[str]", doc = "Export reads can survive an opaque call. They do not establish bindings." },
 ]
 
 [[enum]]
@@ -621,13 +637,24 @@ fields = [
 ]
 
 [[struct]]
+name = "StarDemand"
+doc = "A package export read, separately selected for file custody and initialization."
+fields = [
+  { name = "owner", type = "str" },
+  { name = "statement", type = "bool" },
+  { name = "deferred", type = "bool" },
+]
+
+[[struct]]
 name = "InitializationImports"
 doc = "Package custody. Neither a possible runtime import nor a dormant client mention proves execution."
 fields = [
   { name = "immediate", type = "[str]", doc = "Initializer dependencies under normal explicit-lazy policy." },
   { name = "deferred", type = "[str]", doc = "Explicit lazy declarations without an initializer read. Still package their sources." },
   { name = "statements", type = "ImportCandidates" },
-  { name = "declarations", type = "[AbsoluteImport]" },
+  { name = "stars", type = "[StarDemand]" },
+  { name = "star_children", type = "[str]?", doc = "File candidates only on star demand. Null means unproved exports." },
+  { name = "declarations", type = "[AbsoluteImport]?", doc = "Absent unless requested, empty when no declarations were found." },
 ]
 
 [[struct]]

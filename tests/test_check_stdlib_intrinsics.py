@@ -1,5 +1,6 @@
 from __future__ import annotations
 from molt.python_interpreter import readonly_bytecode_arguments
+from molt.stdlib_intrinsic_policy import import_site_unresolved
 
 import json
 import sys
@@ -241,15 +242,33 @@ def test_lazy_client_cycle_needs_a_read_of_that_alias(
         assert ("_pair" in cycles) is expected
 
     paths["_pair"].write_text("import pkg.live\n", encoding="utf-8")
+    paths["pkg"].write_text("__all__ = ['client']\n", encoding="utf-8")
     for body in (
         "if cond: __package__ = 'other'\nelse: __package__ = None\nclass C:\n    from . import client\n",
         "from importlib import import_module\nclass C:\n    x = import_module('.client', __package__)\n",
         "class C:\n    x = [__import__('client', globals(), level=1) for _ in (0,)]\n",
+        "import importlib\nimportlib.import_module('.client' if flag else user(), 'pkg')\n",
+        "__import__('pkg', fromlist=('client', other))\n",
+        "__import__('pkg', fromlist=('*', other))\n",
+        "if cond: __package__ = 'pkg.live'\nfrom . import *\n",
     ):
         paths["pkg.live"].write_text(body, encoding="utf-8")
         cycles, unread = audit._provider_cycles(paths, target)
         assert not unread
         assert cycles["_pair"].client == "pkg.client", body
+    paths["pkg.live"].write_text("import pkg\n", encoding="utf-8")
+    assert not audit._provider_cycles(paths, target)[0]
+    paths["pkg"].write_text("__all__ = []\n", encoding="utf-8")
+    paths["pkg.live"].write_text(
+        "import pkg\npkg.__all__ = ['client']\nfrom pkg import *\n", encoding="utf-8"
+    )
+    with pytest.raises(audit.UnresolvedStaticImportError, match="pkg.live.*pkg"):
+        audit._provider_cycles(paths, target)
+    paths["pkg.live"].write_text("from pkg import *\n", encoding="utf-8")
+    for text in ("__all__ = choose()\n", "broken(\n"):
+        paths["pkg"].write_text(text, encoding="utf-8")
+        with pytest.raises(audit.UnresolvedStaticImportError, match="pkg.live.*pkg"):
+            audit._provider_cycles(paths, target)
 
 
 @pytest.mark.parametrize(
@@ -1948,7 +1967,8 @@ def test_source_inventory_keeps_named_queries_across_possible_import_redirects(
     ]
     assert {site.request.name for site in sites} == names
     assert all(
-        site.owner_plan.modules == (site.request.name,) and not site.unresolved
+        site.owner_plan.modules == (site.request.name,)
+        and not import_site_unresolved(site)
         for site in sites
     )
     assert not names.intersection(classification.statuses)
@@ -1989,7 +2009,8 @@ def test_source_inventory_distinguishes_absent_unknown_and_implemented_providers
     )
     if provider == "opaque":
         assert any(
-            site.unresolved for site in classification.import_evidence["provider"].sites
+            import_site_unresolved(site)
+            for site in classification.import_evidence["provider"].sites
         )
     elif provider == "missing-child":
         assert "pkg.missing" in _inventory_owners(classification)
@@ -2148,7 +2169,7 @@ def test_package_star_source_inventory_preserves_actual_import_names_and_unknown
         package_name
     }
     if imported_names[1] not in evidence.proven_modules:
-        assert any(site.unresolved for site in evidence.sites)
+        assert any(import_site_unresolved(site) for site in evidence.sites)
     else:
         assert evidence.proven_modules == set(imported_names)
     assert classification.statuses[imported_names[1]] == (
@@ -2443,7 +2464,7 @@ def test_unknown_package_exports_are_not_absent_exports(tmp_path, declaration):
         target_python=module._DEFAULT_TARGET_PYTHON_VERSION,
     )
     [site] = classification.import_evidence["consumer"].sites
-    assert site.unresolved and site.plan.requires_runtime
+    assert import_site_unresolved(site) and site.plan.requires_runtime
 
 
 @pytest.mark.parametrize("invoke", [False, True])

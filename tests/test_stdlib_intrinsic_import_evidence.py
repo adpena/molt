@@ -18,7 +18,8 @@ from molt.stdlib_intrinsic_policy import (
     classify_stdlib_module_statuses,
     stdlib_module_import_evidence,
     stdlib_module_namespace_summary,
-    stdlib_module_static_imports,
+    import_site_unresolved,
+    require_inventory_modules,
     stdlib_namespace_inventory,
 )
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
@@ -129,9 +130,7 @@ def test_intrinsic_relationships_do_not_turn_dynamic_metadata_into_static_edges(
     with pytest.raises(
         UnresolvedStaticImportError, match=r"pkg.owner.*runtime import custody"
     ):
-        stdlib_module_static_imports(
-            "pkg.owner", owner, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-        )
+        require_inventory_modules(evidence.unresolved_sites[0][2], consumer="pkg.owner")
     classification = classify_stdlib_module_statuses(
         {
             "pkg.owner": owner,
@@ -783,6 +782,34 @@ def test_import_only_forwarding_cannot_hide_an_unproved_owner(tmp_path, other_so
     assert classification.import_evidence["public"].facade.owners == {"owner", "other"}
 
 
+def test_open_star_keeps_files_without_proving_a_binding(tmp_path: Path) -> None:
+    graph = {
+        name: tmp_path / file
+        for name, file in (
+            ("pkg", "__init__.py"),
+            ("pkg.child", "child.py"),
+            ("use", "use.py"),
+        )
+    }
+    graph["pkg"].write_text("__all__ = ['child']\n", encoding="utf-8")
+    graph["pkg.child"].touch()
+    graph["use"].write_text(
+        "__import__('pkg', fromlist=('*', other))\n", encoding="utf-8"
+    )
+    for present in (True, False, True):
+        inputs = {k: p for k, p in graph.items() if present or k != "pkg.child"}
+        evidence = classify_stdlib_module_statuses(
+            inputs, target_python=_DEFAULT_TARGET_PYTHON_VERSION
+        ).import_evidence["use"]
+        [site] = evidence.sites
+        assert (
+            site.request is None
+            and import_site_unresolved(site)
+            and not evidence.proven_modules
+        )
+        assert ("pkg.child" in site.plan.modules) is present
+
+
 def test_star_facade_cannot_prove_a_later_relative_owner(tmp_path: Path) -> None:
     classification = _classify_sources(
         tmp_path,
@@ -815,8 +842,8 @@ def test_import_sites_distinguish_required_owner_from_attribute_candidate(tmp_pa
     assert first.owner_plan.modules == ("pkg",)
     assert first.plan.modules == ("pkg", "pkg.Value", "pkg.child")
     assert second.owner_plan.modules == ("pkg.missing",)
-    assert (first.line, second.line) == (2, 6)
-    assert not first.unresolved and not second.unresolved
+    assert (first.source.line, second.source.line) == (2, 6)
+    assert not import_site_unresolved(first) and not import_site_unresolved(second)
     assert evidence.source_path == path
     assert [site.source.kind for site in evidence.inventory.sites] == [
         "ImportFrom",
@@ -850,7 +877,7 @@ def test_import_discovery_retains_eager_and_deferred_regions(tmp_path, except_wo
     observed = {}
     for site in evidence.sites:
         assert site.request is not None
-        observed[site.request.name] = site.line
+        observed[site.request.name] = site.source.line
     assert observed == {
         "immediate": 2,
         "later": 4,
@@ -860,15 +887,7 @@ def test_import_discovery_retains_eager_and_deferred_regions(tmp_path, except_wo
         "otherwise": 12,
         "cleanup": 14,
     }
-    assert evidence.proven_modules == {
-        "immediate",
-        "later",
-        "class_body",
-        "method_body",
-        "handler",
-        "otherwise",
-        "cleanup",
-    }
+    assert evidence.proven_modules == observed.keys()
     assert not evidence.unresolved_sites
 
 
@@ -892,7 +911,7 @@ def test_import_discovery_retains_nested_handler_and_finally_bodies(tmp_path):
     observed = {}
     for site in evidence.sites:
         assert site.request is not None
-        observed[site.request.name] = site.line
+        observed[site.request.name] = site.source.line
     assert observed == {
         "inner": 3,
         "recovery": 5,
@@ -965,9 +984,9 @@ def test_import_custody_is_independent_of_exception_handler_expression(
         "consumer", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
     )
     [site] = evidence.sites
-    assert site.line == 2
+    assert site.source.line == 2
     assert site.owner_plan.modules == site.plan.modules == ("provider",)
-    assert not site.unresolved
+    assert not import_site_unresolved(site)
     assert evidence.source_path == path
 
 
@@ -995,7 +1014,7 @@ def test_literal_import_calls_use_bound_requests_and_unknown_calls_remain_obliga
     assert (site.request.kind if site.request is not None else None) == kind
     assert site.owner_plan.modules == owners
     assert site.plan.modules == candidates
-    assert site.unresolved is (kind is None)
+    assert import_site_unresolved(site) is (kind is None)
 
 
 @pytest.mark.parametrize(
@@ -1051,10 +1070,12 @@ def test_proven_import_owner_retains_runtime_warning_protocol(tmp_path):
     assert site.owner_plan.modules == ("pkg",)
     assert site.plan.modules == ("pkg", "pkg.child")
     assert site.plan.requires_runtime_execution
-    assert not site.unresolved
-    assert stdlib_module_static_imports(
-        "consumer", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    ) == frozenset({"pkg", "pkg.child"})
+    assert not import_site_unresolved(site)
+    assert (
+        set(require_inventory_modules(site.plan, consumer="consumer"))
+        == evidence.proven_modules
+        == {"pkg", "pkg.child"}
+    )
 
 
 @pytest.fixture

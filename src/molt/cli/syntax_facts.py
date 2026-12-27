@@ -37,6 +37,8 @@ from molt.backend_protocol_generated import (
     ImportInventoryResult,
     InitializationImports,
     ImportInventorySource,
+    ImportInventoryQuery,
+    InitializationPolicy,
     IntrinsicInventoryPolicy,
     ImportInventoryRequest,
     ImportInventoryResponse,
@@ -743,6 +745,9 @@ class _Pending:
 
 # A record's identity within one target minor: text key, package and sorted
 # native support roots (empty for the complete source).
+type _InventoryBatch = tuple[
+    tuple[str, Path, str, PythonNamespacePremise | ImportInventoryPremise | None], ...
+]
 type _Record = tuple[str, str | None, tuple[str, ...]]
 type _Slot = tuple[int, str, str | None, tuple[str, ...]]
 type _TextSlot = tuple[int, str]
@@ -1012,15 +1017,20 @@ class SyntaxFactsTable:
     def import_inventory(
         self,
         target_python: TargetPythonVersion,
-        sources: tuple[
-            tuple[
-                str, Path, str, PythonNamespacePremise | ImportInventoryPremise | None
-            ],
-            ...,
-        ],
+        sources: _InventoryBatch,
     ) -> tuple[ImportInventory, ...]:
         """A full source audit requires a definite answer for every input."""
-        answers = self._inventory(target_python, sources, initialization_only=False)
+        from molt.stdlib_intrinsic_policy import (
+            INTRINSIC_CALL_NAMES,
+            LAZY_INTRINSIC_CALL_NAMES,
+            STDLIB_STUB_MARKER,
+        )
+
+        policy = IntrinsicInventoryPolicy(
+            loaders=tuple(sorted(INTRINSIC_CALL_NAMES | LAZY_INTRINSIC_CALL_NAMES)),
+            stub_marker=STDLIB_STUB_MARKER,
+        )
+        answers = self._inventory(target_python, sources, policy)
         return tuple(
             answer.inventory for answer in answers if answer.inventory is not None
         )
@@ -1028,12 +1038,9 @@ class SyntaxFactsTable:
     def initialization_imports(
         self,
         target_python: TargetPythonVersion,
-        sources: tuple[
-            tuple[
-                str, Path, str, PythonNamespacePremise | ImportInventoryPremise | None
-            ],
-            ...,
-        ],
+        sources: _InventoryBatch,
+        *,
+        declarations: bool = False,
     ) -> tuple[InitializationImports | None, ...]:
         """Separate initialization dependencies from dormant client declarations.
 
@@ -1041,20 +1048,16 @@ class SyntaxFactsTable:
         """
         return tuple(
             row.initialization
-            for row in self._inventory(target_python, sources, initialization_only=True)
+            for row in self._inventory(
+                target_python, sources, InitializationPolicy(declarations=declarations)
+            )
         )
 
     def _inventory(
         self,
         target_python: TargetPythonVersion,
-        sources: tuple[
-            tuple[
-                str, Path, str, PythonNamespacePremise | ImportInventoryPremise | None
-            ],
-            ...,
-        ],
-        *,
-        initialization_only: bool,
+        sources: _InventoryBatch,
+        query: ImportInventoryQuery,
     ) -> tuple[ImportInventoryResult, ...]:
         """Resolve the held revisions together. Only a missing revision needs text."""
         if not sources:
@@ -1087,24 +1090,11 @@ class SyntaxFactsTable:
                 else premise,
             )
 
-        if initialization_only:
-            policy = None
-        else:
-            from molt.stdlib_intrinsic_policy import (
-                INTRINSIC_CALL_NAMES,
-                LAZY_INTRINSIC_CALL_NAMES,
-                STDLIB_STUB_MARKER,
-            )
-
-            policy = IntrinsicInventoryPolicy(
-                loaders=tuple(sorted(INTRINSIC_CALL_NAMES | LAZY_INTRINSIC_CALL_NAMES)),
-                stub_marker=STDLIB_STUB_MARKER,
-            )
         batch = ImportInventoryRequest(
             operation=self._operation,
             target_minor=minor,
             target_sys_platform=None,
-            intrinsics=policy,
+            query=query,
             sources=tuple(row(*source) for source in sources),
         )
         if self._resolved is None:
@@ -1142,7 +1132,7 @@ class SyntaxFactsTable:
                             raise SyntaxFactsError(
                                 "both refused and answered an import inventory"
                             )
-                        if not initialization_only:
+                        if isinstance(query, IntrinsicInventoryPolicy):
                             raise SyntaxFactsRefusal(
                                 f"{sources[index][1]}: {result.refusal.message}"
                             )
@@ -1161,13 +1151,20 @@ class SyntaxFactsTable:
                             )
                         )
                         continue
-                    elif (
-                        (result.initialization is not None) != initialization_only
-                        or (result.inventory is not None) == initialization_only
-                        or (
+                    elif isinstance(query, InitializationPolicy):
+                        if (
                             result.inventory is not None
-                            and result.inventory.intrinsics is None
-                        )
+                            or result.initialization is None
+                            or (result.initialization.declarations is not None)
+                            != query.declarations
+                        ):
+                            raise SyntaxFactsError(
+                                "the producer returned the wrong initialization scope"
+                            )
+                    elif (
+                        result.initialization is not None
+                        or result.inventory is None
+                        or result.inventory.intrinsics is None
                     ):
                         raise SyntaxFactsError(
                             "the producer returned the wrong inventory scope"

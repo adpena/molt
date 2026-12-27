@@ -27,9 +27,13 @@ SRC_ROOT = ROOT / "src"
 from tools import finding_status  # noqa: E402
 from molt.cli.module_source import PythonSourceSnapshot  # noqa: E402
 from molt.python_module_names import module_prefixes  # noqa: E402
+from molt.backend_protocol_generated import InitializationImports  # noqa: E402
 from molt.cli.syntax_facts import default_syntax_facts_table  # noqa: E402
 from molt.compiler_analysis.python_imports import (  # noqa: E402
     UnresolvedStaticImportError,
+)
+from molt.compiler_analysis.python_namespace_graph import (  # noqa: E402
+    python_namespace_stability_reason,
 )
 from molt._stdlib_members_generated import STDLIB_INDEX, UNPROVIDED  # noqa: E402
 from molt.stdlib_intrinsic_policy import (  # noqa: E402
@@ -43,6 +47,7 @@ from molt.stdlib_intrinsic_policy import (  # noqa: E402
     classify_stdlib_module_statuses,
     intrinsic_names_from_nodes,
     stdlib_member_reads,
+    stdlib_namespace_inventory,
 )
 from molt.stdlib_intrinsic_policy import StdlibIntrinsicClassification  # noqa: E402
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS  # noqa: E402
@@ -858,16 +863,22 @@ def _provider_cycles(
     lines: dict[str, dict[str, int]] = {}
     unread: set[str] = set()
 
-    def admit(modules: set[str]) -> None:
+    held: dict[str, InitializationImports] = {}
+    captured: dict[Path, PythonSourceSnapshot] = {}
+    demanded: dict[str, str] = {}
+
+    def load(modules: set[str]) -> None:
         wave: list[tuple[str, Path, str, None]] = []
-        for name in sorted(modules - edges.keys()):
+        for name in sorted(modules - held.keys() - unread):
             path = paths[name]
             try:
-                wave.append((name, path, PythonSourceSnapshot.capture(path).text, None))
+                if path not in captured:
+                    captured[path] = PythonSourceSnapshot.capture(path)
+                wave.append((name, path, captured[path].text, None))
             except (SyntaxError, UnicodeDecodeError):
                 unread.add(name)
                 edges[name], lines[name] = (), {}
-        answers = table.initialization_imports(target, tuple(wave))
+        answers = table.initialization_imports(target, tuple(wave), declarations=True)
         for (module, *_), inventory in zip(wave, answers, strict=True):
             if inventory is None:
                 unread.add(module)
@@ -876,15 +887,39 @@ def _provider_cycles(
             # A dormant absolute statement can identify a client, but it
             # must never create an initialization edge in the other direction.
             locations: dict[str, int] = {}
+            assert inventory.declarations is not None
             for declaration in inventory.declarations:
                 for name in module_prefixes(declaration.name):
                     locations.setdefault(name, declaration.line)
             lines[module] = locations
+            held[module] = inventory
+
+    def admit(modules: set[str]) -> None:
+        load(modules)
+        current = modules - edges.keys()
+        # Resolve exports at the request, without moving the children one
+        # level farther away in the shortest provider-to-client path.
+        stars = {
+            m: {s.owner for s in held[m].stars if not s.deferred and s.owner in paths}
+            for m in sorted(current)
+        }
+        load({owner for owners in stars.values() for owner in owners})
+        for module, owners in stars.items():
+            imports = set(held[module].immediate)
+            for owner in sorted(owners):
+                children = None if owner in unread else held[owner].star_children
+                if children is None:
+                    raise UnresolvedStaticImportError(
+                        f"{module}: cannot verify provider cycles through {owner!r} with unknown star exports"
+                    )
+                if paths[owner].name == "__init__.py":
+                    demanded.setdefault(owner, module)
+                imports.update(children)
             edges[module] = tuple(
                 sorted(
                     {
                         name
-                        for loaded in inventory.immediate
+                        for loaded in imports
                         for name in module_prefixes(loaded)
                         if name in paths
                     }
@@ -926,6 +961,22 @@ def _provider_cycles(
                 if pending:
                     following[provider] = pending
         frontier = following
+    # The initializer supplies candidates. Only a demanded package needs
+    # the writer proof over the same reached source revisions.
+    if demanded:
+        graph = stdlib_namespace_inventory(
+            {name: paths[name] for name in held},
+            target_python=target,
+            captured=captured,
+        )
+        for owner, module in demanded.items():
+            reason = python_namespace_stability_reason(
+                graph.summaries[owner].own_names, graph.premises[owner], "__all__"
+            )
+            if reason:
+                raise UnresolvedStaticImportError(
+                    f"{module}: cannot verify provider cycles through {owner!r}: {reason}"
+                )
     return cycles, frozenset(unread & pinned)
 
 

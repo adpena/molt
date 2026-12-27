@@ -499,7 +499,10 @@ def test_call_star_uses_live_all_expansion_without_promoting_discovery(
     )
     assert requests.star_modules == ()
     assert requests.dynamic_star_modules == (expected_base,)
-    from molt.stdlib_intrinsic_policy import classify_stdlib_module_statuses
+    from molt.stdlib_intrinsic_policy import (
+        classify_stdlib_module_statuses,
+        import_site_unresolved,
+    )
 
     def complete():
         return classify_stdlib_module_statuses(
@@ -520,9 +523,9 @@ def test_call_star_uses_live_all_expansion_without_promoting_discovery(
     site = completed.sites[-1]
     init.write_text("__all__ = ['later']\n", encoding="utf-8")
     changed = complete()
-    assert site.unresolved is expected_unresolved
+    assert import_site_unresolved(site) is expected_unresolved
     if expected_unresolved:
-        assert changed.sites[-1].unresolved
+        assert import_site_unresolved(changed.sites[-1])
         assert expected_base + ".child" not in completed.proven_modules
         assert expected_base + ".later" not in changed.proven_modules
     else:

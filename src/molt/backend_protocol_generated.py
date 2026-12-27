@@ -656,12 +656,30 @@ class ImportInventorySource(
 
 
 class IntrinsicInventoryPolicy(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag="intrinsics",
+    tag_field="kind",
 ):
     """The active intrinsic loader vocabulary and generated stub marker, sent once per wave."""
 
     loaders: tuple[str, ...]
     stub_marker: str
+
+
+class InitializationPolicy(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    forbid_unknown_fields=True,
+    tag="initialization",
+    tag_field="kind",
+):
+    """Only the provider cycle audit needs declaration locations in dormant bodies."""
+
+    declarations: bool
 
 
 class ImportInventoryRequest(
@@ -672,8 +690,7 @@ class ImportInventoryRequest(
     operation: int
     target_minor: int
     target_sys_platform: str | None
-    # Full inventory with intrinsic evidence, or null for module initialization only.
-    intrinsics: IntrinsicInventoryPolicy | None
+    query: ImportInventoryQuery
     sources: tuple[ImportInventorySource, ...]
 
 
@@ -742,6 +759,8 @@ class InventorySite(
     plan: ImportCandidates
     owner_plan: ImportCandidates
     bindings: tuple[ImportAlias, ...]
+    # Export reads can survive an opaque call. They do not establish bindings.
+    star_owners: tuple[str, ...]
 
 
 class IntrinsicBinding(
@@ -798,6 +817,14 @@ class ImportInventory(
     reason: str | None
 
 
+class StarDemand(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """A package export read, separately selected for file custody and initialization."""
+
+    owner: str
+    statement: bool
+    deferred: bool
+
+
 class InitializationImports(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -808,7 +835,11 @@ class InitializationImports(
     # Explicit lazy declarations without an initializer read. Still package their sources.
     deferred: tuple[str, ...]
     statements: ImportCandidates
-    declarations: tuple[AbsoluteImport, ...]
+    stars: tuple[StarDemand, ...]
+    # File candidates only on star demand. Null means unproved exports.
+    star_children: tuple[str, ...] | None
+    # Absent unless requested, empty when no declarations were found.
+    declarations: tuple[AbsoluteImport, ...] | None
 
 
 class ImportInventoryResult(
@@ -1760,6 +1791,9 @@ class StoredSourceBody(
     size: int
     digest: str
 
+
+# Select source-local policy evidence or an executable package inventory.
+type ImportInventoryQuery = IntrinsicInventoryPolicy | InitializationPolicy
 
 # Where a compile job's IR comes from: exactly one source.
 type CompileJobSource = LeaseJobSource | ProbeJobSource | PreparedJobSource

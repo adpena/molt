@@ -2,18 +2,22 @@ from pathlib import Path
 import functools
 import os
 from typing import Literal
-from unittest.mock import Mock
 
 import pytest
 
 from molt import stdlib_intrinsic_policy
 from molt.cli import module_graph_cache
 from molt.cli.source_record_store import SourceRecordStore
-from molt.cli.syntax_facts import SyntaxFactsProducer
-from molt.stdlib_intrinsic_policy import StdlibModuleIntrinsicFacts
+from molt.cli.syntax_facts import SyntaxFactsProducer, SyntaxFactsTable, _InventoryBatch
+from molt.backend_protocol_generated import ImportInventory
+from molt.stdlib_intrinsic_policy import (
+    StdlibModuleIntrinsicFacts,
+    import_site_unresolved,
+)
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
 from molt.target_python import (
+    TargetPythonVersion,
     _DEFAULT_TARGET_PYTHON_VERSION,
     _parse_target_python_version,
 )
@@ -25,6 +29,13 @@ from tests.source_record_test_support import (
 from tools.check_stdlib_intrinsics import _compiled_from_source, provider_paths
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
+
+_SourceCache = tuple[functools.partial[StdlibModuleIntrinsicFacts], dict[str, str]]
+_classify = functools.partial(
+    stdlib_intrinsic_policy.classify_stdlib_module_statuses,
+    target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+)
 
 
 @pytest.fixture
@@ -42,9 +53,27 @@ def intrinsic_source_cache(monkeypatch, isolated_molt_cache):
     return provider, identity
 
 
+@pytest.fixture
+def inventory_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Observe true producer demand, including repeated requests in a single wave."""
+    read = SyntaxFactsTable.import_inventory
+    observed: list[tuple[str, str]] = []
+
+    def record(
+        table: SyntaxFactsTable, target: TargetPythonVersion, sources: _InventoryBatch
+    ) -> tuple[ImportInventory, ...]:
+        observed.extend((name, target.tag) for name, *_ in sources)
+        return read(table, target, sources)
+
+    monkeypatch.setattr(SyntaxFactsTable, "import_inventory", record)
+    return observed
+
+
 def test_intrinsic_source_cache_reuses_analysis_but_resolves_facade_children_live(
-    tmp_path, monkeypatch, intrinsic_source_cache
-):
+    tmp_path: Path,
+    inventory_reads: list[tuple[str, str]],
+    intrinsic_source_cache: _SourceCache,
+) -> None:
     owner = _write_module(
         tmp_path,
         "owner.py",
@@ -55,50 +84,32 @@ def test_intrinsic_source_cache_reuses_analysis_but_resolves_facade_children_liv
     )
     graph = {"owner": owner, "_facade": facade}
 
-    def classify():
-        return stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-            graph,
-            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        )
-
-    first = classify()
+    first = _classify(graph)
     assert first.statuses["_facade"] == stdlib_intrinsic_policy.STATUS_INTRINSIC_SUPPORT
-    analyzed = []
-    original = stdlib_intrinsic_policy.stdlib_module_intrinsic_facts
-
-    def record(module, *args, **kwargs):
-        analyzed.append(module)
-        return original(module, *args, **kwargs)
-
-    monkeypatch.setattr(
-        stdlib_intrinsic_policy, "stdlib_module_intrinsic_facts", record
-    )
-    assert classify() == first
-    assert not analyzed
+    inventory_reads.clear()
+    assert _classify(graph) == first
+    assert not inventory_reads
     # This real child is a new graph fact; a cached resolved closure would
     # incorrectly keep accepting the facade through its intrinsic owner alone.
     graph["owner.Value"] = tmp_path / "Value.so"
-    changed = classify()
+    changed = _classify(graph)
     # Importing a new child writes the parent's namespace. Its changed premise
     # must invalidate the owning fact even though the source bytes are stable.
-    assert analyzed == ["owner"]
+    assert inventory_reads == [("owner", _DEFAULT_TARGET_PYTHON_VERSION.tag)]
     assert changed.statuses["_facade"] == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
-    assert changed.import_evidence["_facade"].facade.owners == frozenset(
-        {"owner", "owner.Value"}
-    )
+    updated = changed.import_evidence["_facade"].facade
+    assert updated is not None and updated.owners == {"owner", "owner.Value"}
     del graph["owner.Value"]
-    assert classify() == first
+    assert _classify(graph) == first
     # Intrinsic metadata retains one current premise; returning to an older
     # graph must rebuild its projection rather than reuse the changed one.
-    assert analyzed == ["owner", "owner"]
+    assert inventory_reads == [("owner", _DEFAULT_TARGET_PYTHON_VERSION.tag)] * 2
 
 
 def test_intrinsic_cache_keeps_every_mixed_facade_owner_in_order(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    intrinsic_source_cache: tuple[
-        functools.partial[StdlibModuleIntrinsicFacts], dict[str, str]
-    ],
+    inventory_reads: list[tuple[str, str]],
+    intrinsic_source_cache: _SourceCache,
 ) -> None:
     graph = {
         "owner": _write_module(
@@ -118,12 +129,7 @@ def test_intrinsic_cache_keeps_every_mixed_facade_owner_in_order(
         ),
     }
 
-    def classify() -> stdlib_intrinsic_policy.StdlibIntrinsicClassification:
-        return stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-            graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-        )
-
-    cold = classify()
+    cold = _classify(graph)
     assert cold.statuses["owner"] == stdlib_intrinsic_policy.STATUS_INTRINSIC
     assert cold.statuses["pkg.facade"] == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
     facade = cold.import_evidence["pkg.facade"].facade
@@ -136,12 +142,9 @@ def test_intrinsic_cache_keeps_every_mixed_facade_owner_in_order(
     local = payload["facts"]["intrinsics"]
     first, second = local["facade"]
     assert (first["line"], second["line"]) == (2, 3)
-    record = Mock(wraps=stdlib_intrinsic_policy.stdlib_module_intrinsic_facts)
-    monkeypatch.setattr(
-        stdlib_intrinsic_policy, "stdlib_module_intrinsic_facts", record
-    )
-    assert classify() == cold
-    record.assert_not_called()
+    inventory_reads.clear()
+    assert _classify(graph) == cold
+    assert not inventory_reads
     # Repeating the first coordinate would drop the Python owner and promote
     # this mixed facade to intrinsic support. Recompute each damaged digest.
     for coordinates in (
@@ -152,9 +155,9 @@ def test_intrinsic_cache_keeps_every_mixed_facade_owner_in_order(
     ):
         local["facade"] = coordinates
         replace_source_record("intrinsic-facts", key, payload)
-        assert classify() == cold
-        assert [call.args[0] for call in record.call_args_list] == ["pkg.facade"]
-        record.reset_mock()
+        assert _classify(graph) == cold
+        assert inventory_reads == [("pkg.facade", _DEFAULT_TARGET_PYTHON_VERSION.tag)]
+        inventory_reads.clear()
 
 
 def test_intrinsic_source_cache_checks_bytes_with_restored_mtime(
@@ -173,8 +176,10 @@ def test_intrinsic_source_cache_checks_bytes_with_restored_mtime(
 
 
 def test_intrinsic_source_cache_keeps_unresolved_relative_obligations(
-    tmp_path, monkeypatch, intrinsic_source_cache
-):
+    tmp_path: Path,
+    inventory_reads: list[tuple[str, str]],
+    intrinsic_source_cache: _SourceCache,
+) -> None:
     provider, _identity = intrinsic_source_cache
     path = _write_module(
         tmp_path, "owner.py", "__package__ = get_package()\nfrom . import child\n"
@@ -184,17 +189,16 @@ def test_intrinsic_source_cache_keeps_unresolved_relative_obligations(
     [(line, request, plan)] = first.import_evidence.unresolved_sites
     assert (line, request.level, request.fromlist) == (2, 1, ("child",))
     assert plan.requires_runtime
-    monkeypatch.setattr(
-        stdlib_intrinsic_policy,
-        "stdlib_module_intrinsic_facts",
-        lambda *_a, **_kw: pytest.fail("cache miss"),
-    )
+    inventory_reads.clear()
     assert provider("pkg.owner", path) == first
+    assert not inventory_reads
 
 
 def test_intrinsic_source_cache_separates_module_target_and_compiler(
-    tmp_path, monkeypatch, intrinsic_source_cache
-):
+    tmp_path: Path,
+    inventory_reads: list[tuple[str, str]],
+    intrinsic_source_cache: _SourceCache,
+) -> None:
     provider, identity = intrinsic_source_cache
     special = _write_module(tmp_path, "_intrinsics.py", "pass\n")
     ordinary = _write_module(tmp_path, "other.py", "pass\n")
@@ -210,26 +214,17 @@ def test_intrinsic_source_cache_separates_module_target_and_compiler(
     assert provider("two.owner", path).import_evidence.proven_modules == frozenset(
         {"two", "two.child"}
     )
-    produce = stdlib_intrinsic_policy.stdlib_module_intrinsic_facts
-    observations = []
-
-    def observe(*args, **kwargs):
-        observations.append(kwargs["target_python"].tag)
-        return produce(*args, **kwargs)
-
-    monkeypatch.setattr(
-        stdlib_intrinsic_policy, "stdlib_module_intrinsic_facts", observe
-    )
+    inventory_reads.clear()
     provider("one.owner", path)
-    assert observations == []
+    assert not inventory_reads
     identity["compiler"] = "compiler-B"
     provider("one.owner", path)
-    assert len(observations) == 1
+    assert inventory_reads == [("one.owner", _DEFAULT_TARGET_PYTHON_VERSION.tag)]
     # An older frontend compiles source it can parse for a newer target, and
     # the target is part of the cache identity.
     target = _parse_target_python_version("3.13")
     provider("one.owner", path, target_python=target)
-    assert observations[-1] == target.tag
+    assert inventory_reads[1:] == [("one.owner", target.tag)]
 
 
 def _assert_source_recomputed(
@@ -249,47 +244,92 @@ def _assert_source_recomputed(
 
 
 @pytest.mark.parametrize(
-    "corruption",
+    ("section", "damage"),
     [
-        "status",
-        "sites",
-        "used",
-        "unread",
-        "discarded",
-        "facade",
-        "policy_gate",
-        "generated_stub",
-        "initialization-only",
-        "wrong-scope",
-        "retired-identity",
-        "retired-namespace",
-        "retired-source-sites",
+        ("payload", {"identity": {}}),
+        ("facts", {"namespace_summary": {}}),
+        ("facts", {"source_sites": []}),
+        ("facts", {"intrinsics": None}),
+        ("facts", {"used": []}),
+        ("facts", {"status": {}}),
+        ("facts", {"sites": {}}),
+        *[
+            ("intrinsics", {field: {}})
+            for field in (
+                "used",
+                "unread",
+                "discarded",
+                "facade",
+                "policy_gate",
+                "generated_stub",
+            )
+        ],
+        ("site", None),
+        ("request", {"level": True}),
+        ("plan", {"requires_runtime": 0}),
+        ("plan", {"errors": ["invented"]}),
+        ("site", {"handlers": []}),
+        ("site", {"owner": None}),
+        ("owner_plan", {"modules": ["other"]}),
+        ("opaque", {"requires_runtime": False}),
+        ("opaque", {"requires_runtime_execution": False}),
+        ("plan", {"runtime": False}),
+        ("site", {"star_owners": ["pkg"]}),
+        ("star", {"star_owners": []}),
+        ("facts", {"source_effects": []}),
+        ("facts", {"source_demands": [[[3, 4, 3, 14, "Call"], "invented"]]}),
+        ("facts", {"source_demands": [[[3, 4, 3, 14, "Call"], "deferred", "stale"]]}),
+        ("facts", {"exports": "invented"}),
+        ("facts", {"exports": "absent", "names": ["forged"], "reason": None}),
+        ("facts", {"exports": "known", "names": [], "reason": "not proved"}),
+        ("facts", {"exports": "absent", "names": [], "reason": "not proved"}),
+        ("source", {"line": -1}),
+        ("facts", {"exports": "unknown", "names": [], "reason": None}),
+        ("payload", None),
     ],
 )
 def test_intrinsic_source_cache_recomputes_malformed_payload(
-    tmp_path, intrinsic_source_cache, corruption
-):
+    tmp_path: Path,
+    intrinsic_source_cache: _SourceCache,
+    section: str,
+    damage: dict[str, object] | None,
+) -> None:
     provider, _identity = intrinsic_source_cache
-    path = _write_module(tmp_path, "owner.py", "VALUE = 1\n")
-    first = provider("owner", path)
+    path = _write_module(
+        tmp_path,
+        "consumer.py",
+        "__all__ = ['value']\ndef f():\n    _MOLT_OP()\ntry:\n    f()\n    import pkg\n"
+        "except ImportError:\n    pass\n__import__(unknown_name)\nfrom pkg import *\n",
+    )
+    first = provider("consumer", path)
     [(key, payload)] = source_records("intrinsic-facts").items()
     facts = payload["facts"]
-    if corruption == "initialization-only":
-        facts["intrinsics"] = None
-    elif corruption == "wrong-scope":
-        facts["used"] = facts["intrinsics"]["used"]
-    elif corruption == "retired-identity":
-        payload["identity"] = {}
-    elif corruption == "retired-namespace":
-        facts["namespace_summary"] = {}
-    elif corruption == "retired-source-sites":
-        facts["source_sites"] = []
-    elif corruption in {"sites", "status"}:
-        facts[corruption] = {"poison": True}
+    assert "sites" not in facts["intrinsics"]
+    site, opaque, star = facts["sites"]
+    if section == "payload" and damage is None:
+        delete_source_record("intrinsic-facts", key)
+        _assert_source_recomputed(provider, "consumer", path, first, rejected=False)
+        return
+    if damage is None:
+        del site["owner_plan"]
+    elif section == "opaque":
+        for plan in ("plan", "owner_plan"):
+            opaque[plan].update(damage)
     else:
-        facts["intrinsics"][corruption] = {"poison": True}
+        records = {
+            "payload": payload,
+            "facts": facts,
+            "intrinsics": facts["intrinsics"],
+            "site": site,
+            "star": star,
+            "source": site["source"],
+            "request": site["request"],
+            "plan": site["plan"],
+            "owner_plan": site["owner_plan"],
+        }
+        records[section].update(damage)
     replace_source_record("intrinsic-facts", key, payload)
-    _assert_source_recomputed(provider, "owner", path, first)
+    _assert_source_recomputed(provider, "consumer", path, first)
 
 
 def test_intrinsic_source_cache_binds_publication_to_captured_bytes(
@@ -297,21 +337,17 @@ def test_intrinsic_source_cache_binds_publication_to_captured_bytes(
 ):
     provider, _identity = intrinsic_source_cache
     path = _write_module(tmp_path, "owner.py", "raise ImportError\n")
-    produce = stdlib_intrinsic_policy.stdlib_module_intrinsic_facts
+    produce = SyntaxFactsTable.import_inventory
 
     def replace_during_analysis(*args, **kwargs):
         path.write_text("VALUE = 1\n", encoding="utf-8")
         return produce(*args, **kwargs)
 
-    monkeypatch.setattr(
-        stdlib_intrinsic_policy,
-        "stdlib_module_intrinsic_facts",
-        replace_during_analysis,
-    )
-    assert provider("owner", path).status == stdlib_intrinsic_policy.STATUS_POLICY_GATE
-    monkeypatch.setattr(
-        stdlib_intrinsic_policy, "stdlib_module_intrinsic_facts", produce
-    )
+    with monkeypatch.context() as patch:
+        patch.setattr(SyntaxFactsTable, "import_inventory", replace_during_analysis)
+        assert (
+            provider("owner", path).status == stdlib_intrinsic_policy.STATUS_POLICY_GATE
+        )
     assert (
         provider("owner", path).status == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
     )
@@ -546,10 +582,7 @@ def test_same_package_wrapper_reads_the_package_intrinsic_binding(
         encoding="utf-8",
     )
 
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"pkg": root, "pkg.widgets": wrapper},
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
+    classification = _classify({"pkg": root, "pkg.widgets": wrapper})
     # The package never loads its binding; the sibling's import is the read.
     assert classification.statuses == {
         "pkg": stdlib_intrinsic_policy.STATUS_INTRINSIC,
@@ -573,9 +606,7 @@ def test_same_package_wrapper_reads_the_package_intrinsic_binding(
     assert upstream.statuses == classification.statuses
     assert dict(upstream.unused_bindings) == {}
     # Without the importing sibling, nothing reads the binding.
-    alone = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"pkg": root}, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
+    alone = _classify({"pkg": root})
     assert alone.statuses["pkg"] == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
     assert [binding.name for binding in alone.unused_bindings["pkg"]] == [
         "_WIDGET_BIND"
@@ -604,10 +635,7 @@ def test_private_support_module_loaded_by_intrinsic_owner_is_support(
         encoding="utf-8",
     )
 
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"_pyio": owner, "_pyio_text": support},
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
+    classification = _classify({"_pyio": owner, "_pyio_text": support})
     assert classification.statuses == {
         "_pyio": stdlib_intrinsic_policy.STATUS_INTRINSIC,
         "_pyio_text": stdlib_intrinsic_policy.STATUS_INTRINSIC_SUPPORT,
@@ -675,9 +703,7 @@ def test_facade_with_missing_or_python_owner_is_not_intrinsic_support(
     graph = {"_facade": facade}
     if owner_source is not None:
         graph["owner"] = _write_module(tmp_path, "owner.py", owner_source)
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
+    classification = _classify(graph)
     assert (
         classification.statuses["_facade"]
         == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
@@ -702,9 +728,8 @@ def test_intrinsic_status_never_consumes_unsealed_relative_candidates(tmp_path, 
         "writer.py",
         "import pkg.wrapper as target\ndef mutate(value): target.__package__ = value\n",
     )
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"pkg.wrapper": wrapper, "pkg.provider": owner, "writer": writer},
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+    classification = _classify(
+        {"pkg.wrapper": wrapper, "pkg.provider": owner, "writer": writer}
     )
     evidence = classification.import_evidence["pkg.wrapper"]
     assert "pkg.provider" not in evidence.proven_modules
@@ -726,18 +751,15 @@ def test_relative_import_requires_metadata_proof_at_every_site(tmp_path):
         "facade.py",
         "from .provider import Value\n__package__ = choose_package()\nfrom .provider import Other\n",
     )
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"pkg.facade": facade, "pkg.provider": provider},
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
+    classification = _classify({"pkg.facade": facade, "pkg.provider": provider})
     evidence = classification.import_evidence["pkg.facade"]
     # The explicit mutation makes this executable Python rather than a pure
     # facade, but does not erase the earlier proven import owner.
     assert evidence.facade is None
     first, second = evidence.sites
     assert first.owner_plan.modules == ("pkg.provider",)
-    assert not first.unresolved
-    assert second.unresolved and second.owner_plan.requires_runtime
+    assert not import_site_unresolved(first)
+    assert import_site_unresolved(second) and second.owner_plan.requires_runtime
     assert (
         classification.statuses["pkg.facade"]
         == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
@@ -768,10 +790,7 @@ def test_python_stream_protocol_does_not_manufacture_an_intrinsic_provider(tmp_p
         "import sys\ndef report(message):\n    sys.stderr.write(message)\n    sys.stderr.flush()\n",
     )
     root = Path(__file__).resolve().parents[2] / "src" / "molt" / "stdlib"
-    classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-        {"pkg.reporting": source, "sys": root / "sys.py"},
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
+    classification = _classify({"pkg.reporting": source, "sys": root / "sys.py"})
     assert (
         classification.statuses["pkg.reporting"]
         == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
@@ -791,9 +810,7 @@ def test_real_tk_widgets_keep_python_ownership_across_callable_providers(
             tmp_path, "_tkinter.py", "def create(*args): return None\n"
         )
         # The synthetic file is outside the SDK but has no upstream receipt.
-        classification = stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-            graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-        )
+        classification = _classify(graph)
         assert classification.statuses == dict.fromkeys(
             graph, stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
         )
@@ -905,11 +922,11 @@ def test_intrinsic_source_cache_roundtrips_owner_plans(
     second = provider("consumer", path)
     assert second == first
     statement, opaque = second.import_evidence.sites
-    assert statement.line == 1
+    assert statement.source.line == 1
     assert statement.owner_plan.modules == ("pkg",)
     assert statement.plan.modules == ("pkg", "pkg.Value")
-    assert opaque.request is None and opaque.unresolved
-    assert opaque.line == 4
+    assert opaque.request is None and import_site_unresolved(opaque)
+    assert opaque.source.line == 4
     [payload] = source_records("intrinsic-facts").values()
     assert set(payload) == {"source_key", "premise", "facts"}
     assert payload["premise"] is None
@@ -922,61 +939,6 @@ def test_intrinsic_source_cache_roundtrips_owner_plans(
     }
     assert "modules" not in payload["facts"] and "unresolved" not in payload["facts"]
     assert "blockers" not in payload["facts"]
-
-
-@pytest.mark.parametrize(
-    "corruption",
-    [
-        "missing-owner-plan",
-        "request-level-bool",
-        "runtime-int",
-        "unknown-error",
-        "retired-handlers",
-        "retired-owner",
-        "ordinary-owner-mismatch",
-        "opaque-no-obligation",
-        "opaque-no-execution",
-        "retired-runtime",
-    ],
-)
-def test_intrinsic_source_cache_rejects_malformed_site_facts(
-    tmp_path, intrinsic_source_cache, corruption
-):
-    provider, _identity = intrinsic_source_cache
-    path = _write_module(
-        tmp_path,
-        "consumer.py",
-        "try:\n    import pkg\nexcept ImportError:\n    pass\n"
-        "__import__(unknown_name)\n",
-    )
-    first = provider("consumer", path)
-    [(key, payload)] = source_records("intrinsic-facts").items()
-    sites = payload["facts"]["sites"]
-    site = sites[0]
-    if corruption == "missing-owner-plan":
-        del site["owner_plan"]
-    elif corruption == "request-level-bool":
-        site["request"]["level"] = True
-    elif corruption == "runtime-int":
-        site["plan"]["requires_runtime"] = 0
-    elif corruption == "retired-runtime":
-        site["plan"]["runtime"] = False
-    elif corruption == "unknown-error":
-        site["plan"]["errors"] = ["invented"]
-    elif corruption == "retired-handlers":
-        site["handlers"] = []
-    elif corruption == "retired-owner":
-        site["owner"] = None
-    elif corruption == "ordinary-owner-mismatch":
-        site["owner_plan"]["modules"] = ["other"]
-    elif corruption == "opaque-no-obligation":
-        for plan in ("plan", "owner_plan"):
-            sites[1][plan]["requires_runtime"] = False
-    elif corruption == "opaque-no-execution":
-        for plan in ("plan", "owner_plan"):
-            sites[1][plan]["requires_runtime_execution"] = False
-    replace_source_record("intrinsic-facts", key, payload)
-    _assert_source_recomputed(provider, "consumer", path, first)
 
 
 def test_intrinsic_source_cache_invalidates_request_after_same_size_edit(
@@ -1022,67 +984,3 @@ def test_intrinsic_source_cache_retains_call_request_metadata(
     assert site.request.level == 1 and site.request.fromlist == ("Value",)
     assert site.owner_plan.modules == ("pkg.child",)
     assert site.plan.modules == ("pkg.child", "pkg.child.Value")
-
-
-@pytest.mark.parametrize(
-    "corruption",
-    [
-        "retired-effects",
-        "demand-phase",
-        "demand-width",
-        "export-status",
-        "absent-with-names",
-        "known-with-reason",
-        "absent-with-reason",
-        "source-span",
-        "unknown-without-reason",
-        "missing-source-record",
-    ],
-)
-def test_shared_source_cache_rejects_malformed_execution_and_export_facts(
-    tmp_path, intrinsic_source_cache, corruption
-):
-    provider, _identity = intrinsic_source_cache
-    path = _write_module(
-        tmp_path,
-        "consumer.py",
-        "__all__ = ['value']\ndef f():\n    _MOLT_OP()\ntry:\n    f()\nexcept Exception:\n    pass\n"
-        "import pkg\n",
-    )
-    first = provider("consumer", path)
-    [(key, payload)] = source_records("intrinsic-facts").items()
-    facts = payload["facts"]
-    assert "sites" not in facts["intrinsics"]
-    if corruption == "retired-effects":
-        facts["source_effects"] = []
-    elif corruption in {"demand-phase", "demand-width"}:
-        # Even a structurally plausible legacy demand must be refused.
-        row = [[3, 4, 3, 14, "Call"], "deferred"]
-        if corruption == "demand-phase":
-            row[1] = "invented"
-        else:
-            row.append("stale")
-        facts["source_demands"] = [row]
-    elif corruption == "export-status":
-        facts["exports"] = "invented"
-    elif corruption == "absent-with-names":
-        facts.update(exports="absent", names=["forged"], reason=None)
-    elif corruption in {"known-with-reason", "absent-with-reason"}:
-        facts.update(
-            exports=corruption.split("-", 1)[0], names=[], reason="not actually proved"
-        )
-    elif corruption == "unknown-without-reason":
-        facts.update(exports="unknown", names=[], reason=None)
-    elif corruption == "source-span":
-        facts["sites"][0]["source"]["line"] = -1
-    if corruption == "missing-source-record":
-        delete_source_record("intrinsic-facts", key)
-    else:
-        replace_source_record("intrinsic-facts", key, payload)
-    _assert_source_recomputed(
-        provider,
-        "consumer",
-        path,
-        first,
-        rejected=corruption != "missing-source-record",
-    )

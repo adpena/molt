@@ -1,7 +1,7 @@
 //! Project import evidence from the same held revisions used for source discovery.
 //! A miss asks for the admitted bytes. Package topology stays out of these facts.
 
-use super::super::syntax_facts::source_key;
+use super::super::syntax_facts::{source_key, source_wave};
 use super::*;
 use molt_discovery::closed_world::scan::{self, ImportRequestKind, SourceAllExports};
 
@@ -33,6 +33,7 @@ impl From<scan::ImportSite> for wire::InventorySite {
     fn from(site: scan::ImportSite) -> Self {
         Self {
             source: source_key(site.source),
+            star_owners: site.star_owners().unwrap_or_default().to_vec(),
             request: site.request.map(|r| wire::ImportOperands {
                 kind: match r.kind {
                     ImportRequestKind::Statement => wire::ImportOperation::Statement,
@@ -173,6 +174,12 @@ fn absolute_imports(tree: &molt_discovery::Tree) -> Vec<wire::AbsoluteImport> {
     declarations
 }
 
+enum InventoryInput {
+    Missing,
+    Refused(wire::SyntaxRefusal),
+    Held(Arc<ProgramSource>, Arc<OwnerNamespace>),
+}
+
 impl OwnerSession {
     pub(in crate::backend_process) fn import_inventory(
         &mut self,
@@ -181,31 +188,32 @@ impl OwnerSession {
         let target =
             TargetMinor::from_minor(request.target_minor).ok_or("unsupported inventory target")?;
         self.begin(request.operation);
-        let results = request
+        // Resolve path replacements and inline aliases in source order.
+        // Each projection owns the exact generation visible at that row.
+        let inputs = request
             .sources
             .iter()
-            .map(|row| self.inventory_for(request, target, row))
-            .collect::<Result<_, String>>()?;
+            .map(|row| {
+                self.inventory_input(target, &row.source)
+                    .map(|input| (row, input))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let results = source_wave(self, &inputs, |(row, input)| {
+            Self::inventory_for(request, target, row, input)
+        })
+        .into_iter()
+        .collect::<Result<_, _>>()?;
         Ok(wire::ImportInventoryResponse {
             producer: super::super::SOURCE_PUBLICATION_PRODUCER.into(),
             results,
         })
     }
 
-    fn inventory_for(
+    fn inventory_input(
         &mut self,
-        request: &wire::ImportInventoryRequest,
         target: TargetMinor,
-        row: &wire::ImportInventorySource,
-    ) -> Result<wire::ImportInventoryResult, String> {
-        let input = &row.source;
-        let result = |inventory, initialization, refusal| wire::ImportInventoryResult {
-            key: input.key.clone(),
-            module_name: row.module_name.clone(),
-            inventory,
-            initialization,
-            refusal,
-        };
+        input: &wire::SyntaxFactsSource,
+    ) -> Result<InventoryInput, String> {
         if !is_sha256(&input.key)
             || (input.path.is_none() && input.text.is_none())
             || !input.support_roots.is_empty()
@@ -225,7 +233,7 @@ impl OwnerSession {
                     input.text.as_deref().map(std::borrow::Cow::Borrowed)
                 }) {
                 Ok(Some((revision, _))) => revision,
-                Ok(None) => return Ok(result(None, None, None)),
+                Ok(None) => return Ok(InventoryInput::Missing),
                 Err(error) => {
                     let refusal = match error {
                         ProgramSourceRefusal::Parse(e) => (&e).into(),
@@ -235,11 +243,34 @@ impl OwnerSession {
                             return Err("unexpected support roots in import inventory".into());
                         }
                     };
-                    return Ok(result(None, None, Some(refusal)));
+                    return Ok(InventoryInput::Refused(refusal));
                 }
             };
         let namespace = revision.namespace(input.package.as_deref(), target);
-        let source = &revision.source;
+        Ok(InventoryInput::Held(
+            Arc::clone(&revision.source),
+            namespace,
+        ))
+    }
+
+    fn inventory_for(
+        request: &wire::ImportInventoryRequest,
+        target: TargetMinor,
+        row: &wire::ImportInventorySource,
+        admitted: &InventoryInput,
+    ) -> Result<wire::ImportInventoryResult, String> {
+        let result = |inventory, initialization, refusal| wire::ImportInventoryResult {
+            key: row.source.key.clone(),
+            module_name: row.module_name.clone(),
+            inventory,
+            initialization,
+            refusal,
+        };
+        let (source, namespace) = match admitted {
+            InventoryInput::Missing => return Ok(result(None, None, None)),
+            InventoryInput::Refused(error) => return Ok(result(None, None, Some(error.clone()))),
+            InventoryInput::Held(source, namespace) => (source, namespace),
+        };
         let local;
         let premise = match &row.premise {
             Some(premise) => premise,
@@ -303,9 +334,7 @@ impl OwnerSession {
             // execution as a script. Later writes and callbacks still flow
             // through the normal module SSA before the name is used.
             entry: UnitEntry::Module {
-                imported_as: request
-                    .intrinsics
-                    .is_none()
+                imported_as: matches!(request.query, wire::ImportInventoryQuery::Initialization(_))
                     .then_some(row.module_name.as_str()),
                 origin: molt_discovery::closed_world::transfer::SourceOrigin::Program,
             },
@@ -323,24 +352,39 @@ impl OwnerSession {
             module_name: Some(&row.module_name),
             is_package: row.is_package,
         };
-        if let Some(settings) = &request.intrinsics {
-            let mut inventory =
-                wire::ImportInventory::from(source.import_inventory(&context, &policy));
-            inventory.intrinsics = Some(
-                source
-                    .intrinsic_evidence(&settings.loaders, &settings.stub_marker)
-                    .into(),
-            );
-            return Ok(result(Some(inventory), None, None));
-        }
+        let initialization = match &request.query {
+            wire::ImportInventoryQuery::Initialization(initialization) => initialization,
+            wire::ImportInventoryQuery::Intrinsics(settings) => {
+                let mut inventory =
+                    wire::ImportInventory::from(source.import_inventory(&context, &policy));
+                inventory.intrinsics = Some(
+                    source
+                        .intrinsic_evidence(&settings.loaders, &settings.stub_marker)
+                        .into(),
+                );
+                return Ok(result(Some(inventory), None, None));
+            }
+        };
         let files = source
             .initialization_import_inventory(&context, &policy)
             .into_initialization();
         let init = wire::InitializationImports {
-            declarations: absolute_imports(source.tree()),
+            declarations: initialization
+                .declarations
+                .then(|| absolute_imports(source.tree())),
             immediate: files.immediate,
             deferred: files.deferred,
             statements: files.statements.into(),
+            stars: files
+                .stars
+                .into_iter()
+                .map(|star| wire::StarDemand {
+                    owner: star.owner,
+                    statement: star.statement,
+                    deferred: star.deferred,
+                })
+                .collect(),
+            star_children: files.star_children,
         };
         Ok(result(None, Some(init), None))
     }

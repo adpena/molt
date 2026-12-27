@@ -827,7 +827,8 @@ impl ProgramSource {
         reads: &PolicyReadLog,
     ) -> LoweringImportInventory {
         let table = self.table();
-        let mut evaluation = ModuleEvaluation::observing(self.tree(), table, policy, Some(reads));
+        let mut evaluation =
+            ModuleEvaluation::for_file_inventory(self.tree(), table, policy, Some(reads));
         lowering_import_inventory(self.tree(), table, &mut evaluation, context)
     }
 
@@ -1027,7 +1028,15 @@ pub struct ModuleDiscovery {
     pub demanded: BTreeMap<DemandOwner, ReachedOwner>,
     /// An indirect importer can require runtime machinery even if no
     /// module name was statically bound at the call.
-    indirect: Option<BTreeMap<String, SourceAdmission>>,
+    indirect: Option<IndirectImports>,
+}
+
+/// Pending star owners must survive the first, unresolved catalog read.
+/// A later provider answer can add children without another call event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct IndirectImports {
+    modules: BTreeMap<String, SourceAdmission>,
+    stars: BTreeSet<String>,
 }
 
 impl ModuleDiscovery {
@@ -1056,7 +1065,7 @@ impl ModuleDiscovery {
             .chain(
                 self.indirect
                     .iter()
-                    .flatten()
+                    .flat_map(|indirect| &indirect.modules)
                     .map(|(name, admission)| (name.as_str(), *admission)),
             )
     }
@@ -1682,8 +1691,11 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 call.unit = self.admit(id, Arc::clone(&call.unit.scan), modules, evaluate);
             }
             if let Some(indirect) = &mut module.indirect {
-                for (name, admission) in indirect.iter_mut() {
+                for (name, admission) in &mut indirect.modules {
                     *admission = self.admit_import(id, name);
+                }
+                for owner in &indirect.stars {
+                    self.admit_indirect_star(id, owner, &mut indirect.modules, modules, evaluate);
                 }
             }
         }
@@ -1720,7 +1732,14 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
 
     /// Only a matching callable origin turns a conditional request into a
     /// provider dependency. Keep those reads out of the reusable local scan.
-    fn admit_indirect(&mut self, importer: ModuleId, names: &[String]) {
+    fn admit_indirect(
+        &mut self,
+        importer: ModuleId,
+        names: &[String],
+        stars: &[String],
+        modules: &CatalogModules<'_, 'source, '_>,
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+    ) {
         let mut admitted = self
             .discovered
             .get_mut(&importer)
@@ -1729,14 +1748,71 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             .take()
             .unwrap_or_default();
         for name in names {
-            if !admitted.contains_key(name) {
-                admitted.insert(name.clone(), self.admit_import(importer, name));
+            if !admitted.modules.contains_key(name) {
+                admitted
+                    .modules
+                    .insert(name.clone(), self.admit_import(importer, name));
+            }
+        }
+        for owner in stars {
+            if admitted.stars.insert(owner.clone()) {
+                self.admit_indirect_star(importer, owner, &mut admitted.modules, modules, evaluate);
             }
         }
         self.discovered
             .get_mut(&importer)
             .expect("reached importer")
             .indirect = Some(admitted);
+    }
+
+    fn admit_indirect_star(
+        &mut self,
+        importer: ModuleId,
+        owner: &str,
+        admitted: &mut BTreeMap<String, SourceAdmission>,
+        modules: &CatalogModules<'_, 'source, '_>,
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+    ) {
+        Self::star_children(
+            owner,
+            admitted.get(owner).copied(),
+            modules,
+            evaluate,
+            |child| {
+                if let std::collections::btree_map::Entry::Vacant(slot) = admitted.entry(child) {
+                    let answer = self.admit_import(importer, slot.key());
+                    if answer.dependency().is_some() {
+                        slot.insert(answer);
+                    }
+                }
+            },
+        );
+    }
+
+    fn star_children(
+        owner: &str,
+        admission: Option<SourceAdmission>,
+        modules: &CatalogModules<'_, 'source, '_>,
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+        mut visit: impl FnMut(String),
+    ) {
+        let Some(provider) = admission
+            .and_then(SourceAdmission::source)
+            .map(|id| modules[&id])
+            .filter(|module| module.context.is_package)
+        else {
+            return;
+        };
+        let exports = evaluate(provider).initializer;
+        if let SourceAllExports::Known(names) = &exports.all_exports {
+            let unicode = provider.source.target().unicode();
+            for member in names.iter().filter(|name| {
+                name.split('.')
+                    .all(|part| unicode.is_identifier(part.as_bytes()))
+            }) {
+                visit(format!("{owner}.{member}"));
+            }
+        }
     }
 
     fn admit<S: std::ops::Deref<Target = UnitBody>>(
@@ -1753,39 +1829,21 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             .collect::<Vec<_>>();
         let mut star_children = Vec::new();
         for site in &scan.sites {
-            if !site.requests_star() {
-                continue;
-            }
-            for owner in &site.owner_plan.modules {
-                let Some(provider) = scan
+            for owner in site.star_owners().unwrap_or_default() {
+                let admission = scan
                     .imports
                     .iter()
                     .zip(&admissions)
                     .find(|(name, _)| *name == owner)
-                    .and_then(|(_, admission)| admission.source())
-                    .map(|id| modules[&id])
-                    .filter(|module| module.context.is_package)
-                else {
-                    continue;
-                };
-                let exports = evaluate(provider).initializer;
-                let SourceAllExports::Known(names) = &exports.all_exports else {
-                    continue;
-                };
-                let unicode = provider.source.target().unicode();
-                for member in names.iter().filter(|name| {
-                    name.split('.')
-                        .all(|part| unicode.is_identifier(part.as_bytes()))
-                }) {
-                    let child = format!("{owner}.{member}");
-                    if scan.imports.contains(&child) {
-                        continue;
+                    .map(|(_, answer)| *answer);
+                Self::star_children(owner, admission, modules, evaluate, |child| {
+                    if !scan.imports.contains(&child) {
+                        let admission = self.admit_import(importer, &child);
+                        if admission.dependency().is_some() {
+                            star_children.push((child, admission));
+                        }
                     }
-                    let admission = self.admit_import(importer, &child);
-                    if admission.dependency().is_some() {
-                        star_children.push((child, admission));
-                    }
-                }
+                });
             }
         }
         UnitDiscovery {
@@ -2182,6 +2240,10 @@ mod tests {
                 "{setup}"
             );
         }
+        let joined = inventory("if cond: __package__ = 'pkg.alt'\nfrom .sub import *\n");
+        let site = joined.sites.last().unwrap();
+        assert!(site.owner_plan.requires_runtime && site.owner_plan.modules.is_empty());
+        assert_eq!(site.star_owners().unwrap(), ["pkg.alt.sub", "pkg.sub"]);
         let publish = "class C:\n    global __package__\n    __package__ = 'pkg.sub'\n";
         let nested =
             "class C:\n    class D:\n        global __package__\n        __package__ = 'pkg.sub'\n";
@@ -2237,6 +2299,73 @@ mod tests {
                 }
             }
         }
+        for imports in [
+            "from importlib import import_module as load\n    if flag: from builtins import __import__ as load",
+            "from builtins import __import__ as load\n    if flag: from importlib import import_module as load",
+        ] {
+            for scope in ["if True:", "class C(metaclass=Meta):"] {
+                let code = format!("{scope}\n    {imports}\n    load('.leaf', 'pkg')\n");
+                let init = inventory(&code);
+                let sites: Vec<_> = init.sites.iter().filter(|s| s.source.line == 4).collect();
+                assert_eq!(sites.len(), 1, "{code}");
+                assert!(
+                    sites[0].request.is_none() && sites[0].plan.requires_runtime,
+                    "{code}"
+                );
+                assert!(
+                    init.into_initialization()
+                        .immediate
+                        .iter()
+                        .any(|n| n == "pkg.leaf"),
+                    "{code}"
+                );
+            }
+        }
+        for (binding, receiver, callee) in [
+            ("from builtins import __import__ as load", "load", "load"),
+            ("load = alias", "load", "load"),
+            ("load = builtins.__import__", "load", "load"),
+            (
+                "import builtins as b\n    load = b.__import__",
+                "load",
+                "load",
+            ),
+            ("import builtins as b", "b", "b.__import__"),
+            (
+                "import builtins as b",
+                "b",
+                "(b.__import__ if cond else other)",
+            ),
+            ("import builtins as b", "b", "(cond and b.__import__)"),
+        ] {
+            for (prefix, expected) in [("if flag: ", true), ("", false)] {
+                let code = format!(
+                    "import builtins\nfrom builtins import __import__ as alias\nclass C(metaclass=Meta):\n    {binding}\n    {prefix}{receiver} = unknown()\n    {callee}('pkg.sub', fromlist=('*',))\n"
+                );
+                let init = inventory(&code);
+                assert!(
+                    init.sites
+                        .iter()
+                        .all(|site| site.source.line as usize != code.lines().count()
+                            || site.request.is_none()),
+                    "{code}"
+                );
+                let files = init.into_initialization();
+                assert_eq!(
+                    files.immediate.iter().any(|m| m == "pkg.sub"),
+                    expected,
+                    "{code}"
+                );
+                assert_eq!(
+                    files
+                        .stars
+                        .iter()
+                        .any(|s| s.owner == "pkg.sub" && !s.statement),
+                    expected,
+                    "{code}"
+                );
+            }
+        }
         for (body, expected) in [
             ("", &["pkg.child"][..]),
             ("    __package__ = 'local'\n", &["local.child"]),
@@ -2269,6 +2398,117 @@ mod tests {
                 init.immediate.is_empty() && init.statements.requires_runtime,
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn open_import_names_keep_files_without_proving_dispatch() {
+        let context = ModuleContext {
+            module_name: Some("here.entry"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        for (call, expected) in [
+            (
+                "importlib.import_module(name, 'pkg.sub')",
+                &["pkg.sub.leaf"][..],
+            ),
+            (
+                "importlib.import_module(f'.{name}', 'pkg.sub')",
+                &["pkg.leaf"],
+            ),
+            ("importlib.import_module(name, 'pkg')", &["pkg.leaf"]),
+            ("importlib.import_module(name)", &[]),
+            ("importlib.import_module(name, other)", &[]),
+            (
+                "importlib.import_module(name, 'pkg' if flag else 'other')",
+                &[],
+            ),
+            ("importlib.import_module(f'..{name}', 'pkg.sub')", &[]),
+            (
+                "importlib.import_module(f'root{name}', other)",
+                &["root.leaf"],
+            ),
+        ] {
+            for name in [
+                "'.leaf' if flag else supplied()",
+                "supplied() if flag else '.leaf'",
+            ] {
+                let text = format!(
+                    "import importlib\nunused = '.dead'\nname = {name}\n{call}\nname = '.late'\n"
+                );
+                let source = ProgramSource::parse(&text, TargetMinor::Py315).unwrap();
+                let init = source.initialization_import_inventory(&context, &policy);
+                let site = init.sites.last().unwrap();
+                assert!(
+                    site.request.is_none() && site.plan.requires_runtime,
+                    "{text}"
+                );
+                assert!(site.plan.modules.is_empty() && site.owner_plan.modules.is_empty());
+                let files = init.into_initialization();
+                assert_eq!(files.statements.modules, ["importlib"]);
+                assert_eq!(
+                    files.immediate,
+                    [&["importlib"][..], expected].concat(),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn open_dunder_operands_retain_owner_and_known_members() {
+        let context = ModuleContext {
+            module_name: Some("here.entry"),
+            is_package: false,
+        };
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        for (call, expected) in [
+            (
+                "__import__(name, fromlist=('child', '*'))",
+                &["leaf", "leaf.child"][..],
+            ),
+            (
+                "__import__(name, {'__package__': 'pkg.sub'}, None, ('child',), 2)",
+                &["pkg.leaf", "pkg.leaf.child"],
+            ),
+            ("__import__(name, globals(), level=1)", &["here.leaf"]),
+            ("__import__(name, unknown, level=1)", &[]),
+            ("__import__(name, {'__package__':'pkg'}, level=2)", &[]),
+            ("__import__('pkg', fromlist=payload)", &["pkg"]),
+            (
+                "__import__('pkg', fromlist=('*', other), level=0, **opts)",
+                &["pkg"],
+            ),
+            (
+                "__import__('pkg', *args, fromlist=('known',))",
+                &["pkg", "pkg.known"],
+            ),
+            (
+                "__import__('pkg', fromlist=(first, 'known', last))",
+                &["pkg", "pkg.known"],
+            ),
+            (
+                "__import__('pkg', {'__package__': 'other'}, None, payload, 1)",
+                &["other.pkg"],
+            ),
+            ("__import__(name, level=-1)", &[]),
+            ("__import__(name, level=depth)", &[]),
+        ] {
+            let text = format!("name = 'leaf' if flag else supplied()\n{call}\n");
+            let source = ProgramSource::parse(&text, TargetMinor::Py315).unwrap();
+            let init = source.initialization_import_inventory(&context, &policy);
+            let site = init.sites.last().unwrap();
+            assert!(
+                site.request.is_none() && site.plan.requires_runtime,
+                "{text}"
+            );
+            assert!(site.plan.modules.is_empty() && site.owner_plan.modules.is_empty());
+            let files = init.into_initialization();
+            assert_eq!(files.immediate, expected, "{text}");
+            assert!(files.statements.modules.is_empty());
         }
     }
 
@@ -2549,6 +2789,80 @@ mod tests {
         let retained = cache.plan_lowering(&same_answer, &selected).unwrap();
         assert!(Arc::ptr_eq(&changed, &retained));
         assert_eq!(cache.lowering.evaluations, 4);
+
+        // A mixed operand must observe provider arrival and withdrawal even
+        // while the runtime obligation stays open. It must never activate it.
+        for (text, star) in [
+            (
+                "import importlib\nname = '.optional' if flag else supplied()\nimportlib.import_module(name, 'pkg')\n",
+                false,
+            ),
+            (
+                "name = 'optional' if flag else supplied()\n__import__(name, globals(), level=1)\n",
+                false,
+            ),
+            (
+                "__import__('pkg.optional', fromlist=('*', external))\n",
+                true,
+            ),
+            (
+                "name = 'optional' if flag else supplied()\n__import__(name, globals(), None, ('*',), 1)\n",
+                true,
+            ),
+        ] {
+            let open_source = Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
+            let open_app = ProgramModule {
+                identity: SourceIdentity::Module("pkg.app"),
+                context: ModuleContext {
+                    module_name: Some("pkg.app"),
+                    is_package: false,
+                },
+                source: &open_source,
+                ..same_answer_app
+            };
+            let open_catalog = |count: usize| {
+                ProgramCatalog::with_slots(slots[..count].iter().copied().zip([
+                    &open_app,
+                    &modules[1],
+                    &modules[2],
+                    &modules[3],
+                ]))
+                .unwrap()
+            };
+            for count in [3, 4, 3, 4] {
+                let catalog = open_catalog(count);
+                let plan = cache.plan_lowering(&catalog, &selected).unwrap();
+                let fresh = ProgramScanCache::default()
+                    .plan_lowering(&catalog, &selected)
+                    .unwrap();
+                assert_eq!(plan.dependencies, fresh.dependencies);
+                assert_eq!(plan.open_imports, fresh.open_imports);
+                use crate::closed_world::scan::LoweringImportRequirement as Requirement;
+                let obligations = &plan.open_imports[&app];
+                assert!(
+                    obligations
+                        .iter()
+                        .any(|o| o.requirement == Requirement::ResolveAtRuntime
+                            && o.candidates.is_empty()),
+                    "{text}"
+                );
+                assert_eq!(
+                    plan.dependencies[&app].contains(&optional),
+                    count == 4,
+                    "{text}"
+                );
+                assert_eq!(
+                    obligations
+                        .iter()
+                        .find(|o| o.requirement == Requirement::ReadStarExports)
+                        .map(|o| o.candidates.as_slice()),
+                    star.then_some(&["pkg.optional".to_owned()][..]),
+                    "{text}"
+                );
+                assert!(plan.schedule().closure(optional).is_none());
+            }
+        }
+        assert_eq!(cache.lowering.evaluations, 8);
     }
 
     #[test]
@@ -3431,6 +3745,61 @@ ref()",
                 runs,
                 "{minor} {call} {writer}"
             );
+        }
+    }
+
+    #[test]
+    fn indirect_star_follows_package_provider_arrival_and_withdrawal() {
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        for (operands, expected) in [
+            ("fromlist=('*',)", true),
+            ("fromlist=('*', other)", true),
+            ("globals(), locals(), ('*',), 0", true),
+            ("globals(), fromlist=('*', other)", true),
+            ("fromlist=()", false),
+        ] {
+            let entry =
+                format!("def use(load):\n    return load('pkg', {operands})\nuse(__import__)\n");
+            let sources = [entry.as_str(), "__all__ = ['child']\n", ""]
+                .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+            let modules =
+                [("entry", 0), ("pkg", 1), ("pkg.child", 2)].map(|(name, i)| ProgramModule {
+                    identity: SourceIdentity::Module(name),
+                    source: &sources[i],
+                    context: ModuleContext {
+                        module_name: Some(name),
+                        is_package: i == 1,
+                    },
+                    policy: &policy,
+                    opaque_activation_sources: None,
+                });
+            let mut cache = ProgramScanCache::default();
+            let mut open = None;
+            let mut evaluation = OwnerEvaluationCache::default();
+            for count in [1, 2, 3, 2, 3] {
+                let catalog = ProgramCatalog::new(&modules[..count]).unwrap();
+                let answer = cache
+                    .settle_open(&mut open, &catalog, &[ENTRY], &mut evaluation, None)
+                    .unwrap()
+                    .discovery();
+                assert_eq!(
+                    answer,
+                    ProgramScanCache::default()
+                        .discover_demands(&modules[..count], &[ENTRY])
+                        .unwrap()
+                );
+                assert_eq!(
+                    answer.modules.contains_key(&ModuleId(1)),
+                    count >= 2,
+                    "{entry}"
+                );
+                assert_eq!(
+                    answer.modules.contains_key(&ModuleId(2)),
+                    count == 3 && expected,
+                    "{entry}"
+                );
+            }
         }
     }
 

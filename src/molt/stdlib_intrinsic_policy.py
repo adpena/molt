@@ -5,6 +5,7 @@ import msgspec
 from molt.backend_protocol_generated import (
     ImportCandidates,
     ImportInventory,
+    InventorySite,
     ImportOperands,
     SourceKey,
 )
@@ -65,39 +66,6 @@ INTRINSIC_CALL_NAMES = frozenset(
     }
 )
 LAZY_INTRINSIC_CALL_NAMES = frozenset({"_lazy_intrinsic"})
-
-
-def is_fail_closed_import_policy_gate(text: str | bytes) -> bool:
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return False
-    return _is_fail_closed_import_policy_gate_tree(tree)
-
-
-def _is_fail_closed_import_policy_gate_tree(tree: ast.Module) -> bool:
-    body = list(tree.body)
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        body = body[1:]
-    while (
-        body and isinstance(body[0], ast.ImportFrom) and body[0].module == "__future__"
-    ):
-        body = body[1:]
-    if len(body) != 1 or not isinstance(body[0], ast.Raise):
-        return False
-    exc = body[0].exc
-    if isinstance(exc, ast.Call):
-        exc = exc.func
-    if isinstance(exc, ast.Name):
-        return exc.id == "ImportError"
-    if isinstance(exc, ast.Attribute):
-        return exc.attr == "ImportError"
-    return False
 
 
 def _call_name(node: ast.expr) -> str | None:
@@ -190,39 +158,6 @@ def _binds_public_object(intrinsic: str, binding: str) -> bool:
     return identity is not None and identity.name == binding
 
 
-def is_stdlib_stub_source(source: str | bytes) -> bool:
-    """Whether the source is a stub: a module ``__getattr__`` raising the gap error.
-
-    The audit and the stub generator share this one structural test.
-    """
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return False
-    return _is_generated_stub_tree(tree)
-
-
-def _is_generated_stub_tree(tree: ast.Module) -> bool:
-    """The generator's stub: a module ``__getattr__`` raising the gap error."""
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef) or node.name != "__getattr__":
-            continue
-        for raised in ast.walk(node):
-            if (
-                isinstance(raised, ast.Raise)
-                and isinstance(raised.exc, ast.Call)
-                and _call_name(raised.exc.func) == "RuntimeError"
-                and any(
-                    isinstance(arg, ast.Constant)
-                    and isinstance(arg.value, str)
-                    and STDLIB_STUB_MARKER in arg.value
-                    for arg in raised.exc.args
-                )
-            ):
-                return True
-    return False
-
-
 @dataclass(frozen=True)
 class StdlibFacadeBinding:
     export_name: str
@@ -255,21 +190,10 @@ class StdlibFacadeEvidence:
         )
 
 
-@dataclass(frozen=True)
-class StdlibImportSite:
-    line: int
-    # None denotes an actual dynamic-import call whose static request is opaque.
-    request: ImportOperands | None
-    plan: ImportCandidates
-    # The from-list candidates in plan are not required module owners.
-    owner_plan: ImportCandidates
-
-    @property
-    def unresolved(self) -> bool:
-        return self.request is None or any(
-            plan.errors or plan.requires_runtime
-            for plan in (self.plan, self.owner_plan)
-        )
+def import_site_unresolved(site: InventorySite) -> bool:
+    return site.request is None or any(
+        plan.errors or plan.requires_runtime for plan in (site.plan, site.owner_plan)
+    )
 
 
 @dataclass(frozen=True)
@@ -279,15 +203,14 @@ class StdlibModuleImportEvidence:
     source_path: Path
     inventory: ImportInventory
     facade: StdlibFacadeEvidence | None
-    completed_sites: tuple[StdlibImportSite, ...] | None = None
+    completed_sites: tuple[InventorySite, ...] | None = None
 
     @property
-    def sites(self) -> tuple[StdlibImportSite, ...]:
-        if self.completed_sites is not None:
-            return self.completed_sites
-        return tuple(
-            StdlibImportSite(site.source.line, site.request, site.plan, site.owner_plan)
-            for site in self.inventory.sites
+    def sites(self) -> tuple[InventorySite, ...]:
+        return (
+            self.inventory.sites
+            if self.completed_sites is None
+            else self.completed_sites
         )
 
     @property
@@ -295,7 +218,7 @@ class StdlibModuleImportEvidence:
         return frozenset(
             module
             for site in self.sites
-            if not site.unresolved
+            if not import_site_unresolved(site)
             for module in site.plan.modules
         )
 
@@ -304,9 +227,9 @@ class StdlibModuleImportEvidence:
         self,
     ) -> tuple[tuple[int, ImportOperands, ImportCandidates], ...]:
         return tuple(
-            (site.line, site.request, site.plan)
+            (site.source.line, site.request, site.plan)
             for site in self.sites
-            if site.unresolved and site.request is not None
+            if import_site_unresolved(site) and site.request is not None
         )
 
 
@@ -320,18 +243,15 @@ def complete_stdlib_imports(
     """Join package exports to this graph only. Keep source records topology-free."""
     from molt.cli.syntax_facts import default_syntax_facts_table
 
-    if not any(
-        site.request is not None and "*" in site.request.fromlist
-        for site in evidence.inventory.sites
-    ):
+    if not any(site.star_owners for site in evidence.inventory.sites):
         return evidence
 
-    def complete(site: StdlibImportSite) -> StdlibImportSite:
-        if site.request is None or "*" not in site.request.fromlist:
+    def complete(site: InventorySite) -> InventorySite:
+        if not site.star_owners:
             return site
         modules = dict.fromkeys(site.plan.modules)
         unresolved: list[str] = []
-        for owner in site.owner_plan.modules:
+        for owner in site.star_owners:
             name = normalize_stdlib_module_name(owner) or owner
             path = module_graph.get(name)
             if path is None:
@@ -363,7 +283,7 @@ def complete_stdlib_imports(
                     continue
                 reason = package.reason or package.exports
             unresolved.append(f"unresolved star exports for {owner!r}: {reason}")
-        return replace(
+        return msgspec.structs.replace(
             site,
             plan=msgspec.structs.replace(
                 site.plan,
@@ -434,7 +354,7 @@ class StdlibIntrinsicClassification:
             {
                 "module": module_name,
                 "path": str(evidence.source_path),
-                "line": site.line,
+                "line": site.source.line,
                 "name": site.request.name
                 if site.request is not None
                 else "<opaque import call>",
@@ -448,7 +368,7 @@ class StdlibIntrinsicClassification:
             }
             for module_name, evidence in sorted(self.import_evidence.items())
             for site in evidence.sites
-            if site.unresolved
+            if import_site_unresolved(site)
         ]
 
 
@@ -539,6 +459,7 @@ class StdlibNamespaceInventory:
 def _stdlib_import_sources(
     module_graph: Mapping[str, Path],
     target_python: TargetPythonVersion,
+    captured: dict[Path, PythonSourceSnapshot] | None = None,
 ) -> tuple[
     SyntaxFactsTable, dict[str, PythonSourceSnapshot], frozenset[tuple[str, str]]
 ]:
@@ -547,7 +468,8 @@ def _stdlib_import_sources(
     # One Rust wave over the captured texts. Relative imports still distinguish
     # two identical files in different packages.
     table = default_syntax_facts_table()
-    captured: dict[Path, PythonSourceSnapshot] = {}
+    if captured is None:
+        captured = {}
     snapshots: dict[str, PythonSourceSnapshot] = {}
     for name, path in module_graph.items():
         if not path or path.suffix != ".py":
@@ -605,6 +527,7 @@ def stdlib_namespace_inventory(
     module_graph: Mapping[str, Path],
     *,
     target_python: TargetPythonVersion,
+    captured: dict[Path, PythonSourceSnapshot] | None = None,
 ) -> StdlibNamespaceInventory:
     """Derive one premise over an explicit complete inventory, without discovery.
 
@@ -612,7 +535,9 @@ def stdlib_namespace_inventory(
     Python AST crosses this boundary. Package bindings include extensions
     and namespace descendants from the same supplied topology.
     """
-    table, snapshots, member_reads = _stdlib_import_sources(module_graph, target_python)
+    table, snapshots, member_reads = _stdlib_import_sources(
+        module_graph, target_python, captured
+    )
     summaries = {
         name: stdlib_module_namespace_summary(
             name,
@@ -667,34 +592,18 @@ def stdlib_module_intrinsic_facts(
     path: Path,
     *,
     target_python: TargetPythonVersion,
-    source: str | bytes | None = None,
-    namespace_summary: PythonNamespaceSummary | None = None,
-    namespace_premise: PythonNamespacePremise | None = None,
-    inventory: ImportInventory | None = None,
+    source: bytes | None = None,
 ) -> StdlibModuleIntrinsicFacts:
     from molt.cli.syntax_facts import default_syntax_facts_table
 
-    if (namespace_summary is not None or inventory is not None) and not isinstance(
-        source, bytes
-    ):
-        raise ValueError(
-            "precomputed namespace facts require the captured source bytes"
-        )
-    if inventory is None or namespace_summary is None:
-        text = (
-            source
-            if isinstance(source, str)
-            else _namespace_source(module_name, path, target_python, source).text
-        )
-        table = default_syntax_facts_table()
-        if namespace_summary is None:
-            namespace_summary = stdlib_module_namespace_summary(
-                module_name, path, target_python=target_python, source=text, table=table
-            )
-        if inventory is None:
-            (inventory,) = table.import_inventory(
-                target_python, ((module_name, path, text, namespace_premise),)
-            )
+    text = _namespace_source(module_name, path, target_python, source).text
+    table = default_syntax_facts_table()
+    namespace_summary = stdlib_module_namespace_summary(
+        module_name, path, target_python=target_python, source=text, table=table
+    )
+    (inventory,) = table.import_inventory(
+        target_python, ((module_name, path, text, None),)
+    )
     return intrinsic_facts_from_inventory(path, inventory, namespace_summary)
 
 
@@ -772,34 +681,18 @@ def _facade_evidence(
     return StdlibFacadeEvidence(tuple(facade_bindings))
 
 
-def stdlib_module_static_imports(
-    module_name: str,
-    path: Path,
-    *,
-    target_python: TargetPythonVersion,
-) -> frozenset[str]:
-    evidence = stdlib_module_import_evidence(
-        module_name, path, target_python=target_python
+def require_inventory_modules(
+    plan: ImportCandidates, *, consumer: str
+) -> tuple[str, ...]:
+    return require_static_import_modules(
+        StaticImportPlan(
+            plan.modules,
+            msgspec.convert(plan.errors, type=tuple[ImportResolutionError, ...]),
+            plan.requires_runtime,
+            plan.requires_runtime_execution,
+        ),
+        consumer=consumer,
     )
-    for site in evidence.sites:
-        if site.unresolved:
-            plan = site.plan
-            require_static_import_modules(
-                StaticImportPlan(
-                    plan.modules,
-                    msgspec.convert(
-                        plan.errors, type=tuple[ImportResolutionError, ...]
-                    ),
-                    plan.requires_runtime,
-                    plan.requires_runtime_execution,
-                ),
-                consumer=(
-                    f"stdlib intrinsic support graph ({module_name}: "
-                    f"{path}:{site.line}, "
-                    f"{site.request.name if site.request else '<opaque import call>'!r})"
-                ),
-            )
-    return evidence.proven_modules
 
 
 def _module_family_matches(owner: str, support: str) -> bool:

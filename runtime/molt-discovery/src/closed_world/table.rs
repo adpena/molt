@@ -119,7 +119,8 @@ impl ModuleTable {
 }
 
 /// [`ModuleTable::owner`] for every node, in one pass from the root.
-fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
+fn owners(tree: &Tree, scopes: &ScopeTree) -> (Vec<ScopeId>, Vec<SourceKey>) {
+    let mut star_import_origins = Vec::new();
     let mut owners = vec![ScopeId::MODULE; tree.len()];
     // An enclosing expression runs in its definition's surrounding scope.
     let mut outside: std::collections::HashMap<NodeId, ScopeId> = Default::default();
@@ -130,6 +131,9 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
             .or_else(|| outside.remove(&node))
             .unwrap_or(inherited);
         owners[node.index()] = owner;
+        if let Some(alias) = tree.star_import_alias(node) {
+            star_import_origins.push(tree.source_key(alias));
+        }
         let inner = match scopes.scope_of(node) {
             // A list, set or dict comprehension runs inline in its
             // definer's graph (PEP 709), so its definer evaluates it.
@@ -154,7 +158,8 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
         tree.node(node)
             .for_each_child(|child| work.push((child, inner)));
     }
-    owners
+    star_import_origins.sort_unstable();
+    (owners, star_import_origins)
 }
 
 /// Build the table of one canonical module tree.
@@ -213,14 +218,7 @@ pub(super) fn module_table_with_scopes(
         })
         .collect::<Vec<_>>();
     let resolution = Resolution::build(tree, &scopes, &names, &graphs);
-    let owners = owners(tree, &scopes);
-    let mut star_import_origins: Vec<SourceKey> = tree
-        .walk(Tree::ROOT)
-        .into_iter()
-        .filter_map(|node| tree.star_import_alias(node))
-        .map(|alias| tree.source_key(alias))
-        .collect();
-    star_import_origins.sort();
+    let (owners, star_import_origins) = owners(tree, &scopes);
     ModuleTable {
         scopes,
         graphs,

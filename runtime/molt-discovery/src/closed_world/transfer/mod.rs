@@ -2192,16 +2192,18 @@ impl<'a> ModuleEvaluation<'a> {
         Self::solve_with(tree, table, policy, reads, Results::new())
     }
 
-    /// File inclusion needs possible names at mixed expression joins too.
-    /// Keep partial witnesses out of ordinary lowering and retained solves.
-    pub(super) fn for_initialization(
+    /// Packaging and scheduling observe possible files even at open joins.
+    /// Preserve the caller's policy reads for incremental scheduling. These
+    /// partial witnesses never refine the execution solver's exact values.
+    pub(super) fn for_file_inventory(
         tree: &'a Tree,
         table: &'a ModuleTable,
         policy: &'a UnitPolicy<'a>,
+        reads: Option<&'a PolicyReadLog>,
     ) -> Self {
         let mut results = Results::new();
         results.enable_contextual_string_witnesses();
-        Self::solve_with(tree, table, policy, None, results)
+        Self::solve_with(tree, table, policy, reads, results)
     }
 
     fn solve_with(
@@ -3002,25 +3004,14 @@ impl<'a> ModuleEvaluation<'a> {
         closed_names(&self.results, premise, fact.result)
     }
 
-    pub(crate) fn string_witnesses(&mut self, node: NodeId) -> Vec<crate::PythonString> {
-        self.fact(node).map_or_else(Vec::new, |fact| {
-            self.results.string_witnesses(fact.result).to_vec()
-        })
-    }
-
-    /// Possible spellings at this read, including the loader value on an
-    /// unassigned arm. A join, a callback or a loop does not establish one
-    /// exact package. Follow only reaching definitions, never later writers.
-    pub(super) fn package_witnesses(
-        &mut self,
-        node: NodeId,
-        loader: Option<String>,
-    ) -> Vec<String> {
-        let mut names: Vec<_> = self
-            .string_witnesses(node)
-            .into_iter()
-            .filter_map(|s| s.as_utf8().map(str::to_owned))
-            .collect();
+    /// A callback can erase the exact value without erasing the reaching
+    /// store. Observe only this read's definitions, never later writers.
+    /// Only an explicit package operand can borrow the loader's value.
+    pub(super) fn import_spellings(&mut self, node: NodeId, loader: Option<String>) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(fact) = self.fact(node) {
+            self.extend_strings(fact.result, &mut names);
+        }
         let package =
             matches!(self.tree.node(node), Node::Name { id, .. } if id.as_ref() == "__package__");
         self.reaching_name(node, |eval, scope, id, def| match def {
@@ -3033,6 +3024,8 @@ impl<'a> ModuleEvaluation<'a> {
             }
             _ => {}
         });
+        names.sort_unstable();
+        names.dedup();
         names
     }
 
@@ -3044,14 +3037,17 @@ impl<'a> ModuleEvaluation<'a> {
         id: ValueId,
         at: EventRef,
     ) -> (IdentityMask, ResultId) {
-        if let Event::Write {
-            var,
-            source: WriteSource::Value(rhs),
-            ..
-        } = event(self.table, scope, at)
+        if let Event::Write { var, source, .. } = event(self.table, scope, at)
             && var.storage == Storage::ClassNamespace
-            && let Some(value) = self.fact(*rhs)
+            && matches!(source, WriteSource::Value(_) | WriteSource::Import(_))
         {
+            // Recover the input to the namespace store, before a custom
+            // mapping can erase its identity. This also covers import aliases.
+            let frame = self
+                .evaluators
+                .get_mut(&scope)
+                .expect("evaluated reaching write");
+            let value = frame.written(&mut self.results, *source, at);
             return (value.identities, value.result);
         }
         let value = self.evaluators[&scope].resolve(&self.results, id);
@@ -3060,16 +3056,80 @@ impl<'a> ModuleEvaluation<'a> {
 
     /// A dynamic class namespace can still return a reaching importer.
     /// This is file evidence only and must not authorize a direct call.
-    pub(super) fn class_name_witnesses(&mut self, node: NodeId) -> IdentityMask {
-        let mut identities = IdentityMask::EMPTY;
-        if self.table.scopes.scope(self.table.owner(node)).kind == ScopeKind::Class {
-            self.reaching_name(node, |eval, scope, id, def| {
-                if let ValueDef::Write(at) = *def {
-                    identities |= eval.write_witness(scope, id, at).0;
-                }
-            });
+    pub(super) fn class_callee_may_be(&mut self, node: NodeId, target: PythonIdentity) -> bool {
+        if self.table.scopes.scope(self.table.owner(node)).kind != ScopeKind::Class {
+            return false;
         }
-        identities
+        // Follow only reaching writes and the member path requested by
+        // this call. Loop-carried aliases may lead back to the same read.
+        let tree = self.tree;
+        let mut pending = vec![(node, target)];
+        let mut seen = HashSet::new();
+        while let Some((operand, wanted)) = pending.pop() {
+            if !seen.insert((operand, wanted)) {
+                continue;
+            }
+            match tree.node(operand) {
+                Node::NamedExpr { value, .. } => pending.push((*value, wanted)),
+                Node::IfExp { test, body, orelse } => match self.truth(*test) {
+                    Some(true) => pending.push((*body, wanted)),
+                    Some(false) => pending.push((*orelse, wanted)),
+                    None => pending.extend([(*body, wanted), (*orelse, wanted)]),
+                },
+                Node::BoolOp { op, values } => {
+                    let advance = *op == ruff_python_ast::BoolOp::And;
+                    for (i, &item) in values.iter().enumerate() {
+                        let truth = self.truth(item);
+                        if i + 1 == values.len() || truth != Some(advance) {
+                            pending.push((item, wanted));
+                        }
+                        if truth == Some(!advance) {
+                            break;
+                        }
+                    }
+                }
+                Node::Name { .. } => {
+                    let mut found = false;
+                    self.reaching_name(operand, |eval, scope, id, def| {
+                        if let ValueDef::Write(at) = *def {
+                            if eval
+                                .write_witness(scope, id, at)
+                                .0
+                                .intersects(wanted.mask())
+                            {
+                                found = true;
+                            } else if let Event::Write {
+                                source: WriteSource::Value(rhs),
+                                ..
+                            } = event(eval.table, scope, at)
+                            {
+                                pending.push((*rhs, wanted));
+                            }
+                        }
+                    });
+                    if found {
+                        return true;
+                    }
+                }
+                Node::Attribute { value, attr, .. } => {
+                    if let Some(frame) = self.evaluators.get(&self.table.owner(operand))
+                        && let Some(at) = frame.point_of(operand)
+                    {
+                        for &(owner, member, _) in canonical_member_identities(attr) {
+                            if member == wanted
+                                && frame
+                                    .member_value(owner.mask(), attr, at)
+                                    .intersects(wanted.mask())
+                            {
+                                pending.push((*value, owner));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn extend_strings(&self, result: ResultId, names: &mut Vec<String>) {
@@ -3291,25 +3351,38 @@ impl<'a> ModuleEvaluation<'a> {
         }
     }
 
-    /// The strings of a tuple or list expression whose every item is a
-    /// known string (`_resolve_string_sequence`).
-    pub fn strings(&mut self, node: NodeId) -> Option<Vec<crate::PythonString>> {
+    /// Missing or unresolved items never erase a witnessed member.
+    pub(super) fn fromlist(&mut self, node: NodeId) -> FromList {
         use crate::facts::result::{Kind, LiteralKey};
-        let fact = self.fact(node)?;
-        let data = self.results.get(fact.result);
-        if !matches!(data.kind, Kind::Tuple | Kind::List) {
-            return None;
+        let truth = self.truth(node);
+        if let Some(fact) = self.fact(node) {
+            let data = self.results.get(fact.result);
+            if matches!(data.kind, Kind::Tuple | Kind::List)
+                && let Some(items) = data.items
+            {
+                let items = self.results.item_list(items);
+                let names: Vec<_> = items
+                    .iter()
+                    .filter_map(|item| match self.results.get(item.result).value.as_ref() {
+                        Some(LiteralKey(crate::value::Scalar::Str(text))) if !item.expanded => {
+                            text.as_utf8().map(str::to_owned)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                return FromList {
+                    complete: names.len() == items.len(),
+                    names,
+                    truth,
+                };
+            }
         }
-        let items = self.results.item_list(data.items?);
-        items
-            .iter()
-            .map(|item| match self.results.get(item.result).value.as_ref() {
-                Some(LiteralKey(crate::value::Scalar::Str(text))) if !item.expanded => {
-                    Some(text.clone())
-                }
-                _ => None,
-            })
-            .collect()
+        // A proven falsy value skips the fromlist protocol.
+        FromList {
+            names: Vec::new(),
+            complete: truth == Some(false) && self.value(node).is_some(),
+            truth,
+        }
     }
 
     /// A clean write cuts off earlier definitions. Only an unchanged entry
@@ -3455,4 +3528,12 @@ pub(super) enum LoaderImportAnchor {
     UnknownPackage,
     PackageOnly,
     PackageAndSpec,
+}
+
+/// The names to retain, whether they are exhaustive, and which module
+/// __import__ returns are independent observations of the same operand.
+pub(super) struct FromList {
+    pub(super) names: Vec<String>,
+    pub(super) complete: bool,
+    pub(super) truth: Option<bool>,
 }

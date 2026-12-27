@@ -4,8 +4,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import msgspec
-
 from molt.backend_protocol_generated import InitializationImports
 from molt.cli.extension_manifest import (
     ExtensionSupportFile,
@@ -13,11 +11,7 @@ from molt.cli.extension_manifest import (
 )
 from molt.cli.module_source import PythonSourceSnapshot
 from molt.cli.syntax_facts import default_syntax_facts_table
-from molt.compiler_analysis.python_imports import (
-    ImportResolutionError,
-    StaticImportPlan,
-    require_static_import_modules,
-)
+from molt.stdlib_intrinsic_policy import require_inventory_modules
 from molt.python_module_names import module_prefixes
 from molt.target_python import TargetPythonVersion
 
@@ -68,22 +62,6 @@ def _support_module_name_for_path(
     return ".".join(module_parts)
 
 
-def _provider_imports(inventory: InitializationImports) -> set[str]:
-    """Attest initializer statements, including explicit lazy declarations."""
-    plan = inventory.statements
-    return set(
-        require_static_import_modules(
-            StaticImportPlan(
-                plan.modules,
-                msgspec.convert(plan.errors, type=tuple[ImportResolutionError, ...]),
-                plan.requires_runtime,
-                plan.requires_runtime_execution,
-            ),
-            consumer="extension support graph",
-        )
-    )
-
-
 class PackageSupport(NamedTuple):
     # A parent initializer contributes bytes and edges to the seal. Only
     # an explicit request can also make it a runtime dispatch root.
@@ -100,7 +78,7 @@ class PackageSupportSources:
         self.target_python = target_python
         self.statements_only = statements_only
         self.snapshots: dict[Path, PythonSourceSnapshot] = {}
-        self._edges: dict[tuple[str, Path], set[str]] = {}
+        self._edges: dict[tuple[str, Path], InitializationImports] = {}
         self._facts = default_syntax_facts_table()
 
     def snapshot(self, path: Path) -> PythonSourceSnapshot:
@@ -121,10 +99,15 @@ class PackageSupportSources:
         support: dict[str, ExtensionSupportFile] = {}
         seen: set[str] = set()
         requested = set(roots)
+        # A star can arrive after its package, including in a later call
+        # sharing these snapshots. Demand belongs to this closure alone.
+        stars: set[str] = set()
+        exports: dict[str, tuple[str, ...] | None] = {}
         pending = roots
         while pending:
             wave: list[tuple[str, Path, str, None]] = []
             following: set[str] = set()
+            admitted: dict[str, InitializationImports] = {}
             # A leaf can be native or absent. Its parents can still run,
             # change the seal and introduce their own support dependencies.
             names = {
@@ -155,7 +138,7 @@ class PackageSupportSources:
                         path.relative_to(root).as_posix(), source.sha256, path
                     )
                     if (name, path) in self._edges:
-                        following.update(self._edges[name, path])
+                        admitted[name] = self._edges[name, path]
                     else:
                         wave.append((name, path, source.text, None))
                 except (OSError, SyntaxError) as exc:
@@ -177,13 +160,29 @@ class PackageSupportSources:
                             f"invalid Python syntax for {self.target_python.tag}"
                         )
                     continue
-                imports = (
-                    _provider_imports(inventory)
-                    if self.statements_only
-                    else set(inventory.immediate).union(inventory.deferred)
+                admitted[name] = self._edges[name, path] = inventory
+            for name, inventory in admitted.items():
+                exports[name] = inventory.star_children
+                stars.update(
+                    star.owner
+                    for star in inventory.stars
+                    if star.statement or not self.statements_only
                 )
-                self._edges[name, path] = imports
-                following.update(imports)
+                if self.statements_only:
+                    following.update(
+                        require_inventory_modules(
+                            inventory.statements, consumer="extension support graph"
+                        )
+                    )
+                else:
+                    following.update(inventory.immediate)
+                    following.update(inventory.deferred)
+            for owner in sorted(stars.intersection(exports)):
+                stars.remove(owner)
+                if (children := exports[owner]) is None:
+                    errors.append(f"{package}: unresolved star exports for {owner!r}")
+                else:
+                    following.update(children)
             requested.update(following)
             pending = following - seen
         return PackageSupport(

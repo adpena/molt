@@ -748,6 +748,13 @@ pub(crate) struct IntrinsicInventoryPolicy {
     pub(crate) stub_marker: String,
 }
 
+/// Only the provider cycle audit needs declaration locations in dormant bodies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InitializationPolicy {
+    pub(crate) declarations: bool,
+}
+
 /// One wave of held source revisions in request order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -755,8 +762,7 @@ pub(crate) struct ImportInventoryRequest {
     pub(crate) operation: u64,
     pub(crate) target_minor: u8,
     pub(crate) target_sys_platform: Option<String>,
-    /// Full inventory with intrinsic evidence, or null for module initialization only.
-    pub(crate) intrinsics: Option<IntrinsicInventoryPolicy>,
+    pub(crate) query: ImportInventoryQuery,
     pub(crate) sources: Vec<ImportInventorySource>,
 }
 
@@ -819,6 +825,8 @@ pub(crate) struct InventorySite {
     pub(crate) plan: ImportCandidates,
     pub(crate) owner_plan: ImportCandidates,
     pub(crate) bindings: Vec<ImportAlias>,
+    /// Export reads can survive an opaque call. They do not establish bindings.
+    pub(crate) star_owners: Vec<String>,
 }
 
 /// A private binding without a visible local read. Location groups targets of the same call.
@@ -870,6 +878,15 @@ pub(crate) struct ImportInventory {
     pub(crate) reason: Option<String>,
 }
 
+/// A package export read, separately selected for file custody and initialization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StarDemand {
+    pub(crate) owner: String,
+    pub(crate) statement: bool,
+    pub(crate) deferred: bool,
+}
+
 /// Package custody. Neither a possible runtime import nor a dormant client mention proves execution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -879,7 +896,11 @@ pub(crate) struct InitializationImports {
     /// Explicit lazy declarations without an initializer read. Still package their sources.
     pub(crate) deferred: Vec<String>,
     pub(crate) statements: ImportCandidates,
-    pub(crate) declarations: Vec<AbsoluteImport>,
+    pub(crate) stars: Vec<StarDemand>,
+    /// File candidates only on star demand. Null means unproved exports.
+    pub(crate) star_children: Option<Vec<String>>,
+    /// Absent unless requested, empty when no declarations were found.
+    pub(crate) declarations: Option<Vec<AbsoluteImport>>,
 }
 
 /// Only a missing inventory with no refusal requests the exact captured text.
@@ -1739,6 +1760,14 @@ pub(crate) struct StoredSourceBody {
     pub(crate) source_key: String,
     pub(crate) size: u64,
     pub(crate) digest: String,
+}
+
+/// Select source-local policy evidence or an executable package inventory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ImportInventoryQuery {
+    Intrinsics(IntrinsicInventoryPolicy),
+    Initialization(InitializationPolicy),
 }
 
 /// Where a compile job's IR comes from: exactly one source.

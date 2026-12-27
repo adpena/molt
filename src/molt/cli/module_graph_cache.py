@@ -318,6 +318,11 @@ def _admit_inventory(inventory: ImportInventory) -> None:
                 raise ValueError("opaque import lost runtime obligation")
         elif request.level < 0 or (not request.fromlist and plan != owner):
             raise ValueError("inconsistent import owner")
+        elif "*" not in request.fromlist:
+            if site.star_owners:
+                raise ValueError("unexpected star owners")
+        elif not owner.requires_runtime and site.star_owners != owner.modules:
+            raise ValueError("inconsistent star owners")
         if site.bindings and pos.kind not in ("Import", "ImportFrom"):
             raise ValueError("export bindings lack from-import source")
         if facade is not None:
@@ -448,13 +453,8 @@ def stdlib_intrinsic_source_facts_inventory(
     for name, answer in zip(misses, answers, strict=True):
         snapshot = inventory.snapshots[name]
         key, inputs = misses[name]
-        results[name] = _intrinsic_policy.stdlib_module_intrinsic_facts(
-            name,
-            snapshot.path,
-            target_python=target_python,
-            source=snapshot.content,
-            namespace_summary=inventory.summaries[name],
-            inventory=answer,
+        results[name] = _intrinsic_policy.intrinsic_facts_from_inventory(
+            snapshot.path, answer, inventory.summaries[name]
         )
         if not store.put(
             "intrinsic-facts",

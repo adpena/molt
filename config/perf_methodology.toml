@@ -142,8 +142,10 @@ schema = "molt-perf-methodology-v1"
 # samples and sizes can move, and programs that import functools now run.
 # v251 removes the deferred-owner exchange from compiler requests and
 # changes support-file discovery. Build times and admitted inputs can move.
-version = 251
-content_sha256 = "1f7289bd6d9bdd4547dd662233798f2faeb2ec8f96c778ead89d2dd71342aa92"
+# v252 projects import inventories in parallel, omits unrequested locations
+# and retains relative file witnesses. Package inputs and build times can move.
+version = 252
+content_sha256 = "164dcac87e461af79ad9d99d09b9c5a3d595f0ef8c961dd9b1cf3380e340eddd"
 
 [[methodology]]
 path = "tools/safe_run.py"
