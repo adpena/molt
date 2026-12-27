@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 mod fragments;
+pub(super) mod image;
+mod request;
 pub(in crate::backend_process::owner_scans) use fragments::{EntryRevision, FragmentInput};
 mod namespace;
 mod native_support;
@@ -283,8 +285,42 @@ impl DiscoveredSources {
     }
 
     fn validate_with(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
+        Observed {
+            cwd: &self.cwd,
+            target: self.target,
+            search: &self.search,
+            stdlib_source_root: self.stdlib_source_root.as_deref(),
+            sdk_root: self.sdk_root.as_deref(),
+            entry_modules: &self.entry_modules,
+            entry_files: &self.entry_files,
+            sources: &self.sources,
+            refused: &self.refused,
+            namespaces: &self.namespaces,
+            resolved: &self.resolved,
+        }
+        .validate_with(lookups)
+    }
+}
+
+/// Shared publication fence. No copied source table or second provider authority.
+struct Observed<'a> {
+    cwd: &'a Path,
+    target: TargetMinor,
+    search: &'a SearchPlan,
+    stdlib_source_root: Option<&'a Path>,
+    sdk_root: Option<&'a Path>,
+    entry_modules: &'a [(ModuleName, ModuleEntry)],
+    entry_files: &'a [(PathBuf, FileEntry)],
+    sources: &'a BTreeMap<String, AdmittedSource>,
+    refused: &'a BTreeMap<String, RefusedProvider>,
+    namespaces: &'a BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
+    resolved: &'a BTreeMap<Box<str>, ProviderSelection>,
+}
+
+impl Observed<'_> {
+    fn validate_with(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
         self.validate_providers(lookups)?;
-        if let Some(root) = &self.sdk_root {
+        if let Some(root) = self.sdk_root {
             for (_, portions) in self.namespaces.values() {
                 for path in portions.iter().filter(|path| path.starts_with(root)) {
                     validate_sdk_directory(root, path)?;
@@ -309,20 +345,20 @@ impl DiscoveredSources {
 
     fn validate_providers(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
         let mut fresh =
-            FilesystemResolver::new(&self.cwd, self.target).map_err(|error| error.to_string())?;
-        let search = fresh.search_plan(&self.search).observing(lookups);
-        validate_module_entries(&search, &self.entry_modules)?;
-        for (selector, admitted) in &self.entry_files {
+            FilesystemResolver::new(self.cwd, self.target).map_err(|error| error.to_string())?;
+        let search = fresh.search_plan(self.search).observing(lookups);
+        validate_module_entries(&search, self.entry_modules)?;
+        for (selector, admitted) in self.entry_files {
             validate_file_entry(
-                &self.search,
-                &self.cwd,
-                self.stdlib_source_root.as_deref(),
+                self.search,
+                self.cwd,
+                self.stdlib_source_root,
                 selector,
                 admitted,
                 lookups,
             )?;
         }
-        for (name, before) in &self.resolved {
+        for (name, before) in self.resolved {
             if matches!(
                 before,
                 ProviderSelection::Catalog(
@@ -2166,405 +2202,6 @@ impl OwnerSession {
         }
     }
 
-    fn prepare_filesystem<T>(
-        &mut self,
-        request: &wire::ProgramRevisionRequest,
-        input: &wire::ProgramFilesystemInputs,
-        target: TargetMinor,
-        consume: impl FnOnce(&Arc<DiscoveredSources>, &RootTable, ProviderLookups) -> Result<T, String>,
-    ) -> Result<Admission<T>, String> {
-        if request.previous.is_some()
-            || request.revision == 0
-            || (self.operation == Some(request.operation) && self.program.revision.is_some())
-            || request.initializers.is_some()
-            || request.application_entries.is_some()
-            || request.callables.is_some()
-        {
-            return Err("filesystem discovery requires an exclusive new source revision".into());
-        }
-        let cwd = absolute_path(&input.cwd)?;
-        let roots = RootTable::new(&input.roots)?;
-        if let Some(prior) = self.filesystem.admitted.clone()
-            && prior.target == target
-            && prior.request.as_ref().is_some_and(|(policy, platform)| {
-                policy.as_ref() == input && platform == &request.target_sys_platform
-            })
-            && let Ok(lookups) = prior.validated_lookups()
-        {
-            self.begin(request.operation);
-            let held = StagedFilesystemRevision {
-                operation: request.operation,
-                base: Some(Arc::clone(&prior)),
-                sources: Arc::clone(&prior),
-            };
-            return Ok(self.hold_graph(request, target, held, consume(&prior, &roots, lookups)?));
-        }
-        let mut search = SearchPlan::new(roots.paths(&input.search)?);
-        if let Some(policy) = &input.sdk_search {
-            let root = roots
-                .stdlib()
-                .ok_or("SDK search requires the selected stdlib root")?;
-            apply_sdk_search(&mut search, root, policy, target, &roots)?;
-        }
-        let absent = absent_sdk_roots(target)?;
-        for alias in &input.aliases {
-            let directory = roots.kind_path(alias.root, wire::ProgramRootKind::Alias)?;
-            // An alias of the SDK names no root the target release lacks.
-            if roots.stdlib() == Some(directory) {
-                let package = module_name(&alias.package)?;
-                search.withhold_packages(absent.iter().map(|root| package.join(root)));
-            }
-            search
-                .alias_package(&alias.package, directory.to_path_buf())
-                .map_err(|error| error.to_string())?;
-        }
-        let admission = SourceAdmissionPolicy::from_input(&roots, input, target, &mut search)?;
-        let explicit = module_names(&input.explicit_roots)?;
-        let core = module_names(&input.core_roots)?;
-        let spawn = input.spawn_root.as_deref().map(module_name).transpose()?;
-        let root = roots.stdlib();
-        let members = sdk_members(input.stdlib_members.as_deref())?;
-        let sdk_sources = match (root, &members) {
-            (Some(root), Some(members)) => SdkSources::Installed { root, members },
-            (root, None) => SdkSources::Checkout(root),
-            (None, Some(_)) => return Err("stdlib member inventory requires a stdlib root".into()),
-        };
-        let runtime_imports = input
-            .providers
-            .iter()
-            .flat_map(|row| row.runtime_imports.iter().map(String::as_str))
-            .collect();
-        let native = native_support::NativeSupport::from_input(input, &runtime_imports, target)?;
-        let fixed = fixed_providers(&input.providers, &native)?;
-        if input
-            .selectors
-            .first()
-            .is_some_and(|row| row.kind == wire::ProgramEntrySelectorKind::Provider)
-        {
-            if !input.assessments.is_empty()
-                || !input.explicit_roots.is_empty()
-                || !input.core_roots.is_empty()
-                || input.spawn_root.is_some()
-            {
-                return Err(
-                    "provider lookup does not admit source assessments or execution roots".into(),
-                );
-            }
-            let mut resolver =
-                FilesystemResolver::new(&cwd, target).map_err(|error| error.to_string())?;
-            let plan = resolver.search_plan(&search);
-            let mut names = Vec::new();
-            let mut modules = Vec::new();
-            // Provider queries are observations, not imports. Keep one
-            // answer per selector, including failures, without inventing a
-            // graph slot or executing a speculative import in a try block.
-            let mut entries = Vec::with_capacity(input.selectors.len());
-            for row in &input.selectors {
-                if row.kind != wire::ProgramEntrySelectorKind::Provider {
-                    return Err("cannot combine provider lookup with entry selection".into());
-                }
-                let name = row.value.as_str();
-                let location = match fixed.get(name) {
-                    Some(FixedProvider::RuntimeOnly) => {
-                        entries.push(wire::ProgramEntryResolution {
-                            module: None,
-                            path_root: None,
-                            refusal: None,
-                        });
-                        continue;
-                    }
-                    Some(FixedProvider::PolicyExcluded) => None,
-                    Some(FixedProvider::NativeArtifact { digest, .. }) => {
-                        Some(native_location(*digest))
-                    }
-                    None => match plan.resolve(name).map_err(|error| error.to_string())? {
-                        FilesystemProvider::Source { file, is_package } => {
-                            Some(roots.source_location(&file, is_package)?)
-                        }
-                        FilesystemProvider::Namespace(portions) => {
-                            Some(roots.namespace_location(&portions)?)
-                        }
-                        FilesystemProvider::Absent => None,
-                    },
-                };
-                let (module, refusal) = if let Some(location) = location {
-                    let slot =
-                        u32::try_from(modules.len()).map_err(|_| "provider slot overflow")?;
-                    names.push(row.value.clone());
-                    modules.push(location);
-                    (Some(slot), None)
-                } else {
-                    (
-                        None,
-                        Some(wire::ProgramResolutionRefusal {
-                            kind: wire::ProgramResolutionRefusalKind::ModuleNotFoundError,
-                            name: row.value.clone(),
-                            module: None,
-                            message: format!("No module named '{name}'"),
-                        }),
-                    )
-                };
-                entries.push(wire::ProgramEntryResolution {
-                    module,
-                    path_root: None,
-                    refusal,
-                });
-            }
-            return Ok(Admission::Providers(Box::new(
-                wire::ProgramFilesystemResult {
-                    lookups: Vec::new(),
-                    entries,
-                    module_names: names,
-                    modules,
-                    refusals: Vec::new(),
-                    import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
-                    rejected_entry: None,
-                    undiagnosed: Vec::new(),
-                    support: Vec::new(),
-                },
-            )));
-        }
-        let selectors = input
-            .selectors
-            .iter()
-            .map(|selector| match selector.kind {
-                wire::ProgramEntrySelectorKind::File if !selector.value.is_empty() => {
-                    Ok(DiscoveryEntry::File(PathBuf::from(&selector.value)))
-                }
-                wire::ProgramEntrySelectorKind::Module => {
-                    module_name(&selector.value).map(DiscoveryEntry::Module)
-                }
-                _ => Err("empty filesystem entry selector".into()),
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        if selectors.is_empty() {
-            return Err("filesystem discovery requires an entry".into());
-        }
-        let machinery = module_names(&input.machinery_roots)?;
-        let machinery_implementation = module_names(&input.machinery_implementation)?;
-        let normal_none_intrinsics = super::normal_none_intrinsics(&input.normal_none_intrinsics)?;
-        // The driver's diagnostic authority answers each rejected generation
-        // it was shown. An unanswered rejection is returned, not guessed.
-        let mut assessments = Vec::with_capacity(input.assessments.len());
-        for row in &input.assessments {
-            let assessment = match (&row.diagnostic, &row.decoded_text) {
-                (Some(diagnostic), None) => SourceAssessment::Refused(diagnostic.try_into()?),
-                (None, Some(text)) => SourceAssessment::Decoded(text.clone()),
-                _ => return Err("a source assessment needs one diagnostic or decoded text".into()),
-            };
-            let key = (row.path.as_str(), row.raw_digest.as_str());
-            if assessments.iter().any(|(seen, _)| *seen == key) {
-                return Err(format!("duplicate source assessment for {}", row.path));
-            }
-            assessments.push((key, assessment));
-        }
-        let mut undiagnosed = Vec::new();
-        let staged = self.stage_filesystem_revision(
-            FilesystemRevisionRequest {
-                operation: request.operation,
-                cwd: &cwd,
-                graph: DiscoveryRequest {
-                    plan: &search,
-                    entries: selectors,
-                    support: SupportRoots {
-                        explicit: &explicit,
-                        core: &core,
-                        spawn: spawn.as_ref(),
-                        machinery: &machinery,
-                        machinery_implementation: &machinery_implementation,
-                    },
-                    target,
-                    platform: request.target_sys_platform.as_deref(),
-                    prior: None,
-                    fixed: &fixed,
-                    admission: &admission,
-                    sdk_sources,
-                    plan_lowering: true,
-                    diagnostic_authority: digest(&input.diagnostic_authority)?,
-                },
-            },
-            |name, path, _| {
-                let (support_roots, pinned) = match native.binding(name, path)? {
-                    native_support::NativeBinding::Ordinary => (Vec::new(), None),
-                    native_support::NativeBinding::Support(source) => {
-                        (source.roots().to_vec(), Some(source.digest()))
-                    }
-                    native_support::NativeBinding::Excluded => return Ok(None),
-                };
-                Ok(Some(SourceBinding {
-                    logical_filename: None,
-                    support_roots,
-                    pinned,
-                    analysis: SourceAnalysis {
-                        context: Some(name.to_owned()),
-                        canonical_imports: input.canonical_imports,
-                        native_class_preparation: true,
-                        normal_none_intrinsics,
-                    },
-                }))
-            },
-            |capture| {
-                let path = capture.path().to_str()?;
-                let raw_digest = bytes_to_lower_hex(capture.sha256());
-                let key = (path, raw_digest.as_str());
-                let answer = assessments
-                    .iter()
-                    .find(|(seen, _)| *seen == key)
-                    .map(|(_, answer)| answer.clone());
-                if answer.is_none() {
-                    undiagnosed.push(wire::ProgramUndiagnosedSource {
-                        path: path.to_owned(),
-                        raw_digest,
-                    });
-                }
-                answer
-            },
-        );
-        let mut staged = match staged {
-            Ok(staged) => staged,
-            Err(DiscoveryError::RejectedEntry {
-                name,
-                capture,
-                diagnostic,
-                ..
-            }) => {
-                return Ok(Admission::Rejected(Box::new(refused_row(
-                    &name,
-                    &capture,
-                    &diagnostic,
-                )?)));
-            }
-            Err(DiscoveryError::Input(_)) if !undiagnosed.is_empty() => {
-                return Ok(Admission::NeedsAssessment(undiagnosed));
-            }
-            Err(DiscoveryError::Input(message)) => return Err(message),
-        };
-        let sources =
-            Arc::get_mut(&mut staged.sources).ok_or("unpublished graph already shared")?;
-        sources.request = Some((Box::new(input.clone()), request.target_sys_platform.clone()));
-        let lookups = sources.validated_lookups()?;
-        let answer = consume(&staged.sources, &roots, lookups)?;
-        Ok(self.hold_graph(request, target, staged, answer))
-    }
-
-    fn hold_graph<T>(
-        &mut self,
-        request: &wire::ProgramRevisionRequest,
-        target: TargetMinor,
-        staged: StagedFilesystemRevision,
-        answer: T,
-    ) -> Admission<T> {
-        self.program.revision = Some(request.revision);
-        self.program.target = Some((target, request.target_sys_platform.clone()));
-        self.program.staged_filesystem = Some(staged);
-        Admission::Held(answer)
-    }
-
-    pub(super) fn stage_filesystem_input(
-        &mut self,
-        request: &wire::ProgramRevisionRequest,
-        input: &wire::ProgramFilesystemInputs,
-        target: TargetMinor,
-    ) -> Result<wire::ProgramRevisionResponse, String> {
-        let answer =
-            self.prepare_filesystem(request, input, target, |sources, roots, lookups| {
-                let projection = Instant::now();
-                let plan = sources
-                    .lowering_projection()
-                    .ok_or("filesystem revision did not settle a lowering plan")?;
-                let selection = sources.selection(roots, &input.selectors, lookups)?;
-                Ok((selection, plan, projection.elapsed()))
-            })?;
-        let diagnostic = |rejected_entry, undiagnosed| {
-            (
-                wire::ProgramFilesystemResult {
-                    lookups: Vec::new(),
-                    entries: Vec::new(),
-                    modules: Vec::new(),
-                    module_names: Vec::new(),
-                    refusals: Vec::new(),
-                    import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
-                    rejected_entry,
-                    undiagnosed,
-                    support: Vec::new(),
-                },
-                None,
-            )
-        };
-        let (selection, lowering) = match answer {
-            Admission::Held((selection, plan, elapsed)) => {
-                self.program.work.projection_us = elapsed.as_micros() as u64;
-                (selection, Some(plan))
-            }
-            Admission::Providers(selection) => (*selection, None),
-            Admission::Rejected(entry) => diagnostic(Some(*entry), Vec::new()),
-            Admission::NeedsAssessment(rows) => diagnostic(None, rows),
-        };
-        Ok(wire::ProgramRevisionResponse {
-            revision: request.revision,
-            initializers: Vec::new(),
-            callables: Vec::new(),
-            application_entries: None,
-            texts: None,
-            lowering,
-            filesystem: Some(selection),
-        })
-    }
-
-    pub(super) fn stage_filesystem_revision(
-        &mut self,
-        request: FilesystemRevisionRequest<'_>,
-        source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
-        diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
-    ) -> Result<StagedFilesystemRevision, DiscoveryError> {
-        let FilesystemRevisionRequest {
-            operation,
-            cwd,
-            graph,
-        } = request;
-        if self.operation != Some(operation) {
-            // Syntax and scan entries carry their source and premise identities.
-            // The graph solver checks them on use. Request-local publication
-            // state still starts empty for every build.
-            let same_workspace = self
-                .filesystem
-                .admitted
-                .as_ref()
-                .is_some_and(|prior| prior.cwd == cwd && prior.target == graph.target);
-            let retained = same_workspace.then(|| {
-                (
-                    std::mem::take(&mut self.revisions),
-                    self.evaluation.take_resident(),
-                )
-            });
-            self.begin(operation);
-            if let Some((revisions, evaluation)) = retained {
-                self.revisions = revisions;
-                self.evaluation = evaluation;
-            } else {
-                self.filesystem.scans = Default::default();
-            }
-        }
-        let mut resolver =
-            FilesystemResolver::new(cwd, graph.target).map_err(|error| error.to_string())?;
-        let base = self.filesystem.admitted.clone();
-        let sources = discover(
-            self,
-            &mut resolver,
-            DiscoveryRequest {
-                prior: base.as_deref(),
-                ..graph
-            },
-            source_policy,
-            diagnose,
-        )?;
-        Ok(StagedFilesystemRevision {
-            operation,
-            base,
-            sources: Arc::new(sources),
-        })
-    }
-
     /// After lowering and linking, let the output owner hold its destination
     /// locks before consuming the source fence. Rejection leaves the last
     /// admitted graph in place.
@@ -3182,15 +2819,58 @@ impl DiscoveryStage<'_> {
     }
 }
 
+/// The product resolver after entry and support admission. No import wave
+/// has run. A requested module retains the exact tree and slot of its capture.
+pub(super) struct SourceSearch<'a, P> {
+    session: &'a mut OwnerSession,
+    stage: DiscoveryStage<'a>,
+    search: PlannedSearch<'a>,
+    target: TargetMinor,
+    source_policy: P,
+    cwd: PathBuf,
+    plan: &'a SearchPlan,
+    entry_modules: Vec<(ModuleName, ModuleEntry)>,
+    entry_files: Vec<(PathBuf, FileEntry)>,
+}
+
+/// Selection facts owned by the same revision, independent of which
+/// operation consumes the sources.
+pub(super) struct AdmittedRoots<'a> {
+    pub(super) entry_names: Vec<String>,
+    root_slots: Vec<ModuleId>,
+    support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>>,
+    support: SupportRoots<'a>,
+    platform: Option<&'a str>,
+    plan_lowering: bool,
+    parses: usize,
+    parse_us: u64,
+    bind_us: u64,
+}
+
+#[cfg(test)]
 pub(super) fn discover(
     session: &mut OwnerSession,
     resolver: &mut FilesystemResolver,
     request: DiscoveryRequest<'_>,
     // A located source may be excluded before it is opened. An error aborts
     // the revision and never becomes a missing provider.
-    mut source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
-    mut diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
+    source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
+    diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
 ) -> Result<DiscoveredSources, DiscoveryError> {
+    with_sources(session, resolver, request, source_policy, diagnose, settle)
+}
+
+pub(super) fn with_sources<T, P>(
+    session: &mut OwnerSession,
+    resolver: &mut FilesystemResolver,
+    request: DiscoveryRequest<'_>,
+    mut source_policy: P,
+    mut diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
+    operation: impl FnOnce(SourceSearch<'_, P>, AdmittedRoots<'_>) -> Result<T, DiscoveryError>,
+) -> Result<T, DiscoveryError>
+where
+    P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
+{
     if let Some(stream) = session.revisions.profile.clone() {
         session
             .evaluation
@@ -3482,6 +3162,63 @@ pub(super) fn discover(
             support_roots.entry(role).or_default().insert(id);
         }
     }
+    operation(
+        SourceSearch {
+            session,
+            stage,
+            search,
+            target,
+            source_policy,
+            cwd,
+            plan,
+            entry_modules,
+            entry_files,
+        },
+        AdmittedRoots {
+            entry_names,
+            root_slots,
+            support_roots,
+            support,
+            platform,
+            plan_lowering,
+            parses,
+            parse_us,
+            bind_us,
+        },
+    )
+}
+
+fn settle<P>(
+    sources: SourceSearch<'_, P>,
+    roots: AdmittedRoots<'_>,
+) -> Result<DiscoveredSources, DiscoveryError>
+where
+    P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
+{
+    let SourceSearch {
+        session,
+        mut stage,
+        search,
+        target,
+        mut source_policy,
+        cwd,
+        plan,
+        entry_modules,
+        entry_files,
+    } = sources;
+    let AdmittedRoots {
+        entry_names,
+        mut root_slots,
+        mut support_roots,
+        support,
+        platform,
+        plan_lowering,
+        parses,
+        parse_us,
+        bind_us,
+    } = roots;
+    let prior = stage.prior;
+    let diagnostic_authority = stage.diagnostic_authority;
     let mut work = super::DiscoveryWork::default();
     let before = session.filesystem.scans.demand_solves();
     let local_solves = session.filesystem.scans.local_solves();

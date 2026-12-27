@@ -1,0 +1,1796 @@
+//! The bound image: what one closed solve hands to every later stage.
+//!
+//! [`Solver::seal`] consumes the solver. No later stage holds a solver table,
+//! a solver value number or a spelling: a module is its place among the
+//! module names in sorted order, a body is its place in the module's extent,
+//! and a site is one operation of the extent. The ids are dense and belong
+//! to one image: a store keys a module by its name and the digest of its
+//! source, never by an id. The node of the shared syntax tree joins a body
+//! or a site with the fragment that the front end lowered from the same tree.
+//!
+//! One function, [`Image::read`], answers what code generation asks about a
+//! site. A site reads an answer, never a set, so a set that grows without a
+//! change of the answer changes nothing downstream.
+//!
+//! A site of the source makes one object here, and a loop can run the site
+//! many times. So one member proves one body or one type. It never proves
+//! one run-time object.
+
+use std::sync::Arc;
+
+use super::{Kind, Solver, SourceId};
+use crate::closed_world::program::ProgramSource;
+use crate::flow::extent::Op;
+use crate::flow::{IntSet, NONE, Names, STAR, sets};
+use crate::tree::NodeId;
+use crate::value::Scalar;
+
+/// A module of the image: its place among the module names in sorted order.
+/// The order in which the solve loaded the modules is the order of a
+/// worklist, so it names nothing ([`Image::loaded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModuleId(pub u32);
+
+/// A body: ordinal 0 is the module body, ordinal `n + 1` is function `n` of
+/// the module's extent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BodyId {
+    pub module: ModuleId,
+    pub ordinal: u32,
+}
+
+/// A class statement of a module's extent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ClassId {
+    pub module: ModuleId,
+    pub ordinal: u32,
+}
+
+/// A name of the image. The text is for a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NameId(pub u32);
+
+/// A global of a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CellId {
+    pub module: ModuleId,
+    pub name: NameId,
+}
+
+/// One operation of a module's extent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SiteId {
+    pub module: ModuleId,
+    pub op: u32,
+}
+
+/// What a site refers to in the source, and the operand its answer is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Reference {
+    /// A read of a global: the value it gives.
+    Global,
+    /// A read of an attribute: the receiver.
+    Attribute,
+    /// A call: the callee.
+    Call,
+    /// An import: the module or the member it gives.
+    Import,
+}
+
+pub const REFERENCES: [Reference; 4] = [
+    Reference::Global,
+    Reference::Attribute,
+    Reference::Call,
+    Reference::Import,
+];
+
+/// The one thing that every member of a site's set is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Module(ModuleId),
+    /// A function, or a method bound to any receiver: the code is this body.
+    Body(BodyId),
+    Class(ClassId),
+    /// An instance of this class.
+    Instance(ClassId),
+}
+
+/// What a site reads. Each answer changes only when the site must change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// No object arrives: the site does not run, or it raises.
+    Nothing,
+    /// Every member is this.
+    One(Target),
+    /// More than one target, and each member is a target.
+    Many,
+    /// Known members, and one of them is no target: a constant, a container
+    /// or a native object.
+    Value,
+    /// Unseen code can supply the value.
+    Open,
+}
+
+pub const ANSWERS: usize = 5;
+
+impl Answer {
+    pub fn column(self) -> usize {
+        match self {
+            Answer::Nothing => 0,
+            Answer::One(_) => 1,
+            Answer::Many => 2,
+            Answer::Value => 3,
+            Answer::Open => 4,
+        }
+    }
+}
+
+/// Why the image cannot list the module names at this operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ImportCause {
+    /// The operation can dispatch on an unseen object.
+    Open,
+    /// The operation can run native code without an effect summary.
+    Native,
+    Export,
+    Target,
+    Anchor,
+}
+impl ImportCause {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Open,
+        Self::Native,
+        Self::Export,
+        Self::Target,
+        Self::Anchor,
+    ];
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnlistableImport {
+    /// No source site for a root of the embedding environment.
+    pub site: Option<SiteId>,
+    pub cause: ImportCause,
+}
+/// An explicit program root is required even where a guest import of
+/// the same name could be caught.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootRefusal {
+    Absent,
+    Invalid,
+    Excluded,
+}
+
+/// Publication requires a completed solve over one admitted provider
+/// revision. A guest import error is distinct from a failed source read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageRefusal {
+    Unfinished,
+    /// The caller attempted to change the request after solving began.
+    Extended,
+    ConflictingProvider(Box<str>),
+    MissingRoot(Box<str>, RootRefusal),
+    SourceFailure {
+        module: Box<str>,
+        reason: Box<str>,
+    },
+    Bottom(super::Bottom),
+}
+
+struct Body {
+    node: Option<NodeId>,
+    live: bool,
+}
+
+struct Module {
+    name: Box<str>,
+    /// `None`: a namespace package.
+    source: Option<Arc<ProgramSource>>,
+    /// The search's own id of the source.
+    id: Option<SourceId>,
+    /// After the start, something asked for the module by its name.
+    asked: bool,
+    /// Unseen code holds the namespace: every global has an unseen writer.
+    held: bool,
+    /// A store with a key that is not one known text reached the namespace
+    /// while the solver ran. `foreign` can lack its site: the receiver of a
+    /// store can lose a held object when it becomes open.
+    rest: bool,
+    bodies: Vec<Body>,
+    /// The first region of each function, sorted, with its body ordinal.
+    starts: Vec<(u32, u32)>,
+    /// The region bounds of the extent, as operation indexes.
+    regions: Vec<u32>,
+    /// Each live reference, sorted by operation, with the global it names.
+    sites: Vec<(u32, Reference, Answer, u32)>,
+    /// `(name, operation)` of each live store of the module's code to one of
+    /// its own globals, sorted.
+    writers: Vec<(u32, u32)>,
+    /// `(name, writer)` of each live store from any code through an
+    /// attribute of the module object or through its namespace mapping,
+    /// sorted. The name is `NONE` when the key is not one known text.
+    foreign: Vec<(u32, SiteId)>,
+    /// The node of each operation.
+    nodes: Vec<NodeId>,
+}
+
+/// The immutable result of one closed solve.
+pub struct Image {
+    modules: Vec<Module>,
+    names: Names,
+    loaded: Vec<ModuleId>,
+    /// Modules that the build asked for and that have no source here: a
+    /// native module, or a missing one.
+    absent: Vec<Box<str>>,
+    /// Modules whose source does not parse: the import raises.
+    invalid: Vec<Box<str>>,
+    /// Modules that the search kept out for each use that asked.
+    excluded: Vec<Box<str>>,
+    /// How many native operations live code can reach.
+    natives: usize,
+    /// Those of them that have no rule in the solve: unseen code. Sorted.
+    open_natives: Vec<Box<str>>,
+    /// Stores through the globals of an unknown frame: each writes every
+    /// module.
+    every: usize,
+    /// The module in which each global read continues.
+    builtins: Option<ModuleId>,
+    /// Live stores of seen code whose receiver can be an object that unseen
+    /// code made or gave back. No row of a module names them.
+    open_stores: usize,
+    unlistable: Vec<UnlistableImport>,
+}
+
+impl Solver<'_> {
+    /// End the solve and give the bound image. A solve that a limit ended
+    /// gives a refusal.
+    pub fn seal(mut self) -> Result<Image, ImageRefusal> {
+        use super::Completion;
+        match self.completion {
+            Completion::Fresh | Completion::Running => return Err(ImageRefusal::Unfinished),
+            Completion::Extended => return Err(ImageRefusal::Extended),
+            Completion::ConflictingProvider(name) => {
+                return Err(ImageRefusal::ConflictingProvider(
+                    self.names.text(name).into(),
+                ));
+            }
+            Completion::SourceFailure(name, reason) => {
+                return Err(ImageRefusal::SourceFailure {
+                    module: self.names.text(name).into(),
+                    reason,
+                });
+            }
+            Completion::MissingRoot(name, why) => {
+                return Err(ImageRefusal::MissingRoot(self.names.text(name).into(), why));
+            }
+            Completion::Settled => {}
+        }
+        if let Some(&site) = self.report.bottom.first() {
+            return Err(ImageRefusal::Bottom(site));
+        }
+        // `rank[m]` is the id of the solver's module `m`.
+        let mut order: Vec<u32> = (0..self.modules.len() as u32).collect();
+        let name = |module: u32| self.names.text(self.modules[module as usize].name);
+        order.sort_unstable_by(|&a, &b| name(a).cmp(name(b)));
+        let mut rank = vec![0; order.len()];
+        for (id, &module) in order.iter().enumerate() {
+            rank[module as usize] = id as u32;
+        }
+        let rank = rank.as_slice();
+        let asked: IntSet<u32> = self.asked.iter().map(|&(_, name)| name).collect();
+        let mut members = Vec::new();
+        let mut modules = Vec::with_capacity(self.modules.len());
+        let mut foreign: Vec<Vec<(u32, SiteId)>> = vec![Vec::new(); self.modules.len()];
+        let mut open_stores = 0;
+        for (id, &index) in order.iter().enumerate() {
+            let module = &self.modules[index as usize];
+            let extent = &module.extent;
+            let live = |region: u32| self.live[(module.region + region) as usize];
+            let mut bodies = vec![Body {
+                node: None,
+                live: live(0),
+            }];
+            bodies.extend(extent.functions.iter().map(|function| Body {
+                node: Some(function.node),
+                live: live(function.region),
+            }));
+            let mut starts: Vec<(u32, u32)> = extent
+                .functions
+                .iter()
+                .enumerate()
+                .map(|(ordinal, function)| (function.region, ordinal as u32 + 1))
+                .collect();
+            starts.sort_unstable();
+            let (mut sites, mut writers) = (Vec::new(), Vec::new());
+            for region in 0..extent.regions.len() - 1 {
+                if !live(region as u32) {
+                    continue;
+                }
+                for at in extent.regions[region]..extent.regions[region + 1] {
+                    let site = SiteId {
+                        module: ModuleId(id as u32),
+                        op: at,
+                    };
+                    let objects = |value: u32, members: &mut Vec<u32>| {
+                        let value = self.root(module.value + value);
+                        sets::members(self.sets.full(value), members);
+                    };
+                    let read = match extent.ops[at as usize] {
+                        Op::Global { name, dst } => Some((Reference::Global, dst, name)),
+                        Op::Attribute { object, .. } => Some((Reference::Attribute, object, NONE)),
+                        Op::Call { callee, .. } => Some((Reference::Call, callee, NONE)),
+                        Op::Import { dst, .. } | Op::ImportFrom { dst, .. } => {
+                            Some((Reference::Import, dst, NONE))
+                        }
+                        Op::SetGlobal { name, .. } => {
+                            writers.push((name, at));
+                            None
+                        }
+                        Op::SetAttribute { object, name, .. } => {
+                            objects(object, &mut members);
+                            open_stores += usize::from(members.contains(&STAR));
+                            for &object in &members {
+                                if self.kind[object as usize] == Kind::Module {
+                                    let target = rank[self.a[object as usize] as usize];
+                                    foreign[target as usize].push((name, site));
+                                }
+                            }
+                            None
+                        }
+                        Op::SetItem { object, key, .. } => {
+                            objects(object, &mut members);
+                            open_stores += usize::from(members.contains(&STAR));
+                            let spaces: Vec<u32> = members
+                                .iter()
+                                .map(|&object| {
+                                    (self.kind[object as usize], self.a[object as usize])
+                                })
+                                .filter(|&(kind, of)| {
+                                    kind == Kind::Space
+                                        && of != NONE
+                                        && self.kind[of as usize] == Kind::Module
+                                })
+                                .map(|(_, of)| rank[self.a[of as usize] as usize])
+                                .collect();
+                            if !spaces.is_empty() {
+                                objects(key, &mut members);
+                                let name = match members.as_slice() {
+                                    &[key] if self.kind[key as usize] == Kind::Constant => {
+                                        match &self.scalars[self.a[key as usize] as usize] {
+                                            Scalar::Str(text) => text
+                                                .as_utf8()
+                                                .and_then(|text| self.names.find(text)),
+                                            _ => None,
+                                        }
+                                    }
+                                    _ => None,
+                                };
+                                for target in spaces {
+                                    foreign[target as usize].push((name.unwrap_or(NONE), site));
+                                }
+                            }
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some((reference, value, name)) = read {
+                        objects(value, &mut members);
+                        sites.push((at, reference, self.answer(&members, rank), name));
+                    }
+                }
+            }
+            writers.sort_unstable();
+            debug_assert_eq!(self.a[module.object as usize], index);
+            modules.push(Module {
+                name: self.names.text(module.name).into(),
+                source: (module.origin.as_ref()).map(|(source, _)| Arc::clone(source)),
+                id: module.origin.as_ref().map(|&(_, id)| id),
+                asked: asked.contains(&module.name),
+                held: self.stored(module.object),
+                rest: (self.cells.get(&(module.object, self.words.rest)))
+                    .is_some_and(|&cell| !self.sets.full(self.root(cell)).is_empty()),
+                bodies,
+                starts,
+                regions: extent.regions.clone(),
+                sites,
+                writers,
+                foreign: Vec::new(),
+                nodes: extent.op_nodes.clone(),
+            });
+        }
+        for (module, mut rows) in modules.iter_mut().zip(foreign) {
+            rows.sort_unstable();
+            rows.dedup();
+            module.foreign = rows;
+        }
+        let mut absent: Vec<Box<str>> = self
+            .missing
+            .iter()
+            .map(|&id| self.names.text(id).into())
+            .collect();
+        absent.sort_unstable();
+        let mut invalid: Vec<Box<str>> = (self.report.invalid.iter())
+            .map(|name| name.as_str().into())
+            .collect();
+        invalid.sort_unstable();
+        invalid.dedup();
+        let mut excluded: Vec<Box<str>> = (self.report.excluded.iter())
+            .map(|name| name.as_str().into())
+            .collect();
+        excluded.sort_unstable();
+        excluded.dedup();
+        let mut open_natives: Vec<Box<str>> = (self.report.unmodelled.iter())
+            .map(|&name| self.names.text(name).into())
+            .collect();
+        open_natives.sort_unstable();
+        let mut unlistable: Vec<_> = self
+            .effects
+            .sites()
+            .map(|(origin, cause)| UnlistableImport {
+                site: origin.map(|(index, op)| SiteId {
+                    module: ModuleId(rank[index as usize]),
+                    op,
+                }),
+                cause,
+            })
+            .collect();
+        unlistable.sort_unstable();
+        let image = Image {
+            modules,
+            every: self.every_writes.len(),
+            builtins: (self.builtins != NONE)
+                .then(|| ModuleId(rank[self.a[self.builtins as usize] as usize])),
+            open_stores,
+            unlistable,
+            loaded: rank.iter().map(|&id| ModuleId(id)).collect(),
+            names: std::mem::take(&mut self.names),
+            absent,
+            invalid,
+            excluded,
+            natives: self.reached.len(),
+            open_natives,
+        };
+        Ok(image)
+    }
+
+    /// The answer for a set of objects.
+    fn answer(&self, members: &[u32], rank: &[u32]) -> Answer {
+        let mut answer = Answer::Nothing;
+        for &object in members {
+            if object == STAR {
+                return Answer::Open;
+            }
+            answer = match (self.target(object, rank), answer) {
+                (None, _) | (_, Answer::Value) => Answer::Value,
+                (Some(target), Answer::Nothing) => Answer::One(target),
+                (Some(target), Answer::One(prior)) if prior == target => answer,
+                (Some(_), _) => Answer::Many,
+            };
+        }
+        answer
+    }
+
+    /// What an object is, as ids of the image. `None`: an object that has no
+    /// id here (a constant, a container, a native).
+    fn target(&self, object: u32, rank: &[u32]) -> Option<Target> {
+        let (kind, a) = (self.kind[object as usize], self.a[object as usize]);
+        match kind {
+            Kind::Module => Some(Target::Module(ModuleId(rank[a as usize]))),
+            Kind::Function => {
+                let row = &self.functions[a as usize];
+                Some(Target::Body(BodyId {
+                    module: ModuleId(rank[row.module as usize]),
+                    ordinal: row.local + 1,
+                }))
+            }
+            Kind::Bound if a != NONE => self
+                .target(a, rank)
+                .filter(|row| matches!(row, Target::Body(_))),
+            Kind::Class => Some(Target::Class(self.class(a, rank))),
+            Kind::Instance if a != NONE && self.kind[a as usize] == Kind::Class => {
+                Some(Target::Instance(self.class(self.a[a as usize], rank)))
+            }
+            _ => None,
+        }
+    }
+
+    fn class(&self, class: u32, rank: &[u32]) -> ClassId {
+        let row = &self.classes[class as usize];
+        ClassId {
+            module: ModuleId(rank[row.module as usize]),
+            ordinal: row.local,
+        }
+    }
+}
+
+impl Image {
+    /// The modules, in the order of their names.
+    pub fn modules(&self) -> impl Iterator<Item = ModuleId> {
+        (0..self.modules.len() as u32).map(ModuleId)
+    }
+
+    /// The modules in the order in which the solve loaded them. It is the
+    /// order of a worklist. No run has it, and no id depends on it.
+    pub fn loaded(&self) -> &[ModuleId] {
+        &self.loaded
+    }
+
+    /// The name of a module, for a message.
+    pub fn name(&self, module: ModuleId) -> &str {
+        &self.modules[module.0 as usize].name
+    }
+
+    /// The source whose tree gives the nodes of this module. `None`: a
+    /// namespace package, which has no body, no site and no node.
+    pub fn source(&self, module: ModuleId) -> Option<&Arc<ProgramSource>> {
+        self.modules[module.0 as usize].source.as_ref()
+    }
+
+    /// The id that the search gave with the source of this module. The
+    /// search keeps what it knows of a source under it: the file name that
+    /// the module reports and the root that gave it.
+    pub fn source_id(&self, module: ModuleId) -> Option<SourceId> {
+        self.modules[module.0 as usize].id
+    }
+
+    /// After the start of the program, code, a native or unseen code asked
+    /// for this module by its name. `false` only for a module that the build
+    /// started and that nothing imports.
+    ///
+    /// CPython runs the first file of a program as `__main__`. An import of
+    /// that file by its own name runs the body again as a second module. A
+    /// stage that gives the first module one row must know of that import.
+    pub fn asked(&self, module: ModuleId) -> bool {
+        self.modules[module.0 as usize].asked
+    }
+
+    pub fn unlistable(&self) -> &[UnlistableImport] {
+        &self.unlistable
+    }
+
+    /// Modules that the build asked for and that have no source here.
+    pub fn absent(&self) -> &[Box<str>] {
+        &self.absent
+    }
+
+    /// Modules with a source that the search kept out for each use that
+    /// asked. An import of one raises and binds nothing.
+    pub fn excluded(&self) -> &[Box<str>] {
+        &self.excluded
+    }
+
+    /// The native operations that live code can reach and that have no rule
+    /// in the solve, by name. Each one is unseen code, and each needs a fact
+    /// of its own before a site that it can reach reads less than `Open`.
+    pub fn open_natives(&self) -> &[Box<str>] {
+        &self.open_natives
+    }
+
+    /// Modules whose source does not parse. An import of one raises and
+    /// binds nothing, so a build that reaches one has a program that fails
+    /// there.
+    pub fn invalid(&self) -> &[Box<str>] {
+        &self.invalid
+    }
+
+    /// The bodies of a module. The module body is first.
+    pub fn bodies(&self, module: ModuleId) -> impl Iterator<Item = BodyId> {
+        (0..self.modules[module.0 as usize].bodies.len() as u32)
+            .map(move |ordinal| BodyId { module, ordinal })
+    }
+
+    /// The definition of a body. `None`: the module body.
+    pub fn node(&self, body: BodyId) -> Option<NodeId> {
+        self.modules[body.module.0 as usize].bodies[body.ordinal as usize].node
+    }
+
+    /// Reach: can this body run?
+    pub fn reach(&self, body: BodyId) -> bool {
+        self.modules[body.module.0 as usize].bodies[body.ordinal as usize].live
+    }
+
+    /// The live references of a module, in the order of the extent.
+    pub fn sites(&self, module: ModuleId) -> impl Iterator<Item = (SiteId, Reference)> {
+        self.modules[module.0 as usize]
+            .sites
+            .iter()
+            .map(move |&(op, reference, ..)| (SiteId { module, op }, reference))
+    }
+
+    /// What the site reads. `None`: the site is no live reference.
+    pub fn read(&self, site: SiteId) -> Option<Answer> {
+        let sites = &self.modules[site.module.0 as usize].sites;
+        let at = sites.binary_search_by_key(&site.op, |row| row.0).ok()?;
+        Some(sites[at].2)
+    }
+
+    /// The node of the site in the module's tree.
+    pub fn site_node(&self, site: SiteId) -> NodeId {
+        self.modules[site.module.0 as usize].nodes[site.op as usize]
+    }
+
+    /// The body whose code holds the site.
+    pub fn body(&self, site: SiteId) -> BodyId {
+        let module = &self.modules[site.module.0 as usize];
+        let region = module.regions.partition_point(|&start| start <= site.op) as u32 - 1;
+        let before = module.starts.partition_point(|row| row.0 <= region);
+        BodyId {
+            module: site.module,
+            ordinal: before.checked_sub(1).map_or(0, |at| module.starts[at].1),
+        }
+    }
+
+    /// The text of a name, for a message.
+    pub fn text(&self, name: NameId) -> &str {
+        self.names.text(name.0)
+    }
+
+    /// The global that a read of a global names.
+    pub fn global(&self, site: SiteId) -> Option<CellId> {
+        let sites = &self.modules[site.module.0 as usize].sites;
+        let at = sites.binary_search_by_key(&site.op, |row| row.0).ok()?;
+        (sites[at].3 != NONE).then(|| CellId {
+            module: site.module,
+            name: NameId(sites[at].3),
+        })
+    }
+
+    /// Each live store of seen code to the global: the module's own stores,
+    /// then stores through the module object or its namespace mapping. A
+    /// store with a key that is not one known text writes every global, so
+    /// it is in each answer. [`Image::unseen_writer`] has the rest.
+    pub fn writers(&self, cell: CellId) -> impl Iterator<Item = SiteId> {
+        let module = &self.modules[cell.module.0 as usize];
+        let run = |rows: &[(u32, u32)], name: u32| {
+            let start = rows.partition_point(|row| row.0 < name);
+            start..start + rows[start..].partition_point(|row| row.0 == name)
+        };
+        let own = module.writers[run(&module.writers, cell.name.0)]
+            .iter()
+            .map(move |row| SiteId {
+                module: cell.module,
+                op: row.1,
+            });
+        let from = |name: u32| {
+            let start = module.foreign.partition_point(|row| row.0 < name);
+            module.foreign[start..]
+                .iter()
+                .take_while(move |row| row.0 == name)
+                .map(|row| row.1)
+        };
+        own.chain(from(cell.name.0)).chain(from(NONE))
+    }
+
+    /// The live stores of seen code through the namespace of this module
+    /// with a key that is not one known text. Each can write every global of
+    /// the module.
+    pub fn wide_stores(&self, module: ModuleId) -> impl Iterator<Item = SiteId> {
+        let rows = &self.modules[module.0 as usize].foreign;
+        rows[rows.partition_point(|row| row.0 < NONE)..]
+            .iter()
+            .map(|row| row.1)
+    }
+
+    /// Can unseen code write the globals of this module?
+    pub fn unseen_writer(&self, module: ModuleId) -> bool {
+        self.modules[module.0 as usize].held
+    }
+
+    /// Is each writer of each global of this module a listed site? No unseen
+    /// code writes the namespace, no store has a key that is not one known
+    /// text, and no store goes through the globals of an unknown frame.
+    ///
+    /// The list has seen code only. A native that takes the module object
+    /// and stores an attribute of it has no row here yet.
+    pub fn closed(&self, module: ModuleId) -> bool {
+        let row = &self.modules[module.0 as usize];
+        !row.held && !row.rest && self.wide_stores(module).next().is_none() && self.every == 0
+    }
+
+    /// Did a store with a key that is not one known text reach this
+    /// namespace? It can be a store that [`Image::wide_stores`] lacks.
+    pub fn any_name_stored(&self, module: ModuleId) -> bool {
+        self.modules[module.0 as usize].rest
+    }
+
+    /// The whole-image row: what the solve bound and what it left open.
+    pub fn row(&self) -> Row {
+        let mut row = Row {
+            modules: self.modules.len(),
+            absent: self.absent.len(),
+            invalid: self.invalid.len(),
+            excluded: self.excluded.len(),
+            natives: self.natives,
+            open_natives: self.open_natives.len(),
+            every_stores: self.every,
+            open_stores: self.open_stores,
+            ..Row::default()
+        };
+        let builtins_closed = self.builtins.is_none_or(|module| self.closed(module));
+        for module in self.modules() {
+            row.held_namespaces += usize::from(self.unseen_writer(module));
+            let closed = self.closed(module);
+            row.closed_namespaces += usize::from(closed);
+            for body in self.bodies(module) {
+                row.bodies += 1;
+                row.live_bodies += usize::from(self.reach(body));
+            }
+            let own = &self.modules[module.0 as usize];
+            row.global_stores += own.writers.len();
+            row.foreign_stores += own.foreign.iter().filter(|row| row.0 != NONE).count();
+            row.wide_stores += own.foreign.iter().filter(|row| row.0 == NONE).count();
+            let mut names: Vec<u32> = own
+                .writers
+                .iter()
+                .map(|row| row.0)
+                .chain(own.foreign.iter().map(|row| row.0))
+                .filter(|&name| name != NONE)
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            row.stored_globals += names.len();
+            row.closed_stored_globals += if closed { names.len() } else { 0 };
+            row.rebound_globals += names
+                .iter()
+                .filter(|&&name| {
+                    let cell = CellId {
+                        module,
+                        name: NameId(name),
+                    };
+                    self.writers(cell).nth(1).is_some()
+                })
+                .count();
+            for (site, reference) in self.sites(module) {
+                let answer = self.read(site).expect("a listed site");
+                row.references[reference as usize][answer.column()] += 1;
+                // A global read continues in the builtins.
+                if reference == Reference::Global && closed && builtins_closed {
+                    row.closed_globals[answer.column()] += 1;
+                }
+                row.bound_by_name += usize::from(match reference {
+                    Reference::Global => self.unseen_writer(module),
+                    Reference::Attribute => !matches!(answer, Answer::One(_)),
+                    Reference::Import => !matches!(
+                        answer,
+                        Answer::One(Target::Module(_) | Target::Body(_) | Target::Class(_))
+                    ),
+                    Reference::Call => false,
+                });
+            }
+        }
+        row
+    }
+}
+
+/// Counts of one image. `references[kind][answer]` follows [`REFERENCES`]
+/// and [`Answer::column`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    pub modules: usize,
+    pub absent: usize,
+    pub invalid: usize,
+    pub excluded: usize,
+    /// Native operations that live code can reach.
+    pub natives: usize,
+    /// Those of them with no rule in the solve. Each is unseen code.
+    pub open_natives: usize,
+    pub bodies: usize,
+    pub live_bodies: usize,
+    /// Modules whose globals unseen code can write.
+    pub held_namespaces: usize,
+    /// Live stores of a module's code to its own globals.
+    pub global_stores: usize,
+    /// Live stores to a named global through a module object or its mapping.
+    pub foreign_stores: usize,
+    /// Live stores through a module's mapping with a key that is not one
+    /// known text: each writes every global of that module.
+    pub wide_stores: usize,
+    /// Stores through the globals of an unknown frame.
+    pub every_stores: usize,
+    /// Live attribute and item stores whose receiver reads `Open`. Under the
+    /// sound arm unseen code already stores to each cell it holds, so they
+    /// add nothing. An arm that takes stores from unseen code must count
+    /// them: such a store can reach each object that unseen code holds.
+    pub open_stores: usize,
+    pub stored_globals: usize,
+    /// Modules with a complete list of writers ([`Image::closed`]).
+    pub closed_namespaces: usize,
+    /// Stored globals of those modules.
+    pub closed_stored_globals: usize,
+    /// Live global reads in those modules, by answer, when the builtins are
+    /// such a module too.
+    pub closed_globals: [usize; ANSWERS],
+    /// Globals with more than one live store of seen code.
+    pub rebound_globals: usize,
+    pub references: [[usize; ANSWERS]; 4],
+    /// References that still need a lookup by name at run time: a global of
+    /// a module whose namespace unseen code can write, an attribute whose
+    /// receiver is not one target, and an import that does not give one
+    /// module, body or class.
+    pub bound_by_name: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::TargetMinor;
+    use crate::flow::solve::{Load, Loaded, NativeMember, SolveOptions, SourceId, Sources, Use};
+
+    /// A program of a few modules, and builtins with no name. A module with
+    /// no source binds an open value, and every global read continues in the
+    /// builtins, so without this empty source each read is open.
+    ///
+    /// The search admits `ext` only when the entry module imports it.
+    struct Program(&'static str);
+
+    const MAIN: SourceId = SourceId(0);
+
+    macro_rules! witness {
+        ($path:literal) => {
+            include_str!(concat!(
+                "../../../../../tests/harness/corpus/fixtures/discovery/",
+                $path,
+                ".py"
+            ))
+        };
+    }
+
+    // These programs execute every function they define on CPython. In
+    // particular the caller of a callback need not have a source body.
+    #[test]
+    fn external_calls_keep_the_entry_bodies_they_run() {
+        for text in [
+            witness!("native_calls_chained_traceback"),
+            witness!("native_calls_raise_from_callback"),
+            witness!("native_calls_json_default_nested"),
+            witness!("discovery_subclasses_walk"),
+            witness!("discovery_lazy_import_error_at_use"),
+        ] {
+            let solved = image(text, None).unwrap();
+            let main = solved
+                .modules()
+                .find(|&m| solved.name(m) == "__main__")
+                .unwrap();
+            let mut functions = solved.bodies(main).skip(1).peekable();
+            assert!(functions.peek().is_some());
+            for body in functions {
+                assert!(solved.reach(body), "{text} lost {body:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn keyed_namespace_stores_keep_conditional_and_relative_imports() {
+        for (text, expected) in [
+            (witness!("class_body_reads_stored_module_flag"), "colorsys"),
+            (witness!("module_flag_read_by_key"), "colorsys"),
+            (
+                witness!("relative_import_after_package_store"),
+                "package_store_pkg.second.leaf",
+            ),
+        ] {
+            // The in-memory builtins source is empty. Supply the callable
+            // that produces the module mapping, as the interpreter does.
+            let members = [NativeMember {
+                owner: "builtins",
+                name: "globals",
+                computed: false,
+                definer: "builtins",
+            }];
+            let mut sources = Program(text);
+            let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
+            solver.solve(&["__main__".to_owned()]);
+            let solved = solver.seal().unwrap();
+            assert!(
+                solved.modules().any(|m| solved.name(m) == expected),
+                "{text}"
+            );
+        }
+    }
+
+    // CPython enters each of these modules. The name, or the store that
+    // guards the import, passes through a native member, a second path to
+    // one local, a container or a method. The work order changes nothing.
+    /// The open name absorbs `.dom` before the import sees it.
+    #[test]
+    fn a_relative_name_beside_an_open_name_keeps_its_import() {
+        use crate::flow::solve::WorkOrder;
+        let mut found = Vec::new();
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(witness!("relative_name_beside_open_name"));
+            let options = SolveOptions { order, limit: None };
+            let mut solver = Solver::new(&mut sources, &[], options);
+            solver.solve(&["__main__".to_owned()]);
+            let solved = solver.seal().unwrap();
+            let dom = solved.modules().any(|m| solved.name(m) == "xml.dom");
+            found.push((order, dom));
+        }
+        assert!(found.iter().all(|row| row.1), "{found:?}");
+    }
+
+    #[test]
+    fn a_known_name_reaches_its_import_in_both_work_orders() {
+        use crate::flow::solve::WorkOrder;
+        let row = |owner, name, computed, definer| NativeMember {
+            owner,
+            name,
+            computed,
+            definer,
+        };
+        let members = [
+            row("list", "__class__", true, "object"),
+            row("str", "__class__", true, "object"),
+            row("type", "__name__", true, "type"),
+            row("type", "__or__", false, "type"),
+            row("type", "mro", false, "type"),
+            row("builtins", "list", false, "builtins"),
+            row("builtins", "locals", false, "builtins"),
+            row("builtins", "print", false, "builtins"),
+        ];
+        for text in [
+            witness!("native_instance_class_identity"),
+            witness!("native_class_name"),
+            witness!("frame_locals_store"),
+            witness!("closure_cell_store"),
+            witness!("class_body_locals_store"),
+            witness!("class_union_truth"),
+            witness!("metaclass_search_order"),
+            witness!("import_names_from_tuple"),
+            witness!("import_name_through_method"),
+            witness!("relative_dynamic_import"),
+        ] {
+            let (_, row) = text.split_once("# discovery-enters: ").unwrap();
+            let expected: Vec<&str> = row.lines().next().unwrap().split(' ').collect();
+            let mut hashes = Vec::new();
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let options = SolveOptions { order, limit: None };
+                let mut solver = Solver::new(&mut sources, &members, options);
+                solver.solve(&["__main__".to_owned()]);
+                hashes.push(solver.fingerprint());
+                let solved = solver.seal().unwrap();
+                for name in &expected {
+                    assert!(
+                        solved.modules().any(|m| solved.name(m) == *name),
+                        "{order:?} lost {name} of {text}"
+                    );
+                }
+            }
+            assert_eq!(hashes[0], hashes[1], "{text}");
+            assert_eq!(hashes[0].unkeyed, 0, "{text}");
+        }
+    }
+
+    impl Sources for Program {
+        fn load(&mut self, name: &str, usage: Use) -> Load {
+            let (text, id) = match name {
+                "__main__" | "named_entry" => (self.0, MAIN),
+                "builtins" => ("", SourceId(1)),
+                "helper" => ("import ext\n", SourceId(2)),
+                "visitor" => ("import ext.child\n", SourceId(26)),
+                "ext.child" => ("", SourceId(27)),
+                "ext" if usage == Use::Import(MAIN) => ("", SourceId(3)),
+                "ext" => return Load::Excluded,
+                "bad" => ("def (:\n", SourceId(4)),
+                "ns" => return Load::Namespace,
+                "ns.child" => ("", SourceId(5)),
+                "pkg" => ("from . import child\n", SourceId(6)),
+                "own" => (
+                    "__package__ = f'{__name__}'\nfrom . import child\n",
+                    SourceId(7),
+                ),
+                "pkg.child" => ("", SourceId(8)),
+                "own.child" => ("", SourceId(9)),
+                "sent" => (
+                    "def load():\n    global __package__\n    __package__ = yield\n    from . import child\ng = load()\nnext(g)\ng.send('other')\n",
+                    SourceId(10),
+                ),
+                "sent.child" => ("", SourceId(11)),
+                "caller" => ("from __main__ import load\nload('helper')\n", SourceId(14)),
+                "package_store_pkg" => (witness!("package_store_pkg/__init__"), SourceId(16)),
+                "package_store_pkg.first" => {
+                    (witness!("package_store_pkg/first/__init__"), SourceId(17))
+                }
+                "package_store_pkg.second" => {
+                    (witness!("package_store_pkg/second/__init__"), SourceId(18))
+                }
+                "package_store_pkg.first.entry" => {
+                    (witness!("package_store_pkg/first/entry"), SourceId(19))
+                }
+                "package_store_pkg.first.leaf" => {
+                    (witness!("package_store_pkg/first/leaf"), SourceId(20))
+                }
+                "package_store_pkg.second.leaf" => {
+                    (witness!("package_store_pkg/second/leaf"), SourceId(21))
+                }
+                "climb" => ("from ..colorsys import blue\n", SourceId(25)),
+                "passer" => (
+                    "def apply(fn, name):\n    print('bisect')\n    return fn(name, 'xml')\n",
+                    SourceId(28),
+                ),
+                "colorsys" => ("", SourceId(12)),
+                "bisect" => ("", SourceId(22)),
+                "xml" => ("", SourceId(23)),
+                "xml.dom" => ("", SourceId(24)),
+                "importlib" => (
+                    "def import_module(name, package=None):\n    return bootstrap(name, package)\n",
+                    SourceId(13),
+                ),
+                _ => return Load::Absent,
+            };
+            match ProgramSource::parse(text, TargetMinor::Py315) {
+                Ok(source) => Load::Source(Loaded {
+                    source: Arc::new(source),
+                    is_package: matches!(
+                        name,
+                        "pkg"
+                            | "ext"
+                            | "climb"
+                            | "own"
+                            | "sent"
+                            | "xml"
+                            | "package_store_pkg"
+                            | "package_store_pkg.first"
+                            | "package_store_pkg.second"
+                    ),
+                    id,
+                }),
+                Err(_) => Load::Invalid,
+            }
+        }
+    }
+
+    fn image(text: &'static str, limit: Option<Duration>) -> Result<Image, ImageRefusal> {
+        let mut sources = Program(text);
+        let options = SolveOptions {
+            limit,
+            ..SolveOptions::default()
+        };
+        let mut solver = Solver::new(&mut sources, &[], options);
+        solver.solve(&["__main__".to_owned()]);
+        solver.seal()
+    }
+
+    // CPython can implement syntax in C without importing the library
+    // that Molt calls. A provider with a private dependency distinguishes
+    // a real call from merely finding its module in the registry.
+    #[test]
+    fn syntax_reaches_the_provider_body() {
+        use crate::catalog_generated::SyntaxMember;
+        struct Provider(Program, SyntaxMember);
+        impl Sources for Provider {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                let (module, member) = self.1.binding();
+                if name == module {
+                    let text = format!("def {member}(*args):\n    import helper\n");
+                    let source = ProgramSource::parse(&text, TargetMinor::Py315).unwrap();
+                    return Load::Source(Loaded {
+                        source: Arc::new(source),
+                        is_package: false,
+                        id: SourceId(15),
+                    });
+                }
+                if module
+                    .strip_prefix(name)
+                    .is_some_and(|tail| tail.starts_with('.'))
+                {
+                    return Load::Namespace;
+                }
+                self.0.load(name, usage)
+            }
+        }
+        let generic = include_str!(
+            "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_parameters.py"
+        );
+        for (role, program) in [
+            (
+                SyntaxMember::Template,
+                include_str!(
+                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_template.py"
+                ),
+            ),
+            (
+                SyntaxMember::Interpolation,
+                include_str!(
+                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_interpolation.py"
+                ),
+            ),
+            (
+                SyntaxMember::Alias,
+                include_str!(
+                    "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_alias.py"
+                ),
+            ),
+            (SyntaxMember::Parameter, generic),
+            (SyntaxMember::Evaluators, generic),
+        ] {
+            let mut sources = Provider(Program(program), role);
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+            solver.solve(&["__main__".to_owned()]);
+            let image = solver.seal().expect("finished solve");
+            assert!(
+                image.loaded().iter().any(|&id| image.name(id) == "helper"),
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_reads_ids_of_the_image_and_a_limit_refuses() {
+        let text = "def f():\n    return 1\n\n\nf()\n";
+        let image = image(text, None).expect("a finished solve");
+        // The builtins load first, and the order of the names gives the ids.
+        let (main, builtins) = (ModuleId(0), ModuleId(1));
+        let body = BodyId {
+            module: main,
+            ordinal: 1,
+        };
+        assert_eq!(image.modules().collect::<Vec<_>>(), [main, builtins]);
+        assert_eq!(image.name(main), "__main__");
+        assert_eq!(image.loaded(), [builtins, main]);
+        assert_eq!(image.bodies(main).count(), 2);
+        assert!(image.reach(body));
+        assert!(image.node(body).is_some());
+        // No native runs, so unseen code holds nothing: the read of `f` and
+        // the call both read the one body.
+        assert!(!image.unseen_writer(main));
+        let one = Some(Answer::One(Target::Body(body)));
+        let sites: Vec<_> = image.sites(main).collect();
+        let read: Vec<_> = sites
+            .iter()
+            .map(|&(site, kind)| (kind, image.read(site), image.body(site).ordinal))
+            .collect();
+        assert_eq!(
+            read,
+            [(Reference::Global, one, 0), (Reference::Call, one, 0)]
+        );
+        let cell = image.global(sites[0].0).expect("a global");
+        assert_eq!(image.text(cell.name), "f");
+        assert_eq!(image.writers(cell).count(), 1);
+        assert_eq!(image.global(sites[1].0), None);
+        assert_eq!(image.row().bound_by_name, 0);
+        // A solve that its limit ended gives no image.
+        assert!(matches!(
+            self::image(text, Some(Duration::ZERO)),
+            Err(ImageRefusal::Unfinished)
+        ));
+    }
+
+    #[test]
+    fn a_source_that_does_not_parse_binds_nothing_and_an_absent_one_is_open() {
+        let image = image("import bad\nimport gone\n", None).expect("a finished solve");
+        let main = ModuleId(0);
+        let read: Vec<_> = image
+            .sites(main)
+            .map(|(site, kind)| (kind, image.read(site)))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (Reference::Import, Some(Answer::Nothing)),
+                (Reference::Import, Some(Answer::Open)),
+            ]
+        );
+        assert_eq!(image.invalid(), ["bad".into()]);
+        assert_eq!(image.absent(), ["gone".into()]);
+    }
+
+    #[test]
+    fn member_probe_does_not_hide_an_explicit_absence() {
+        let optional = image("from ns import gone\n", None).unwrap();
+        assert!(optional.absent().is_empty());
+        for program in [
+            "from ns import gone\nimport ns.gone\n",
+            "import ns.gone\nfrom ns import gone\n",
+        ] {
+            let required = image(program, None).unwrap();
+            assert_eq!(required.absent(), ["ns.gone".into()]);
+        }
+    }
+
+    #[test]
+    fn a_plain_parent_stops_child_admission() {
+        struct Plain;
+        impl Sources for Plain {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                assert_ne!(
+                    name, "helper.child",
+                    "the finder must never see a masked child"
+                );
+                Program("import helper.child\n").load(name, usage)
+            }
+        }
+        let mut sources = Plain;
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        assert_eq!(solver.seal().unwrap().absent(), ["helper.child".into()]);
+    }
+
+    #[test]
+    fn a_package_with_no_source_has_no_body_and_gives_its_member() {
+        let image = image("import ns.child\n", None).expect("a finished solve");
+        let module = |name: &str| (image.modules()).find(|&module| image.name(module) == name);
+        let ns = module("ns").expect("the package");
+        let child = module("ns.child").expect("its member");
+        assert!(image.source(ns).is_none());
+        assert_eq!(image.sites(ns).count(), 0);
+        assert!(image.source(child).is_some());
+        // The import binds a module. With no such case the package is absent
+        // and so is each member: the import reads an open value.
+        assert!(matches!(
+            imports(&image, "__main__")[..],
+            [Some(Answer::One(Target::Module(_)))]
+        ));
+        assert!(image.absent().is_empty());
+    }
+
+    /// The imports of one module, in the order of the extent.
+    fn imports(image: &Image, name: &str) -> Vec<Option<Answer>> {
+        let module = (image.modules())
+            .find(|&module| image.name(module) == name)
+            .expect("the module");
+        image
+            .sites(module)
+            .filter(|row| row.1 == Reference::Import)
+            .map(|(site, _)| image.read(site))
+            .collect()
+    }
+
+    #[test]
+    fn a_held_native_slot_is_observed_once_in_either_arrival_order() {
+        use crate::flow::extent::Run;
+        let members = [
+            ("list", "__len__"),
+            ("dict", "__len__"),
+            ("list", "__iter__"),
+        ]
+        .map(|(owner, name)| NativeMember {
+            owner,
+            name,
+            computed: false,
+            definer: owner,
+        });
+        for owner_first in [true, false] {
+            let mut sources = Program("pass");
+            let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
+            let list = solver.object(Kind::Container, solver.words.list, NONE);
+            let slot = solver.words.len;
+            if owner_first {
+                solver.give(list);
+                solver.settle();
+            }
+            // Register the selector before any native effect hands
+            // the registry dictionary to unseen code.
+            solver.demand_native(slot, crate::flow::solve::NativeDemand::Slot);
+            solver.give(list);
+            solver.settle();
+            let names = || {
+                solver
+                    .report
+                    .unmodelled
+                    .iter()
+                    .map(|&id| solver.names.text(id))
+                    .collect::<Vec<_>>()
+            };
+            assert!(names().contains(&"list.__len__"));
+            assert!(!names().contains(&"dict.__len__"));
+            assert!(!names().contains(&"list.__iter__"));
+            solver.slot(STAR, slot, Run::default(), solver.void, NONE);
+            solver.settle();
+            assert!(
+                solver
+                    .report
+                    .unmodelled
+                    .iter()
+                    .any(|&name| solver.names.text(name) == "dict.__len__")
+            );
+        }
+    }
+
+    #[test]
+    fn one_dispatch_replays_effects_to_two_distinct_receivers() {
+        use crate::flow::extent::Run;
+        let mut sources = Program("a=1\nb=2\n");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let before = solver.called.len();
+        let dst = solver.value();
+        let name = solver.names.id("unknown_native");
+        let callable = solver.object(Kind::Native, name, NONE);
+        for at in [0, 1] {
+            let value = solver.value();
+            solver.add(value, callable);
+            let module = solver
+                .modules
+                .iter()
+                .position(|m| solver.names.text(m.name) == "__main__")
+                .unwrap() as u32;
+            solver.now = solver.modules[module as usize].region;
+            solver.statement(module, at, |solver| {
+                solver.call(value, Run::default(), dst, NONE);
+            });
+            solver.now = NONE;
+            solver.settle();
+            assert_eq!(solver.called.len(), before + 1);
+            assert!(solver.effects.sites().any(
+                |(source, cause)| source == Some((module, at)) && cause == ImportCause::Native
+            ));
+        }
+    }
+
+    #[test]
+    fn live_import_operands_survive_open_calls_without_loading_unrelated_text() {
+        use crate::flow::solve::WorkOrder;
+        let members = [
+            ("builtins", "__import__"),
+            ("builtins", "getattr"),
+            ("builtins", "vars"),
+            ("module", "__dict__"),
+            ("builtins", "print"),
+        ]
+        .map(|(owner, name)| NativeMember {
+            owner,
+            name,
+            computed: owner == "module",
+            definer: owner,
+        });
+        let programs = [
+            "import xml\n__import__('', vars(xml), None, ('dom',), 1)\n",
+            "import xml\n__import__('dom', vars(xml), level=1)\n",
+            "__import__('xml.dom', *())\n",
+            "__import__('xml.dom', **{})\n",
+            "class Loader:\n    def __init__(self,x): __import__(x)\nprint('bisect')\nLoader('xml.dom')\n",
+            "class Loader:\n    def load(self,x): return __import__(x)\nclass Child(Loader): pass\nprint('bisect')\nChild().load('xml.dom')\n",
+            "import importlib\nclass Loader:\n    def load(self,x): return importlib.import_module(x)\nprint('bisect')\nLoader().load('xml.dom')\n",
+            "names = ['xml.dom']\nprint('bisect')\nfor name in names: __import__(name)\n",
+            "from passer import apply\nfrom importlib import import_module as load\napply(load, '.dom')\n",
+            "def load(fn, x): return fn(x)\nprint('bisect')\nload(__import__, 'xml.dom')\n",
+            "import importlib\nclass Loader:\n    def __call__(self,x): return importlib.import_module(x)\nprint('bisect')\nLoader()('xml.dom')\n",
+            "import importlib\nprint('bisect')\nload = getattr(importlib, 'import_module')\nload('xml.dom')\n",
+            "print('bisect')\n__import__('xml', fromlist=['dom'])\n",
+            "import importlib\ndef call(x): return importlib.import_module(x)\ndef wrap(x): return x\nprint('bisect')\ncall(wrap('xml.dom'))\n",
+        ];
+        let mut failed = Vec::new();
+        for (case, &text) in programs.iter().enumerate() {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                let names: Vec<_> = image.modules().map(|m| image.name(m)).collect();
+                if !names.contains(&"xml.dom") || names.contains(&"bisect") {
+                    failed.push((case, order, names.join(" ")));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn required_support_must_exist_even_when_the_entry_does_not_import_it() {
+        for (name, why) in [
+            ("bad", RootRefusal::Invalid),
+            ("missing", RootRefusal::Absent),
+            ("ext", RootRefusal::Excluded),
+        ] {
+            let mut sources = Program("pass");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+            solver.support(&[name]);
+            solver.solve(&["__main__".into()]);
+            assert!(
+                matches!(solver.seal(),Err(ImageRefusal::MissingRoot(rejected,reason)) if rejected.as_ref()==name && reason==why)
+            );
+        }
+    }
+
+    #[test]
+    fn late_support_cannot_change_a_sealed_request() {
+        let mut sources = Program("pass");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        solver.support(&["helper"]);
+        assert!(matches!(solver.seal(), Err(ImageRefusal::Extended)));
+    }
+
+    #[test]
+    fn every_requested_root_must_be_admitted_before_sealing() {
+        for rejected in ["missing", "bad", "ext"] {
+            let mut sources = Program("pass");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+            solver.solve(&["__main__".into(), rejected.into()]);
+            assert!(solver.seal().is_err(), "sealed without {rejected}");
+        }
+    }
+
+    #[test]
+    fn a_failed_provider_stops_reads_and_cannot_publish_a_partial_image() {
+        struct ReadFault {
+            failed: bool,
+        }
+        impl Sources for ReadFault {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                assert!(!self.failed, "read after provider failure: {name}");
+                if name == "helper" {
+                    self.failed = true;
+                    return Load::Failed("source disappeared".into());
+                }
+                Program("import helper\nimport pkg\n").load(name, usage)
+            }
+        }
+        let mut sources = ReadFault { failed: false };
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        assert!(
+            matches!(solver.seal(),Err(ImageRefusal::SourceFailure{module,reason})
+            if &*module=="helper" && &*reason=="source disappeared")
+        );
+    }
+
+    #[test]
+    fn a_new_provider_cannot_replace_a_source_already_admitted() {
+        struct Replaced;
+        impl Sources for Replaced {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                if name == "ext" {
+                    return Load::Source(Loaded {
+                        source: Arc::new(
+                            ProgramSource::parse("pass\n", TargetMinor::Py315).unwrap(),
+                        ),
+                        is_package: false,
+                        id: if usage == Use::Import(MAIN) {
+                            SourceId(50)
+                        } else {
+                            SourceId(51)
+                        },
+                    });
+                }
+                Program("import helper\nimport ext\n").load(name, usage)
+            }
+        }
+        let mut source = Replaced;
+        let mut solver = Solver::new(&mut source, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        assert!(
+            matches!(solver.seal(),Err(ImageRefusal::ConflictingProvider(name)) if &*name=="ext")
+        );
+    }
+
+    #[test]
+    fn publication_requires_one_completed_solve() {
+        let mut sources = Program("pass\n");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        let _ = solver.finish();
+        assert!(matches!(solver.seal(), Err(ImageRefusal::Unfinished)));
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&[]);
+        assert!(matches!(solver.seal(), Err(ImageRefusal::Unfinished)));
+        let mut solver = Solver::new(
+            &mut sources,
+            &[],
+            SolveOptions {
+                limit: Some(Duration::ZERO),
+                ..SolveOptions::default()
+            },
+        );
+        let _ = solver.run("__main__");
+        assert!(matches!(solver.seal(), Err(ImageRefusal::Unfinished)));
+    }
+
+    #[test]
+    fn an_excessive_climb_never_loads_the_absolute_tail() {
+        let solved = image("import climb\n", None).unwrap();
+        assert!(!solved.modules().any(|id| solved.name(id) == "colorsys"));
+        assert_eq!(imports(&solved, "climb"), [Some(Answer::Nothing)]);
+    }
+
+    #[test]
+    fn a_lookup_as_key_comparison_has_finite_argument_identity() {
+        use crate::flow::solve::WorkOrder;
+        let members = [
+            ("object", "__hash__"),
+            ("dict", "get"),
+            ("builtins", "object"),
+        ]
+        .map(|(owner, name)| NativeMember {
+            owner,
+            name,
+            computed: false,
+            definer: owner,
+        });
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(
+                "table = {}\nclass K:\n    __hash__ = object.__hash__\n    __eq__ = table.get\ntable[K()] = K()\ntable.get(K())\n",
+            );
+            let mut solver = Solver::new(
+                &mut sources,
+                &members,
+                SolveOptions {
+                    limit: Some(Duration::from_secs(2)),
+                    order,
+                },
+            );
+            solver.solve(&["__main__".into()]);
+            assert!(!solver.report.unfinished);
+            // In the open image the table can escape before this call.
+            // Exercise the recursive transfer on an exact table too.
+            let table = solver.object(Kind::Container, solver.words.dict, NONE);
+            let input = solver.value();
+            solver.keyed(input, table, NONE);
+            let nested = *solver
+                .entry_keys
+                .iter()
+                .find(|&(_, &key)| key == input)
+                .expect("comparison argument")
+                .0;
+            let count = solver.entry_keys.len();
+            solver.keyed(nested, table, NONE);
+            assert_eq!(solver.entry_keys.len(), count);
+            assert!(!solver.entry_keys.is_empty());
+            assert!(
+                solver
+                    .entry_keys
+                    .values()
+                    .all(|key| !solver.entry_keys.contains_key(key))
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_kept_out_for_one_use_is_asked_for_again() {
+        // Only `helper` imports `ext`: the search keeps it out, the import
+        // raises and binds nothing, and the image lists the name.
+        let alone = image("import helper\n", None).expect("a finished solve");
+        assert_eq!(imports(&alone, "helper"), [Some(Answer::Nothing)]);
+        assert_eq!(alone.excluded(), ["ext".into()]);
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "import helper\nimport ext\nimport visitor\nimport ext.child\n",
+            "import ext.child\nimport ext\nimport visitor\nimport helper\n",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                let ext = image
+                    .modules()
+                    .find(|&module| image.name(module) == "ext")
+                    .unwrap();
+                assert_eq!(imports(&image, "helper"), [Some(Answer::Nothing)]);
+                assert_eq!(imports(&image, "visitor"), [Some(Answer::Nothing)]);
+                assert!(
+                    imports(&image, "__main__").contains(&Some(Answer::One(Target::Module(ext))))
+                );
+                assert!(image.modules().any(|m| image.name(m) == "ext.child"));
+                assert_eq!(image.excluded(), ["ext".into()]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_of_a_computed_name_is_a_site_of_the_image() {
+        // The run time gives the builtins their import function.
+        let members = [NativeMember {
+            owner: "builtins",
+            name: "__import__",
+            computed: false,
+            definer: "builtins",
+        }];
+        let unresolved = |text: &'static str| {
+            let mut sources = Program(text);
+            let options = SolveOptions::default();
+            let mut solver = Solver::new(&mut sources, &members, options);
+            solver.solve(&["__main__".to_owned()]);
+            let image = solver.seal().expect("a finished solve");
+            let main = (image.modules())
+                .find(|&module| image.name(module) == "__main__")
+                .expect("the module");
+            let source = image.source(main).expect("its source");
+            (image
+                .unlistable()
+                .iter()
+                .filter(|issue| issue.cause == ImportCause::Target)
+                .filter_map(|issue| issue.site.as_ref()))
+            .map(|&site| {
+                assert_eq!(site.module, main);
+                source.tree().source_key(image.site_node(site)).line
+            })
+            .collect::<Vec<_>>()
+        };
+        // The first call names one known text. No constant gives the name
+        // of the call in `load`: that call is the site.
+        let text = "__import__('helper')\n\ndef load(n):\n    return __import__(f'plug_{n}')\n\n\
+                    load('a')\n";
+        assert_eq!(unresolved(text), [4]);
+        assert_eq!(
+            unresolved("def load(n): return __import__('plug_' + n)\nload('a')\n"),
+            [1]
+        );
+        assert_eq!(
+            unresolved("names = ['helper']\n__import__(names[0])\n"),
+            [2]
+        );
+        assert!(unresolved("__import__('helper')\n").is_empty());
+    }
+
+    #[test]
+    fn an_open_relative_anchor_is_listed_even_with_a_known_child() {
+        for (program, owner, line) in [("import pkg\n", "pkg", 1), ("import own\n", "own", 2)] {
+            let survey = image(program, None).unwrap();
+            assert!(
+                survey
+                    .modules()
+                    .any(|m| survey.name(m) == format!("{owner}.child"))
+            );
+            assert!(
+                survey
+                    .unlistable()
+                    .iter()
+                    .any(|issue| issue.cause == ImportCause::Anchor
+                        && issue.site.is_some_and(|site| {
+                            survey.name(site.module) == owner
+                                && survey
+                                    .source(site.module)
+                                    .unwrap()
+                                    .tree()
+                                    .source_key(survey.site_node(site))
+                                    .line
+                                    == line
+                        }))
+            );
+        }
+    }
+
+    #[test]
+    fn a_seen_store_of_an_open_value_keeps_the_relative_import_site() {
+        let solved = image("import sent\n", None).unwrap();
+        let sites = solved
+            .unlistable()
+            .iter()
+            .filter(|issue| issue.cause == ImportCause::Anchor)
+            .filter_map(|issue| issue.site.as_ref())
+            .map(|&site| {
+                let source = solved.source(site.module).unwrap();
+                (
+                    solved.name(site.module),
+                    source.tree().source_key(solved.site_node(site)).line,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sites, [("sent", 4)]);
+    }
+
+    #[test]
+    fn creation_sites_do_not_prove_distinct_identity() {
+        for body in [
+            "def f():\n    a = (); b = ()\n    if a is b:\n        import colorsys\nf()\n",
+            "class A: pass\na = A()\nd = {}\na.__dict__ = d\nif a.__dict__ is d:\n    import colorsys\n",
+        ] {
+            let solved = image(body, None).unwrap();
+            assert!(
+                solved.modules().any(|m| solved.name(m) == "colorsys"),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_open_callable_keeps_known_arguments_in_both_work_orders() {
+        let members = [NativeMember {
+            owner: "builtins",
+            name: "__import__",
+            computed: false,
+            definer: "builtins",
+        }];
+        for newest_first in [false, true] {
+            let mut sources = Program(
+                "def load(n): return __import__(n)\nimport foreign\nforeign.publish(load)\n",
+            );
+            let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
+            solver.options.order = if newest_first {
+                crate::flow::solve::WorkOrder::Newest
+            } else {
+                crate::flow::solve::WorkOrder::Oldest
+            };
+            solver.solve(&["__main__".to_owned(), "caller".to_owned()]);
+            let solved = solver.seal().unwrap();
+            assert!(
+                solved.modules().any(|m| solved.name(m) == "helper"),
+                "newest first = {newest_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_escaped_importer_reaches_open_calls_before_and_after_its_store() {
+        let members = [NativeMember {
+            owner: "builtins",
+            name: "__import__",
+            computed: false,
+            definer: "builtins",
+        }];
+        for newest_first in [false, true] {
+            let mut sources =
+                Program("items = [__import__]\nitems[0]('helper')\nitems[0](f'plug_{__name__}')\n");
+            let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
+            solver.options.order = if newest_first {
+                crate::flow::solve::WorkOrder::Newest
+            } else {
+                crate::flow::solve::WorkOrder::Oldest
+            };
+            solver.solve(&["__main__".to_owned()]);
+            let solved = solver.seal().unwrap();
+            assert!(solved.modules().any(|m| solved.name(m) == "helper"));
+            let lines: Vec<_> = solved
+                .unlistable()
+                .iter()
+                .filter(|issue| issue.cause == ImportCause::Target)
+                .filter_map(|issue| issue.site.as_ref())
+                .map(|&site| {
+                    solved
+                        .source(site.module)
+                        .unwrap()
+                        .tree()
+                        .source_key(solved.site_node(site))
+                        .line
+                })
+                .collect();
+            assert_eq!(lines, [3]);
+        }
+    }
+
+    #[test]
+    fn a_source_import_callable_keeps_the_call_site() {
+        let solved = image(
+            "from importlib import import_module as load\nload('helper')\nload(f'plug_{__name__}')\n",
+            None,
+        )
+        .unwrap();
+        assert!(solved.modules().any(|m| solved.name(m) == "helper"));
+        assert!(
+            solved
+                .unlistable()
+                .iter()
+                // Without a source, `importlib` is open and so is its call.
+                .filter(|issue| matches!(issue.cause, ImportCause::Target | ImportCause::Open))
+                .filter_map(|issue| issue.site.as_ref())
+                .any(|&site| {
+                    solved.name(site.module) == "__main__"
+                        && solved
+                            .source(site.module)
+                            .unwrap()
+                            .tree()
+                            .source_key(solved.site_node(site))
+                            .line
+                            == 3
+                })
+        );
+    }
+
+    #[test]
+    fn the_first_module_is_asked_for_only_when_something_imports_it() {
+        let module = |image: &Image, name: &str| {
+            (image.modules())
+                .find(|&module| image.name(module) == name)
+                .expect("the module")
+        };
+        // The build starts the first module. Nothing asks for it by name.
+        let alone = image("import helper\n", None).expect("a finished solve");
+        assert!(!alone.asked(module(&alone, "__main__")));
+        assert!(alone.asked(module(&alone, "helper")));
+        // An import of the first module's own name is an ask.
+        let again = image("import __main__\n", None).expect("a finished solve");
+        assert!(again.asked(module(&again, "__main__")));
+        for text in ["pass", "import named_entry"] {
+            let mut sources = Program(text);
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+            solver.solve(&["named_entry".into()]);
+            let named = solver.seal().unwrap();
+            assert_eq!(named.asked(module(&named, "named_entry")), text != "pass");
+        }
+    }
+}

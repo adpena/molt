@@ -19,6 +19,8 @@ pub(crate) enum BackendCommand<'a> {
     Stdio,
     /// One typed input with independent program selectors and a shared host policy.
     Corpus,
+    /// One admitted program solved and emitted as a native object.
+    Image,
     /// `--daemon --socket PATH`: serve compile jobs on a Unix socket.
     #[cfg(molt_backend_daemon)]
     Daemon {

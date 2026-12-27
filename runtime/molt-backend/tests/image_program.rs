@@ -1,0 +1,192 @@
+//! Exercise the backend command before native code generation.
+#![allow(clippy::disallowed_methods)]
+#![cfg(all(feature = "native-backend", any(unix, windows)))]
+
+#[path = "support/backend_child.rs"]
+mod backend_child;
+
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use std::process::{Output, Stdio};
+
+fn request(cwd: &Path, program: &str) -> Value {
+    // A self-contained search root for negative command tests. These
+    // modules form a real startup cycle without reading the host's Lib.
+    let sdk = cwd.join("sdk");
+    fs::create_dir_all(&sdk).unwrap();
+    fs::write(sdk.join("builtins.py"), "import sys\n").unwrap();
+    fs::write(sdk.join("sys.py"), "import builtins\n").unwrap();
+    fs::write(sdk.join("_io.py"), "import sys\n").unwrap();
+    fs::write(cwd.join("app.py"), program).unwrap();
+    let object = cwd.join("hello.o");
+    json!({
+        "target_minor": 15, "version_micro": 2, "version_release": "final", "version_serial": 0,
+        "store": cwd, "output": {"object": object},
+        "filesystem": {
+            "cwd": cwd, "selectors": [{"kind":"file","value":"app.py"}],
+            "roots": [{"kind":"program","path":cwd},{"kind":"stdlib","path":sdk}], "search": [0,1],
+            "aliases": [], "external_packages": [], "explicit_roots": [], "core_roots": [],
+            "providers": [], "machinery_roots": [], "machinery_implementation": [],
+            "native_source_packages": [], "native_support": [], "assessments": [],
+            "canonical_imports": true, "diagnostic_authority": vec![0_u8; 32],
+            "normal_none_intrinsics": [0,0,0,0]
+        }
+    })
+}
+
+fn with_lib(mut request: Value) -> Value {
+    let release = "3.15.2";
+    let lib = Path::new(request["store"].as_str().unwrap()).join("Lib");
+    fs::create_dir_all(&lib).unwrap();
+    let fs = &mut request["filesystem"];
+    fs["roots"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"upstream","path":lib}));
+    fs["upstream_stdlib"] = json!({"release":release,"root":2});
+    request
+}
+
+fn refuse(request: &Value) -> Output {
+    let mut child = backend_child::backend_command(backend_child::backend_executable())
+        .arg("--image")
+        .env_remove("MOLT_RUNTIME_CALLABLE_SYMBOLS")
+        .env_remove("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let output_path = request["output"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert!(!Path::new(output_path).exists());
+    output
+}
+
+fn report(request: &Value) -> Value {
+    let output = refuse(request);
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "missing report: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[test]
+fn startup_needs_pinned_lib_and_runtime_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let req = request(&cwd, "print('hello')\n");
+    assert!(String::from_utf8_lossy(&refuse(&req).stderr).contains("pinned upstream CPython Lib"));
+    let mut ready = with_lib(req);
+    for output in [
+        json!({"object":cwd.join("hello.o")}),
+        json!({"rows":cwd.join("hello.rows")}),
+    ] {
+        ready["output"] = output;
+        let reply = report(&ready);
+        assert_eq!(reply["refusals"][0]["kind"], "runtime_entries", "{reply}");
+        assert!(reply["registry_rows"].as_u64().unwrap() > 0);
+    }
+}
+
+#[test]
+fn script_imports_identify_the_running_module_before_lowering() {
+    for statement in ["__import__(__name__)", "import __main__", "import app"] {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let reply = report(&with_lib(request(&cwd, statement)));
+        let kind = if statement == "import app" {
+            "entry_imported"
+        } else {
+            assert_eq!(reply["absent"], 0, "{reply}");
+            "runtime_entries"
+        };
+        assert_eq!(reply["refusals"][0]["kind"], kind, "{statement}: {reply}");
+    }
+}
+
+#[test]
+fn computed_import_requires_a_source_located_target() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let reply = report(&with_lib(request(&cwd, "__import__(__file__)\n")));
+    assert!(
+        reply["refusals"].as_array().unwrap().iter().any(|row| {
+            row["kind"] == "unlistable_import"
+                && row["detail"]["cause"] == "target"
+                && row["detail"]["site"]["module"] == "__main__"
+                && row["detail"]["site"]["source"]["line"] == 1
+        }),
+        "refusals {} app sites {:?}",
+        reply["refusals"],
+        reply["unlistable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["site"]["module"] == "__main__")
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn module_entry_cannot_skip_parent_initialization() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut req = with_lib(request(&cwd, ""));
+    fs::create_dir(cwd.join("pkg")).unwrap();
+    fs::write(cwd.join("pkg/__init__.py"), "print('parent')\n").unwrap();
+    fs::write(cwd.join("pkg/child.py"), "print('child')\n").unwrap();
+    req["filesystem"]["selectors"] = json!([{"kind":"module","value":"pkg.child"}]);
+    let output = refuse(&req);
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("does not initialize parent packages"),
+        "{message}"
+    );
+}
+
+#[test]
+fn external_import_requires_the_same_admission_in_either_order() {
+    let root = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let outside = external.path().canonicalize().unwrap();
+    fs::write(cwd.join("local.py"), "import third_party\n").unwrap();
+    fs::write(outside.join("third_party.py"), "value = 7\n").unwrap();
+    for program in ["import local, third_party\n", "import third_party, local\n"] {
+        let mut req = with_lib(request(&cwd, program));
+        let fs = &mut req["filesystem"];
+        fs["roots"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"external","path":outside}));
+        fs["search"] = json!([0, 3, 1]);
+        let denied = report(&req);
+        assert!(
+            denied["refusals"]
+                .to_string()
+                .contains("outside every admitted external package"),
+            "{}",
+            denied["refusals"]
+        );
+        req["filesystem"]["external_packages"] = json!(["third_party"]);
+        let admitted = report(&req);
+        assert_eq!(
+            admitted["refusals"][0]["kind"], "runtime_entries",
+            "{}",
+            admitted["refusals"]
+        );
+    }
+}

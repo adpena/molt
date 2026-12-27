@@ -7623,6 +7623,8 @@
         "--test",
         "generated_artifact_custody",
         "--test",
+        "image_program",
+        "--test",
         "ir_contract_validation",
         "--test",
         "generated_object_abi_link",

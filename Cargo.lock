@@ -2798,6 +2798,7 @@ dependencies = [
  "indexmap",
  "molt-codegen-abi",
  "molt-lang-obj-model",
+ "molt-python-codec",
  "molt-python-identity",
  "molt-python-text",
  "num-bigint 0.5.1",
