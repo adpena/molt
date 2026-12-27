@@ -864,25 +864,40 @@ def test_all_manifest_loaders_normalize_evaluation_errors(
         getattr(module, loader)(manifest)
 
 
-def test_required_stdlib_refuses_wrong_cohort_and_inconsistent_names(
+@pytest.mark.parametrize(
+    ("names", "packages"), [("modules", "packages"), ("submodules", "subpackages")]
+)
+def test_invalid_coverage_inventory_cannot_publish_success(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    names: str,
+    packages: str,
 ) -> None:
     module = check_stdlib_intrinsics
     data = json.loads(module.STDLIB_UNION_BASELINE.read_bytes())
     path = tmp_path / "baseline.json"
+    report = tmp_path / "audit.json"
+    doc = tmp_path / "audit.md"
+    doc.write_text("prior", encoding="utf-8")
     monkeypatch.setattr(module, "STDLIB_UNION_BASELINE", path)
+    monkeypatch.setattr(module, "AUDIT_DOC", doc)
+    monkeypatch.setattr(
+        sys, "argv", ["audit", "--update-doc", "--json-out", str(report)]
+    )
     for field, values in (
         ("versions", data["versions"][:-1]),
-        ("modules", []),
-        ("packages", ["absent_package"]),
-        ("subpackages", ["email.not_in_lib"]),
-        ("submodules", ["duplicate.member"] * 2),
-        ("submodules", [None]),
+        (names, []),
+        (names, [*data[names], data[names][0]]),
+        (names, [None]),
+        (packages, ["absent_package"]),
     ):
         path.write_text(json.dumps({**data, field: values}), encoding="utf-8")
-        with pytest.raises(RuntimeError, match="stdlib module baseline"):
-            module._load_required_stdlib()
+        report.write_text('{"ok":true}', encoding="utf-8")
+        assert module.main() == 1
+        payload = json.loads(report.read_bytes())
+        assert payload["ok"] is False and payload["analysis_complete"] is False
+        assert "stdlib module baseline" in payload["diagnostics"][0]["messages"][0]
+        assert doc.read_text(encoding="utf-8") == "prior"
 
 
 def test_report_publication_failure_is_not_a_success(

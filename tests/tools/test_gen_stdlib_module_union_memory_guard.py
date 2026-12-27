@@ -786,15 +786,22 @@ def test_generated_outputs_derive_every_supported_version(
         releases["3.12"] = (3, 12, 0, "final", 0)
 
 
-def test_pending_source_capture_does_not_admit_or_generate_target(
-    fixture_authority, monkeypatch
-):
+@pytest.fixture
+def two_pins(fixture_authority: Path) -> None:
     current = _snapshot()
     pending = _snapshot(
         python="3.15",
         tag="v3.15.0",
         revision="c" * 40,
-        entries=tuple(sorted((*current.lib_entries, "email/added.py"))),
+        header=tuple(line.replace('"email"', '"mailbox"') for line in FIXTURE_HEADER),
+        entries=(
+            "abc.py",
+            "mailbox/",
+            "mailbox/__init__.py",
+            "mailbox/added.py",
+            "mailbox/parts/",
+            "mailbox/parts/__init__.py",
+        ),
     )
     _write_pins(
         gen.PINS_PATH,
@@ -803,24 +810,63 @@ def test_pending_source_capture_does_not_admit_or_generate_target(
             "3.15": (pending.tag, pending.revision),
         },
     )
-    calls = []
+    calls: list[str] = []
 
-    def fetch(pin):
+    def fetch(pin: gen.CPythonSource) -> gen.SourceSnapshot:
         calls.append(pin.python)
         return {"3.12": current, "3.15": pending}[pin.python]
 
     assert gen.refresh_sources(fetch=fetch) == 0
     assert calls == ["3.12", "3.15"]
     assert tuple(gen.load_snapshot(gen.SNAPSHOT_PATH)) == ("3.12", "3.15")
+
+
+def test_admitted_union_uses_every_target_once(
+    two_pins: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gen, "DEFAULT_PYTHONS", ("3.12", "3.15"))
+    both = json.loads(gen.generated_outputs()[gen.OUT_PATH])
+    assert both == {
+        "versions": ["3.12", "3.15"],
+        "modules": sorted([*FIXTURE_NAMES, "mailbox"]),
+        "packages": sorted([*EXPECTED_PACKAGES, "mailbox"]),
+        "submodules": [
+            "asyncio.events",
+            "email.data.helper",
+            "email.mime",
+            "email.mime.text",
+            "mailbox.added",
+            "mailbox.parts",
+            "nsdir.mod",
+        ],
+        "subpackages": ["email.mime", "mailbox.parts"],
+    }
+
+
+def test_withdrawn_version_members_fail_offline_check(
+    two_pins: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with monkeypatch.context() as admitted:
+        admitted.setattr(gen, "DEFAULT_PYTHONS", ("3.12", "3.15"))
+        assert gen.main(["--write"]) == 0
+    stale = gen.OUT_PATH.read_bytes()
+    assert "mailbox.added" in json.loads(stale)["submodules"]
+    assert gen.main(["--check"]) == 1
+    assert f"stale: {gen.OUT_PATH}" in capsys.readouterr().err
+    assert gen.OUT_PATH.read_bytes() == stale
+    assert gen.main(["--write"]) == 0
+    assert "mailbox.added" not in json.loads(gen.OUT_PATH.read_bytes())["submodules"]
+    assert gen.main(["--check"]) == 0
+
+
+def test_pending_source_capture_does_not_admit_or_generate_target(
+    two_pins: None,
+) -> None:
     assert tuple(gen.pinned_snapshots(gen.DEFAULT_PYTHONS)) == ("3.12",)
     outputs = gen.generated_outputs()
     baseline = json.loads(outputs[gen.OUT_PATH])
     assert baseline["versions"] == ["3.12"]
-    assert "email.added" not in baseline["submodules"]
-    monkeypatch.setattr(gen, "DEFAULT_PYTHONS", ("3.12", "3.15"))
-    admitted = json.loads(gen.generated_outputs()[gen.OUT_PATH])
-    assert admitted["submodules"] == sorted([*baseline["submodules"], "email.added"])
-    monkeypatch.setattr(gen, "DEFAULT_PYTHONS", ("3.12",))
+    assert "mailbox.added" not in baseline["submodules"]
     assert gen.DEFAULT_PYTHONS == ("3.12",)
     gen.OUT_RELEASE_PATH.write_text(outputs[gen.OUT_RELEASE_PATH], encoding="utf-8")
     namespace = runpy.run_path(str(gen.OUT_RELEASE_PATH))
