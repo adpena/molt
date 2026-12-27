@@ -1584,7 +1584,9 @@ def test_landings_and_postsubmit_run_apart_and_each_repins_to_newest_main(
     runners = {"run": queue.cmd_queue_run, "postsubmit": queue.cmd_queue_postsubmit}
 
     def repin(args, argv):
-        assert queue._runner_lock_free(paths), "controller handoff retained runner lock"
+        assert queue._runner_lock_free(paths.runner_lock), (
+            "controller handoff retained runner lock"
+        )
         events.append(f"repin-{argv[1]}-{published}")
         return runners[argv[1]](
             argparse.Namespace(
@@ -10126,14 +10128,16 @@ def test_land_static_only_runs_static_gates_and_skips_the_try_run(
 def _postsubmit_starts(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Every landing starts the postsubmit runner (HF-937); a test records it
     instead of spawning a runner against its scratch remote."""
-    from tools import molt_dev_queue
-
     started: list[Path] = []
-    monkeypatch.setattr(
-        molt_dev_queue,
-        "_start_postsubmit",
-        lambda _paths, repo, _args: started.append(repo),
-    )
+    detach = molt_dev.cmd_detached_run
+
+    def launch(args: argparse.Namespace) -> int:
+        if args.name.startswith("postsubmit-"):
+            started.append(Path(args.cwd))
+            return EXIT_OK
+        return detach(args)
+
+    monkeypatch.setattr(molt_dev, "cmd_detached_run", launch)
     return started
 
 
@@ -17603,48 +17607,21 @@ def test_queue_withdraw_closes_pending_requests_only_between_batches(
     assert queue.pending(paths) == [] and started == []
 
 
-def test_runner_liveness_probes_never_read_each_other_as_a_runner(
-    drv, tmp_path, monkeypatch
-):
-    from tools import molt_dev_queue as queue
-
-    paths = queue.QueuePaths(
-        tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
-    )
-    paths.root.mkdir(parents=True)
-    spawned = []
-    monkeypatch.setattr(drv, "cmd_detached_run", lambda args: spawned.append(args))
-    args = drv.build_parser().parse_args(["queue", "run", "--repo", str(tmp_path)])
-    # A `land --wait` poller holds its probe: a runner still starts.
-    poller = drv._try_acquire_file_lock(paths.runner_lock, shared=True)
-    assert poller is not None
-    try:
-        queue._start_queue_runner(paths, tmp_path, args)
-    finally:
-        drv._release_file_lock(poller)
-    assert len(spawned) == 1
-    # A runner (or a withdrawal) holds it exclusively: none starts.
-    runner = drv._try_acquire_file_lock(paths.runner_lock)
-    assert runner is not None
-    try:
-        queue._start_queue_runner(paths, tmp_path, args)
-    finally:
-        drv._release_file_lock(runner)
-    assert len(spawned) == 1
-
-
-def test_a_probe_never_sends_a_runner_away(drv, tmp_path, monkeypatch):
+def test_a_probe_never_sends_a_runner_away(
+    drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import molt.file_locks as file_locks
     from tools import molt_dev_queue as queue
 
-    paths = queue.QueuePaths(
-        tmp_path / "landing-queue", tmp_path / "sandbox", tmp_path / "data/evidence"
-    )
-    paths.root.mkdir(parents=True)
-    # A `land --wait` poller holds its shared probe as a runner starts, and
-    # lets go between the runner's polls.
-    probe = drv._try_acquire_file_lock(paths.runner_lock, shared=True)
+    paths = queue.QueuePaths(tmp_path, tmp_path, tmp_path)
+    args = drv.build_parser().parse_args(["queue", "run", "--repo", str(tmp_path)])
+    spawned = []
+    monkeypatch.setattr(drv, "cmd_detached_run", spawned.append)
+    lock = paths.runner_lock
+    probe = drv._try_acquire_file_lock(lock, shared=True)
     assert probe is not None
+    queue._start_queue_runner(paths, tmp_path, args)
+    assert len(spawned) == 1
     real_try = file_locks._try_acquire_file_lock
     attempts = []
 
@@ -17652,7 +17629,7 @@ def test_a_probe_never_sends_a_runner_away(drv, tmp_path, monkeypatch):
         handle = real_try(path, **kwargs)
         # The patch is process-global: count only the runner lock, so another
         # thread's unrelated lock in this worker cannot add an attempt.
-        if Path(path) == paths.runner_lock:
+        if Path(path) == lock:
             attempts.append(handle is not None)
             if len(attempts) == 1:
                 drv._release_file_lock(probe)
@@ -17661,16 +17638,18 @@ def test_a_probe_never_sends_a_runner_away(drv, tmp_path, monkeypatch):
     monkeypatch.setattr(
         file_locks, "_try_acquire_file_lock", probe_ends_after_the_first_try
     )
-    handle = queue._take_runner_lock(paths)
+    handle = queue._take_runner_lock(lock)
     assert handle is not None and attempts == [False, True]
     drv._release_file_lock(handle)
     monkeypatch.setattr(file_locks, "_try_acquire_file_lock", real_try)
     # A runner holds it for the whole wait: the next one stands aside.
     monkeypatch.setattr(queue, "RUNNER_LOCK_WAIT_S", 0.1)
-    runner = drv._try_acquire_file_lock(paths.runner_lock)
+    runner = drv._try_acquire_file_lock(lock)
     assert runner is not None
     try:
-        assert queue._take_runner_lock(paths) is None
+        queue._start_queue_runner(paths, tmp_path, args)
+        assert len(spawned) == 1
+        assert queue._take_runner_lock(lock) is None
     finally:
         drv._release_file_lock(runner)
 
@@ -20346,10 +20325,59 @@ def test_superseded_results_never_advance_green_or_publish_red(
     assert queue.last_green(molt_dev.Git(repo)) == newest
 
 
-def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_postsubmit_resumes_only_after_farm_closure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    _postsubmit_starts: list[Path],
 ) -> None:
-    from tools import molt_dev_queue as queue
+    from tools import molt_dev_queue as queue, trunk_loop
+
+    _init_repo(tmp_path)
+    paths = queue.QueuePaths(tmp_path / "queue", tmp_path, tmp_path / "evidence")
+    paths.root.mkdir()
+    record = tmp_path / "run.json"
+    hold = queue.PostsubmitHold(queue.PostsubmitCustody.FARM, record, "lost", "cancel")
+    queue.write_exact(paths.postsubmit_hold, hold.record())
+    monkeypatch.setattr(queue, "queue_paths", lambda _repo: paths)
+    args = argparse.Namespace(
+        repo=str(tmp_path), recent=1, remote="origin", branch="main"
+    )
+
+    def check(blocked: bool) -> None:
+        queue._start_postsubmit(paths, tmp_path, args)
+        assert _postsubmit_starts == ([] if blocked else [tmp_path])
+        assert queue.cmd_queue_status(args) == EXIT_OK
+        assert ("postsubmit_hold" in json.loads(capsys.readouterr().out)) == blocked
+        assert queue.PostsubmitHold.read(paths) == hold  # Only the writer may clear it.
+
+    check(True)  # The referenced record is unavailable.
+    queue.write_exact(record, {"state": "launched"})
+    with trunk_loop.collector_lease(record):
+        pass
+    check(True)  # A departed collector cannot prove worker closure.
+    with trunk_loop.collector_lease(record):
+        queue.write_exact(record, {"state": "cancelled"})
+        check(True)
+    # A simultaneous status probe must not look like a live collector.
+    reader = molt_dev._try_acquire_file_lock(
+        tmp_path / trunk_loop.COLLECTOR_LEASE, shared=True
+    )
+    assert reader is not None
+    try:
+        check(False)
+    finally:
+        molt_dev._release_file_lock(reader)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupted: bool,
+    _postsubmit_starts: list[Path],
+) -> None:
+    from tools import molt_dev_queue as queue, trunk_loop
 
     _init_repo(tmp_path)
     older = _commit_file(tmp_path, "first", "a\n", "first publication")
@@ -20368,8 +20396,20 @@ def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
     ) -> queue.PostsubmitStatus:
         attempted.append(git.rev_parse(ref))
         if attempted == [older]:
+            if interrupted:
+                run = tmp_path / "run.json"
+                hold = queue.PostsubmitHold(
+                    queue.PostsubmitCustody.FARM, run, "lost", "cancel"
+                )
+                queue.write_exact(paths.postsubmit_hold, hold.record())
+                with trunk_loop.collector_lease(run):
+                    queue.write_exact(run, {"state": "cancelled"})
             _git(tmp_path, "update-ref", ref, newest)
             queue._start_postsubmit(paths, tmp_path, args)
+            assert not _postsubmit_starts  # The old writer still owns the lock.
+            if interrupted:
+                return queue.PostsubmitStatus.CUSTODY_BLOCKED
+        assert queue.PostsubmitHold.read(paths) is None
         return queue.PostsubmitStatus.INCONCLUSIVE
 
     def repin(args: argparse.Namespace, argv: list[str]) -> int:

@@ -204,6 +204,16 @@ A queued landing starts the postsubmit runner, and since HF-937 a fast landing
 does too, after its push is confirmed (`molt_dev_queue._start_postsubmit`): main
 took hundreds of fast landings while postsubmit last ran on 2026-11-16.
 
+A custody hold outlives its writer. A publication and `queue status`
+both check whether the hold still blocks work. A farm hold requires a
+cancelled, collected or vanished run and an observed release of the
+collector lease. A guard hold requires a fresh check of sandbox readers.
+Missing farm evidence keeps the hold. Two liveness probes can share a
+read lock. Only an exclusive writer can clear the hold, after checking
+again. If custody clears while a writer is finishing, the writer checks
+for a missed publication after releasing the lock. Closure permits
+another attempt and says nothing about its verdict.
+
 Each postsubmit start also requests the instruction signal for main's head
 (`_request_instruction_signal`, HF-222 F1): a detached, single-flight worker
 counts the tip on the Intel Mac mini and writes its verdict to the
