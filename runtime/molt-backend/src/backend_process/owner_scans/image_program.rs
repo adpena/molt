@@ -130,12 +130,7 @@ impl Startup {
         for row in PYTHON_BUILTIN_CALLABLES {
             if row.since_minor <= i64::from(minor.minor()) {
                 providers.push(row.python_module);
-                members.push(NativeMember {
-                    owner: BUILTINS_MODULE_NAME,
-                    name: row.python_name,
-                    computed: false,
-                    definer: row.python_module,
-                });
+                members.push(NativeMember::callable(row.python_name));
             }
         }
         providers.sort_unstable();
@@ -609,6 +604,9 @@ struct Report {
     runtime_entries: usize,
     /// The back end: the admitted document to one object.
     publish_us: u64,
+    /// Actual object producer. Rows and failed admission have no producer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codegen: Option<crate::backend_process::origin::CodegenOrigin>,
     /// The memory of this process at the end of each stage.
     memory: Vec<Memory>,
     open_import_sites: usize,
@@ -735,7 +733,13 @@ fn publish(
     match program {
         Ok(program) => {
             let started = Instant::now();
-            let symbols = RuntimeCallableSymbols::capture(&resources.environment);
+            let symbols =
+                RuntimeCallableSymbols::try_capture(&resources.environment).map_err(|error| {
+                    report
+                        .refusals
+                        .push(Refusal::RuntimeEntries(error.to_string()));
+                    io::Error::other("runtime callable admission failed")
+                })?;
             let Some(entries) = symbols.admitted().filter(|set| !set.is_empty()) else {
                 report.refusals.push(Refusal::RuntimeEntries(
                     "missing or empty admitted runtime callable symbols".into(),
@@ -775,7 +779,7 @@ fn publish(
                 }
                 ImageDestination::Object(_) => {
                     let staged = staged.into_temp_path();
-                    emit_backend_target(
+                    let artifact = emit_backend_target(
                         BackendTargetEmitRequest {
                             document,
                             output_path: Some(
@@ -787,10 +791,10 @@ fn publish(
                                 target_triple: None,
                                 output_kind: crate::backend_process::NativeArtifactKind::Object,
                             }),
-                            capture_origin: false,
                         },
                         resources,
                     )?;
+                    report.codegen = Some(artifact.codegen);
                     staged
                 }
             };

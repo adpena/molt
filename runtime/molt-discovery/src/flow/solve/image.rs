@@ -185,6 +185,10 @@ pub enum ImageRefusal {
     /// The caller attempted to change the request after solving began.
     Extended,
     ConflictingProvider(Box<str>),
+    ConflictingMember {
+        owner: Box<str>,
+        name: Box<str>,
+    },
     MissingRoot(Box<str>, RootRefusal),
     SourceFailure {
         module: Box<str>,
@@ -293,6 +297,12 @@ impl Solver<'_> {
         match self.completion {
             Completion::Fresh | Completion::Running => return Err(ImageRefusal::Unfinished),
             Completion::Extended => return Err(ImageRefusal::Extended),
+            Completion::ConflictingMember(owner, name) => {
+                return Err(ImageRefusal::ConflictingMember {
+                    owner: self.names.text(owner).into(),
+                    name: self.names.text(name).into(),
+                });
+            }
             Completion::ConflictingProvider(name) => {
                 return Err(ImageRefusal::ConflictingProvider(
                     self.names.text(name).into(),
@@ -925,7 +935,9 @@ mod tests {
 
     use super::*;
     use crate::TargetMinor;
-    use crate::flow::solve::{Load, Loaded, NativeMember, SolveOptions, SourceId, Sources, Use};
+    use crate::flow::solve::{
+        Load, Loaded, NativeMember, NativeRead, SolveOptions, SourceId, Sources, Use,
+    };
 
     /// A program of a few modules, and builtins with no name. A module with
     /// no source binds an open value, and every global read continues in the
@@ -1024,12 +1036,7 @@ mod tests {
         ] {
             // The in-memory builtins source is empty. Supply the callable
             // that produces the module mapping, as the interpreter does.
-            let members = [NativeMember {
-                owner: "builtins",
-                name: "globals",
-                computed: false,
-                definer: "builtins",
-            }];
+            let members = [NativeMember::callable("globals")];
             let mut sources = Program(text);
             let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
             solver.solve(&["__main__".to_owned()]);
@@ -1064,21 +1071,15 @@ mod tests {
     #[test]
     fn a_known_name_reaches_its_import_in_both_work_orders() {
         use crate::flow::solve::WorkOrder;
-        let row = |owner, name, computed, definer| NativeMember {
-            owner,
-            name,
-            computed,
-            definer,
-        };
         let members = [
-            row("list", "__class__", true, "object"),
-            row("str", "__class__", true, "object"),
-            row("type", "__name__", true, "type"),
-            row("type", "__or__", false, "type"),
-            row("type", "mro", false, "type"),
-            row("builtins", "list", false, "builtins"),
-            row("builtins", "locals", false, "builtins"),
-            row("builtins", "print", false, "builtins"),
+            descriptor("list", "__class__", "object"),
+            descriptor("str", "__class__", "object"),
+            descriptor("type", "__name__", "type"),
+            method("type", "__or__", "type"),
+            method("type", "mro", "type"),
+            NativeMember::callable("list"),
+            NativeMember::callable("locals"),
+            NativeMember::callable("print"),
         ];
         for text in [
             witness!("native_instance_class_identity"),
@@ -1205,12 +1206,23 @@ mod tests {
         solver.seal()
     }
 
-    const IMPORTER: [NativeMember<'static>; 1] = [NativeMember {
-        owner: "builtins",
-        name: "__import__",
-        computed: false,
-        definer: "builtins",
-    }];
+    const IMPORTER: [NativeMember<'static>; 1] = [NativeMember::callable("__import__")];
+
+    fn method(
+        owner: &'static str,
+        name: &'static str,
+        definer: &'static str,
+    ) -> NativeMember<'static> {
+        NativeMember::attribute(owner, name, NativeRead::Method(definer))
+    }
+
+    fn descriptor(
+        owner: &'static str,
+        name: &'static str,
+        definer: &'static str,
+    ) -> NativeMember<'static> {
+        NativeMember::attribute(owner, name, NativeRead::Descriptor(definer))
+    }
 
     #[test]
     fn admitted_members_carry_runtime_imports_to_calls_and_escapes() {
@@ -1219,26 +1231,15 @@ mod tests {
         let root = RuntimeRoot::Copyreg.name();
         // A list inherits the two descriptors from object. Reading an
         // ordinary descriptor binds it. Only a call or escape activates it.
-        let member = |owner, name| NativeMember {
-            owner,
-            name,
-            computed: false,
-            definer: "object",
-        };
+        let member = |owner, name| method(owner, name, "object");
         let members = [
             member("list", "__reduce__"),
             member("list", "__reduce_ex__"),
             member("object", "__reduce__"),
             member("object", "__reduce_ex__"),
             member("object", "__new__"),
-            NativeMember {
-                name: "print",
-                ..IMPORTER[0]
-            },
-            NativeMember {
-                name: "object",
-                ..IMPORTER[0]
-            },
+            NativeMember::callable("print"),
+            NativeMember::callable("object"),
         ];
         let reduce = Some(("object.__reduce__", root));
         let extended = Some(("object.__reduce_ex__", root));
@@ -1280,20 +1281,100 @@ mod tests {
     }
 
     #[test]
+    fn a_join_of_native_results_retains_each_implementation() {
+        use crate::flow::extent::Run;
+        use crate::flow::solve::{NativeDemand, WorkOrder};
+        use molt_codegen_abi::RuntimeRoot;
+        // CPython 3.15: set defines its own reduction, tuple inherits it.
+        let mut members = [("tuple", "object"), ("set", "set")]
+            .map(|(owner, definer)| method(owner, "__reduce__", definer));
+        for reverse in [false, true] {
+            if reverse {
+                members.reverse();
+            }
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                for escaped in [true, false] {
+                    let mut sources = Program("pass");
+                    let mut solver =
+                        Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                    solver.solve(&["__main__".into()]);
+                    let value = solver.object(Kind::Container, solver.words.result, NONE);
+                    let name = solver.names.id("__reduce__");
+                    if escaped {
+                        solver.give(value);
+                        solver.demand_native(name, NativeDemand::Slot);
+                    } else {
+                        solver.slot(value, name, Run::default(), solver.void, NONE);
+                    }
+                    solver.settle();
+                    let image = solver.seal().unwrap();
+                    assert!(
+                        image
+                            .native_imports()
+                            .eq([("object.__reduce__", RuntimeRoot::Copyreg.name())]),
+                        "reverse={reverse}, {order:?}, escaped={escaped}"
+                    );
+                    assert!(
+                        image
+                            .open_natives()
+                            .iter()
+                            .any(|n| n.as_ref() == "set.__reduce__")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_definition_has_one_read_mode_before_solving() {
+        use crate::flow::solve::WorkOrder;
+        let a = method("list", "__reduce__", "object");
+        let b = descriptor("tuple", "__reduce__", "object");
+        for members in [[a, b], [b, a]] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program("pass");
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.observe_natives();
+                solver.support(&["builtins"]);
+                solver.solve(&["__main__".into()]);
+                assert!(solver.modules.is_empty());
+                assert!(
+                    matches!(solver.seal(), Err(ImageRefusal::ConflictingMember{owner,name})
+                    if &*owner == "object" && &*name == "__reduce__")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_partial_native_base_cannot_prove_an_unlisted_name_is_absent() {
+        use crate::flow::solve::Constraint;
+        let mut sources = Program("pass");
+        let members = [method("object", "__reduce__", "object")];
+        let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let base = solver.unique(Kind::Native, solver.words.object, NONE);
+        let dst = solver.value();
+        let bases = solver.only(base);
+        solver.watch(
+            bases,
+            Constraint::Inherit {
+                name: solver.words.new,
+                dst,
+            },
+        );
+        solver.settle();
+        assert!(solver.sets.contains(solver.root(dst), STAR));
+    }
+
+    #[test]
     fn an_inherited_member_alone_survives_an_open_receiver() {
         use crate::flow::solve::WorkOrder;
         use molt_codegen_abi::RuntimeRoot;
         let members = [
-            NativeMember {
-                owner: "list",
-                name: "__reduce__",
-                computed: false,
-                definer: "object",
-            },
-            NativeMember {
-                name: "print",
-                ..IMPORTER[0]
-            },
+            method("list", "__reduce__", "object"),
+            NativeMember::callable("print"),
         ];
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
             let mut sources = Program("a = print(42)\na = []\na.__reduce__()");
@@ -1346,16 +1427,8 @@ mod tests {
             None,
         ] {
             let members = [
-                NativeMember {
-                    owner: "list",
-                    name: "__reduce__",
-                    computed: false,
-                    definer: "object",
-                },
-                NativeMember {
-                    name: "print",
-                    ..IMPORTER[0]
-                },
+                method("list", "__reduce__", "object"),
+                NativeMember::callable("print"),
             ];
             for (program, required) in [
                 (
@@ -1700,12 +1773,7 @@ mod tests {
             ("dict", "__len__"),
             ("list", "__iter__"),
         ]
-        .map(|(owner, name)| NativeMember {
-            owner,
-            name,
-            computed: false,
-            definer: owner,
-        });
+        .map(|(owner, name)| method(owner, name, owner));
         for owner_first in [true, false] {
             let mut sources = Program("pass");
             let mut solver = Solver::new(&mut sources, &members, SolveOptions::default());
@@ -1778,18 +1846,12 @@ mod tests {
     fn live_import_operands_survive_open_calls_without_loading_unrelated_text() {
         use crate::flow::solve::WorkOrder;
         let members = [
-            ("builtins", "__import__"),
-            ("builtins", "getattr"),
-            ("builtins", "vars"),
-            ("module", "__dict__"),
-            ("builtins", "print"),
-        ]
-        .map(|(owner, name)| NativeMember {
-            owner,
-            name,
-            computed: owner == "module",
-            definer: owner,
-        });
+            IMPORTER[0],
+            NativeMember::callable("getattr"),
+            NativeMember::callable("vars"),
+            descriptor("module", "__dict__", "module"),
+            NativeMember::callable("print"),
+        ];
         let programs = [
             "import xml\n__import__('', vars(xml), None, ('dom',), 1)\n",
             "import xml\n__import__('dom', vars(xml), level=1)\n",
@@ -1956,16 +2018,10 @@ mod tests {
     fn a_lookup_as_key_comparison_has_finite_argument_identity() {
         use crate::flow::solve::WorkOrder;
         let members = [
-            ("object", "__hash__"),
-            ("dict", "get"),
-            ("builtins", "object"),
-        ]
-        .map(|(owner, name)| NativeMember {
-            owner,
-            name,
-            computed: false,
-            definer: owner,
-        });
+            method("object", "__hash__", "object"),
+            method("dict", "get", "dict"),
+            NativeMember::callable("object"),
+        ];
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
             let mut sources = Program(
                 "table = {}\nclass K:\n    __hash__ = object.__hash__\n    __eq__ = table.get\ntable[K()] = K()\ntable.get(K())\n",
@@ -2033,6 +2089,48 @@ mod tests {
                 );
                 assert!(image.modules().any(|m| image.name(m) == "ext.child"));
                 assert_eq!(image.excluded(), ["ext".into()]);
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_operations_keep_closed_names_and_real_callbacks() {
+        use crate::flow::solve::WorkOrder;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (text, imports_helper, closed) in [
+                ("def f(arg=1): pass", false, true),
+                ("def f(arg=-1): pass", false, true),
+                ("def f(arg=-(1 + ~4)): pass", false, true),
+                ("__import__('he' + ('lp' + 'er'))", true, true),
+                (
+                    "class X:\n    def __neg__(self): import helper\n-X()",
+                    true,
+                    false,
+                ),
+                (
+                    "class X:\n    def __radd__(self, other): import helper\n1 + X()",
+                    true,
+                    false,
+                ),
+            ] {
+                let mut source = Program(text);
+                let mut solver =
+                    Solver::new(&mut source, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert_eq!(
+                    image.modules().any(|module| image.name(module) == "helper"),
+                    imports_helper,
+                    "{text}, {order:?}"
+                );
+                if closed {
+                    assert!(
+                        image.open_natives().is_empty(),
+                        "{text}, {order:?}: {:?}",
+                        image.open_natives()
+                    );
+                    assert!(image.unlistable().is_empty(), "{text}, {order:?}");
+                }
             }
         }
     }

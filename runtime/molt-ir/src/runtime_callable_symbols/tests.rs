@@ -167,8 +167,27 @@ fn request_workers_share_admission_and_next_request_readmits_bytes() {
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(again.admitted(), Some(&expected));
     }
+    // Infallible consumers still stop on bad selected input.
+    assert!(
+        std::panic::catch_unwind(|| RuntimeCallableSymbols::capture(&file.environment())).is_err()
+    );
     let next = file.environment();
-    assert!(std::panic::catch_unwind(|| RuntimeCallableSymbols::capture(&next)).is_err());
+    let Err(first_failure) = RuntimeCallableSymbols::try_capture(&next) else {
+        panic!("a missing file cannot be admitted");
+    };
+    assert!(matches!(
+        first_failure,
+        RuntimeCallableAdmissionError::Read { .. }
+    ));
+    std::fs::write(&file.0, SYMBOLS).unwrap();
+    assert!(
+        matches!(RuntimeCallableSymbols::try_capture(&next), Err(second)
+        if std::ptr::eq(first_failure, second))
+    );
+    assert_eq!(
+        RuntimeCallableSymbols::capture(&file.environment()).admitted(),
+        Some(&expected)
+    );
 }
 
 #[test]

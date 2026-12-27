@@ -13,8 +13,10 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 import ast
 from pathlib import Path
+from typing import NamedTuple
 import re
 import sys
+import tomllib
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -24,11 +26,6 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-try:
-    import tomllib  # Python 3.11+
-except ModuleNotFoundError:
-    import tomli as tomllib  # type: ignore[no-redef]
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -36,6 +33,7 @@ from tools.wasm_abi_gen.intrinsic_availability import (  # noqa: E402
     IntrinsicAvailability,
     load_intrinsic_availability,
 )
+from tools.gen_runtime_names import load_names  # noqa: E402
 from tools.generator_io import (  # noqa: E402
     display_path,
     generator_main,
@@ -61,28 +59,44 @@ RUNTIME_CARGO_TOML = ROOT / "runtime/molt-runtime/Cargo.toml"
 RUNTIME_ABI_TOML = ROOT / "runtime/runtime_abi.toml"
 
 
-def _non_runtime_callable_intrinsics() -> frozenset[str]:
-    """Raw compiler primitives that never become Python function objects.
+class _Registry(NamedTuple):
+    """One ABI snapshot for both sides of module registry admission."""
 
-    Every other intrinsic is a runtime callable, so the runtime callable
-    catalog (HF-881) holds its typed identity under its symbol.
-    """
+    non_callable: frozenset[str]
+    names: Mapping[str, str]
+    declarations: Mapping[str, tuple[str, ...]]
+    methods: Mapping[str, str]
+    callers: Mapping[str, list[str]]
+    roots_fingerprint: int
+    manifest_fingerprint: int
+
+
+def _registry(entries: list[IntrinsicEntry]) -> _Registry:
     data = tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))
-    return frozenset(data.get("non_runtime_callable_intrinsic", ()))
-
-
-def runtime_root_declarations() -> dict[str, tuple[str, ...]]:
-    """Loader dependencies of compiled and runtime-dispatched entries."""
-    data = tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))
-    declarations = {}
+    names = load_names()
+    declarations: dict[str, tuple[str, ...]] = {}
+    methods: dict[str, str] = {}
     for kind in ("import", "runtime_callable"):
         for item in data[kind]:
-            if "runtime_roots" not in item:
-                continue
-            roots = item["runtime_roots"]
             symbol = item["name"]
             if kind == "import":
                 symbol = item.get("runtime_name", f"molt_{symbol}")
+            if "object_member" in item:
+                member = item["object_member"]
+                if (
+                    kind != "runtime_callable"
+                    or "runtime_roots" not in item
+                    or not isinstance(member, str)
+                    or member not in names
+                    or member in methods.values()
+                ):
+                    raise ValueError(
+                        f"invalid or duplicate rooted object method {symbol}: {member}"
+                    )
+                methods[symbol] = member
+            if "runtime_roots" not in item:
+                continue
+            roots = item["runtime_roots"]
             if (
                 not isinstance(roots, list)
                 or not roots
@@ -99,14 +113,25 @@ def runtime_root_declarations() -> dict[str, tuple[str, ...]]:
             if symbol in declarations:
                 raise ValueError(f"{symbol}: runtime roots declared twice")
             declarations[symbol] = tuple(roots)
-    return dict(sorted(declarations.items()))
-
-
-def declared_runtime_roots() -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            {root for roots in runtime_root_declarations().values() for root in roots}
-        )
+    declarations = dict(sorted(declarations.items()))
+    callers: dict[str, list[str]] = {}
+    for symbol, targets in declarations.items():
+        for root in targets:
+            callers.setdefault(root, []).append(symbol)
+    # Bind the public selector too. Identical root sets can dispatch differently.
+    roots_payload = "\n".join(
+        f"{symbol}\t{','.join(targets)}\t{names[methods[symbol]] if symbol in methods else ''}"
+        for symbol, targets in declarations.items()
+    )
+    manifest = "".join(f"{e.name}\t{e.symbol}\t{e.arity}\n" for e in entries)
+    return _Registry(
+        frozenset(data.get("non_runtime_callable_intrinsic", ())),
+        names,
+        declarations,
+        methods,
+        dict(sorted(callers.items())),
+        _fingerprint(roots_payload),
+        _fingerprint(manifest),
     )
 
 
@@ -633,7 +658,7 @@ def _append_leaf_resolver_arm(
 def _leaf_function_path_prefix(
     mod_name: str,
     symbol: str,
-    leaf: dict[str, object],
+    leaf: Mapping[str, object],
 ) -> str:
     path_prefixes = leaf.get("path_prefixes")
     if path_prefixes is None:
@@ -662,7 +687,7 @@ def _leaf_function_path_prefix(
     return best[1]
 
 
-def _leaf_resolver_output(mod_name: str, leaf: dict[str, object]) -> Path:
+def _leaf_resolver_output(mod_name: str, leaf: Mapping[str, object]) -> Path:
     output = leaf["output"]
     if not isinstance(output, Path):
         raise TypeError(f"leaf resolver output for {mod_name!r} must be a Path")
@@ -672,7 +697,7 @@ def _leaf_resolver_output(mod_name: str, leaf: dict[str, object]) -> Path:
 def _render_leaf_resolver_module(
     mod_name: str,
     symbols: list[str],
-    leaf: dict[str, object],
+    leaf: Mapping[str, object],
 ) -> str:
     lines: list[str] = []
     lines.append("// @generated by tools/gen_intrinsics.py. DO NOT EDIT.\n")
@@ -693,7 +718,7 @@ def _render_leaf_resolver_module(
 
 
 def _render_leaf_facade_resolver_module(
-    leaf: dict[str, object],
+    leaf: Mapping[str, object],
     cfg_gate: str,
 ) -> str:
     crate_path = str(leaf["crate_path"])
@@ -900,22 +925,9 @@ def _fingerprint(payload: str) -> int:
     return int.from_bytes(hashlib.sha256(payload.encode()).digest()[:8], "little")
 
 
-def _manifest_fingerprints(entries: list[IntrinsicEntry]) -> tuple[int, int]:
-    """The RuntimeRoot and intrinsic-manifest fingerprints. The compiler
-    stamps both into the module registry header; registry install refuses a
-    runtime whose fingerprints differ (bedrock design §13 D6)."""
-    roots = "\n".join(
-        f"{symbol}\t{','.join(targets)}"
-        for symbol, targets in runtime_root_declarations().items()
-    )
-    manifest = "".join(
-        f"{entry.name}\t{entry.symbol}\t{entry.arity}\n" for entry in entries
-    )
-    return _fingerprint(roots), _fingerprint(manifest)
-
-
 def _render_generated_rs(
     entries: list[IntrinsicEntry],
+    registry: _Registry,
 ) -> tuple[dict[Path, str], tuple[Path, ...]]:
     """Render ``generated.rs`` and its resolver tree as unformatted Rust.
 
@@ -990,7 +1002,7 @@ def _render_generated_rs(
     lines.append("}\n\n")
     lines.append("/// Ordered by public lookup name for the shared resolver.\n")
     lines.append("pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[\n")
-    non_callable = _non_runtime_callable_intrinsics()
+    non_callable = registry.non_callable
     for entry in sorted(entries, key=lambda entry: entry.name):
         lines.append("    IntrinsicSpec {\n")
         lines.append(f'        name: "{entry.name}",\n')
@@ -1018,7 +1030,7 @@ def _render_generated_rs(
     lines.append("pub(crate) use molt_codegen_abi::INTRINSIC_MANIFEST_FINGERPRINT;\n")
 
     sources[OUT_RS] = "".join(lines)
-    sources[OUT_RUNTIME_ROOTS_RS] = _render_runtime_roots_rs(entries)
+    sources[OUT_RUNTIME_ROOTS_RS] = _render_runtime_roots_rs(registry)
     return sources, owned_dirs
 
 
@@ -1034,97 +1046,28 @@ def runtime_root_variant(name: str) -> str:
     return "".join(parts)
 
 
-def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
+def _render_runtime_roots_rs(registry: _Registry) -> str:
     """The ``RuntimeRoot`` enum, shared by the runtime and its satellite
     crates through molt-codegen-abi (bedrock design §13 D6, IC6)."""
-    roots = declared_runtime_roots()
-    declarations = runtime_root_declarations()
-    variants = [runtime_root_variant(root) for root in roots]
-    if len(set(variants)) != len(variants):
-        raise ValueError(f"runtime roots collide as RuntimeRoot variants: {roots}")
-    declared_by = {
-        root: [symbol for symbol, declared in declarations.items() if root in declared]
-        for root in roots
-    }
-    roots_fingerprint, manifest_fingerprint = _manifest_fingerprints(entries)
+    variants = {root: runtime_root_variant(root) for root in registry.callers}
+    if len(set(variants.values())) != len(variants):
+        raise ValueError(f"runtime roots collide as RuntimeRoot variants: {variants}")
     lines = [
         "// @generated by tools/gen_intrinsics.py from runtime/runtime_abi.toml\n",
         "// DO NOT EDIT BY HAND.\n\n",
-        "/// A module the runtime imports by typed identity: the sorted union of\n",
-        "/// the ABI's `runtime_roots` declarations. The module registry\n",
-        "/// marks each root's row with this index; the runtime never imports a\n",
-        "/// root by its spelled name.\n",
-        "#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]\n",
-        "#[repr(u8)]\n",
-        "pub enum RuntimeRoot {\n",
+        f"pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x{registry.roots_fingerprint:016x};\n",
+        f"pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x{registry.manifest_fingerprint:016x};\n\n",
+        "runtime_roots! {\n",
     ]
-    for index, variant in enumerate(variants):
-        lines.append(f"    {variant} = {index},\n")
-    lines.append("}\n\n")
-    lines.append("impl RuntimeRoot {\n")
-    lines.append(f"    pub const COUNT: usize = {len(roots)};\n")
-    lines.append("    pub const ALL: [RuntimeRoot; Self::COUNT] = [\n")
-    for variant in variants:
-        lines.append(f"        RuntimeRoot::{variant},\n")
-    lines.append("    ];\n\n")
-    lines.append("    /// The module name the registry row carries.\n")
-    lines.append("    pub const fn name(self) -> &'static str {\n")
-    lines.append("        match self {\n")
-    for root, variant in zip(roots, variants):
-        lines.append(f'            RuntimeRoot::{variant} => "{root}",\n')
-    lines.append("        }\n    }\n\n")
-    lines.append("    /// The runtime entries whose Rust bodies import this root.\n")
-    lines.append("    pub const fn declared_by(self) -> &'static [&'static str] {\n")
-    lines.append("        match self {\n")
-    for root, variant in zip(roots, variants):
-        names = ", ".join(f'"{name}"' for name in declared_by[root])
-        lines.append(f"            RuntimeRoot::{variant} => &[{names}],\n")
-    lines.append("        }\n    }\n\n")
-    lines.append("    pub const fn index(self) -> u8 {\n        self as u8\n    }\n\n")
-    lines.append("    pub const fn from_index(index: u8) -> Option<RuntimeRoot> {\n")
-    lines.append("        if (index as usize) < Self::COUNT {\n")
-    lines.append("            Some(Self::ALL[index as usize])\n")
-    lines.append("        } else {\n            None\n        }\n    }\n}\n\n")
-    lines.append(
-        "/// Stamped into the module registry header; install refuses a runtime\n"
-        "/// whose loader dependencies differ.\n"
-    )
-    lines.extend(
-        (
-            f"pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x{roots_fingerprint:016x};\n",
-            "/// Registry installation checks this against the runtime manifest.\n",
-            f"pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x{manifest_fingerprint:016x};\n",
-        )
-    )
-    methods = {
-        row["name"]: row["object_member"]
-        for row in tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))[
-            "runtime_callable"
-        ]
-        if "object_member" in row
-    }
-    lines.append("impl crate::RuntimeCallable {\n")
-    for symbol, member in methods.items():
-        if symbol not in declarations or not member.isidentifier():
-            raise ValueError(f"invalid rooted object method {symbol}: {member}")
-        lines.append(
-            f"pub const {symbol.upper()}_MEMBER: crate::NameId = crate::NameId::{member};\n"
-        )
-    lines.append(
-        "pub const ROOTED_OBJECT_METHODS: &'static [(crate::NameId, Self)] = &[\n"
-    )
-    for symbol in methods:
-        lines.append(f"(Self::{symbol.upper()}_MEMBER, Self::{symbol}),\n")
-    lines.append("];\n")
-    lines.append(
-        "pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {\nmatch self {\n"
-    )
-    for symbol, targets in declarations.items():
-        targets_rs = ", ".join(
-            f"RuntimeRoot::{runtime_root_variant(root)}" for root in targets
-        )
-        lines.append(f"Self::{symbol} => &[{targets_rs}],\n")
-    lines.append("_ => &[],\n}\n}\n}\n")
+    for root, callers in registry.callers.items():
+        lines.append(f'    {variants[root]} => "{root}" [{", ".join(callers)}],\n')
+    lines.append("}\n\nruntime_imports! {\n")
+    for symbol, targets in registry.declarations.items():
+        roots = ", ".join(variants[root] for root in targets)
+        member = registry.methods.get(symbol)
+        selector = f" as {symbol.upper()}_MEMBER {member}" if member else ""
+        lines.append(f"    {symbol} => [{roots}]{selector},\n")
+    lines.append("}\n")
     return "".join(lines)
 
 
@@ -1167,7 +1110,9 @@ def _render_intrinsic_names_rs(entries: list[IntrinsicEntry]) -> str:
     return "\n".join(lines)
 
 
-def _render_intrinsic_symbols_py(entries: list[IntrinsicEntry]) -> str:
+def _render_intrinsic_symbols_py(
+    entries: list[IntrinsicEntry], registry: _Registry
+) -> str:
     lines: list[str] = []
     lines.append(
         "# @generated by tools/gen_intrinsics.py from "
@@ -1196,25 +1141,24 @@ def _render_intrinsic_symbols_py(entries: list[IntrinsicEntry]) -> str:
         if entry.argument_binder is not None:
             lines.append(f'    "{entry.name}",\n')
     lines.append("})\n\n\n")
-    roots_fingerprint, manifest_fingerprint = _manifest_fingerprints(entries)
     lines.append(
         "# The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).\n"
     )
-    names = declared_runtime_roots()
+    names = registry.callers
     roots = ", ".join(f'"{root}"' for root in names) + ("," if len(names) == 1 else "")
     lines.append(f"RUNTIME_ROOTS: tuple[str, ...] = ({roots})\n")
     lines.append(
         "# The roots each declaring runtime entry's Rust body imports.\n"
         "INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {\n"
     )
-    for symbol, declared_roots in runtime_root_declarations().items():
+    for symbol, declared_roots in registry.declarations.items():
         declared = ", ".join(f'"{root}"' for root in declared_roots)
         comma = "," if len(declared_roots) == 1 else ""
         lines.append(f'    "{symbol}": ({declared}{comma}),\n')
     lines.append("}\n")
-    lines.append(f"RUNTIME_ROOTS_FINGERPRINT = 0x{roots_fingerprint:016x}\n")
+    lines.append(f"RUNTIME_ROOTS_FINGERPRINT = 0x{registry.roots_fingerprint:016x}\n")
     lines.append(
-        f"INTRINSIC_MANIFEST_FINGERPRINT = 0x{manifest_fingerprint:016x}\n\n\n"
+        f"INTRINSIC_MANIFEST_FINGERPRINT = 0x{registry.manifest_fingerprint:016x}\n\n\n"
     )
     lines.append("def intrinsic_runtime_symbol_name(name: str) -> str:\n")
     lines.append("    signature = INTRINSIC_SIGNATURES.get(name)\n")
@@ -1386,8 +1330,9 @@ def generated_outputs() -> dict[Path, str]:
     public_type_getters = _render_public_type_getters()
     _validate_symbols(entries, public_type_getters)
     _validate_declared_features(_RUNTIME_AVAILABILITY)
-    rust_sources, owned_dirs = _render_generated_rs(entries)
-    public_rs, public_py = _render_public_objects(entries)
+    registry = _registry(entries)
+    rust_sources, owned_dirs = _render_generated_rs(entries, registry)
+    public_rs, public_py = _render_public_objects(entries, registry)
     rust_sources[OUT_PUBLIC_RS] = public_rs
     rust_sources[OUT_INTRINSIC_NAMES_RS] = _render_intrinsic_names_rs(entries)
     rust_sources.update(public_type_getters)
@@ -1404,7 +1349,7 @@ def generated_outputs() -> dict[Path, str]:
         _RUNTIME_AVAILABILITY
     )
     outputs[OUT_PYI] = _render_pyi(raw)
-    outputs[OUT_INTRINSIC_SYMBOLS_PY] = _render_intrinsic_symbols_py(entries)
+    outputs[OUT_INTRINSIC_SYMBOLS_PY] = _render_intrinsic_symbols_py(entries, registry)
     outputs[OUT_PUBLIC_PY] = ruff_format_source(public_py, path=OUT_PUBLIC_PY)
     outputs.update(_render_publication_sites())
     outputs[POSIX_PROVIDER] = _replace_region(
@@ -1513,11 +1458,11 @@ def _render_posix_inventory() -> tuple[str, str]:
     return "".join(rust), "".join(python)
 
 
-def _render_public_objects(entries: list[IntrinsicEntry]) -> tuple[str, str]:
-    from tools.gen_runtime_names import load_names
-
+def _render_public_objects(
+    entries: list[IntrinsicEntry], registry: _Registry
+) -> tuple[str, str]:
     objects = load_public_objects()
-    name_ids = {spelling: identity for identity, spelling in load_names().items()}
+    name_ids = {spelling: identity for identity, spelling in registry.names.items()}
     rust = [
         "// @generated by tools/gen_intrinsics.py. DO NOT EDIT.\n",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",

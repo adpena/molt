@@ -201,18 +201,85 @@ impl Solver<'_> {
     }
 
     fn expose_member(&mut self, owner: u32, name: u32, demand: NativeDemand) {
-        let Some(&(computed, definer)) = self.natives.get(&(owner, name)) else {
-            return;
-        };
-        // Getting an ordinary method only binds it. A descriptor or
-        // dispatched protocol slot can execute immediately. Its result
-        // and the source effect are already open at the requesting site.
-        if !computed && demand == NativeDemand::Attribute {
-            return;
+        self.each_member(owner, name, |this, read| {
+            let Some(read) = read else {
+                return;
+            };
+            if matches!(read, NativeRead::Method(_)) && demand == NativeDemand::Attribute {
+                return;
+            }
+            let native = this.member_name(read, name);
+            this.reach(native);
+            this.report.unmodelled.insert(native);
+        });
+    }
+
+    /// A union is a query over its alternatives, never a synthetic class
+    /// populated by the last table row. Visit distinct definitions once, in
+    /// domain order. A missing alternative keeps the open effect.
+    fn each_member(
+        &mut self,
+        owner: u32,
+        name: u32,
+        mut visit: impl FnMut(&mut Self, Option<NativeRead<u32>>),
+    ) {
+        if owner == self.words.result {
+            let containers = [
+                self.words.list,
+                self.words.dict,
+                self.words.set_,
+                self.words.tuple,
+            ];
+            self.visit_union(containers, name, false, visit);
+        } else if owner == self.words.constant {
+            // ANY also represents values outside the source scalar domain.
+            self.visit_union(self.scalar_owners, name, true, visit);
+        } else {
+            let row = self.natives.get(&(owner, name)).copied();
+            visit(self, row);
         }
-        let native = self.member_name(definer, name, computed);
-        self.reach(native);
-        self.report.unmodelled.insert(native);
+    }
+
+    fn visit_union<const N: usize>(
+        &mut self,
+        owners: [u32; N],
+        name: u32,
+        mut unknown: bool,
+        mut visit: impl FnMut(&mut Self, Option<NativeRead<u32>>),
+    ) {
+        let mut seen = [None; N];
+        for (index, ty) in owners.into_iter().enumerate() {
+            let row = self.natives.get(&(ty, name)).copied();
+            if row.is_none() {
+                unknown = true;
+            } else if !seen[..index].contains(&row) {
+                seen[index] = row;
+                visit(self, row);
+            }
+        }
+        if unknown {
+            visit(self, None);
+        }
+    }
+
+    pub(super) fn store_native(&mut self, object: u32, name: u32, src: u32, from: u32) {
+        let owner = self.native_type(object);
+        self.each_member(owner, name, |this, read| {
+            let native = match read {
+                Some(NativeRead::Method(_)) => return,
+                Some(read) => this.member_name(read, name),
+                None => this.words.unmodelled,
+            };
+            let arguments = this.pass(&[(Pass::Positional, src)]);
+            this.native(native, object, arguments, this.void, from);
+        });
+    }
+
+    pub(super) fn loader(&mut self, native: u32) -> &mut Loader {
+        self.runtime_imports.entry(native).or_insert_with(|| {
+            RuntimeCallable::importing(self.names.text(native))
+                .map_or(Loader::Unrooted, Loader::Pending)
+        })
     }
 
     /// The modules that the runtime loads for `native` are live.
@@ -220,16 +287,14 @@ impl Solver<'_> {
         if let Some(observed) = &mut self.observed {
             observed.insert(native);
         }
-        let Some(roots) = self.runtime_imports.get_mut(&native) else {
+        let state = self.loader(native);
+        let Loader::Pending(callable) = *state else {
             return;
         };
-        if roots.is_empty() {
-            return;
-        }
-        // Consume before resolving. A provider may request the same entry.
-        let roots = std::mem::take(roots);
+        // Mark active before resolving. A provider may request this entry.
+        *state = Loader::Active;
         let outer = std::mem::replace(&mut self.rooted, native);
-        for root in roots {
+        for root in callable.runtime_roots() {
             let name = self.names.id(root.name());
             if !self.require_root(name, Use::Native) {
                 break;
@@ -281,10 +346,10 @@ impl Solver<'_> {
         from: u32,
     ) -> bool {
         let rows = self.arguments[arguments.range()].to_vec();
-        if let Some(&(_, member)) = self.parts.get(&native)
+        if let Some(&(read, member)) = self.parts.get(&native)
             && receiver != NONE
         {
-            if self.computed.contains(&native) {
+            if matches!(read, NativeRead::Descriptor(_)) {
                 return rows.is_empty() && self.fact(receiver, member, dst);
             }
             return match self.kind[receiver as usize] {
@@ -707,44 +772,37 @@ impl Solver<'_> {
         dst: u32,
         from: u32,
     ) -> Given {
-        let row = self.natives.get(&(owner, name)).copied();
         let arguments = match action {
             MemberUse::Read => Run::default(),
             MemberUse::Invoke(arguments) => arguments,
         };
-        let Some((computed, definer)) = row else {
-            return self.native(self.words.unmodelled, receiver, arguments, dst, from);
-        };
-        let native = self.member_name(definer, name, computed);
-        if computed || matches!(action, MemberUse::Invoke(_)) {
-            self.native(native, receiver, arguments, dst, from)
-        } else {
-            let constant = receiver != NONE
-                && matches!(self.kind[receiver as usize], Kind::Constant | Kind::Any);
-            let receiver = if constant { ANY } else { receiver };
-            let method = self.unique(Kind::Native, native, receiver);
-            self.add(dst, method)
-        }
+        self.each_member(owner, name, |this, read| {
+            let Some(read) = read else {
+                this.native(this.words.unmodelled, receiver, arguments, dst, from);
+                return;
+            };
+            let native = this.member_name(read, name);
+            if matches!(read, NativeRead::Descriptor(_)) || matches!(action, MemberUse::Invoke(_)) {
+                this.native(native, receiver, arguments, dst, from);
+            } else {
+                let constant = receiver != NONE
+                    && matches!(this.kind[receiver as usize], Kind::Constant | Kind::Any);
+                let receiver = if constant { ANY } else { receiver };
+                let method = this.unique(Kind::Native, native, receiver);
+                this.add(dst, method);
+            }
+        });
+        Given::to(dst)
     }
 
-    pub(super) fn member_name(&mut self, owner: u32, name: u32, computed: bool) -> u32 {
-        let text = format!("{}.{}", self.names.text(owner), self.names.text(name));
-        let id = self.names.id(&text);
-        self.parts.insert(id, (owner, name));
-        if computed {
-            self.computed.insert(id);
-        }
-        id
-    }
-
-    /// The native type of `object` is a listed one that lacks `name`.
-    pub(super) fn lacks(&self, object: u32, name: u32) -> bool {
-        let owner = self.native_type(object);
-        !matches!(
-            self.kind[object as usize],
-            Kind::Instance | Kind::Class | Kind::Module
-        ) && self.native_types.contains(&owner)
-            && !self.natives.contains_key(&(owner, name))
+    pub(super) fn member_name(&mut self, read: NativeRead<u32>, name: u32) -> u32 {
+        let (NativeRead::Method(owner) | NativeRead::Descriptor(owner)) = read;
+        *self.qualified.entry((owner, name)).or_insert_with(|| {
+            let text = format!("{}.{}", self.names.text(owner), self.names.text(name));
+            let id = self.names.id(&text);
+            self.parts.insert(id, (read, name));
+            id
+        })
     }
 
     pub(super) fn native_type(&self, object: u32) -> u32 {

@@ -342,6 +342,13 @@ struct Builder<'a> {
     at: NodeId,
 }
 
+/// An exact literal can feed another operation without creating a
+/// provisional value or a dynamic dispatch in the discovery graph.
+enum Operand {
+    Literal(NodeId, Scalar),
+    Emitted(u32),
+}
+
 enum Place {
     Open,
     Local(u32),
@@ -1749,10 +1756,34 @@ impl Builder<'_> {
         self.slot(value, "__repr__", &[]);
     }
 
+    fn materialize(&mut self, operand: Operand) -> u32 {
+        match operand {
+            Operand::Emitted(value) => value,
+            Operand::Literal(node, scalar) => {
+                let saved = std::mem::replace(&mut self.at, node);
+                let value = self.constant(scalar);
+                self.at = saved;
+                value
+            }
+        }
+    }
+
     fn expression(&mut self, node: NodeId) -> u32 {
+        let operand = self.operand(node);
+        self.materialize(operand)
+    }
+
+    fn operand(&mut self, node: NodeId) -> Operand {
         let tree = self.tree;
         let saved = std::mem::replace(&mut self.at, node);
         let value = match tree.node(node) {
+            Node::Constant { value } => {
+                if let Some(value) = value.scalar() {
+                    self.at = saved;
+                    return Operand::Literal(node, value);
+                }
+                self.any()
+            }
             Node::BoolOp { op, values } => {
                 let dst = self.value();
                 let region = self.region;
@@ -1775,13 +1806,29 @@ impl Builder<'_> {
                 self.assign(*target, src);
                 src
             }
-            Node::BinOp { left, right, .. } => {
-                let left = self.expression(*left);
-                let right = self.expression(*right);
+            Node::BinOp { left, op, right } => {
+                let left = self.operand(*left);
+                let right = self.operand(*right);
+                if *op == ruff_python_ast::Operator::Add
+                    && let (Operand::Literal(_, a), Operand::Literal(_, b)) = (&left, &right)
+                    && let Some(result) = a.fold_add(b)
+                {
+                    self.at = saved;
+                    return Operand::Literal(node, result);
+                }
+                let left = self.materialize(left);
+                let right = self.materialize(right);
                 self.binary(left, node, right, false)
             }
             Node::UnaryOp { op, operand } => {
-                let src = self.expression(*operand);
+                let input = self.operand(*operand);
+                if let Operand::Literal(_, scalar) = &input
+                    && let Some(result) = scalar.fold_unary(*op)
+                {
+                    self.at = saved;
+                    return Operand::Literal(node, result);
+                }
+                let src = self.materialize(input);
                 match op {
                     UnaryOp::Not => {
                         let dst = self.value();
@@ -1948,7 +1995,6 @@ impl Builder<'_> {
                 let parts = self.expressions(values.iter().copied());
                 self.construct(SyntaxMember::Template, &parts)
             }
-            Node::Constant { value } => self.literal(value.scalar()),
             Node::Attribute { value, attr, .. } => {
                 let object = self.expression(*value);
                 let name = self.names.id(attr);
@@ -1978,7 +2024,7 @@ impl Builder<'_> {
             }
         };
         self.at = saved;
-        value
+        Operand::Emitted(value)
     }
 
     fn display(&mut self, kind: &str, elements: &[NodeId]) -> u32 {

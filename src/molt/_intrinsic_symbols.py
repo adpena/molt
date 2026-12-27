@@ -2400,7 +2400,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_select_poll": ("select",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0xba4d67df47b3c333
+RUNTIME_ROOTS_FINGERPRINT = 0xfaa0db09b8f4b41c
 INTRINSIC_MANIFEST_FINGERPRINT = 0x351a38b96a012143
 
 
