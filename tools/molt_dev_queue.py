@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from threading import Event
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, assert_never
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -68,7 +68,7 @@ from molt.pytest_junit import PytestFailure
 from molt.dx import storage_path
 from molt.exact_json import read_exact, write_exact
 from molt import process_model
-from molt.file_locks import FileLockTimeout
+from molt.file_locks import FileLockTimeout, _FileLockHandle
 from tools.driver_errors import (
     EXIT_FAIL,
     EXIT_OK,
@@ -187,22 +187,27 @@ class PostsubmitHold:
             data["action"],
         )
 
+    @classmethod
+    def blocking(cls, paths: QueuePaths) -> PostsubmitHold | None:
+        """Probe custody without consuming the writer's durable hold."""
+        hold = cls.read(paths)
+        return hold if hold is not None and not hold.resolved(paths) else None
+
     def resolved(self, paths: QueuePaths) -> bool:
         match self.kind:
             case PostsubmitCustody.GUARD:
                 return _postsubmit_custody_blocker(paths.postsubmit_sandbox) is None
             case PostsubmitCustody.FARM:
-                from tools.trunk_loop import LeaseState, RunState, lease_state, read_run
+                from tools import trunk_loop as farm
 
-                return (
-                    read_run(self.path)["state"]
-                    in {
-                        RunState.CANCELLED,
-                        RunState.COLLECTED,
-                        RunState.VANISHED,
-                    }
-                    and lease_state(self.path) is LeaseState.RELEASED
-                )
+                try:
+                    return (
+                        farm.read_run(self.path)["state"] in farm.CLOSED_WORKER_STATES
+                        and farm.lease_state(self.path) is farm.LeaseState.RELEASED
+                    )
+                except (OSError, ValueError):
+                    # Missing or unreadable observations cannot prove closure.
+                    return False
         assert_never(self.kind)
 
 
@@ -1613,10 +1618,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         case PostsubmitStatus.INCONCLUSIVE:
             _warn(f"postsubmit inconclusive at {head}: {error}; receipt {receipt}")
         case PostsubmitStatus.CUSTODY_BLOCKED:
-            assert hold is not None
-            _warn(
-                f"postsubmit custody blocked at {hold.path}: {hold.reason}; {hold.action}"
-            )
+            _warn(f"postsubmit paused at {head}, receipt {receipt}")
         case _:
             assert_never(state)
     return state
@@ -2449,7 +2451,7 @@ def cmd_land(args: argparse.Namespace) -> int:
             else f"precheck passed for {git.short(head)}; nothing queued"
         )
         return EXIT_OK
-    if args.candidate_controller and not _runner_lock_free(paths):
+    if args.candidate_controller and not _runner_lock_free(paths.runner_lock):
         # A running runner is main's pinned controller: it would take this
         # request and refuse the candidate's own plan, so queue nothing.
         _fail(
@@ -2478,35 +2480,26 @@ def cmd_land(args: argparse.Namespace) -> int:
     return _await_landing(paths, request.id)
 
 
-def _runner_lock_free(paths: QueuePaths) -> bool:
-    """No runner holds the runner lock. The probe takes it shared, so probes
-    from ``land``, ``land --wait`` and ``withdraw`` never read each other as a
-    runner; only a runner's or a withdrawal's exclusive hold does."""
+def _runner_lock_free(lock: Path) -> bool:
+    """A shared liveness probe excludes writers, never another probe."""
     drv = _driver()
-    probe = drv._try_acquire_file_lock(paths.runner_lock, shared=True)
+    probe = drv._try_acquire_file_lock(lock, shared=True)
     if probe is None:
         return False
     drv._release_file_lock(probe)
     return True
 
 
-#: A liveness probe holds the runner lock shared for an instant; a runner
-#: holds it for a whole batch. Waiting this long tells the two apart.
 RUNNER_LOCK_WAIT_S = 2.0
 
 
-def _take_runner_lock(paths: QueuePaths) -> Any:
-    """The runner lock held exclusively, or None while a runner holds it.
-
-    A bare try would read a probe's instant as a runner: a runner starting
-    between batches would exit with requests still queued, and a withdrawal
-    would refuse with no batch running.
-    """
+def _take_runner_lock(lock: Path) -> _FileLockHandle | None:
+    """Wait out brief shared probes so no publication loses its only writer."""
     try:
         return _driver()._acquire_file_lock(
-            paths.runner_lock,
+            lock,
             timeout_s=RUNNER_LOCK_WAIT_S,
-            timeout_message="a landing runner holds the runner lock",
+            timeout_message=f"a runner holds {lock}",
         )
     except FileLockTimeout:
         return None
@@ -2519,13 +2512,20 @@ def _driver_path(driver: ModuleType) -> Path:
     return Path(source).resolve()
 
 
-def _start_queue_runner(paths, repo: Path, args: argparse.Namespace) -> None:
+def _runner_args(
+    args: argparse.Namespace, command: Literal["run", "postsubmit"]
+) -> list[str]:
+    return ["queue", command, "--remote", args.remote, "--branch", args.branch]
+
+
+def _start_queue_runner(
+    paths: QueuePaths, repo: Path, args: argparse.Namespace
+) -> None:
     """Start a runner unless one holds the runner lock; the lock decides."""
     drv = _driver()
-    if not _runner_lock_free(paths):
+    if not _runner_lock_free(paths.runner_lock):
         _ok("a landing runner is active; it takes this request")
         return
-    # A unique name: a runner that is exiting never blocks the next one.
     name = "runner-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     if args.candidate_controller:
         source = _driver_path(drv).parents[1]
@@ -2571,14 +2571,9 @@ def _start_queue_runner(paths, repo: Path, args: argparse.Namespace) -> None:
                 paths.runners / name,
                 [
                     *runner_prefix,
-                    "queue",
-                    "run",
+                    *_runner_args(args, "run"),
                     "--repo",
                     str(repo),
-                    "--remote",
-                    args.remote,
-                    "--branch",
-                    args.branch,
                     "--candidate-controller",
                 ],
                 cwd=repo,
@@ -2588,26 +2583,25 @@ def _start_queue_runner(paths, repo: Path, args: argparse.Namespace) -> None:
         _ok(f"candidate runner {name!r} spawned from {controller.root}: pid {pid}")
         _ok(f"runner evidence: {paths.runners / name} (run.log/rc)")
         return
+    _detach_runner(paths, repo, args, name, "run")
+
+
+def _detach_runner(
+    paths: QueuePaths,
+    repo: Path,
+    args: argparse.Namespace,
+    name: str,
+    command: Literal["run", "postsubmit"],
+) -> None:
+    drv = _driver()
     detached = drv.build_parser().parse_args(
         [
-            "detached-run",
-            "--name",
-            name,
-            "--state-dir",
-            str(paths.runners),
-            "--cwd",
-            str(repo),
-            "--",
-            # The driver itself: this module is a library, not an entry point.
+            *("detached-run", "--name", name, "--state-dir", str(paths.runners)),
+            *("--cwd", str(repo), "--"),
             *python_command(str(_driver_path(drv))),
-            "queue",
-            "run",
+            *_runner_args(args, command),
             "--repo",
             str(repo),
-            "--remote",
-            args.remote,
-            "--branch",
-            args.branch,
         ]
     )
     drv.cmd_detached_run(detached)
@@ -2625,7 +2619,7 @@ def _runner_exited_without(paths: QueuePaths, request_id: str) -> Path | None:
     """
     if not (paths.requests / f"{request_id}.json").is_file():
         return None
-    if not _runner_lock_free(paths):
+    if not _runner_lock_free(paths.runner_lock):
         return None
     runners = sorted(paths.runners.iterdir()) if paths.runners.is_dir() else []
     if not runners:
@@ -2937,31 +2931,31 @@ def _after_landing(
     return True
 
 
-def cmd_queue_run(args: argparse.Namespace) -> int:
-
-    drv = _driver()
+def _runner_context(args: argparse.Namespace) -> tuple[Git, QueuePaths, str]:
+    """Admit the controller once. Each sandbox owns its Python environment."""
     repo = Path(args.repo).resolve()
-    git = drv.Git(repo)
     paths = queue_paths(repo)
     paths.root.mkdir(parents=True, exist_ok=True)
     controller = integration_controller(args)
-    # The runner serves every lane: the sandbox's gates use the sandbox's own
-    # environment, never the venv selection of whoever started the runner.
     for key in ("MOLT_VENV", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"):
         os.environ.pop(key, None)
+    return _driver().Git(repo), paths, controller
 
+
+def cmd_queue_run(args: argparse.Namespace) -> int:
+    drv = _driver()
+    git, paths, controller = _runner_context(args)
     retire_old_records(paths, now=time.time())
     upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
     while True:
-        handle = _take_runner_lock(paths)
+        handle = _take_runner_lock(paths.runner_lock)
         if handle is None:
             _ok("another landing runner is active")
             return EXIT_OK
-        for request_id in finish_interrupted_closes(paths):
-            _ok(f"{request_id}: finished an interrupted close (its result exists)")
-        needs_repin = False
-        main_changed = False
+        needs_repin = main_changed = False
         try:
+            for request_id in finish_interrupted_closes(paths):
+                _ok(f"{request_id}: finished an interrupted close (its result exists)")
             if pending(paths):
                 before = git._run(
                     ["rev-parse", "--verify", "--quiet", upstream_ref], check=False
@@ -2981,94 +2975,61 @@ def cmd_queue_run(args: argparse.Namespace) -> int:
             # queue's repo coordinate outside the lane before publication can
             # release that lane; no candidate-adoption flag crosses this hop.
             os.chdir(main)
-            repin_args = argparse.Namespace(**{**vars(args), "repo": str(main)})
-            return run_from_pinned_controller(
-                repin_args,
-                ["queue", "run", "--remote", args.remote, "--branch", args.branch],
-            )
-        if main_changed or not pending(paths):
-            # Postsubmit qualifies main beside the landings, in its own runner.
-            _start_postsubmit(paths, repo, args)
-        if main_changed:
-            # Publication may have changed the driver itself. Every later
-            # batch executes main's newly pinned implementation.
-            return run_from_pinned_controller(
-                args,
-                ["queue", "run", "--remote", args.remote, "--branch", args.branch],
-            )
-        # Checked after the release: a request that arrives later starts its
-        # own runner, so none waits on a runner that is about to exit.
-        if not pending(paths):
-            _ok("landing queue is empty")
-            return EXIT_OK
-        if args.pinned_controller is not None:
-            # Each batch runs under the driver of the main it lands on.
-            return run_from_pinned_controller(
-                args,
-                ["queue", "run", "--remote", args.remote, "--branch", args.branch],
-            )
+            args = argparse.Namespace(**{**vars(args), "repo": str(main)})
+        elif main_changed or not pending(paths):
+            # A request arriving after the release starts its own runner.
+            _start_postsubmit(paths, git.repo, args)
+            if not main_changed:
+                _ok("landing queue is empty")
+                return EXIT_OK
+        elif args.pinned_controller is None:
+            continue
+        # A new publication can replace the driver. Never carry a candidate flag.
+        return run_from_pinned_controller(args, _runner_args(args, "run"))
 
 
 def _start_postsubmit(paths: QueuePaths, repo: Path, args: argparse.Namespace) -> None:
-    """Start the postsubmit runner unless one holds its lock; the lock decides."""
-    drv = _driver()
-    probe = drv._try_acquire_file_lock(paths.postsubmit_lock, shared=True)
-    if probe is None:
-        # The lock holder fetches after release. A later publisher can
-        # acquire the lock itself, so no notification or FIFO is needed.
-        return
-    drv._release_file_lock(probe)
-    if PostsubmitHold.read(paths) is not None:
+    # An active writer fetches again after release. A hold can outlive
+    # its collector; only the next writer may clear it, after rechecking.
+    if not _runner_lock_free(paths.postsubmit_lock) or PostsubmitHold.blocking(paths):
         return
     name = "postsubmit-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    detached = drv.build_parser().parse_args(
-        [
-            *("detached-run", "--name", name, "--state-dir", str(paths.runners)),
-            *("--cwd", str(repo), "--"),
-            *python_command(str(_driver_path(drv))),
-            *("queue", "postsubmit", "--repo", str(repo)),
-            *("--remote", args.remote, "--branch", args.branch),
-        ]
-    )
-    drv.cmd_detached_run(detached)
+    _detach_runner(paths, repo, args, name, "postsubmit")
 
 
 def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
     """Qualify the newest published tree in postsubmit's own sandbox."""
     drv = _driver()
-    repo = Path(args.repo).resolve()
-    git = drv.Git(repo)
-    paths = queue_paths(repo)
-    paths.root.mkdir(parents=True, exist_ok=True)
-    integration_controller(args)
-    for key in ("MOLT_VENV", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"):
-        os.environ.pop(key, None)
+    git, paths, _ = _runner_context(args)
     upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
-    handle = drv._try_acquire_file_lock(paths.postsubmit_lock)
+    handle = _take_runner_lock(paths.postsubmit_lock)
     if handle is None:
         _ok("a postsubmit runner is active")
         return EXIT_OK
+    before = None
     try:
         hold = PostsubmitHold.read(paths)
-        if hold is not None:
-            if not hold.resolved(paths):
-                _warn(
-                    f"postsubmit custody blocked at {hold.path}: {hold.reason}; {hold.action}"
-                )
-                return EXIT_FAIL
-            write_exact(paths.postsubmit_hold, None)
-        before = git.rev_parse(upstream_ref)
-        health = _postsubmit(args, git, paths)
+        if hold and not hold.resolved(paths):
+            health = PostsubmitStatus.CUSTODY_BLOCKED
+        else:
+            if hold:
+                write_exact(paths.postsubmit_hold, None)
+            before = git.rev_parse(upstream_ref)
+            health = _postsubmit(args, git, paths)
     finally:
         drv._release_file_lock(handle)
+    # Closure can race a publication that saw our lock and skipped launch.
     if health is PostsubmitStatus.CUSTODY_BLOCKED:
-        return EXIT_FAIL
+        if hold := PostsubmitHold.blocking(paths):
+            _warn(f"postsubmit blocked at {hold.path}: {hold.reason}; {hold.action}")
+            return EXIT_FAIL
     git.fetch(args.remote, args.branch)
     newest = git.rev_parse(upstream_ref)
-    if health is PostsubmitStatus.INCONCLUSIVE and newest == before:
-        # A landing may have skipped its launch while we held the lock.
-        # Retry on a new publication, once per change of main.
-        return EXIT_FAIL
+    if newest == before and health in (
+        PostsubmitStatus.INCONCLUSIVE,
+        PostsubmitStatus.CUSTODY_BLOCKED,
+    ):
+        return EXIT_FAIL  # Never loop on the same attempted publication.
     if health is PostsubmitStatus.GREEN and last_green(git) == newest:
         return EXIT_OK
     decisive = postsubmit_results(paths, limit=1, statuses=DECISIVE_POSTSUBMIT)
@@ -3076,10 +3037,7 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
         # A failed last-green projection leaves the exact verdict durable.
         return EXIT_OK if health is PostsubmitStatus.GREEN else EXIT_FAIL
     # Main moved (a landing, or the culprit's revert) or the run was cancelled.
-    return run_from_pinned_controller(
-        args,
-        ["queue", "postsubmit", "--remote", args.remote, "--branch", args.branch],
-    )
+    return run_from_pinned_controller(args, _runner_args(args, "postsubmit"))
 
 
 # Ref namespaces with an owner that reads and retires them. Every other ref
@@ -3117,7 +3075,7 @@ def custody_counts(repo: Path) -> dict[str, object]:
 
 
 def _queue_stall(paths: QueuePaths, count: int, elapsed: timedelta) -> str:
-    if _runner_lock_free(paths):
+    if _runner_lock_free(paths.runner_lock):
         reason = "no runner holds the batch lease"
     else:
         reason = "batch lease held"
@@ -3154,7 +3112,7 @@ def cmd_queue_status(args: argparse.Namespace) -> int:
     }
     if activity.stall:
         report["stall"] = activity.stall
-    if hold := PostsubmitHold.read(paths):
+    if hold := PostsubmitHold.blocking(paths):
         report["postsubmit_hold"] = hold.record()
     print(json.dumps(report, indent=2, sort_keys=True))
     return EXIT_OK
@@ -3166,7 +3124,7 @@ def cmd_queue_withdraw(args: argparse.Namespace) -> int:
     drv = _driver()
     paths = queue_paths(Path(args.repo).resolve())
     paths.root.mkdir(parents=True, exist_ok=True)
-    handle = _take_runner_lock(paths)
+    handle = _take_runner_lock(paths.runner_lock)
     if handle is None:
         _fail(
             "a landing batch is running; withdraw after it ends "

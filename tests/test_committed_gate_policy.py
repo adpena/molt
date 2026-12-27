@@ -361,6 +361,9 @@ def test_portability_cells_of_another_os_defer_to_their_own_cell(
             _GUARD_AUDIT_READERS
             | {
                 "tests/test_memory_guard_wiring.py::test_minimal_guard_environment_audit_has_teeth",
+                # The publication failure test imports agent_coordination,
+                # whose proof rules name this scanner as a data input.
+                "tests/test_molt_dev.py",
                 "tests/test_agent_coordination.py",
                 "tests/test_proof_plan.py",
                 "tests/tools/test_install_git_hooks.py",

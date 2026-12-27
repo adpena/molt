@@ -329,7 +329,10 @@ the fast landing's checkout advances before retirement.
 When a Linux farm run has an attached collector, `trunk_loop.py cancel --record
 RUN --reason TEXT` publishes a request for that collector. A successful
 request confirms publication. The run record confirms closure after the
-collector stops the owned service.
+collector stops the owned service. Once the collector releases its
+lease and the run reaches a closed state, the next landing can start
+postsubmit again. Use `queue postsubmit` to resume without another landing.
+The runner rechecks closure under its writer lock before clearing the hold.
 
 | Subcommand | Purpose |
 |---|---|
