@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use crate::tree::{Node, NodeId, Tree};
 
 /// `mangle_private_name`.
-fn mangle_private_name(private: Option<&str>, name: &str) -> Option<Box<str>> {
+pub(crate) fn mangle_private_name(private: Option<&str>, name: &str) -> Option<Box<str>> {
     let private = private?;
     if !name.starts_with("__") || name.ends_with("__") || name.contains('.') {
         return None;

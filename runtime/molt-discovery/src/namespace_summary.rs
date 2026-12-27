@@ -769,7 +769,7 @@ impl<'tree> MappingFlow<'tree> {
     }
 
     fn new(tree: &'tree Tree, symbols: &'tree crate::symtable::SymbolTable) -> Self {
-        let bindings = &symbols.entry(crate::symtable::SymbolTable::TOP).counts;
+        let bindings = symbols.entry(crate::symtable::SymbolTable::TOP);
         let has_star_import = symbols.writes.star_import;
         let declared_global = &symbols.writes.globals;
         let loads:Vec<_> = symbols.occurrences().filter_map(|(node,index,_)| {
@@ -789,8 +789,8 @@ impl<'tree> MappingFlow<'tree> {
                         .writes
                         .names
                         .find(name)
-                        .and_then(|id| bindings.get(&id))
-                        == Some(&1)
+                        .and_then(|id| bindings.count(id))
+                        == Some(1)
                     && !symbols.writes.is_global_write(name)
                 {
                     functions.insert(name.clone(), node);
@@ -803,7 +803,10 @@ impl<'tree> MappingFlow<'tree> {
         let mut shadowed = None;
         if !has_star_import {
             let mut rebound = IdentityMask::EMPTY;
-            for &id in bindings.keys().chain(declared_global) {
+            for id in bindings
+                .bound_symbols()
+                .chain(declared_global.iter().copied())
+            {
                 let name = symbols.writes.names.get(id);
                 if let Some((identity, _)) = builtin_identity(name) {
                     rebound |= identity.mask();

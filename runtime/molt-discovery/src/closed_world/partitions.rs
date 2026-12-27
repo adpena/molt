@@ -100,10 +100,10 @@ pub fn activation_partition(
             }
         }
     }
-    let Some(declared) = tree.symbol_table().ok().and_then(|table| {
+    let Some((table, block)) = tree.symbol_table().ok().and_then(|table| {
         table
             .block_for(definition, false)
-            .map(|index| table.entry(index))
+            .map(|index| (table, index))
     }) else {
         // No declaration proof means no literal partition is admissible.
         return unknown;
@@ -112,7 +112,7 @@ pub fn activation_partition(
     parameters
         .iter()
         .map(|name| {
-            if declared.rebinds(name) {
+            if table.rebinds(block, name) {
                 return None;
             }
             let mut classifier = Classifier {

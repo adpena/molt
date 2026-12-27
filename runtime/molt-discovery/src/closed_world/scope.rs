@@ -137,7 +137,7 @@ impl ScopeTree {
                 .block_for(scope.node, scope.kind == ScopeKind::Annotation)
             {
                 built.owners.insert(entry, ScopeId(idx as u32));
-                scope.cells = built.symbols.entry(entry).cells();
+                scope.cells = built.symbols.cells(entry);
             }
         }
         built

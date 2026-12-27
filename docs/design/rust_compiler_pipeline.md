@@ -2972,13 +2972,12 @@ second resolver.
    interner would make the tree's numbers depend on interning order, so a
    resident tree could not be reused in the next build. Two types carry the
    two domains, and rustc refuses to compare them:
-   - `LocalSymbol(u32)`, one table per module. The table exists today:
-     `ModuleTable.names` (`cfg::Names`), filled by `module_table_with_scopes`
-     while it builds each scope's CFG, and immutable afterwards. That is
-     the boundary where every identifier, attribute and keyword selector of
-     the module is interned, once per occurrence. It becomes `LocalSymbol`
-     instead of `Id<Box<str>>`.
-   - `Symbol(u32)`, one domain per build. The catalog generator pre-seeds
+   - `LocalSymbol(u32)` belongs to its source table. Lexical analysis
+     records the mangled identifier once for the occurrence and reuses
+     its ID for definition, classification and storage. The CFG builder
+     still fills a separate `ModuleTable.names` in `closed_world/table.rs`.
+     Dynamic IDs from those two tables cannot be exchanged.
+   - `Symbol(u32)`, one domain per build. The catalog generator reserves
      `[0, K)` with every catalogued spelling: builtin names, the member
      names of each catalog column, and the names the language fixes. Each
      is a generated constant (`sym::POP`, `sym::SUPER`,
@@ -2987,11 +2986,12 @@ second resolver.
      take ids from `K` in the build's join order. A change of `K` or of a
      catalog spelling changes the compiler fingerprint, which invalidates
      resident trees.
-   - The one conversion is the relocation. When a module joins a build,
-     the program interner maps the module's local table once: a
-     `Vec<Symbol>` indexed by `LocalSymbol`, one hash per distinct
-     spelling. Every later consumer converts by one array load. A
-     catalogued spelling relocates to its constant.
+   - On joining a module to a build, catalog IDs relocate to themselves.
+     Only the module's dynamic suffix needs a `Vec<Symbol>`, indexed by
+     local ID minus `K`. The generated `sym::SPELLINGS` defines the order
+     of a single lazy, immutable lookup index. A lookup can find a catalog
+     symbol before the module uses it. Only interning marks it as admitted
+     for that module's `spelled()` iterator.
    - Counters: `tree_intern` counts local interning calls and `build_join`
      counts program interner calls. Both appear in the build diagnostics.
      The demand solve holds no interner, so both stay unchanged while it
@@ -3095,9 +3095,8 @@ second resolver.
    `binds_only_definitions`, `initializer_write` and the callee of `visit_call`.
    It also covers `string_set` functions `module_binds` and `builtin`,
    in `closed_world/cfg.rs`, `occurrence`, `read`,
-   `write` and `delete`; in `symtable.rs`, `flags`, `set_flags`, `contains`,
-   `remove`, `scope`, `lookup`, the `add_def` family, `members` and
-   `module_flags`; the `method` parameter in `call_shapes.rs` and
+   `write` and `delete`. Other remaining boundaries include
+   `ModuleImports::members` in `symtable.rs`, the `method` parameter in `call_shapes.rs` and
    `builtin_shapes.rs`; and the generated `builtin_method_effect` and
    `builtin_identity`, which become arrays indexed by `Symbol`. The interner
    is the only string-to-id function, called once per identifier
@@ -3108,6 +3107,34 @@ second resolver.
    catalog code and no name table. One generated `FutureFeature` enum
    replaces the two `FUTURE_FEATURES` tables (`admission.rs:21`,
    `symtable.rs:533`).
+
+#### Lexical scope cost (HF-981, 2026-12-27)
+
+One insertion-ordered map per block holds the flags, count, scope and
+resolved access for each `LocalSymbol`. A hidden class-comprehension name
+retains access for its original occurrences. Detached annotations can
+have a declaration without a resolved scope. Spelling projections borrow
+the owning table. CPython's `Python/symtable.c` (PSF license) supplies the
+scope rules and the locked `indexmap` crate (MIT or Apache-2.0) preserves
+declaration order.
+
+The enclosing environment has a slot per symbol and an undo log. Each
+child sees exactly its ancestors' changes. A class can shadow a type
+parameter while leaving an enclosing variable visible to a method, so
+the two facts change independently. Returning restores only changed
+slots. This removes the product of parent width and sibling count from
+environment construction. Propagating actual free names, sorting new
+closure slots and producing spelling projections still cost work.
+
+On macOS arm64 against `bd5395f276`, five interleaved `release-fast`
+processes per arm after one warmup gave the following wall medians.
+`module_names_dump` includes parsing, scope analysis and output. The
+688 non-test files in the pinned 3.15.2 library went from 338 to 256 ms.
+The 3,598 differential sources went from 387 to 287 ms. Both output
+streams matched byte for byte. On a fresh-store `molt-backend --image`
+request for a local helper, binding went from 3.21 to 2.99 ms while
+total wall stayed at 201 ms. Object emission dominates this small case.
+These measurements leave installed CLI, edit and SQLGlot goals open.
 
 #### Three kinds of spelled site
 
@@ -3188,12 +3215,11 @@ with no catalog row: callee 515 (exception classes 197, `int` 69, `bool` 45,
 
 #### Compile cost (owner: "1000x")
 
-- Per identifier occurrence: one local interner hash when the module
-  table is built. It replaces the repeated hashes and comparisons in the symtable, the scope
-  resolvers, `builtin_identity` and each `matches!`.
-- Per distinct spelling per module: one program interner hash when the
-  module joins a build. Per occurrence after that: one array load
-  through the relocation.
+- The target is one local interning operation per identifier occurrence.
+  A miss in the dynamic table also probes the shared catalog. The CFG
+  still interns names separately from lexical analysis.
+- The build interns each distinct dynamic spelling once per module.
+  Subsequent uses resolve by the catalog identity or one array load.
 - Per name or attribute node: one 8-byte `Resolved`, written once.
 - Per call site: one load from `resolution`, one index into `ClassRow` or
   `MemberRow`, and one `physical_arguments` check. No string hash and no
