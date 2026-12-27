@@ -7759,6 +7759,10 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     env = dict(os.environ)
     env.pop("MOLT_RUST_COMPILER_CACHE", None)
     env["MOLT_AGENT_ID"] = "controller-test"  # every lane has an owner
+    hook = work / ".git/hooks/reference-transaction"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes((REPO_ROOT / ".githooks/reference-transaction").read_bytes())
+    hook.chmod(0o755)
 
     def lane(*argv: str):
         result = run_guarded_test_process(
@@ -7800,6 +7804,59 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     assert record["status"] == "running", output
     worktree = Path(record["lane"]["worktree"])
     assert worktree.is_dir()
+    assert not list((work / ".git/molt/lane-start").glob("*.creating"))
+    # A suffix-matching tag must not count as an existing local branch.
+    _git(work, "tag", "refs/heads/lane/unclaimed", "HEAD")
+    for checkout in (work, worktree):
+        denied = _git(checkout, "branch", "lane/unclaimed", check=False)
+        assert denied.returncode and "no matching creation claim" in denied.stderr
+    _git(work, "update-ref", "refs/heads/lane/handoff", "HEAD")
+    assert not _git(work, "branch", "--list", "lane/unclaimed").stdout
+    assert _git(work, "switch", "-c", "manual", check=False).returncode
+    claims = work / ".git/molt/lane-start"
+    events = (claims / "creation.log").read_text(encoding="utf-8")
+    assert " admitted " in events and " refused " in events
+    # Stop between the Git transaction and publication of the record.
+    base = record["lane"]["base_commit"]
+    pending = claims / "lost.creating"
+    pending.write_text(
+        f"token {base} refs/heads/lane/lost\n"
+        + json.dumps(
+            {
+                "agent": record["agent"],
+                "lane": {
+                    "creation_id": "token",
+                    "branch": "lane/lost",
+                    "worktree": str(worktree.parent / "slot-02"),
+                    "base_commit": base,
+                },
+                "status": "blocked",
+                "dispatch": record["dispatch"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, refusal = lane(
+        "start",
+        "third",
+        "--separate",
+        "--root",
+        str(worktree.parent),
+        "--dispatch-reason",
+        "integrator_ledger",
+        "--reason",
+        "same worker",
+    )
+    assert code and "holds 2 open lanes" in refusal and "lane/lost" in refusal, refusal
+    assert pending.exists() and not _git(work, "branch", "--list", "lane/third").stdout
+    damaged = json.loads(pending.read_text(encoding="utf-8").split("\n", 1)[1])
+    damaged["dispatch"] = {}
+    pending.write_text(
+        f"token {base} refs/heads/lane/lost\n" + json.dumps(damaged), encoding="utf-8"
+    )
+    code, refusal = lane("dispatch", "--plan")
+    assert code and "cannot read interrupted" in refusal, refusal
+    pending.unlink()
 
     returncode, output = lane("retire", "handoff")
     assert returncode == EXIT_OK, output
@@ -7813,6 +7870,48 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     assert _git(work, "branch", "--list", "lane/handoff").stdout.strip() == ""
     record = json.loads(record_path.read_text(encoding="utf-8"))
     assert record["status"] == "landed"
+
+
+def test_published_lane_survives_failure_reporting_progress(
+    driver_origin_and_clone: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools import agent_coordination, molt_dev_lanes
+
+    _, work = driver_origin_and_clone
+    publish = agent_coordination.write_json
+
+    def fail_after_publication(path: Path, payload: dict[str, object]) -> None:
+        publish(path, payload)
+        if path.name == "coordination.json":
+            raise OSError("progress unavailable")
+
+    monkeypatch.setattr(agent_coordination, "write_json", fail_after_publication)
+    args = molt_dev.build_parser().parse_args(
+        [
+            "lane",
+            "start",
+            "published",
+            "--repo",
+            str(work),
+            "--candidate-controller",
+            "--owner",
+            "writer",
+            "--root",
+            str(work.parent / "lanes"),
+            "--dispatch-reason",
+            "integrator_ledger",
+            "--reason",
+            "test publication",
+        ]
+    )
+    with pytest.raises(molt_dev_lanes.DriverError, match="coordination changed"):
+        molt_dev_lanes.cmd_lane_start(args)
+    record = json.loads(
+        (work / "logs/agents/lane-published/coordination.json").read_bytes()
+    )
+    cwd = Path(record["lane"]["worktree"])
+    assert _git(cwd, "branch", "--show-current").stdout.strip() == "lane/published"
+    assert not (work / ".git/molt/lane-start/published.creating").exists()
 
 
 def test_main_without_a_controller_refuses_before_any_gate(origin_and_clone, tmp_path):

@@ -12,7 +12,7 @@
 
 ``push``
     Sends a commit of this checkout into a guest's clone over Lima's SSH
-    (``git push``) as ``refs/heads/host/<name>``, a namespace only the host
+    (``git push``) as ``refs/molt/linux-vm/<name>``, a namespace only the host
     writes. With ``--checkout`` it checks the exact commit out there,
     detached, when the clone has no changes and no guest process has its
     working directory or an open file in it. The definitions mount no host
@@ -78,6 +78,7 @@ bind_repository_imports(__file__)
 from molt.path_custody import host_path_is_within  # noqa: E402
 from molt.process_model import pid_alive  # noqa: E402
 from molt.pytest_memory_guard_bootstrap import live_enclosing_guard_pid  # noqa: E402
+from tools.check_ref_namespaces import LINUX_VM_NAMESPACE as PUSH_NAMESPACE  # noqa: E402
 from tools.command_execution import CommandExecutor  # noqa: E402
 
 ROOT = _REPO_ROOT
@@ -145,9 +146,6 @@ GUEST_COMMAND_SECONDS = 120.0
 LIFECYCLE_SECONDS = 900.0
 PREVIOUS_CONFIG = "lima.yaml.molt-previous"
 NEXT_CONFIG = "lima.yaml.molt-next"
-# Host transport refs are separate from guest branches. Ordinary Git
-# fast-forward protection also preserves divergent work in this namespace.
-PUSH_NAMESPACE = "refs/heads/host/"
 DEFAULT_PUSH_REF = "head"
 # The guest checkout's exit status when the clone is dirty or in use.
 CHECKOUT_REFUSED = 3
@@ -156,7 +154,7 @@ REPORT_LINES = 5
 _SIZE = re.compile(r"^([1-9][0-9]*)(MiB|GiB|TiB)$")
 _PARAM_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RELATIVE_PATH = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
-# A branch name under PUSH_NAMESPACE, in components Git accepts (see
+# A transfer name under PUSH_NAMESPACE, in components Git accepts (see
 # `push_ref`).
 _PUSH_REF = re.compile(
     r"^[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*$"
@@ -1549,14 +1547,14 @@ def release_for_paths(
 
 
 def push_ref(ref: str) -> str | None:
-    """``refs/heads/host/<ref>``, or None when Git would refuse the name.
+    """``refs/molt/linux-vm/<ref>``, or None when Git would refuse the name.
 
     Every push lands under ``PUSH_NAMESPACE``. Ordinary Git fast-forward
     protection preserves divergent work in both host and guest namespaces.
     """
     parts = ref.split("/")
     if (
-        not _PUSH_REF.match(ref)
+        not _PUSH_REF.fullmatch(ref)
         or ".." in ref
         or any(part.endswith((".", ".lock")) for part in parts)
     ):
@@ -1644,7 +1642,7 @@ def push(
     host: Host,
     repo: Path = ROOT,
 ) -> int:
-    """Push ``rev`` of ``repo`` into the guest clone as ``refs/heads/host/<ref>``.
+    """Push ``rev`` of ``repo`` into the guest clone as ``refs/molt/linux-vm/<ref>``.
 
     Git negotiates over Lima's SSH (``<instance>/ssh.config``, host
     ``lima-<vm>``) and sends only the objects the clone lacks. The SSH
@@ -1657,7 +1655,7 @@ def push(
         return EXIT_USAGE
     target = push_ref(ref)
     if target is None:
-        _say(f"REFUSED: {ref!r} is not a branch name Git accepts")
+        _say(f"REFUSED: {ref!r} is not a valid transfer name")
         return EXIT_USAGE
     instances = list_instances(host, [name])
     if not instances or not instances[0].running:
@@ -2206,7 +2204,7 @@ def main(
     push_parser.add_argument(
         "--ref",
         default=DEFAULT_PUSH_REF,
-        help=f"branch name under {PUSH_NAMESPACE} (default: {DEFAULT_PUSH_REF})",
+        help=f"transfer name under {PUSH_NAMESPACE} (default: {DEFAULT_PUSH_REF})",
     )
     push_parser.add_argument(
         "--checkout",

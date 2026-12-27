@@ -43,10 +43,13 @@ import subprocess
 import sys
 from pathlib import Path
 import re
+import secrets
 import shlex
 import time
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
+
+from tools.coordination_records import CoordinationRecord
 
 if TYPE_CHECKING:
     from tools import molt_dev
@@ -103,6 +106,8 @@ def _driver() -> ModuleType:
 
 
 def lane_slug(value: str) -> str:
+    if value == "slots":
+        raise DriverError("the slug 'slots' is reserved for the slot lock", EXIT_USAGE)
     if not _SLUG.fullmatch(value) or ".." in value or value.endswith(".lock"):
         raise DriverError(
             "a lane slug is 1 to 64 lower-case letters, digits, '.', '_' or '-', "
@@ -149,7 +154,7 @@ def _lane_worktree(worktrees: list[WorktreeRegistration], branch: str) -> Path |
     return None
 
 
-def _ref_sha(git: Any, ref: str) -> str | None:
+def _ref_sha(git: molt_dev.Git, ref: str) -> str | None:
     proc = git._run(
         ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], check=False
     )
@@ -160,7 +165,7 @@ def _ref_sha(git: Any, ref: str) -> str | None:
     raise DriverError(f"git rev-parse {ref} failed: {proc.stderr.strip()}")
 
 
-def _dirty_paths(git: Any, ignore_globs: tuple[str, ...]) -> list[str]:
+def _dirty_paths(git: molt_dev.Git, ignore_globs: tuple[str, ...]) -> list[str]:
     """Tracked changes and untracked files a removal would lose."""
     from tools.dirty_tree_policy import is_ignored
 
@@ -240,7 +245,7 @@ def _managed_record(main: Path, slug: str) -> dict[str, Any]:
     return record
 
 
-def _hand_removal(git: Any, branch: str) -> str:
+def _hand_removal(git: molt_dev.Git, branch: str) -> str:
     """The Git commands that remove ``branch`` by hand, naming the worktree
     that holds it, for a branch no active lane record manages."""
     holder = _lane_worktree(_worktrees(git), branch)
@@ -383,7 +388,7 @@ def _lane_trees(
     return trees
 
 
-def _unharvested_ignored_paths(git: Any) -> tuple[list[str], list[str]]:
+def _unharvested_ignored_paths(git: molt_dev.Git) -> tuple[list[str], list[str]]:
     """Ignored content that no lock or writer regenerates is signal.
 
     Returns the stale declared inputs and the unharvested paths. Git ignores
@@ -472,7 +477,7 @@ def provision_lane(worktree: Path) -> tuple[checkout_provisioning.Ensured, ...]:
 
 
 def validate_lane_handoff(
-    git: Any,
+    git: molt_dev.Git,
     branch: str,
     worktree: Path,
     tip: str,
@@ -616,41 +621,102 @@ OPEN_CHANGE_CAP = 2
 INTEGRATOR_OWNER = "integrator"
 
 
-def _owned_open_lanes(git: molt_dev.Git, main: Path, owner: str) -> list[str]:
-    """The ``lane/`` branches whose active record names ``owner``.
-
-    One ref listing; only records of existing lane branches are read, so the
-    cost follows the slot count, not the 800-odd closed records.
-    """
+def _lane_claims(main: Path, intent: Path | None = None) -> list[CoordinationRecord]:
+    """Include unfinished starts in planning. Only locked admission reconciles them."""
     from tools import coordination_records
 
-    listed = git._run(
-        [
-            "for-each-ref",
-            "--format=%(refname:strip=2)",
-            f"refs/heads/{LANE_BRANCH_PREFIX}",
-        ]
-    ).stdout.split()
-    held = []
-    for branch in listed:
+    # Read intents before records so a concurrent handoff cannot fall
+    # between the two snapshots. Resolve linked and separate Git dirs.
+    if intent is None:
+        common = _driver()._git_common_directory(main)
+        if common is None:
+            raise DriverError(f"cannot resolve common Git directory at {main}")
+        directory = common / "molt/lane-start"
+    else:
+        directory = intent.parent
+    pending: list[CoordinationRecord] = []
+    for path in sorted(directory.glob("*.creating")):
+        slug = lane_slug(path.stem)
+        task = lane_task(slug)
         try:
-            record = json.loads(
-                _record_path(main, branch.removeprefix(LANE_BRANCH_PREFIX)).read_text(
-                    encoding="utf-8"
+            header, body = path.read_text(encoding="utf-8").split("\n", 1)
+            payload = json.loads(body)
+            lane = payload["lane"]
+            owner = payload["agent"]
+            dispatch = dag_dispatch.Dispatch(**payload[dag_dispatch.RECORD_KEY])
+            reason = dag_dispatch.DispatchReason(dispatch.reason)
+            if not (
+                (
+                    reason == dag_dispatch.DispatchReason.INTEGRATOR_LEDGER
+                    and dispatch.family is None
+                    and dispatch.rows == []
+                    or reason != dag_dispatch.DispatchReason.INTEGRATOR_LEDGER
+                    and isinstance(dispatch.family, str)
+                    and dispatch.family
+                    and isinstance(dispatch.rows, list)
+                    and dispatch.rows
+                    and all(isinstance(row, str) and row for row in dispatch.rows)
                 )
-            )
-        except (OSError, ValueError):
+                and isinstance(owner, str)
+                and owner.strip()
+                and isinstance(lane["worktree"], str)
+                and Path(lane["worktree"]).is_absolute()
+                and lane["branch"] == lane_branch(slug)
+                and lane["creation_id"]
+                and header.split()
+                == [
+                    lane["creation_id"],
+                    lane["base_commit"],
+                    f"refs/heads/{lane['branch']}",
+                ]
+                and isinstance(lane["base_commit"], str)
+                and payload["status"] == "blocked"
+            ):
+                raise ValueError("inconsistent claim")
+        except FileNotFoundError:
+            # A read-only plan can race completion of an observed start.
+            if intent is not None:
+                raise
             continue
-        if (
-            isinstance(record, dict)
-            and record.get("agent") == owner
-            and record.get("status") in coordination_records.ACTIVE_STATUSES
-            and (record.get(dag_dispatch.RECORD_KEY) or {}).get("reason")
-            != dag_dispatch.DispatchReason.LANDING_REPAIR
-            and not (record.get("lane") or {}).get("inherited_tip")
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            raise DriverError(
+                f"cannot read interrupted lane start {path}: {exc}"
+            ) from exc
+        pending.append(CoordinationRecord(task, path, payload))
+    records = coordination_records.load_records(main)
+    for claim in pending:
+        lane = claim.payload["lane"]
+        # Death between publication of the durable record and unlink is safe.
+        if any(
+            r.task == claim.task
+            and r.payload.get("agent") == claim.payload["agent"]
+            and all((r.payload.get("lane") or {}).get(k) == v for k, v in lane.items())
+            for r in records
         ):
-            held.append(branch)
-    return held
+            if intent is not None:
+                claim.path.unlink()
+        elif claim.path == intent:
+            raise DriverError(
+                f"interrupted start of {lane['branch']}: reconcile {claim.path} first"
+            )
+        else:
+            records.append(claim)
+    return records
+
+
+def _owned_open_lanes(records: list[CoordinationRecord], owner: str) -> list[str]:
+    """Charge outstanding claims even when a branch lost its worktree or ref."""
+    return [
+        lane["branch"]
+        for record in records
+        if record.active
+        and record.payload.get("agent") == owner
+        and isinstance((lane := record.payload.get("lane")), dict)
+        and isinstance(lane.get("branch"), str)
+        and not lane.get("inherited_tip")
+        and (record.payload.get(dag_dispatch.RECORD_KEY) or {}).get("reason")
+        != dag_dispatch.DispatchReason.LANDING_REPAIR
+    ]
 
 
 def open_change_refusal(held: list[str], owner: str, *, separate: bool) -> str | None:
@@ -676,7 +742,7 @@ def open_change_refusal(held: list[str], owner: str, *, separate: bool) -> str |
 
 
 @contextmanager
-def _lane_slug_lock(repo: Path, slug: str, *, wait_s: float = 0.0) -> Generator[None]:
+def _lane_slug_lock(repo: Path, slug: str, *, wait_s: float = 0.0) -> Generator[Path]:
     """Serialize a slug's start, dispatch and retirement.
 
     `lane start` holds it from its checks through provisioning and `lane
@@ -701,7 +767,7 @@ def _lane_slug_lock(repo: Path, slug: str, *, wait_s: float = 0.0) -> Generator[
     except FileLockTimeout as exc:
         raise DriverError(str(exc)) from exc
     try:
-        yield
+        yield path.with_suffix(".creating")
     finally:
         _release_file_lock(handle)
 
@@ -735,7 +801,7 @@ def _choose_slot(
     ignore_globs: tuple[str, ...],
     *,
     preferred_repo: Path,
-    main: Path,
+    records: list[CoordinationRecord],
 ) -> tuple[Path, bool]:
     """Prefer the resolved caller's admissible registered slot, then path order.
 
@@ -744,12 +810,11 @@ def _choose_slot(
     an unregistered path with a slot's name is also left untouched. Otherwise
     add the first unused slot name.
     """
-    from tools import coordination_records
     from tools.linux_vm import LocalHost, _lsof_processes, _under
 
     claimed = {
         Path(location).resolve()
-        for record in coordination_records.load_records(main)
+        for record in records
         if record.active
         for location in (
             record.payload.get("repo_root"),
@@ -823,7 +888,7 @@ def _choose_slot(
 
 
 def _undo_lane_start(
-    git: Any,
+    git: molt_dev.Git,
     repo: Path,
     worktree: Path,
     branch: str,
@@ -915,24 +980,42 @@ def _add_dispatch_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _admit_dispatch(
-    git: Any, main: Path, base: str, args: argparse.Namespace, *, task: str = ""
-):
+    git: molt_dev.Git,
+    records: list[CoordinationRecord],
+    base: str,
+    args: argparse.Namespace,
+    *,
+    task: str = "",
+) -> dag_dispatch.Dispatch:
     """Place the lane in the ledger's work order at ``base``, or refuse.
 
     ``task`` names the lane's own record when it already exists, so its earlier
     claim does not count against itself.
     """
-    from tools import coordination_records, finding_status
+    from tools import finding_status
 
     ledger = git._run(["show", f"{base}:{finding_status.LEDGER_PATH}"]).stdout
-    rows = tuple(row.strip() for row in (args.rows or "").split(",") if row.strip())
-    # A branch can fast-forward to main while its checkout still has WIP.
-    # Only retirement closes the active coordination record.
-    records = [
-        record
-        for record in coordination_records.load_records(main)
-        if record.task != task
-    ]
+    rows = tuple(
+        dict.fromkeys(
+            row.strip() for row in (args.rows or "").split(",") if row.strip()
+        )
+    )
+    records = [record for record in records if record.task != task]
+    requested = set(rows)
+    for record in records:
+        if (
+            requested
+            and record.active
+            and (
+                overlap := requested.intersection(
+                    (record.payload.get(dag_dispatch.RECORD_KEY) or {}).get("rows")
+                    or ()
+                )
+            )
+        ):
+            _warn(
+                f"{', '.join(sorted(overlap))} also claimed by {record.task} ({record.payload.get('agent')}); reuse its work or coordinate disjoint changes"
+            )
     try:
         dispatch = dag_dispatch.plan_dispatch(
             finding_status.project(ledger),
@@ -974,11 +1057,13 @@ def _record_lane(
     dispatch: dag_dispatch.Dispatch,
     *,
     inherited_tip: str | None = None,
+    creation_id: str | None = None,
 ) -> dict[str, Any]:
     from tools import agent_coordination
 
     branch = lane_branch(slug)
     lane = {
+        "kind": "lane",
         "slug": slug,
         "branch": branch,
         "base_ref": base_ref,
@@ -987,6 +1072,8 @@ def _record_lane(
         "slot": lane_slot_index(worktree, worktree.parent) is not None,
         "controller": controller,
     }
+    if creation_id is not None:
+        lane["creation_id"] = creation_id
     if inherited_tip is not None:
         lane["inherited_tip"] = inherited_tip
     return agent_coordination.create_task(
@@ -1055,13 +1142,11 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     git = driver.Git(repo)
     main = _main_checkout(_worktrees(git))
     if args.plan:
-        from tools import coordination_records, finding_status
+        from tools import finding_status
 
         ledger = finding_status.read_ledger(repo)
         try:
-            plan = dag_dispatch.row_plan(
-                ledger, coordination_records.load_records(main)
-            )
+            plan = dag_dispatch.row_plan(ledger, _lane_claims(main))
         except dag_dispatch.DispatchRefused as exc:
             raise DriverError(str(exc)) from exc
         if args.json:
@@ -1074,7 +1159,7 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     slug = lane_slug(args.slug)
     # Start and re-admission share one claim boundary: two readers cannot both
     # observe spare capacity and then publish conflicting family claims.
-    with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
+    with _lane_slug_lock(repo, slug) as intent, _lane_slots_lock(repo):
         status = (_coordination_record(main, slug) or {}).get("status")
         adopt = getattr(args, "adopt", None)
         if (
@@ -1093,7 +1178,9 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
         upstream = f"{args.remote}/{args.branch}"
         if not args.no_fetch:
             git.fetch(args.remote, args.branch)
-        dispatch = _admit_dispatch(git, main, upstream, args, task=lane_task(slug))
+        dispatch = _admit_dispatch(
+            git, _lane_claims(main, intent), upstream, args, task=lane_task(slug)
+        )
         if adopt is not None:
             _adopt_lane(git, main, slug, adopt, upstream, dispatch)
             return EXIT_OK
@@ -1109,7 +1196,7 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _last_green_status(git: Any, upstream: str) -> str:
+def _last_green_status(git: molt_dev.Git, upstream: str) -> str:
     """How far the upstream head is past the postsubmit's last green commit."""
     from tools.molt_dev_queue import LAST_GREEN_REF, last_green
 
@@ -1129,7 +1216,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     # A pinned claim must name the controller this process runs from; the
     # record keeps which driver started the lane.
     controller = molt_dev_controller.integration_controller(args)
-    owner = args.owner or os.environ.get("MOLT_AGENT_ID", "")
+    owner = (args.owner or os.environ.get("MOLT_AGENT_ID", "")).strip()
     refusals: list[str] = []
     if not owner:
         refusals.append(
@@ -1161,8 +1248,9 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     # a retirement of the slug refuses, so no start's undo meets another
     # start's worktree or branch, and no retirement removes a lane that is
     # still provisioning (reviews v4 and v5).
-    with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
-        status = (_coordination_record(main, slug) or {}).get("status")
+    with _lane_slug_lock(repo, slug) as intent, _lane_slots_lock(repo):
+        previous = _coordination_record(main, slug)
+        status = (previous or {}).get("status")
         if _ref_sha(git, f"refs/heads/{branch}") is not None:
             if status in coordination_records.ACTIVE_STATUSES:
                 refusals.append(
@@ -1187,11 +1275,6 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 "close it before reusing the slug"
             )
         if owner and args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR:
-            refusal = open_change_refusal(
-                _owned_open_lanes(git, main, owner), owner, separate=args.separate
-            )
-            if refusal is not None:
-                refusals.append(refusal)
             refusal = work_in_progress_refusal(repo, now=time.time())
             if refusal is not None:
                 # Landed work may hold the slots; retire it before refusing.
@@ -1213,13 +1296,27 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
         base_ref = args.base if args.base is not None else upstream
         base = git.rev_parse(f"{base_ref}^{{commit}}")
         _step(f"lane base: {base_ref} ({base}); {_last_green_status(git, upstream)}")
+        records = _lane_claims(main, intent)
         try:
-            dispatch = _admit_dispatch(git, main, base, args)
+            if (
+                owner
+                and args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR
+            ):
+                refusal = open_change_refusal(
+                    _owned_open_lanes(records, owner), owner, separate=args.separate
+                )
+                if refusal:
+                    refusals.append(refusal)
+            dispatch = _admit_dispatch(git, records, base, args)
         except DriverError as exc:
             refusals.append(str(exc))
         try:
             worktree, reused = _choose_slot(
-                _worktrees(git), root, ignore_globs, preferred_repo=repo, main=main
+                _worktrees(git),
+                root,
+                ignore_globs,
+                preferred_repo=repo,
+                records=records,
             )
         except DriverError as exc:
             refusals.append(str(exc))
@@ -1232,6 +1329,32 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
         root.mkdir(parents=True, exist_ok=True)
         env = immutable_git_environment(os.environ)
         env["GIT_TERMINAL_PROMPT"] = "0"
+        # Write ahead of Git. Only this child gets the matching one-use token.
+        # A hard stop leaves the owner, base, slot and dispatch for recovery.
+        from molt.file_publication import atomic_write_bytes
+
+        token = secrets.token_hex(16)
+        payload = {
+            "agent": owner,
+            "lane": {
+                "creation_id": token,
+                "branch": branch,
+                "base_commit": base,
+                "worktree": str(worktree),
+            },
+            "status": "blocked",
+            dag_dispatch.RECORD_KEY: dispatch.record(),
+        }
+        try:
+            atomic_write_bytes(
+                intent,
+                f"{token} {base} refs/heads/{branch}\n{json.dumps(payload)}".encode(),
+                exclusive=True,
+            )
+        except FileExistsError as exc:
+            raise DriverError(
+                f"interrupted start of {branch}: reconcile {intent} first"
+            ) from exc
         try:
             argv = (
                 ["git", "-C", str(worktree), "switch", "--quiet", "--no-track"]
@@ -1242,7 +1365,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
             )
             proc = _run_fast_captured_command(
                 argv,
-                env=ProcessEnvironment(env),
+                env=ProcessEnvironment({**env, "MOLT_LANE_CREATION": token}),
                 timeout=_WORKTREE_ADD_TIMEOUT_S,
             )
             if proc.returncode != 0:
@@ -1252,19 +1375,40 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 )
             _ok(f"{'switched' if reused else 'created'} {worktree}")
             record = _record_lane(
-                main, worktree, slug, owner, base_ref, base, controller, dispatch
+                main,
+                worktree,
+                slug,
+                owner,
+                base_ref,
+                base,
+                controller,
+                dispatch,
+                creation_id=token,
             )
         except BaseException as exc:
-            # `git worktree add` can fail after it made the branch (a hook, the
-            # deadline, an interrupt), and the record can fail after the add;
-            # either way undo what this command created before it reports.
+            # Publishing coordination.json commits the claim, even when a
+            # later progress write fails. An unreadable or divergent record
+            # is ambiguous: keep its checkout and intent for reconciliation.
+            current = _coordination_record(main, slug)
+            if current != previous:
+                if current and (current.get("lane") or {}).get("creation_id") == token:
+                    intent.unlink()
+                if not isinstance(exc, Exception):
+                    raise
+                raise DriverError(
+                    f"{branch} kept at {worktree}: coordination changed during start: {exc}. "
+                    f"Inspect {_record_path(main, slug)} before recovery"
+                ) from exc
             undone = _undo_lane_start(
                 git, repo, worktree, branch, base, env, reused=reused
             )
+            if _ref_sha(git, f"refs/heads/{branch}") is None:
+                intent.unlink()
             if isinstance(exc, Exception):
                 raise DriverError(f"cannot start {branch}: {exc}; {undone}") from exc
             _fail(f"interrupted; {undone}")
             raise
+        intent.unlink()
         _ok(f"recorded {_record_path(main, slug)} ({record['status']})")
 
         _step(f"provision {worktree}")
@@ -1295,7 +1439,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 
 
-def _remote_lane_tip(git: Any, remote: str, ref: str) -> str | None:
+def _remote_lane_tip(git: molt_dev.Git, remote: str, ref: str) -> str | None:
     proc = git._run(["ls-remote", "--heads", remote, ref], check=False)
     if proc.returncode != 0:
         raise DriverError(
@@ -1786,7 +1930,7 @@ def _checkout_input_states(worktree: Path) -> dict[str, str]:
 
 def lane_state(
     driver: ModuleType,
-    git: Any,
+    git: molt_dev.Git,
     *,
     slug: str,
     tip: str,
@@ -1871,11 +2015,18 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
                 lanes,
             )
         )
+    common = driver._git_common_directory(repo)
+    pending = (
+        sorted(str(path) for path in (common / "molt/lane-start").glob("*.creating"))
+        if common
+        else []
+    )
     repository = _repository_input_states(repo)
     order = _work_order(git, main, upstream)
     if args.json:
         payload = {
             "upstream": upstream,
+            "pending_creations": pending,
             "repository_inputs": repository,
             "lanes": [
                 {**asdict(state), "provisioned": state.provisioned} for state in states
@@ -1886,7 +2037,9 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
         return EXIT_OK
     for name, state in repository.items():
         print(f"{name}: {state} (installer of {repo})")
-    if not states:
+    for path in pending:
+        print(f"creation pending (in progress or interrupted): {path}")
+    if not states and not pending:
         print("no lanes")
     for state in states:
         if state.worktree is None:
@@ -1932,11 +2085,11 @@ def cmd_lane_list(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _work_order(git: Any, main: Path, upstream: str) -> dict[str, Any]:
+def _work_order(git: molt_dev.Git, main: Path, upstream: str) -> dict[str, Any]:
     """The row plan at ``upstream`` and each active lane's dispatch facts."""
-    from tools import coordination_records, finding_status
+    from tools import finding_status
 
-    records = coordination_records.load_records(main)
+    records = _lane_claims(main)
     status = finding_status.project(
         git._run(["show", f"{upstream}:{finding_status.LEDGER_PATH}"]).stdout
     )
@@ -1945,7 +2098,7 @@ def _work_order(git: Any, main: Path, upstream: str) -> dict[str, Any]:
     except dag_dispatch.DispatchRefused as exc:
         raise DriverError(f"work order at {upstream}: {exc}") from exc
 
-    def dispatch_facts(record: Any) -> dict[str, Any] | None:
+    def dispatch_facts(record: CoordinationRecord) -> dict[str, Any] | None:
         payload = record.payload.get(dag_dispatch.RECORD_KEY)
         if not isinstance(payload, Mapping):
             return None

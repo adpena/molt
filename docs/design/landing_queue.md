@@ -904,11 +904,38 @@ checkout. The same slug and slot locks protect adoption and creation.
 Adoption requires a missing record or a moved branch containing the
 previously recorded commit. An existing live claim in the same checkout
 cannot be replaced. The dispatch still checks ledger ownership.
-The cap reads one ref listing and the
-records of existing `lane/` branches, so no index file is needed. Every
-landing's sweep retires merged `lane/` branches that carry their own
-commits. The `reference-transaction` hook for hand-made branches is not
-built.
+For each start the controller reads one coordination snapshot after
+reconciliation. Owner limits, ledger dispatch and physical slot selection
+use that snapshot. Losing a branch does not release its active claim.
+A second claim on the same ledger row names the other owner. The DAG
+decides whether disjoint work can proceed. Each landing's sweep still
+retires merged `lane/` branches carrying their own commits.
+
+With the managed hooks installed, Git checks new local branches at
+`reference-transaction prepared` while holding the ref locks. Before
+calling Git, the controller exclusively publishes a durable intent in
+`$GIT_COMMON_DIR/molt/lane-start/<slug>.creating` under both locks.
+Only the Git child receives its token. The token, base and full ref
+must match. An initial commit to the unborn HEAD of an empty repository
+needs no lane. A forced update to an existing branch, ref deletion, tags,
+fetches and detached HEADs do not consume claims. The adjacent
+`creation.log` records admission decisions. A prepared ref can still
+abort, so count completed starts from coordination records.
+
+An intent lasts until publication of the owner record or verified removal
+of the failed start's ref. `lane list --json` reports outstanding paths
+in `pending_creations`. A later admission under the slot lock removes a
+duplicate intent whose creation ID, branch, base, slot and owner match
+the published record, even if that record has since closed. An
+interrupted start without that evidence reserves its worker capacity,
+dispatch and slot. Inspect the named claim, ref, checkout and running
+processes before recovery. A malformed intent stops admission. The
+controller never discards an unmatched claim by age. The filename
+`slots.lock` belongs to the pool lock, so `slots` is reserved.
+
+This is a guard for cooperating local Git installations. Detached
+worktrees and alternative hooks paths need separate inventory. The
+`probe/` lifecycle and the creation-rate comparison are outstanding.
 Ledger row: HF-1129 (family R, owner integrator).
 Research notes with sources:
 `logs/agents/flagship-20261206/handoff-20261208/git-custody-research-20261212.md`
@@ -1001,14 +1028,18 @@ or hidden ref exists. We land early, so the only unlanded work is work in
 progress. Unlanded work decays: main moves under it, and its signal
 becomes hard to tell from noise.
 
-- **Target.** Zero refs outside `refs/heads`, `refs/remotes`, `refs/tags`
-  and the queue's own `refs/molt/last-green`. Every other ref counts as
-  debt, the stash included. `queue status` reports the count; the count
-  only falls.
-- **No archive namespace.** No tool writes `refs/archive` or any other
-  hidden namespace; `tools/check_ref_namespaces.py` refuses one in tracked
-  tooling. No bundle stands in either: `lane retire` drops an unlanded tip
-  only when upstream holds its content, and refuses any other (HF-769).
+- **Target.** Primary owns only branches, remote tracking refs, tags and
+  the queue's `refs/molt/last-green`. Count other refs as debt, including
+  stashes. A receiving Linux VM also holds [transport tips](linux_vm_apparatus.md)
+  at `refs/molt/linux-vm/<name>`. Each transfer label owns one fast-forward
+  tip for the transfer's lifetime. A refused checkout must remain recoverable.
+  Retire a label against the verified tip when its transfer ends. This
+  keeps unpublished commits visible to the attribution check and creates
+  no guest development branch. Review any old `host/` branch independently.
+- **No archive namespace.** `tools/check_ref_namespaces.py` rejects
+  unowned namespaces in tracked tools. Never use a transfer tip for archival
+  storage. A bundle cannot authorize deletion. `lane retire` requires
+  evidence of integration or an admitted successor (HF-769).
 - **Exit.** LAND, DISTILL (restate the idea on today's main), RECORD (write
   the fact into its design or ledger row) or DROP (nothing unique). The ref
   goes when its exit lands. Measured staleness ranks the order:
@@ -1077,10 +1108,10 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 #### Limits and creation gate
 
 - **Gate.** The `reference-transaction` hook (Git 2.28 and later) refuses
-  a new `refs/heads/*` ref unless a coordination record names that
-  branch. Git runs the hook for every ref update, once per state, so
+  a new local branch unless the managed creation intent names it,
+  apart from the initial branch of an empty repository. Git runs the hook for every ref update, once per state, so
   each commit and fetch starts it several times. The hook acts only in
-  the `preparing` state, before Git locks refs. It exits at once for
+  the `prepared` state, after Git locks refs. It exits at once for
   every other state, for names outside `refs/heads/`, and for lines with
   a nonzero old id. An all-zero old id means a new ref or a forced
   update (githooks(5)), so the hook reads that one ref to confirm it is
