@@ -1419,6 +1419,47 @@ read error must reach the publisher before any judged row or executable
 is released. Runtime admission must precede publication. Neither branch
 provides a qualified executable.
 
+### Sealed image consumer and differential controls (2026-12-27)
+
+The backend `--image` request solves against the held provider revision.
+It lowers the admitted syntax and binds code slots from the sealed image
+without asking the Python CLI to resolve the program or constructing a
+second filesystem graph. A request publishes one new file. Row output
+is a diagnostic alternative to object emission. There is no intermediate
+row file on the object path. The compiler and runtime use one generated
+intrinsic manifest identity. An unresolved computed import needs a
+source-located refusal, even if the worklist is empty. Dotted module entry
+and provisional external providers still need initialization and
+admission semantics before this path can accept them.
+
+Use the same source under both work orders and compare the observable
+answer including body identities and import witnesses. This is a
+metamorphic check. It cannot detect a shared omission. Pair it with an
+independent CPython execution. The analogous [apython representation
+stress check](https://github.com/jgarzik/apython/blob/main/doc/valuebox.md#testing)
+varies storage while keeping the ordinary program as the oracle.
+
+* On the pinned 3.15.2 library, the diagnostic replay agreed across the
+  two orders on 33 inputs. Of 66 observations, 54 covered the reference
+  imports and 12 lacked providers. The filesystem probe has no authority
+  to invent missing native providers.
+* A native object linked with the runtime executed the entry and its
+  local helper in CPython order, printing `initializing` and then `42`.
+  The request admitted seven modules, 113 functions and 16,575 operations.
+  A second build also imported `__main__` and printed its name before
+  the helper. The solver keys the executing module by that name and
+  retains the search name for provider validation. Reimport by the
+  search name would require a second initialization and is refused.
+  The isolated self-import control admits `__import__(__name__)`. With
+  the full SDK the solver still reports an open target at that call.
+  A source location cannot stand in for an accepted program.
+  The object test does not qualify the installed CLI, LLVM or Wasm.
+* The `functools` diagnostic still reached 418 modules and 12,676 live
+  bodies. Solve took 2.01 s with about 940 MiB peak in the measured
+  allocator. This misses the size, latency and memory budgets. Native
+  member identity does not prove a native's effects. Keep HF-1445 open
+  for the producer and for the independent coverage check.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For

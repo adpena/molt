@@ -677,6 +677,13 @@ impl SymbolTable {
             .collect()
     }
 
+    pub(crate) fn class_object_binding(&self, block: usize) -> Option<BindingId> {
+        self.writes
+            .names
+            .find("__class__")
+            .map(|symbol| BindingId(block, symbol))
+    }
+
     pub(crate) fn frame_bindings<'a>(
         &self,
         block: usize,
@@ -693,7 +700,7 @@ impl SymbolTable {
             block,
             variables: variables.map(key).collect::<Option<_>>()?,
             cells: cells.map(key).collect::<Option<_>>()?,
-            class_object: key("__class__"),
+            class_object: self.class_object_binding(block),
             type_tuple: self.writes.names.find(TYPE_TUPLE).and_then(|symbol| {
                 Some(BindingId(self.resolved[block].get(&symbol)?.owner?, symbol))
             }),

@@ -2,8 +2,10 @@
 
 mod application_entries;
 mod corpus;
+mod image_program;
 pub(super) use corpus::capture_request;
 pub(crate) use corpus::run_corpus;
+pub(crate) use image_program::run_image;
 mod builtin_bindings;
 mod initializers;
 mod program;

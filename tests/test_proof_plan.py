@@ -1294,6 +1294,7 @@ def test_compiler_runtime_partition_preserves_disjoint_test_and_tool_ownership()
         if arg == "--test"
     } == {
         "generated_artifact_custody",
+        "image_program",
         "ir_contract_validation",
         "generated_object_abi_link",
         "native_artifact_facts",

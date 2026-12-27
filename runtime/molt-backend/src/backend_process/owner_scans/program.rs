@@ -33,6 +33,7 @@ struct Input {
 mod filesystem;
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 pub(in crate::backend_process) use filesystem::FilesystemState;
+pub(super) use filesystem::image::{ImageProvider, ImageSearch};
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 pub(super) use filesystem::{Admission, EntryRevision, FragmentInput};
 

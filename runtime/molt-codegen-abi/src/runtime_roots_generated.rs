@@ -102,6 +102,8 @@ impl RuntimeRoot {
 /// Stamped into the module registry header; install refuses a runtime
 /// whose loader dependencies differ.
 pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0xba4d67df47b3c333;
+/// Registry installation checks this against the runtime manifest.
+pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x351a38b96a012143;
 impl crate::RuntimeCallable {
     pub const MOLT_OBJECT_REDUCE_MEMBER: crate::NameId = crate::NameId::DunderReduce;
     pub const MOLT_OBJECT_REDUCE_EX_MEMBER: crate::NameId = crate::NameId::DunderReduceEx;

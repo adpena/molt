@@ -14,6 +14,7 @@ enum BackendOption {
     Socket,
     Stdio,
     Corpus,
+    Image,
     NativeBatchJobFile,
     ExpectedWorkerImage,
     Target,
@@ -35,6 +36,7 @@ impl BackendOption {
         Self::Socket,
         Self::Stdio,
         Self::Corpus,
+        Self::Image,
         Self::NativeBatchJobFile,
         Self::ExpectedWorkerImage,
         Self::Target,
@@ -56,6 +58,7 @@ impl BackendOption {
             Self::Socket => "--socket",
             Self::Stdio => "--stdio",
             Self::Corpus => "--corpus",
+            Self::Image => "--image",
             Self::NativeBatchJobFile => "--native-batch-job-file",
             Self::ExpectedWorkerImage => "--expected-worker-image",
             Self::Target => "--target",
@@ -72,7 +75,7 @@ impl BackendOption {
     fn takes_value(self) -> bool {
         !matches!(
             self,
-            Self::Features | Self::Daemon | Self::Stdio | Self::Corpus
+            Self::Features | Self::Daemon | Self::Stdio | Self::Corpus | Self::Image
         )
     }
 
@@ -155,6 +158,10 @@ impl<'a> BackendCommand<'a> {
         if supplied.has(BackendOption::Features) {
             supplied.only(BackendOption::Features, &[])?;
             return Ok(Self::Features);
+        }
+        if supplied.has(BackendOption::Image) {
+            supplied.only(BackendOption::Image, &[])?;
+            return Ok(Self::Image);
         }
         if supplied.has(BackendOption::Corpus) {
             supplied.only(BackendOption::Corpus, &[])?;
@@ -375,6 +382,10 @@ mod tests {
     #[test]
     fn malformed_command_lines_fail_instead_of_being_ignored() {
         for (args, expected) in [
+            (
+                &["--image", "--corpus"][..],
+                "--image cannot be combined with --corpus",
+            ),
             (&["--frobnicate"][..], "unknown molt-backend argument"),
             (&["wasm"][..], "unknown molt-backend argument"),
             (

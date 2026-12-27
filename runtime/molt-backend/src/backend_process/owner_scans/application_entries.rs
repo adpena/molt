@@ -208,7 +208,15 @@ fn code_slots(ops: &[OpIR]) -> usize {
         .count()
 }
 
-fn build(
+pub(super) fn bound_slots(constants: &[OpIR], bodies: &[FunctionIR]) -> usize {
+    code_slots(constants)
+        + bodies
+            .iter()
+            .map(|function| code_slots(&function.ops))
+            .sum::<usize>()
+}
+
+pub(super) fn build(
     input: &wire::ProgramApplicationEntries,
     minor: TargetMinor,
     constants: Vec<OpIR>,
@@ -260,8 +268,7 @@ fn build(
         });
     }
     // Each text and each function that a text makes has a code slot.
-    let bound = |function: &FunctionIR| code_slots(&function.ops);
-    let texts = code_slots(&constants) + bodies.iter().map(bound).sum::<usize>();
+    let texts = bound_slots(&constants, bodies);
     let slots = slots + i64::try_from(texts).map_err(|_| "too many code slots")?;
     let bootstrap = prefix(input, minor, slots);
     // Materialize the image once per interpreter. Keep the large object
