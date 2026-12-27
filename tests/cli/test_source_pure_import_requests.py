@@ -245,8 +245,8 @@ def test_persisted_source_requests_bind_complete_namespace_premise(
 
 
 def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
     source = (
@@ -269,14 +269,8 @@ def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
     default_syntax_facts_table().seed_namespace_summary(
         parsed.admission, source, target, package="pkg"
     )
-    original = _source_import_scan.python_scope_declarations
-    declarations = []
-
-    def observe(*args, **kwargs):
-        declarations.append(args[0])
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(_source_import_scan, "python_scope_declarations", observe)
+    declarations = Mock(wraps=_source_import_scan.python_scope_declarations)
+    monkeypatch.setattr(_source_import_scan, "python_scope_declarations", declarations)
     owners = [python_node_source_key(node) for node in parsed.tree.body[1:]]
     projections = [
         _source_import_scan._collect_imports_for_graph(
@@ -308,11 +302,11 @@ def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
     assert "pkg.visible" in classification.import_evidence["consumer"].proven_modules
     # Only the two function declarations need the module-level export check;
     # changing an activated owner or its arguments must not repeat that walk.
-    assert len(declarations) == 2
+    assert declarations.call_count == 2
 
 
-def test_module_export_fact_qualifies_target_and_namespace_premise():
-    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+def test_module_export_fact_qualifies_target_and_namespace_premise() -> None:
+    from molt.compiler_analysis.python_imports import SourceAllExports
 
     source = "__all__ = ['visible']\nmarker: __all__\n"
     tree = ast.parse(source)
@@ -323,9 +317,10 @@ def test_module_export_fact_qualifies_target_and_namespace_premise():
         default_syntax_facts_table().seed_namespace_summary(
             admission, source, TargetPythonVersion(3, minor, 0), package=""
         )
-    closed = PythonNamespacePremise((), 0, 0, ())
 
-    def exports(minor, premise):
+    def exports(
+        minor: int, premise: PythonNamespacePremise = WHOLE_PROGRAM
+    ) -> SourceAllExports:
         return _source_import_scan._static_module_all_exports(
             tree,
             target_python=TargetPythonVersion(3, minor, 0),
@@ -339,13 +334,13 @@ def test_module_export_fact_qualifies_target_and_namespace_premise():
     exec(compile(source, "exports.py", "exec", dont_inherit=True), namespace)
     if sys.version_info < (3, 14):
         assert namespace["__annotations__"]["marker"] is namespace["__all__"]
-    assert exports(13, closed).status == "unknown"
-    assert exports(14, closed).names == ("visible",)
+    assert exports(13).status == "unknown"
+    assert exports(14).names == ("visible",)
     assert (
         exports(14, PythonNamespacePremise(("__all__",), 0, 0, ())).status == "unknown"
     )
     assert exports(14, PythonNamespacePremise(None, 0, 0, ())).status == "unknown"
-    assert exports(14, closed).names == ("visible",)
+    assert exports(14).names == ("visible",)
     with pytest.raises(ValueError, match="different tree"):
         _source_import_scan._static_module_all_exports(
             ast.parse(source),
