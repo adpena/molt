@@ -26,7 +26,7 @@ pub(crate) fn compile_native_application_object_to_path(
     if let Some(module_context) = options.module_context.take() {
         backend.set_module_context(module_context);
     }
-    let obj_output = backend.compile(ir);
+    let obj_output = backend.compile_standalone(ir)?;
     write_output_path(output_path, &obj_output.bytes)?;
     let output = crate::backend_process::input::ContentIdentity::of_bytes(&obj_output.bytes);
     eprintln!(
