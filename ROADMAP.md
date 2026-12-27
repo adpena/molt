@@ -57,8 +57,10 @@ owns the current work and evidence.
 - **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)
   must carry hello and the flagship workloads through whole-image binding,
   sealing and judgment. Require the same reachable modules, bodies and refusals
-  under different work orders. Count any unexamined stage explicitly. A clean
-  fragment alone cannot authorize publication or retirement of Python lowering.
+  under different work orders. Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
+  against the same facts after a provider changes, disappears or returns.
+  Count any unexamined stage explicitly. A clean fragment alone cannot
+  authorize publication or retirement of Python lowering.
 - **Reuse the work that survives an edit.** Keep the dependencies of a semantic
   summary, optimized body, target object and linked product explicit. Changing a
   callee's body invalidates callers that inline it. A caller that reads only an

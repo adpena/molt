@@ -1617,6 +1617,49 @@ document and hashes its functions. The installed native executable
 uses archives. Output-changing application edits, cold build speed,
 Wasm and the installed frontend switch remain unqualified.
 
+### Binding a complete image in place
+
+When Rust owns the whole document, the function table already contains
+the declarations in order. Collect only the uses needed to resolve them.
+Validate the complete program before applying the bindings in place.
+That skips encoding and hashing bodies for an addressed lookup, copying
+headers and keeping link and callable summaries that no reader needs.
+Retained or shipped bodies still need those identities. Both paths use
+the same resolver for callees, publications, slots and builtin loads.
+
+A symbolic input must carry neither a resolved callee nor a builtin
+identity from a previous registry. The latter can survive withdrawal of
+a builtin even though wire encoding hides the stamp. Check the in-memory
+operation on re-entry. The regression withdraws the proof for `len`.
+
+The image supplies the complete slot count from its owner table. A
+partial request adds only the installs in the compiler's text. The
+resolver checks slots after registry packing and cross-body references
+before runtime symbol admission. This can change which error appears
+first on a multiply invalid request. No failure publishes an object.
+Complete programs reject duplicate owners before pruning. Split
+partitions still coalesce their repeated declarations.
+
+On 2026-12-27, the same arm64 macOS dev-fast protocol against
+`2bbfefff9e` used two empty caches and seven alternating warm pairs
+per input. Assembly adds `program_us` and `open_us` because resolution
+moved between those timers. Publication still hashes the resolved
+contracts for object reuse. The digest writer batches small writes.
+
+| Input | Warm wall median ms before / after | Warm wall maximum ms before / after | Warm assembly median ms before / after | Warm median peak MiB before / after |
+| --- | ---: | ---: | ---: | ---: |
+| Local helper | 126.12 / 106.09 | 131.71 / 108.61 | 28.20 / 10.24 | 36.08 / 35.84 |
+| Local square | 125.62 / 103.11 | 133.13 / 105.25 | 27.98 / 10.27 | 36.02 / 35.73 |
+| Chain of 28 imports | 146.99 / 118.32 | 152.43 / 123.50 | 35.19 / 13.14 | 39.94 / 39.45 |
+| `bench_fib.py` | 127.18 / 104.88 | 128.75 / 105.49 | 28.47 / 10.41 | 36.48 / 36.44 |
+
+Each input produced one object digest across 18 runs. All 24 linked
+runs matched CPython 3.15.2 on status, stdout and stderr. The edit,
+revert, failed runtime admission, exclusive output, corruption recovery
+and rows-to-object checks also passed. Cold samples ranged from 1.53
+to 1.87 s with most time in publication. Qualify installed archives
+and output-changing edits separately.
+
 ## Native imports from admitted members
 
 A runtime entry has two names here. The ABI declares a symbol such as
