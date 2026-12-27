@@ -217,19 +217,25 @@ impl Solver<'_> {
 
     /// The modules that the runtime loads for `native` are live.
     pub(super) fn reach(&mut self, native: u32) {
-        if self.reached.insert(native) {
-            let roots: Vec<&str> = RuntimeRoot::ALL
-                .into_iter()
-                .filter(|root| root.declared_by().contains(&self.names.text(native)))
-                .map(RuntimeRoot::name)
-                .collect();
-            for root in roots {
-                let root = self.names.id(root);
-                let outer = std::mem::replace(&mut self.rooted, native);
-                self.import(root);
-                self.rooted = outer;
+        if let Some(observed) = &mut self.observed {
+            observed.insert(native);
+        }
+        let Some(roots) = self.runtime_imports.get_mut(&native) else {
+            return;
+        };
+        if roots.is_empty() {
+            return;
+        }
+        // Consume before resolving. A provider may request the same entry.
+        let roots = std::mem::take(roots);
+        let outer = std::mem::replace(&mut self.rooted, native);
+        for root in roots {
+            let name = self.names.id(root.name());
+            if !self.require_root(name, Use::Native) {
+                break;
             }
         }
+        self.rooted = outer;
     }
 
     /// A native operation runs. Without a body it is open: unseen code gets

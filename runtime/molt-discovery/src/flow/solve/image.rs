@@ -174,6 +174,7 @@ pub enum RootRefusal {
     Absent,
     Invalid,
     Excluded,
+    Namespace,
 }
 
 /// Publication requires a completed solve over one admitted provider
@@ -1119,6 +1120,7 @@ mod tests {
                 "__main__" | "named_entry" => (self.0, MAIN),
                 "builtins" => ("", SourceId(1)),
                 "helper" => ("import ext\n", SourceId(2)),
+                "copyreg" if usage == Use::Native => ("", SourceId(29)),
                 "visitor" => ("import ext.child\n", SourceId(26)),
                 "ext.child" => ("", SourceId(27)),
                 "ext" if usage == Use::Import(MAIN) => ("", SourceId(3)),
@@ -1209,6 +1211,232 @@ mod tests {
         computed: false,
         definer: "builtins",
     }];
+
+    #[test]
+    fn admitted_members_carry_runtime_imports_to_calls_and_escapes() {
+        use crate::flow::solve::WorkOrder;
+        use molt_codegen_abi::RuntimeRoot;
+        let root = RuntimeRoot::Copyreg.name();
+        // A list inherits the two descriptors from object. Reading an
+        // ordinary descriptor binds it. Only a call or escape activates it.
+        let member = |owner, name| NativeMember {
+            owner,
+            name,
+            computed: false,
+            definer: "object",
+        };
+        let members = [
+            member("list", "__reduce__"),
+            member("list", "__reduce_ex__"),
+            member("object", "__reduce__"),
+            member("object", "__reduce_ex__"),
+            member("object", "__new__"),
+            NativeMember {
+                name: "print",
+                ..IMPORTER[0]
+            },
+            NativeMember {
+                name: "object",
+                ..IMPORTER[0]
+            },
+        ];
+        let reduce = Some(("object.__reduce__", root));
+        let extended = Some(("object.__reduce_ex__", root));
+        for (text, expected) in [
+            ("ref = [].__reduce_ex__", None),
+            ("def __reduce__(): return 42\n__reduce__()", None),
+            ("def unused(): return [].__reduce__()", None),
+            ("class C: pass\nC().__reduce__()", reduce),
+            ("object().__reduce_ex__(0)", extended),
+            ("object.__reduce_ex__(object(), 0)", extended),
+            ("f = object.__reduce__\nf(object())", reduce),
+            ("[].__reduce_ex__(0)", extended),
+            ("ref = [].__reduce__\nref()", reduce),
+            ("def f(): return [].__reduce__\nf()()", reduce),
+            ("print([].__reduce__)", reduce),
+        ] {
+            let mut previous = None;
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert!(
+                    image.native_imports().eq(expected),
+                    "{text}, {order:?}: {:?}",
+                    image.native_imports().collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    image.modules().any(|m| image.name(m) == root),
+                    expected.is_some(),
+                    "{text}, {order:?}"
+                );
+                if let Some(before) = previous.replace(image.open_natives().to_vec()) {
+                    assert_eq!(before, image.open_natives(), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_inherited_member_alone_survives_an_open_receiver() {
+        use crate::flow::solve::WorkOrder;
+        use molt_codegen_abi::RuntimeRoot;
+        let members = [
+            NativeMember {
+                owner: "list",
+                name: "__reduce__",
+                computed: false,
+                definer: "object",
+            },
+            NativeMember {
+                name: "print",
+                ..IMPORTER[0]
+            },
+        ];
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("a = print(42)\na = []\na.__reduce__()");
+            let mut solver =
+                Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            assert!(
+                solver
+                    .seal()
+                    .unwrap()
+                    .native_imports()
+                    .eq([("object.__reduce__", RuntimeRoot::Copyreg.name())]),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_runtime_import_requires_a_source_even_after_a_caught_import() {
+        use crate::flow::solve::Access;
+        use molt_codegen_abi::RuntimeRoot;
+        struct Missing {
+            program: &'static str,
+            reason: Option<RootRefusal>,
+            loads: usize,
+        }
+        impl Sources for Missing {
+            fn access(&self, _: Use) -> Access {
+                Access::Independent
+            }
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                if name == RuntimeRoot::Copyreg.name() {
+                    self.loads += 1;
+                    return match self.reason {
+                        Some(RootRefusal::Absent) => Load::Absent,
+                        Some(RootRefusal::Invalid) => Load::Invalid,
+                        Some(RootRefusal::Excluded) => Load::Excluded,
+                        Some(RootRefusal::Namespace) => Load::Namespace,
+                        None => Load::Failed("provider vanished".into()),
+                    };
+                }
+                Program(self.program).load(name, usage)
+            }
+        }
+        for why in [
+            Some(RootRefusal::Absent),
+            Some(RootRefusal::Invalid),
+            Some(RootRefusal::Excluded),
+            Some(RootRefusal::Namespace),
+            None,
+        ] {
+            let members = [
+                NativeMember {
+                    owner: "list",
+                    name: "__reduce__",
+                    computed: false,
+                    definer: "object",
+                },
+                NativeMember {
+                    name: "print",
+                    ..IMPORTER[0]
+                },
+            ];
+            for (program, required) in [
+                (
+                    "try:\n    import copyreg\nexcept ImportError:\n    pass",
+                    false,
+                ),
+                (
+                    "try:\n    import copyreg\nexcept ImportError:\n    pass\n[].__reduce__()",
+                    true,
+                ),
+                ("[].__reduce__()\nimport copyreg", true),
+                ("a = print(42)\na = []\na.__reduce__()", true),
+            ] {
+                let mut provider = Missing {
+                    program,
+                    reason: why,
+                    loads: 0,
+                };
+                let mut solver = Solver::new(&mut provider, &members, SolveOptions::default());
+                solver.solve(&["__main__".into()]);
+                match solver.seal_providers(ImportSites::Required) {
+                    Ok(_) if !required && why.is_some() => {}
+                    Err(ImageRefusal::MissingRoot(name, actual)) if required => {
+                        assert_eq!(name.as_ref(), RuntimeRoot::Copyreg.name());
+                        assert_eq!(Some(actual), why);
+                    }
+                    Err(ImageRefusal::SourceFailure { module, reason }) if why.is_none() => {
+                        assert_eq!(module.as_ref(), RuntimeRoot::Copyreg.name());
+                        assert_eq!(reason.as_ref(), "provider vanished");
+                    }
+                    _ => panic!("missing native obligation: {why:?}"),
+                }
+                assert_eq!(provider.loads, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn generated_native_entries_admit_every_declared_root_once() {
+        use molt_codegen_abi::RuntimeRoot;
+        use std::collections::BTreeSet;
+        struct Registry;
+        impl Sources for Registry {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                if usage == Use::Native {
+                    return match RuntimeRoot::ALL
+                        .into_iter()
+                        .find(|root| root.name() == name)
+                    {
+                        Some(root) => Load::Source(Loaded {
+                            source: Arc::new(ProgramSource::parse("", TargetMinor::Py315).unwrap()),
+                            id: SourceId(2 + u32::from(root.index())),
+                            is_package: false,
+                        }),
+                        None => Load::Namespace,
+                    };
+                }
+                Program("").load(name, usage)
+            }
+        }
+        let mut sources = Registry;
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into()]);
+        let mut expected = BTreeSet::new();
+        for root in RuntimeRoot::ALL {
+            for &symbol in root.declared_by() {
+                let entry = solver.names.id(symbol);
+                solver.reach(entry);
+                solver.reach(entry);
+                expected.insert((symbol, root.name()));
+            }
+        }
+        let image = solver.seal().unwrap();
+        let roots = RuntimeRoot::ALL.map(RuntimeRoot::name);
+        assert!(
+            image
+                .native_imports()
+                .filter(|(_, target)| roots.contains(target))
+                .eq(expected)
+        );
+    }
 
     #[test]
     fn write_only_names_and_native_imports_survive_sealing() {

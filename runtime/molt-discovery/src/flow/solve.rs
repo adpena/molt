@@ -642,7 +642,7 @@ pub struct Report {
     pub unknown_imports: usize,
     /// Native operations without a rule here that live code calls.
     pub unmodelled: IntSet<u32>,
-    /// Modeled and open operations visited during this scheduling order.
+    /// All activations when the coverage oracle requested them.
     pub natives: Vec<String>,
     pub open_natives: Vec<String>,
     pub solve: Duration,
@@ -825,7 +825,13 @@ pub struct Solver<'a> {
     native_types: IntSet<u32>,
     /// Possible native receivers and requested selectors meet once per pair.
     native_dispatch: Incidences<(u32, NativeDemand)>,
-    reached: IntSet<u32>,
+    /// Runtime imports of the admitted native identities. An empty list
+    /// after activation still marks a callable as an import operand.
+    runtime_imports: IntMap<u32, Vec<RuntimeRoot>>,
+    /// Selector to qualified method for a provider-confirmed open receiver.
+    rooted_methods: IntMap<u32, u32>,
+    /// Independent activation witness for the coverage oracle only.
+    observed: Option<IntSet<u32>>,
     computed: IntSet<u32>,
 
     void: u32,
@@ -1096,7 +1102,9 @@ impl<'a> Solver<'a> {
             natives: IntMap::default(),
             native_types: IntSet::default(),
             native_dispatch: Incidences::default(),
-            reached: IntSet::default(),
+            runtime_imports: IntMap::default(),
+            rooted_methods: IntMap::default(),
+            observed: None,
             computed: IntSet::default(),
             void: 0,
             held_values: 0,
@@ -1130,6 +1138,12 @@ impl<'a> Solver<'a> {
         let star = solver.object(Kind::Star, 0, NONE);
         let any = solver.object(Kind::Any, solver.words.constant, NONE);
         debug_assert_eq!((star, any), (STAR, ANY));
+        for root in RuntimeRoot::ALL {
+            for symbol in root.declared_by() {
+                let id = solver.names.id(symbol);
+                solver.runtime_imports.entry(id).or_default().push(root);
+            }
+        }
         for member in members {
             let owner = solver.names.id(member.owner);
             let name = solver.names.id(member.name);
@@ -1138,6 +1152,23 @@ impl<'a> Solver<'a> {
                 .natives
                 .insert((owner, name), (member.computed, definer));
             solver.native_types.insert(owner);
+            // A subclass row can witness the defining method even if its
+            // base has no inventory. Keep that positive fact without
+            // certifying the base inventory or inferring missing members.
+            if definer == solver.words.object
+                && !member.computed
+                && !solver.rooted_methods.contains_key(&name)
+                && let Some(&(_, callable)) =
+                    molt_codegen_abi::RuntimeCallable::ROOTED_OBJECT_METHODS
+                        .iter()
+                        .find(|(selector, _)| selector.as_str() == member.name)
+            {
+                let method = solver.member_name(definer, name, false);
+                solver
+                    .runtime_imports
+                    .insert(method, callable.runtime_roots().to_vec());
+                solver.rooted_methods.insert(name, method);
+            }
             let words = &solver.words;
             let results = [words.list, words.dict, words.set_, words.tuple];
             let union = if CONSTANT_TYPES.contains(&member.owner) {
@@ -1175,6 +1206,13 @@ impl<'a> Solver<'a> {
     /// Read progress without altering the evidence required by seal.
     pub fn report(&self) -> &Report {
         &self.report
+    }
+
+    /// Record native activations independently of import resolution. A
+    /// product solve needs only import requests and unmodelled effects.
+    pub fn observe_natives(&mut self) {
+        assert!(self.completion == Completion::Fresh);
+        self.observed = Some(IntSet::default());
     }
 
     pub fn run(&mut self, root: &str) -> Report {

@@ -156,12 +156,13 @@ impl Solver<'_> {
         self.report.open_natives.sort();
         self.report.invalid.sort();
         self.report.excluded.sort();
-        self.report.natives = self
-            .reached
-            .iter()
-            .map(|&name| self.names.text(name).to_owned())
-            .collect();
-        self.report.natives.sort();
+        if let Some(observed) = &self.observed {
+            self.report.natives = observed
+                .iter()
+                .map(|&id| self.names.text(id).to_owned())
+                .collect();
+            self.report.natives.sort_unstable();
+        }
         self.report.values = self.parent.len();
         self.report.objects = self.kind.len();
         self.report.derived = self.derived.len();

@@ -18,15 +18,20 @@ impl Solver<'_> {
                 | Kind::Instance
                 | Kind::Class
         ) || kind == Kind::Native
-            && self.identity(a).is_some_and(|identity| {
-                import_callable(identity).is_some()
-                    || matches!(
-                        identity,
-                        PythonIdentity::BUILTIN_GLOBALS
-                            | PythonIdentity::BUILTIN_LOCALS
-                            | PythonIdentity::BUILTIN_VARS
-                    )
-            })
+            && (a == self.words.object
+                || self.runtime_imports.contains_key(&a)
+                // A projected constructor still calls a concrete allocator
+                // delivered through a late inheritance edge.
+                || self.parts.get(&a) == Some(&(self.words.object, self.words.new))
+                || self.identity(a).is_some_and(|identity| {
+                    import_callable(identity).is_some()
+                        || matches!(
+                            identity,
+                            PythonIdentity::BUILTIN_GLOBALS
+                                | PythonIdentity::BUILTIN_LOCALS
+                                | PythonIdentity::BUILTIN_VARS
+                        )
+                }))
             || kind == Kind::Constant
                 && matches!(
                     self.scalars[a as usize],
