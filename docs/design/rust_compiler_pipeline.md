@@ -858,6 +858,70 @@ open.
 | `import functools` | 1,556 and 1,398 ms | 749,104 and 640,448 |
 | SQLGlot pipeline | 2,873 and 2,385 ms | 1,175,840 and 976,368 |
 
+#### Rust initializer ownership and image admission (HF-981, HF-1487, 2026-12-27)
+
+The Python driver can issue every module initializer to Rust while the
+standalone Rust compiler still refuses the same source. Measure both.
+
+* In the CLI test with the real frontend and a stand-in backend, the two
+  entry points shared five initializer digests. The hash-seed program had
+  seven Rust owners. In the `ChainMap` program the cold and warm builds
+  each had 388 Rust initializers and zero initializer source reparses.
+  No Python lowering cache observation exists for these inputs. Equal
+  digests establish identity. They do not show that lowering was skipped.
+* Require one initializer per Rust owner, matching worker records and
+  digests, and no Python workers on these inputs. Exercise Python cache
+  hits separately with non-annotation future imports. Compare the binary
+  lease and streamed JSON byte for byte, along with the payload digest
+  and both cache keys. The large case has 12,888 functions and writes
+  2.40 GB of JSON and 1.75 GB of binary data per build. Compare one
+  representation at a time. The smaller cases retain all four byte
+  comparisons across hash seeds and worker counts.
+* With `molt-backend --image`, both `f858b106b5` and `413eae763e` produced
+  linked native programs for hello, the shared import and the hash-seed
+  source. Their stdout matched CPython 3.15.2 (`hello`, `42`, `18`).
+  The latter compiler admitted five, six and seven modules respectively.
+  This exercises direct native compilation. The installed driver and
+  linked Wasm still need separate qualification.
+
+On `413eae763e` the 419-module `ChainMap` image stopped at the same 648
+import refusals as `import functools`. All 648 also occur in the 503-module
+SQLGlot image, matching by cause, module and source span with multiplicity.
+SQLGlot adds 21 export and six target refusals.
+
+| Shared cause | Operations | Distinct source spans |
+| --- | ---: | ---: |
+| Relative package anchor | 553 | 405 |
+| Export | 57 | 57 |
+| Target | 38 | 38 |
+
+The first question at those 405 statements in 104 modules is which writes
+can change the package that resolves the import. A known child alone
+cannot answer it. In the [package write fixture](../../tests/harness/corpus/fixtures/discovery/package_store_pkg/first/entry.py),
+line 3 imports the same spelling throughout. With line 1 removed, present
+and removed again, CPython 3.15.2 printed `first`, `second`, `first`.
+The Rust image visited 9, 11 and 9 modules. It refused the anchor at
+line 3 each time and emitted no object.
+
+Derive [writer and premise facts in the solver](discovery_value_flow.md#the-four-kinds-are-not-all-reads)
+from loader initialization through reachable stores and native effects.
+Resolve cycles together. A consumer records the facts it actually used.
+If an edit leaves an answer unchanged, stop at that consumer. If it changes
+an import, revisit the affected bindings, bodies, objects and link inputs.
+Keep the source span and cause for an unknown writer. Never publish an
+object on that path. Check both work orders against a fresh solve and
+compare the linked output with CPython after each edit.
+
+Judge a representation by the work it removes across the whole build.
+A no-change hit should return the verified product before opening the
+graph. A leaf edit should read only the dependency columns it needs.
+On a cold build include the cost of constructing those columns, retained
+memory, bytes crossing process boundaries, link time and guest performance.
+Count full IR materializations separately from the test's byte comparisons.
+Recount refusals on all three images and name the last completed stage.
+The table counts import operations before judgment. Later stages can still
+expose additional root refusals.
+
 #### Corpus work and completeness
 
 On molt-linux `c44be71f2b` (`bedb594e`) verified 65,540 of 153,750 module

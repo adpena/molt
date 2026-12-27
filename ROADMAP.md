@@ -62,8 +62,12 @@ owns the current work and evidence.
   sealing and judgment. Require the same reachable modules, bodies and refusals
   under different work orders. Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
-  Count any unexamined stage explicitly. A clean fragment alone cannot
-  authorize publication or retirement of Python lowering.
+  Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
+  separate in qualification. Reject any return to Python lowering on the
+  Rust workloads. Prioritize the shared relative-import refusals by proving
+  which writes can change the package at each import. Keep unresolved writes
+  visible. Require zero root refusals and successful publication on hello
+  and the flagships before retiring Python lowering.
 - **Reuse the work that survives an edit.** Keep the dependencies of a semantic
   summary, optimized body, target object and linked product explicit. Changing a
   callee's body invalidates callers that inline it. A caller that reads only an
