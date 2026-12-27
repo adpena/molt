@@ -25,8 +25,6 @@ impl Given {
 /// The closed list of transfers that give nothing: the operation raises.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Raise {
-    /// The listed type does not define the name; the lookup continues.
-    Undefined,
     /// Only a type has definitions.
     NoType,
     NoArgument,
@@ -415,12 +413,8 @@ impl Solver<'_> {
                     }
                     pending.extend(self.objects(self.classes[a as usize].bases));
                 }
-                Kind::Native => {
-                    if !self.native_types.contains(&a) || self.natives.contains_key(&(a, name)) {
-                        return false;
-                    }
-                }
-                Kind::Star => return false,
+                // Imported native declarations are positive only.
+                Kind::Native | Kind::Star => return false,
                 // No type.
                 _ => {}
             }

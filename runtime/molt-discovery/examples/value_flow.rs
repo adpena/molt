@@ -19,7 +19,8 @@ use molt_discovery::filesystem::{
 };
 use molt_discovery::flow::solve::image::{Image, ImageRefusal, ModuleId};
 use molt_discovery::flow::solve::{
-    Load, Loaded, NativeMember, Report, SolveOptions, Solver, SourceId, Sources, Use, WorkOrder,
+    Load, Loaded, NativeMember, NativeRead, Report, SolveOptions, Solver, SourceId, Sources, Use,
+    WorkOrder,
 };
 
 /// The system allocator with the live and the peak byte count.
@@ -1189,16 +1190,33 @@ fn main() {
         panic!("usage: value_flow MEMBERS ROOTS MODE NAME...");
     };
     let text = std::fs::read_to_string(members).expect("member table");
-    let members: Vec<NativeMember<'_>> = text
+    let members: Vec<_> = text
         .lines()
-        .filter_map(|line| {
-            let mut row = line.split('\t');
-            Some(NativeMember {
-                owner: row.next()?,
-                name: row.next()?,
-                computed: row.next()? == "g",
-                definer: row.next()?,
-            })
+        .enumerate()
+        .map(|(at, line)| {
+            use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
+            let mut fields = line.split('\t');
+            let (Some(owner), Some(name), Some(tag), Some(definer), None) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                panic!("malformed member row {}", at + 1)
+            };
+            assert!(
+                !owner.is_empty() && !name.is_empty() && !definer.is_empty(),
+                "empty member row {}",
+                at + 1
+            );
+            match (owner, tag) {
+                (BUILTINS_MODULE_NAME, "m") => NativeMember::callable(name),
+                (BUILTINS_MODULE_NAME, "g") => NativeMember::value(name),
+                (_, "m") => NativeMember::attribute(owner, name, NativeRead::Method(definer)),
+                (_, "g") => NativeMember::attribute(owner, name, NativeRead::Descriptor(definer)),
+                _ => panic!("invalid member mode at row {}", at + 1),
+            }
         })
         .collect();
     let roots: Vec<PathBuf> = std::env::split_paths(roots).collect();

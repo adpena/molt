@@ -130,12 +130,7 @@ impl Startup {
         for row in PYTHON_BUILTIN_CALLABLES {
             if row.since_minor <= i64::from(minor.minor()) {
                 providers.push(row.python_module);
-                members.push(NativeMember {
-                    owner: BUILTINS_MODULE_NAME,
-                    name: row.python_name,
-                    computed: false,
-                    definer: row.python_module,
-                });
+                members.push(NativeMember::callable(row.python_name));
             }
         }
         providers.sort_unstable();

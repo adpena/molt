@@ -23,7 +23,7 @@ pub mod image;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use molt_codegen_abi::RuntimeRoot;
+use molt_codegen_abi::RuntimeCallable;
 use molt_python_identity::PythonIdentity;
 
 use super::extent::{self, Argument, CompareOrder, Extent, Op, Operator, Pass, Run, Site};
@@ -125,14 +125,68 @@ impl Known {
     }
 }
 
-/// One member of a native type, as the pinned interpreter lists it.
+/// A pending dependency remains an import operand after activation. The
+/// state belongs to the admitted identity, including aliases of a method.
+#[derive(Clone, Copy)]
+enum Loader {
+    Unrooted,
+    Pending(RuntimeCallable),
+    Active,
+}
+
+/// Publication and attribute lookup are different operations. A builtin
+/// value is never a receiver inventory. Every attribute is positive evidence
+/// for one selector, never evidence about a missing selector.
+#[derive(Clone, Copy, Debug)]
 pub struct NativeMember<'a> {
-    pub owner: &'a str,
     pub name: &'a str,
-    /// A read runs code and gives its result; it does not give a method.
-    pub computed: bool,
-    /// The type that defines the member.
-    pub definer: &'a str,
+    source: MemberSource<'a>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MemberSource<'a> {
+    Published(Published),
+    Attribute {
+        owner: &'a str,
+        read: NativeRead<&'a str>,
+    },
+}
+
+impl<'a> NativeMember<'a> {
+    pub const fn callable(name: &'a str) -> Self {
+        Self {
+            name,
+            source: MemberSource::Published(Published::Callable),
+        }
+    }
+
+    pub const fn value(name: &'a str) -> Self {
+        Self {
+            name,
+            source: MemberSource::Published(Published::Value),
+        }
+    }
+
+    pub const fn attribute(owner: &'a str, name: &'a str, read: NativeRead<&'a str>) -> Self {
+        Self {
+            name,
+            source: MemberSource::Attribute { owner, read },
+        }
+    }
+}
+
+/// The defining type survives a lookup through a subclass. A method binds
+/// until a call or escape. A descriptor can run at the read itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeRead<T> {
+    Method(T),
+    Descriptor(T),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Published {
+    Callable,
+    Value,
 }
 
 /// Reverse the work list in diagnostics to expose order-dependent transfers.
@@ -796,8 +850,9 @@ pub struct Solver<'a> {
     live: Vec<bool>,
     region_module: Vec<u32>,
     frame_module: Vec<u32>,
-    /// The owner and the member of a native entry of a type.
-    parts: IntMap<u32, (u32, u32)>,
+    /// Intern each demanded definition once, across all its inheritors.
+    qualified: IntMap<(u32, u32), u32>,
+    parts: IntMap<u32, (NativeRead<u32>, u32)>,
     identities: IntMap<u32, Option<PythonIdentity>>,
     indefinite_all: IntSet<u32>,
     classes_made: IntSet<u32>,
@@ -821,18 +876,18 @@ pub struct Solver<'a> {
     /// An open native ran, so unseen code has the process state.
     state_held: bool,
     regions: Vec<u32>,
-    natives: IntMap<(u32, u32), (bool, u32)>,
+    published: IntMap<u32, Published>,
+    natives: IntMap<(u32, u32), NativeRead<u32>>,
+    scalar_owners: [u32; CONSTANT_TYPES.len()],
     native_types: IntSet<u32>,
     /// Possible native receivers and requested selectors meet once per pair.
     native_dispatch: Incidences<(u32, NativeDemand)>,
-    /// Runtime imports of the admitted native identities. An empty list
-    /// after activation still marks a callable as an import operand.
-    runtime_imports: IntMap<u32, Vec<RuntimeRoot>>,
+    /// Intern the ABI entry on first use. Most solves demand few natives.
+    runtime_imports: IntMap<u32, Loader>,
     /// Selector to qualified method for a provider-confirmed open receiver.
     rooted_methods: IntMap<u32, u32>,
     /// Independent activation witness for the coverage oracle only.
     observed: Option<IntSet<u32>>,
-    computed: IntSet<u32>,
 
     void: u32,
     held_values: u32,
@@ -996,6 +1051,7 @@ enum Completion {
     Settled,
     Extended,
     ConflictingProvider(u32),
+    ConflictingMember(u32, u32),
     SourceFailure(u32, Box<str>),
     MissingRoot(u32, image::RootRefusal),
 }
@@ -1018,6 +1074,7 @@ impl<'a> Solver<'a> {
         let (dict_name, class_name) = (slot(sym::DUNDER_DICT), slot(sym::DUNDER_CLASS));
         let frame_locals = names.id(FRAME_LOCALS);
         let mut solver = Self {
+            scalar_owners: CONSTANT_TYPES.map(|ty| names.id(ty)),
             names,
             words,
             sources,
@@ -1099,13 +1156,14 @@ impl<'a> Solver<'a> {
             locals_shown: false,
             state_held: false,
             regions: Vec::new(),
+            published: IntMap::default(),
             natives: IntMap::default(),
             native_types: IntSet::default(),
             native_dispatch: Incidences::default(),
             runtime_imports: IntMap::default(),
             rooted_methods: IntMap::default(),
             observed: None,
-            computed: IntSet::default(),
+            qualified: IntMap::default(),
             void: 0,
             held_values: 0,
             allocated: 0,
@@ -1138,52 +1196,12 @@ impl<'a> Solver<'a> {
         let star = solver.object(Kind::Star, 0, NONE);
         let any = solver.object(Kind::Any, solver.words.constant, NONE);
         debug_assert_eq!((star, any), (STAR, ANY));
-        for root in RuntimeRoot::ALL {
-            for symbol in root.declared_by() {
-                let id = solver.names.id(symbol);
-                solver.runtime_imports.entry(id).or_default().push(root);
+        for &member in members {
+            if let Err((owner, name)) = solver.admit_member(member) {
+                solver.completion = Completion::ConflictingMember(owner, name);
+                solver.report.unfinished = true;
+                break;
             }
-        }
-        for member in members {
-            let owner = solver.names.id(member.owner);
-            let name = solver.names.id(member.name);
-            let definer = solver.names.id(member.definer);
-            solver
-                .natives
-                .insert((owner, name), (member.computed, definer));
-            solver.native_types.insert(owner);
-            // A subclass row can witness the defining method even if its
-            // base has no inventory. Keep that positive fact without
-            // certifying the base inventory or inferring missing members.
-            if definer == solver.words.object
-                && !member.computed
-                && !solver.rooted_methods.contains_key(&name)
-                && let Some(&(_, callable)) =
-                    molt_codegen_abi::RuntimeCallable::ROOTED_OBJECT_METHODS
-                        .iter()
-                        .find(|(selector, _)| selector.as_str() == member.name)
-            {
-                let method = solver.member_name(definer, name, false);
-                solver
-                    .runtime_imports
-                    .insert(method, callable.runtime_roots().to_vec());
-                solver.rooted_methods.insert(name, method);
-            }
-            let words = &solver.words;
-            let results = [words.list, words.dict, words.set_, words.tuple];
-            let union = if CONSTANT_TYPES.contains(&member.owner) {
-                solver.words.constant
-            } else if results.contains(&owner) {
-                solver.words.result
-            } else {
-                continue;
-            };
-            let language = definer == solver.words.object;
-            let definer = if language { definer } else { union };
-            solver
-                .natives
-                .insert((union, name), (member.computed, definer));
-            solver.native_types.insert(union);
         }
         solver.void = solver.value();
         solver.allocated = solver.value();
@@ -1203,6 +1221,70 @@ impl<'a> Solver<'a> {
         solver
     }
 
+    fn admit_member(&mut self, member: NativeMember<'_>) -> Result<(), (u32, u32)> {
+        let name = member.name;
+        let selector = self.names.id(name);
+        let (owner, read) = match member.source {
+            MemberSource::Published(binding) => {
+                if self
+                    .published
+                    .insert(selector, binding)
+                    .is_some_and(|old| old != binding)
+                {
+                    let builtins = self
+                        .names
+                        .id(crate::catalog_generated::BUILTINS_MODULE_NAME);
+                    return Err((builtins, selector));
+                }
+                return Ok(());
+            }
+            MemberSource::Attribute { owner, read } => (self.names.id(owner), read),
+        };
+        let read = match read {
+            NativeRead::Method(definer) => NativeRead::Method(self.names.id(definer)),
+            NativeRead::Descriptor(definer) => NativeRead::Descriptor(self.names.id(definer)),
+        };
+        // The defining attribute is shared by all its inheritors. Check
+        // both keys before any lookup can give the definition a mode.
+        let (NativeRead::Method(definer) | NativeRead::Descriptor(definer)) = read;
+        for ty in [definer, owner] {
+            if self
+                .natives
+                .insert((ty, selector), read)
+                .is_some_and(|old| old != read)
+            {
+                return Err((ty, selector));
+            }
+            self.native_types.insert(ty);
+        }
+
+        // An inherited method can witness the defining entry even when the
+        // provider supplies no separate row for its base.
+        if read == NativeRead::Method(self.words.object)
+            && !self.rooted_methods.contains_key(&selector)
+            && let Some(&(_, callable)) = RuntimeCallable::ROOTED_OBJECT_METHODS
+                .iter()
+                .find(|(member, _)| member.as_str() == name)
+        {
+            let method = self.member_name(read, selector);
+            self.runtime_imports
+                .insert(method, Loader::Pending(callable));
+            self.rooted_methods.insert(selector, method);
+        }
+        Ok(())
+    }
+
+    fn fresh(&mut self) -> bool {
+        match self.completion {
+            Completion::Fresh => true,
+            Completion::ConflictingMember(_, _) => false,
+            _ => {
+                self.completion = Completion::Extended;
+                false
+            }
+        }
+    }
+
     /// Read progress without altering the evidence required by seal.
     pub fn report(&self) -> &Report {
         &self.report
@@ -1211,8 +1293,9 @@ impl<'a> Solver<'a> {
     /// Record native activations independently of import resolution. A
     /// product solve needs only import requests and unmodelled effects.
     pub fn observe_natives(&mut self) {
-        assert!(self.completion == Completion::Fresh);
-        self.observed = Some(IntSet::default());
+        if self.fresh() {
+            self.observed = Some(IntSet::default());
+        }
     }
 
     pub fn run(&mut self, root: &str) -> Report {
@@ -1224,8 +1307,7 @@ impl<'a> Solver<'a> {
     /// and before the first root. No code of the program asks for them. Each
     /// is a support root: the search takes it from the product's own sources.
     pub fn support(&mut self, names: &[&str]) {
-        if self.completion != Completion::Fresh {
-            self.completion = Completion::Extended;
+        if !self.fresh() {
             return;
         }
         for name in names {
@@ -1236,8 +1318,7 @@ impl<'a> Solver<'a> {
 
     /// The fixed point of the programs that start with these modules.
     pub fn solve(&mut self, roots: &[String]) {
-        if self.completion != Completion::Fresh {
-            self.completion = Completion::Extended;
+        if !self.fresh() {
             return;
         }
         self.completion = Completion::Running;

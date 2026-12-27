@@ -1669,6 +1669,42 @@ Require all three linked calls, the read and override controls, an unknown
 selector and provider withdrawal and recovery on native and Wasm.
 Do not reinstate the old graph to supply missing rows.
 
+### Native member evidence and exact operands (2026-12-27)
+
+A builtin publication identifies a value or a callable. A type member
+identifies the receiver, defining class, selector and read behavior.
+Neither producer certifies the absence of other attributes. Conflicting
+read modes on one definition refuse the image before reading sources.
+A result with several possible receiver types visits distinct definitions
+in domain order and keeps the unknown effect for missing alternatives.
+This matters for `set` and `tuple`, whose reduction methods differ.
+The old union kept whichever declaration came last.
+
+The ABI generator reads one inventory for the runtime and compiler.
+The registry fingerprint binds public selector spellings to their entries
+and roots. Rust resolves a symbol on demand and consumes its static root
+slice once per solver identity, marking the entry active before recursion.
+An object made by the previous compiler and linked with the changed runtime
+exited 70 at registry admission before running the program.
+
+Discovery and expression facts share bounded addition and unary scalar
+evaluation. Only exact literal operands can bypass operator dispatch.
+The native `--image` path previously refused
+`__import__('he' + ('lp' + 'er'))` as an unknown target. It now loads
+`helper` and the linked guest prints 42. On arm64 macOS with CPython
+3.15.2, the missing-module handler, signed defaults, bytes, wide integer
+sum, effectful operand and user-defined unary and reflected operators
+also agreed. All six member probes agreed between solver orders. Five
+had CPython trace coverage. The exceptional list call still lacks
+traceback providers.
+
+This leaves HF-1445 open. For `pass`, native and open import observations
+fell from 894 to 892. The two removed native effects were signed defaults
+in the builtins facade. There are still 682 observations in `sys`. With the
+current startup inventory the bound, aliased, replacement-writer and
+computed-selector guests still fail on missing `copyreg`. Explicit
+`copyreg` and `functools` each reach 419 modules and 649 refusals.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For

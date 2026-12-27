@@ -554,13 +554,10 @@ impl Solver<'_> {
                     self.words.set
                 };
                 if kind == Kind::Native {
-                    if self.computed.contains(&a) {
+                    if matches!(self.parts.get(&a), Some((NativeRead::Descriptor(_), _))) {
                         let rows = self.pass(&rows[1..]);
                         self.native(a, receiver, rows, void, from);
                     }
-                } else if kind != Kind::Star && self.lacks(object, name) {
-                    // Its type is no descriptor for each object of its sort.
-                    self.typed = true;
                 } else {
                     let rows = self.pass(&rows);
                     self.slot(object, name, rows, void, from);
@@ -698,7 +695,7 @@ impl Solver<'_> {
                 // A member of a type binds. A function of a module does not.
                 Kind::Native if b == NONE && self.parts.contains_key(&a) => {
                     let receiver = if receiver == NONE { class } else { receiver };
-                    if self.computed.contains(&a) {
+                    if matches!(self.parts.get(&a), Some((NativeRead::Descriptor(_), _))) {
                         self.native(a, receiver, Run::default(), dst, from).into()
                     } else {
                         let bound = self.unique(Kind::Native, a, receiver);
@@ -732,13 +729,11 @@ impl Solver<'_> {
                 }
                 Kind::Star => self.open(dst).into(),
                 Kind::Native => match self.natives.get(&(a, name)) {
-                    Some(&(computed, a)) => {
-                        let native = self.member_name(a, name, computed);
+                    Some(&read) => {
+                        let native = self.member_name(read, name);
                         let native = self.unique(Kind::Native, native, NONE);
                         self.add(dst, native).into()
                     }
-                    // The table has each member of each type that it lists.
-                    None if self.native_types.contains(&a) => Flow::Raises(Raise::Undefined),
                     None => self.open(dst).into(),
                 },
                 _ => Flow::Raises(Raise::NoType),
@@ -940,7 +935,7 @@ impl Solver<'_> {
             Constraint::Ordered { class, meta, from } => {
                 // `type.mro` gives the order that the solver computes. Any
                 // other one gives the classes to search, in its own order.
-                let own = (self.words.type_, self.words.mro);
+                let own = (NativeRead::Method(self.words.type_), self.words.mro);
                 if kind != Kind::Native || self.parts.get(&a) != Some(&own) {
                     self.rebased.insert(class);
                     self.reorder(class);
@@ -1507,7 +1502,10 @@ impl Solver<'_> {
                 let given = self.watch(receivers, row);
                 // `__self__`, `__thisclass__` and `__self_class__`.
                 let owner = self.words.super_;
-                if self.natives.get(&(owner, name)).is_some_and(|row| row.0) {
+                if !matches!(
+                    self.natives.get(&(owner, name)),
+                    Some(NativeRead::Method(_))
+                ) {
                     self.member_result(owner, name, object, MemberUse::Read, dst, from);
                 }
                 given
@@ -1594,25 +1592,10 @@ impl Solver<'_> {
                     };
                     self.watch(raw, row);
                 } else {
-                    let owner = self.native_type(object);
-                    if let Some(&(true, owner)) = self.natives.get(&(owner, name)) {
-                        let native = self.member_name(owner, name, true);
-                        let rows = self.pass(&[(Pass::Positional, src)]);
-                        self.native(native, object, rows, void, from);
-                    }
+                    self.store_native(object, name, src, from);
                 }
             }
-            // The types of the other objects refuse the store, or compute it.
-            _ => {
-                let owner = self.native_type(object);
-                let native = match self.natives.get(&(owner, name)) {
-                    Some(&(true, owner)) => self.member_name(owner, name, true),
-                    None if !self.native_types.contains(&owner) => self.words.unmodelled,
-                    _ => return,
-                };
-                let rows = self.pass(&[(Pass::Positional, src)]);
-                self.native(native, object, rows, void, from);
-            }
+            _ => self.store_native(object, name, src, from),
         }
     }
 }

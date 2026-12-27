@@ -19,10 +19,10 @@ impl Solver<'_> {
                 | Kind::Class
         ) || kind == Kind::Native
             && (a == self.words.object
-                || self.runtime_imports.contains_key(&a)
+                || !matches!(self.loader(a), Loader::Unrooted)
                 // A projected constructor still calls a concrete allocator
                 // delivered through a late inheritance edge.
-                || self.parts.get(&a) == Some(&(self.words.object, self.words.new))
+                || self.parts.get(&a) == Some(&(NativeRead::Method(self.words.object), self.words.new))
                 || self.identity(a).is_some_and(|identity| {
                     import_callable(identity).is_some()
                         || matches!(
@@ -177,12 +177,10 @@ impl Solver<'_> {
             Some(PythonIdentity::BUILTINS_MODULE) => {
                 if self.names.text(name) == spelling(sym::DUNDER_DEBUG) {
                     self.add(cell, ANY);
-                } else if let Some(&(constant, _)) = self.natives.get(&(module, name)) {
-                    // A callable, or a constant such as `NotImplemented`.
-                    let object = if constant {
-                        ANY
-                    } else {
-                        self.unique(Kind::Native, name, NONE)
+                } else if let Some(binding) = self.published.get(&name) {
+                    let object = match binding {
+                        Published::Value => ANY,
+                        Published::Callable => self.unique(Kind::Native, name, NONE),
                     };
                     self.add(cell, object);
                 }
