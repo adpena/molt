@@ -118,7 +118,7 @@ impl Solver<'_> {
         }
         let module = match loaded {
             Load::Source(loaded) => {
-                let extent = extent::build(&loaded.source).relocate(&mut self.names);
+                let extent = extent::build(&loaded.source, &mut self.names);
                 self.report.modules.push(text.clone());
                 Ok((extent, Some((loaded.source, loaded.id)), loaded.is_package))
             }

@@ -245,31 +245,31 @@ impl OwnerSession {
         }
         let mut undiagnosed = Vec::new();
         let base = self.filesystem.admitted.clone();
-        let staged = self.with_revision(
-            FilesystemRevisionRequest {
-                operation: request.operation,
-                cwd: &cwd,
-                graph: DiscoveryRequest {
-                    plan: &search,
-                    entries: selectors,
-                    support: SupportRoots {
-                        explicit: &explicit,
-                        core: &core,
-                        spawn: spawn.as_ref(),
-                        machinery: &machinery,
-                        machinery_implementation: &machinery_implementation,
-                    },
-                    target,
-                    platform: request.target_sys_platform.as_deref(),
-                    prior: None,
-                    fixed: &fixed,
-                    admission: &admission,
-                    sdk_sources,
-                    plan_lowering: true,
-                    diagnostic_authority: digest(&input.diagnostic_authority)?,
+        let revision = FilesystemRevisionRequest {
+            operation: request.operation,
+            cwd: &cwd,
+            graph: DiscoveryRequest {
+                plan: &search,
+                entries: selectors,
+                support: SupportRoots {
+                    explicit: &explicit,
+                    core: &core,
+                    spawn: spawn.as_ref(),
+                    machinery: &machinery,
+                    machinery_implementation: &machinery_implementation,
                 },
+                target,
+                platform: request.target_sys_platform.as_deref(),
+                prior: None,
+                fixed: &fixed,
+                admission: &admission,
+                sdk_sources,
+                plan_lowering: true,
+                diagnostic_authority: digest(&input.diagnostic_authority)?,
             },
-            |name, path, _| {
+        };
+        let source_policy =
+            |name: &str, path: &Path, _: bool| -> Result<Option<SourceBinding>, String> {
                 let (support_roots, pinned) = match native.binding(name, path)? {
                     native_support::NativeBinding::Ordinary => (Vec::new(), None),
                     native_support::NativeBinding::Support(source) => {
@@ -288,29 +288,35 @@ impl OwnerSession {
                         normal_none_intrinsics,
                     },
                 }))
-            },
-            |capture| {
-                let path = capture.path().to_str()?;
-                let raw_digest = bytes_to_lower_hex(capture.sha256());
-                let key = (path, raw_digest.as_str());
-                let answer = assessments
-                    .iter()
-                    .find(|(seen, _)| *seen == key)
-                    .map(|(_, answer)| answer.clone());
-                if answer.is_none() {
-                    undiagnosed.push(wire::ProgramUndiagnosedSource {
-                        path: path.to_owned(),
-                        raw_digest,
-                    });
-                }
-                answer
-            },
-            |mut sources, entries| match consumer {
-                Consume::Image(bind) => {
+            };
+        let diagnose = |capture: &SourceCapture| {
+            let path = capture.path().to_str()?;
+            let raw_digest = bytes_to_lower_hex(capture.sha256());
+            let key = (path, raw_digest.as_str());
+            let answer = assessments
+                .iter()
+                .find(|(seen, _)| *seen == key)
+                .map(|(_, answer)| answer.clone());
+            if answer.is_none() {
+                undiagnosed.push(wire::ProgramUndiagnosedSource {
+                    path: path.to_owned(),
+                    raw_digest,
+                });
+            }
+            answer
+        };
+        let staged = match consumer {
+            Consume::Image(bind) => self.with_revision(
+                revision,
+                source_policy,
+                diagnose,
+                |mut sources: SourceSearch<'_, _, image::ImageInput>, entries| {
                     let value = bind(&mut sources, &entries.entry_names)?;
                     Ok((value, None))
-                }
-                Consume::Graph(consume) => {
+                },
+            ),
+            Consume::Graph(consume) => {
+                self.with_revision(revision, source_policy, diagnose, |sources, entries| {
                     let mut sources = settle(sources, entries)?;
                     sources.request =
                         Some((Box::new(input.clone()), request.target_sys_platform.clone()));
@@ -318,9 +324,9 @@ impl OwnerSession {
                     let sources = Arc::new(sources);
                     let value = consume(&sources, &roots, lookups)?;
                     Ok((value, Some(sources)))
-                }
-            },
-        );
+                })
+            }
+        };
         let (value, graph) = match staged {
             Ok(answer) => answer,
             Err(DiscoveryError::RejectedEntry {
@@ -436,12 +442,15 @@ impl OwnerSession {
         })
     }
 
-    fn with_revision<T, P>(
+    fn with_revision<T, P, I: SourceDemand>(
         &mut self,
         request: FilesystemRevisionRequest<'_>,
         source_policy: P,
         diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
-        operation_fn: impl FnOnce(SourceSearch<'_, P>, AdmittedRoots<'_>) -> Result<T, DiscoveryError>,
+        operation_fn: impl FnOnce(
+            SourceSearch<'_, P, I>,
+            AdmittedRoots<'_>,
+        ) -> Result<T, DiscoveryError>,
     ) -> Result<T, DiscoveryError>
     where
         P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,

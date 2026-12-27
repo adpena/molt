@@ -121,7 +121,24 @@ fn script_imports_identify_the_running_module_before_lowering() {
 fn computed_import_requires_a_source_located_target() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
-    let reply = report(&with_lib(request(&cwd, "__import__(__file__)\n")));
+    let mut input = with_lib(request(&cwd, "__import__(__file__)\n"));
+    let summary = report(&input);
+    assert!(summary.get("unlistable").is_none());
+    input["trace_imports"] = json!(true);
+    let reply = report(&input);
+    assert_eq!(summary["refusals"], reply["refusals"]);
+    for (cause, key) in [
+        ("native", "native_import_sites"),
+        ("open", "open_import_sites"),
+    ] {
+        let count = reply["unlistable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["cause"] == cause)
+            .count();
+        assert_eq!(summary[key], count);
+    }
     assert!(
         reply["refusals"].as_array().unwrap().iter().any(|row| {
             row["kind"] == "unlistable_import"

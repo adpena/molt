@@ -443,7 +443,9 @@ impl CanonicalProgramSyntax {
             .map(|symbols| crate::module_names::module_functions(tree, symbols, Some(&selected))))
     }
 
-    fn prune_support(&mut self, roots: &[Box<str>]) -> Result<(), Vec<Box<str>>> {
+    /// Keep only the required definitions when the consumer needs syntax
+    /// without the declaration rows used by graph settlement.
+    pub fn prune_support(&mut self, roots: &[Box<str>]) -> Result<(), Vec<Box<str>>> {
         crate::support_slice::prune_support_slice(&mut self.0.tree, roots)?;
         Ok(())
     }

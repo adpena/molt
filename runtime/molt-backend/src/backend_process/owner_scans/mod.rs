@@ -233,23 +233,47 @@ impl SourceRevisions {
         digest: &str,
         read: impl FnOnce() -> Option<std::borrow::Cow<'text, str>>,
     ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
-        let installed =
-            |view: &SourceView| self.slots.get(view).is_some_and(|row| row.digest == digest);
-        if installed(&view) {
+        if self.installed_view(&mut view, digest) {
             return Ok(self.slots.get_mut(&view).map(|revision| (revision, false)));
-        }
-        if matches!(view.slot, SourceSlot::Path(_)) {
-            let path = std::mem::replace(&mut view.slot, SourceSlot::Inline(digest.into()));
-            if installed(&view) {
-                return Ok(self.slots.get_mut(&view).map(|revision| (revision, false)));
-            }
-            view.slot = path;
         }
         let Some(text) = read() else {
             return Ok(None);
         };
+        let (source, declarations) = self.parse_with(&view, digest, &text, bind_declared_source)?;
+        let revision = self.slots.entry(view).insert_entry(SourceRevision {
+            products: SourceProducts::new(declarations),
+            digest: digest.into(),
+            source: Arc::new(source),
+            namespaces: HashMap::default(),
+        });
+        Ok(Some((revision.into_mut(), true)))
+    }
+
+    fn installed_view(&self, view: &mut SourceView, digest: &str) -> bool {
+        let installed =
+            |view: &SourceView| self.slots.get(view).is_some_and(|row| row.digest == digest);
+        if installed(view) {
+            return true;
+        }
+        if matches!(view.slot, SourceSlot::Path(_)) {
+            let path = std::mem::replace(&mut view.slot, SourceSlot::Inline(digest.into()));
+            if installed(view) {
+                return true;
+            }
+            view.slot = path;
+        }
+        false
+    }
+
+    fn parse_with<T>(
+        &mut self,
+        view: &SourceView,
+        digest: &str,
+        text: &str,
+        bind: impl FnOnce(ProgramSyntax, &[String]) -> Result<T, ProgramSourceRefusal>,
+    ) -> Result<T, ProgramSourceRefusal> {
         let start = std::time::Instant::now();
-        let syntax = ProgramSyntax::admit(&text, view.target);
+        let syntax = ProgramSyntax::admit(text, view.target);
         self.parses += 1;
         let elapsed = start.elapsed();
         self.parse_us += elapsed.as_micros() as u64;
@@ -275,18 +299,11 @@ impl SourceRevisions {
         record(CompilerStage::Parse, elapsed, syntax.is_ok());
         let syntax = syntax?;
         let start = std::time::Instant::now();
-        let bound = bind_declared_source(syntax, &view.support_roots);
+        let bound = bind(syntax, &view.support_roots);
         let elapsed = start.elapsed();
         self.bind_us += elapsed.as_micros() as u64;
         record(CompilerStage::Bind, elapsed, bound.is_ok());
-        let (source, declarations) = bound?;
-        let revision = self.slots.entry(view).insert_entry(SourceRevision {
-            products: SourceProducts::new(declarations),
-            digest: digest.into(),
-            source: Arc::new(source),
-            namespaces: HashMap::default(),
-        });
-        Ok(Some((revision.into_mut(), true)))
+        bound
     }
 }
 

@@ -1,6 +1,6 @@
 //! The bound image: what one closed solve hands to every later stage.
 //!
-//! [`Solver::seal`] consumes the solver. No later stage holds a solver table,
+//! Both projections consume a completed solver. No later stage holds a solver table,
 //! a solver value number or a spelling: a module is its place among the
 //! module names in sorted order, a body is its place in the module's extent,
 //! and a site is one operation of the extent. The ids are dense and belong
@@ -137,7 +137,22 @@ pub enum ImportCause {
     Target,
     Anchor,
 }
+/// A concrete import always needs a source witness. Potential dispatch
+/// effects can be counted without retaining a row per site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportSites {
+    Required,
+    All,
+}
+
 impl ImportCause {
+    pub fn requires_name(self) -> bool {
+        match self {
+            Self::Open | Self::Native => false,
+            Self::Export | Self::Target | Self::Anchor => true,
+        }
+    }
+
     pub(super) const ALL: [Self; 5] = [
         Self::Open,
         Self::Native,
@@ -182,7 +197,7 @@ struct Body {
     live: bool,
 }
 
-struct Module {
+struct Provider {
     name: Box<str>,
     /// `None`: a namespace package.
     source: Option<Arc<ProgramSource>>,
@@ -190,6 +205,11 @@ struct Module {
     id: Option<SourceId>,
     /// After the start, something asked for the module by its name.
     asked: bool,
+    /// Move the operation locations out of the extent for import diagnostics.
+    nodes: Vec<NodeId>,
+}
+
+struct Module {
     /// Unseen code holds the namespace: every global has an unseen writer.
     held: bool,
     /// A store with a key that is not one known text reached the namespace
@@ -210,26 +230,15 @@ struct Module {
     /// attribute of the module object or through its namespace mapping,
     /// sorted. The name is `NONE` when the key is not one known text.
     foreign: Vec<(u32, SiteId)>,
-    /// The node of each operation.
-    nodes: Vec<NodeId>,
 }
 
-/// The immutable result of one closed solve.
-pub struct Image {
+/// Site answers, scope writers and body reachability are consumed together.
+/// An image without this projection has no read or specialization API.
+pub struct Bindings {
     modules: Vec<Module>,
     names: Names,
-    loaded: Vec<ModuleId>,
-    /// Modules that the build asked for and that have no source here: a
-    /// native module, or a missing one.
-    absent: Vec<Box<str>>,
-    /// Modules whose source does not parse: the import raises.
-    invalid: Vec<Box<str>>,
-    /// Modules that the search kept out for each use that asked.
-    excluded: Vec<Box<str>>,
     /// How many native operations live code can reach.
     natives: usize,
-    /// Those of them that have no rule in the solve: unseen code. Sorted.
-    open_natives: Vec<Box<str>>,
     /// Stores through the globals of an unknown frame: each writes every
     /// module.
     every: usize,
@@ -238,13 +247,47 @@ pub struct Image {
     /// Live stores of seen code whose receiver can be an object that unseen
     /// code made or gave back. No row of a module names them.
     open_stores: usize,
+}
+
+/// Code that loads globals dynamically needs the providers and all import
+/// obligations, but cannot specialize a call from an unexamined site.
+pub struct ProvidersOnly(ImportSites);
+
+/// Both consumers use the same module IDs and the same publication checks.
+pub struct Image<F = Bindings> {
+    providers: Vec<Provider>,
+    facts: F,
+    loaded: Vec<ModuleId>,
+    /// Modules that the build asked for and that have no source here: a
+    /// native module, or a missing one.
+    absent: Vec<Box<str>>,
+    /// Modules whose source does not parse: the import raises.
+    invalid: Vec<Box<str>>,
+    /// Modules that the search kept out for each use that asked.
+    excluded: Vec<Box<str>>,
+    /// Those of them that have no rule in the solve: unseen code. Sorted.
+    open_natives: Vec<Box<str>>,
     unlistable: Vec<UnlistableImport>,
+    import_counts: [usize; ImportCause::ALL.len()],
 }
 
 impl Solver<'_> {
     /// End the solve and give the bound image. A solve that a limit ended
     /// gives a refusal.
-    pub fn seal(mut self) -> Result<Image, ImageRefusal> {
+    pub fn seal(self) -> Result<Image, ImageRefusal> {
+        self.seal_with(ImportSites::All, Self::bindings)
+    }
+
+    /// Seal the provider graph without expanding the solved value sets.
+    pub fn seal_providers(self, sites: ImportSites) -> Result<Image<ProvidersOnly>, ImageRefusal> {
+        self.seal_with(sites, |_, _, _| ProvidersOnly(sites))
+    }
+
+    fn seal_with<F>(
+        mut self,
+        sites: ImportSites,
+        project: impl FnOnce(&mut Self, &[u32], &[u32]) -> F,
+    ) -> Result<Image<F>, ImageRefusal> {
         use super::Completion;
         match self.completion {
             Completion::Fresh | Completion::Running => return Err(ImageRefusal::Unfinished),
@@ -278,6 +321,74 @@ impl Solver<'_> {
         }
         let rank = rank.as_slice();
         let asked: IntSet<u32> = self.asked.iter().map(|&(_, name)| name).collect();
+        let mut absent: Vec<Box<str>> = self
+            .missing
+            .iter()
+            .map(|&id| self.names.text(id).into())
+            .collect();
+        absent.sort_unstable();
+        let mut invalid: Vec<Box<str>> = (self.report.invalid.iter())
+            .map(|name| name.as_str().into())
+            .collect();
+        invalid.sort_unstable();
+        invalid.dedup();
+        let mut excluded: Vec<Box<str>> = (self.report.excluded.iter())
+            .map(|name| name.as_str().into())
+            .collect();
+        excluded.sort_unstable();
+        excluded.dedup();
+        let mut open_natives: Vec<Box<str>> = (self.report.unmodelled.iter())
+            .map(|&name| self.names.text(name).into())
+            .collect();
+        open_natives.sort_unstable();
+        let mut import_counts = [0; ImportCause::ALL.len()];
+        let mut unlistable: Vec<_> = self
+            .effects
+            .sites()
+            .filter(|&(_, cause)| {
+                import_counts[cause as usize] += 1;
+                sites == ImportSites::All || cause.requires_name()
+            })
+            .map(|(origin, cause)| UnlistableImport {
+                site: origin.map(|(index, op)| SiteId {
+                    module: ModuleId(rank[index as usize]),
+                    op,
+                }),
+                cause,
+            })
+            .collect();
+        unlistable.sort_unstable();
+        let providers = order
+            .iter()
+            .map(|&index| {
+                let module = &mut self.modules[index as usize];
+                // Only temporary transfer frames borrow the extent. The work
+                // list is drained, so transfer its location column directly.
+                let extent = std::rc::Rc::get_mut(&mut module.extent)
+                    .expect("no transfer holds the extent after settlement");
+                Provider {
+                    name: self.names.text(module.name).into(),
+                    id: module.origin.as_ref().map(|&(_, id)| id),
+                    source: module.origin.take().map(|(source, _)| source),
+                    asked: asked.contains(&module.name),
+                    nodes: std::mem::take(&mut extent.op_nodes),
+                }
+            })
+            .collect();
+        Ok(Image {
+            providers,
+            facts: project(&mut self, &order, rank),
+            loaded: rank.iter().copied().map(ModuleId).collect(),
+            absent,
+            invalid,
+            excluded,
+            open_natives,
+            unlistable,
+            import_counts,
+        })
+    }
+
+    fn bindings(&mut self, order: &[u32], rank: &[u32]) -> Bindings {
         let mut members = Vec::new();
         let mut modules = Vec::with_capacity(self.modules.len());
         let mut foreign: Vec<Vec<(u32, SiteId)>> = vec![Vec::new(); self.modules.len()];
@@ -382,10 +493,6 @@ impl Solver<'_> {
             writers.sort_unstable();
             debug_assert_eq!(self.a[module.object as usize], index);
             modules.push(Module {
-                name: self.names.text(module.name).into(),
-                source: (module.origin.as_ref()).map(|(source, _)| Arc::clone(source)),
-                id: module.origin.as_ref().map(|&(_, id)| id),
-                asked: asked.contains(&module.name),
                 held: self.stored(module.object),
                 rest: (self.cells.get(&(module.object, self.words.rest)))
                     .is_some_and(|&cell| !self.sets.full(self.root(cell)).is_empty()),
@@ -395,7 +502,6 @@ impl Solver<'_> {
                 sites,
                 writers,
                 foreign: Vec::new(),
-                nodes: extent.op_nodes.clone(),
             });
         }
         for (module, mut rows) in modules.iter_mut().zip(foreign) {
@@ -403,54 +509,15 @@ impl Solver<'_> {
             rows.dedup();
             module.foreign = rows;
         }
-        let mut absent: Vec<Box<str>> = self
-            .missing
-            .iter()
-            .map(|&id| self.names.text(id).into())
-            .collect();
-        absent.sort_unstable();
-        let mut invalid: Vec<Box<str>> = (self.report.invalid.iter())
-            .map(|name| name.as_str().into())
-            .collect();
-        invalid.sort_unstable();
-        invalid.dedup();
-        let mut excluded: Vec<Box<str>> = (self.report.excluded.iter())
-            .map(|name| name.as_str().into())
-            .collect();
-        excluded.sort_unstable();
-        excluded.dedup();
-        let mut open_natives: Vec<Box<str>> = (self.report.unmodelled.iter())
-            .map(|&name| self.names.text(name).into())
-            .collect();
-        open_natives.sort_unstable();
-        let mut unlistable: Vec<_> = self
-            .effects
-            .sites()
-            .map(|(origin, cause)| UnlistableImport {
-                site: origin.map(|(index, op)| SiteId {
-                    module: ModuleId(rank[index as usize]),
-                    op,
-                }),
-                cause,
-            })
-            .collect();
-        unlistable.sort_unstable();
-        let image = Image {
+        Bindings {
             modules,
             every: self.every_writes.len(),
             builtins: (self.builtins != NONE)
                 .then(|| ModuleId(rank[self.a[self.builtins as usize] as usize])),
             open_stores,
-            unlistable,
-            loaded: rank.iter().map(|&id| ModuleId(id)).collect(),
             names: std::mem::take(&mut self.names),
-            absent,
-            invalid,
-            excluded,
             natives: self.reached.len(),
-            open_natives,
-        };
-        Ok(image)
+        }
     }
 
     /// The answer for a set of objects.
@@ -503,10 +570,16 @@ impl Solver<'_> {
     }
 }
 
-impl Image {
+impl Image<ProvidersOnly> {
+    pub fn import_sites(&self) -> ImportSites {
+        self.facts.0
+    }
+}
+
+impl<F> Image<F> {
     /// The modules, in the order of their names.
     pub fn modules(&self) -> impl Iterator<Item = ModuleId> {
-        (0..self.modules.len() as u32).map(ModuleId)
+        (0..self.providers.len() as u32).map(ModuleId)
     }
 
     /// The modules in the order in which the solve loaded them. It is the
@@ -517,20 +590,20 @@ impl Image {
 
     /// The name of a module, for a message.
     pub fn name(&self, module: ModuleId) -> &str {
-        &self.modules[module.0 as usize].name
+        &self.providers[module.0 as usize].name
     }
 
     /// The source whose tree gives the nodes of this module. `None`: a
     /// namespace package, which has no body, no site and no node.
     pub fn source(&self, module: ModuleId) -> Option<&Arc<ProgramSource>> {
-        self.modules[module.0 as usize].source.as_ref()
+        self.providers[module.0 as usize].source.as_ref()
     }
 
     /// The id that the search gave with the source of this module. The
     /// search keeps what it knows of a source under it: the file name that
     /// the module reports and the root that gave it.
     pub fn source_id(&self, module: ModuleId) -> Option<SourceId> {
-        self.modules[module.0 as usize].id
+        self.providers[module.0 as usize].id
     }
 
     /// After the start of the program, code, a native or unseen code asked
@@ -541,9 +614,15 @@ impl Image {
     /// that file by its own name runs the body again as a second module. A
     /// stage that gives the first module one row must know of that import.
     pub fn asked(&self, module: ModuleId) -> bool {
-        self.modules[module.0 as usize].asked
+        self.providers[module.0 as usize].asked
     }
 
+    /// Counts are complete for either projection, including environment roots.
+    pub fn import_count(&self, cause: ImportCause) -> usize {
+        self.import_counts[cause as usize]
+    }
+
+    /// All required witnesses and any requested potential dispatch sites.
     pub fn unlistable(&self) -> &[UnlistableImport] {
         &self.unlistable
     }
@@ -573,25 +652,32 @@ impl Image {
         &self.invalid
     }
 
+    /// The node of the site in the module's tree.
+    pub fn site_node(&self, site: SiteId) -> NodeId {
+        self.providers[site.module.0 as usize].nodes[site.op as usize]
+    }
+}
+
+impl Image {
     /// The bodies of a module. The module body is first.
     pub fn bodies(&self, module: ModuleId) -> impl Iterator<Item = BodyId> {
-        (0..self.modules[module.0 as usize].bodies.len() as u32)
+        (0..self.facts.modules[module.0 as usize].bodies.len() as u32)
             .map(move |ordinal| BodyId { module, ordinal })
     }
 
     /// The definition of a body. `None`: the module body.
     pub fn node(&self, body: BodyId) -> Option<NodeId> {
-        self.modules[body.module.0 as usize].bodies[body.ordinal as usize].node
+        self.facts.modules[body.module.0 as usize].bodies[body.ordinal as usize].node
     }
 
     /// Reach: can this body run?
     pub fn reach(&self, body: BodyId) -> bool {
-        self.modules[body.module.0 as usize].bodies[body.ordinal as usize].live
+        self.facts.modules[body.module.0 as usize].bodies[body.ordinal as usize].live
     }
 
     /// The live references of a module, in the order of the extent.
     pub fn sites(&self, module: ModuleId) -> impl Iterator<Item = (SiteId, Reference)> {
-        self.modules[module.0 as usize]
+        self.facts.modules[module.0 as usize]
             .sites
             .iter()
             .map(move |&(op, reference, ..)| (SiteId { module, op }, reference))
@@ -599,19 +685,14 @@ impl Image {
 
     /// What the site reads. `None`: the site is no live reference.
     pub fn read(&self, site: SiteId) -> Option<Answer> {
-        let sites = &self.modules[site.module.0 as usize].sites;
+        let sites = &self.facts.modules[site.module.0 as usize].sites;
         let at = sites.binary_search_by_key(&site.op, |row| row.0).ok()?;
         Some(sites[at].2)
     }
 
-    /// The node of the site in the module's tree.
-    pub fn site_node(&self, site: SiteId) -> NodeId {
-        self.modules[site.module.0 as usize].nodes[site.op as usize]
-    }
-
     /// The body whose code holds the site.
     pub fn body(&self, site: SiteId) -> BodyId {
-        let module = &self.modules[site.module.0 as usize];
+        let module = &self.facts.modules[site.module.0 as usize];
         let region = module.regions.partition_point(|&start| start <= site.op) as u32 - 1;
         let before = module.starts.partition_point(|row| row.0 <= region);
         BodyId {
@@ -622,12 +703,12 @@ impl Image {
 
     /// The text of a name, for a message.
     pub fn text(&self, name: NameId) -> &str {
-        self.names.text(name.0)
+        self.facts.names.text(name.0)
     }
 
     /// The global that a read of a global names.
     pub fn global(&self, site: SiteId) -> Option<CellId> {
-        let sites = &self.modules[site.module.0 as usize].sites;
+        let sites = &self.facts.modules[site.module.0 as usize].sites;
         let at = sites.binary_search_by_key(&site.op, |row| row.0).ok()?;
         (sites[at].3 != NONE).then(|| CellId {
             module: site.module,
@@ -640,7 +721,7 @@ impl Image {
     /// store with a key that is not one known text writes every global, so
     /// it is in each answer. [`Image::unseen_writer`] has the rest.
     pub fn writers(&self, cell: CellId) -> impl Iterator<Item = SiteId> {
-        let module = &self.modules[cell.module.0 as usize];
+        let module = &self.facts.modules[cell.module.0 as usize];
         let run = |rows: &[(u32, u32)], name: u32| {
             let start = rows.partition_point(|row| row.0 < name);
             start..start + rows[start..].partition_point(|row| row.0 == name)
@@ -665,7 +746,7 @@ impl Image {
     /// with a key that is not one known text. Each can write every global of
     /// the module.
     pub fn wide_stores(&self, module: ModuleId) -> impl Iterator<Item = SiteId> {
-        let rows = &self.modules[module.0 as usize].foreign;
+        let rows = &self.facts.modules[module.0 as usize].foreign;
         rows[rows.partition_point(|row| row.0 < NONE)..]
             .iter()
             .map(|row| row.1)
@@ -673,7 +754,7 @@ impl Image {
 
     /// Can unseen code write the globals of this module?
     pub fn unseen_writer(&self, module: ModuleId) -> bool {
-        self.modules[module.0 as usize].held
+        self.facts.modules[module.0 as usize].held
     }
 
     /// Is each writer of each global of this module a listed site? No unseen
@@ -683,30 +764,30 @@ impl Image {
     /// The list has seen code only. A native that takes the module object
     /// and stores an attribute of it has no row here yet.
     pub fn closed(&self, module: ModuleId) -> bool {
-        let row = &self.modules[module.0 as usize];
-        !row.held && !row.rest && self.wide_stores(module).next().is_none() && self.every == 0
+        let row = &self.facts.modules[module.0 as usize];
+        !row.held && !row.rest && self.wide_stores(module).next().is_none() && self.facts.every == 0
     }
 
     /// Did a store with a key that is not one known text reach this
     /// namespace? It can be a store that [`Image::wide_stores`] lacks.
     pub fn any_name_stored(&self, module: ModuleId) -> bool {
-        self.modules[module.0 as usize].rest
+        self.facts.modules[module.0 as usize].rest
     }
 
     /// The whole-image row: what the solve bound and what it left open.
     pub fn row(&self) -> Row {
         let mut row = Row {
-            modules: self.modules.len(),
+            modules: self.facts.modules.len(),
             absent: self.absent.len(),
             invalid: self.invalid.len(),
             excluded: self.excluded.len(),
-            natives: self.natives,
+            natives: self.facts.natives,
             open_natives: self.open_natives.len(),
-            every_stores: self.every,
-            open_stores: self.open_stores,
+            every_stores: self.facts.every,
+            open_stores: self.facts.open_stores,
             ..Row::default()
         };
-        let builtins_closed = self.builtins.is_none_or(|module| self.closed(module));
+        let builtins_closed = self.facts.builtins.is_none_or(|module| self.closed(module));
         for module in self.modules() {
             row.held_namespaces += usize::from(self.unseen_writer(module));
             let closed = self.closed(module);
@@ -715,7 +796,7 @@ impl Image {
                 row.bodies += 1;
                 row.live_bodies += usize::from(self.reach(body));
             }
-            let own = &self.modules[module.0 as usize];
+            let own = &self.facts.modules[module.0 as usize];
             row.global_stores += own.writers.len();
             row.foreign_stores += own.foreign.iter().filter(|row| row.0 != NONE).count();
             row.wide_stores += own.foreign.iter().filter(|row| row.0 == NONE).count();
@@ -1051,6 +1132,61 @@ mod tests {
         let mut solver = Solver::new(&mut sources, &[], options);
         solver.solve(&["__main__".to_owned()]);
         solver.seal()
+    }
+
+    const IMPORTER: [NativeMember<'static>; 1] = [NativeMember {
+        owner: "builtins",
+        name: "__import__",
+        computed: false,
+        definer: "builtins",
+    }];
+
+    #[test]
+    fn providers_preserve_the_bound_import_obligations() {
+        use crate::flow::solve::WorkOrder;
+        let text = "__import__(__file__)\nimport ns.child, helper, bad, absent\n";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            fn run(sources: &mut Program, order: WorkOrder) -> Solver<'_> {
+                let mut solver =
+                    Solver::new(sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                solver
+            }
+            let full = run(&mut Program(text), order).seal().unwrap();
+            for demand in [ImportSites::All, ImportSites::Required] {
+                let selected = run(&mut Program(text), order)
+                    .seal_providers(demand)
+                    .unwrap();
+                assert_eq!(selected.loaded(), full.loaded());
+                for m in full.modules() {
+                    assert_eq!(selected.name(m), full.name(m));
+                    assert_eq!(selected.source_id(m), full.source_id(m));
+                    assert_eq!(selected.asked(m), full.asked(m));
+                }
+                assert_eq!(selected.invalid(), full.invalid());
+                assert_eq!(selected.absent(), full.absent());
+                assert_eq!(selected.excluded(), full.excluded());
+                assert_eq!(selected.open_natives(), full.open_natives());
+                for cause in ImportCause::ALL {
+                    let count = full
+                        .unlistable()
+                        .iter()
+                        .filter(|row| row.cause == cause)
+                        .count();
+                    assert_eq!(selected.import_count(cause), count);
+                }
+                assert!(selected.import_count(ImportCause::Target) > 0);
+                assert!(
+                    selected.unlistable().iter().eq(full
+                        .unlistable()
+                        .iter()
+                        .filter(|row| demand == ImportSites::All || row.cause.requires_name()))
+                );
+                for site in selected.unlistable().iter().filter_map(|row| row.site) {
+                    assert_eq!(selected.site_node(site), full.site_node(site));
+                }
+            }
+        }
     }
 
     // CPython can implement syntax in C without importing the library
@@ -1574,12 +1710,7 @@ mod tests {
     #[test]
     fn an_import_of_a_computed_name_is_a_site_of_the_image() {
         // The run time gives the builtins their import function.
-        let members = [NativeMember {
-            owner: "builtins",
-            name: "__import__",
-            computed: false,
-            definer: "builtins",
-        }];
+        let members = IMPORTER;
         let unresolved = |text: &'static str| {
             let mut sources = Program(text);
             let options = SolveOptions::default();
@@ -1680,12 +1811,7 @@ mod tests {
 
     #[test]
     fn an_open_callable_keeps_known_arguments_in_both_work_orders() {
-        let members = [NativeMember {
-            owner: "builtins",
-            name: "__import__",
-            computed: false,
-            definer: "builtins",
-        }];
+        let members = IMPORTER;
         for newest_first in [false, true] {
             let mut sources = Program(
                 "def load(n): return __import__(n)\nimport foreign\nforeign.publish(load)\n",
@@ -1707,12 +1833,7 @@ mod tests {
 
     #[test]
     fn an_escaped_importer_reaches_open_calls_before_and_after_its_store() {
-        let members = [NativeMember {
-            owner: "builtins",
-            name: "__import__",
-            computed: false,
-            definer: "builtins",
-        }];
+        let members = IMPORTER;
         for newest_first in [false, true] {
             let mut sources =
                 Program("items = [__import__]\nitems[0]('helper')\nitems[0](f'plug_{__name__}')\n");

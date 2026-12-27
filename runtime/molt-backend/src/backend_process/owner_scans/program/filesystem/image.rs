@@ -1,11 +1,72 @@
 //! The image solver borrows the product's source search one request at a time.
 use super::{
-    DiscoveryError, ModuleId, Observed, ProgramLeafKind, ProviderUse, SourceAdmission,
-    SourceBinding, SourceSearch,
+    AdmissionFacts, CapturedSource, DiscoveryError, Input, ModuleId, Observed, ProgramBinding,
+    ProgramLeafKind, ProviderUse, SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand,
+    SourceInputError, SourceRevisions, SourceSearch, SourceView,
 };
+use crate::backend_process::syntax_facts::bind_image_source;
+use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::{Access, Load, Loaded, SourceId, Sources, Use};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+pub(super) struct ImageInput {
+    id: ModuleId,
+    source: Arc<ProgramSource>,
+    package: bool,
+    analysis: SourceAnalysis,
+}
+
+impl SourceDemand for ImageInput {
+    const SETTLE_GRAPH: bool = false;
+
+    fn facts(&self) -> AdmissionFacts<'_> {
+        AdmissionFacts {
+            id: self.id,
+            package: self.package,
+            analysis: &self.analysis,
+        }
+    }
+
+    fn reuse(
+        _: &mut SourceRevisions,
+        _: SourceView,
+        binding: ProgramBinding<'_>,
+        prior: &Input,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            id: prior.id,
+            source: Arc::clone(&prior.source),
+            package: binding.is_package,
+            analysis: binding.analysis,
+        })
+    }
+
+    fn acquire(
+        revisions: &mut SourceRevisions,
+        mut view: SourceView,
+        binding: ProgramBinding<'_>,
+        id: ModuleId,
+        captured: &CapturedSource,
+    ) -> Result<Arc<Self>, SourceInputError> {
+        let digest = &captured.syntax_key;
+        let source = if revisions.installed_view(&mut view, digest) {
+            Arc::clone(&revisions.slots[&view].source)
+        } else {
+            Arc::new(
+                revisions
+                    .parse_with(&view, digest, &captured.text, bind_image_source)
+                    .map_err(SourceInputError::Refused)?,
+            )
+        };
+        Ok(Arc::new(Self {
+            id,
+            source,
+            package: binding.is_package,
+            analysis: binding.analysis,
+        }))
+    }
+}
 
 pub(crate) enum ImageProvider<'a> {
     Source {
@@ -32,17 +93,17 @@ pub(crate) trait ImageSearch: Sources {
     fn unchanged(&self) -> Result<(), String>;
 }
 
-impl<P> ImageSearch for SourceSearch<'_, P>
+impl<P> ImageSearch for SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
     fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
         let stage = &self.stage;
-        if let Some(source) = stage.sources.get(name) {
+        if let Some((name, source)) = stage.sources.get_key_value(name) {
             let path = source.capture.path();
             return Some(ImageProvider::Source {
                 id: source_id(source.input.id).ok()?,
-                name: source.input.name(),
+                name,
                 filename: source.view.logical_filename.as_deref().unwrap_or(path),
                 is_package: source.input.package,
                 stdlib: stage
@@ -90,7 +151,7 @@ where
     }
 }
 
-impl<P> SourceSearch<'_, P>
+impl<P> SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
@@ -178,7 +239,7 @@ where
     }
 }
 
-impl<P> Sources for SourceSearch<'_, P>
+impl<P> Sources for SourceSearch<'_, P, ImageInput>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {

@@ -25,38 +25,25 @@ pub const ANY: u32 = 1;
 
 /// Source spellings, interned once. No string is a key after load.
 #[derive(Default)]
-pub struct Names {
-    ids: std::collections::HashMap<Box<str>, u32>,
-    text: Vec<Box<str>>,
-}
+pub struct Names(indexmap::IndexSet<Box<str>>);
 
 impl Names {
     pub fn id(&mut self, name: &str) -> u32 {
-        if let Some(&id) = self.ids.get(name) {
-            return id;
-        }
-        let id = self.text.len() as u32;
-        self.text.push(name.into());
-        self.ids.insert(name.into(), id);
-        id
+        self.find(name)
+            .unwrap_or_else(|| self.0.insert_full(name.into()).0 as u32)
     }
 
     pub fn find(&self, name: &str) -> Option<u32> {
-        self.ids.get(name).copied()
+        self.0.get_index_of(name).map(|index| index as u32)
     }
 
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
-        self.text.len()
+        self.0.len()
     }
 
     pub fn text(&self, id: u32) -> &str {
-        &self.text[id as usize]
-    }
-
-    /// The spellings, each at its id.
-    pub fn into_texts(self) -> Vec<Box<str>> {
-        self.text
+        &self.0[id as usize]
     }
 }
 

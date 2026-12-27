@@ -37,7 +37,7 @@ use text_bodies::ProgramTextSources;
 
 use super::{
     Input, OwnerSession, ProgramBinding, ProgramSourceRefusal, SourceAnalysis, SourceInputError,
-    SourceView, builtin_bindings, reached_bodies, source_key, wire,
+    SourceRevisions, SourceView, builtin_bindings, reached_bodies, source_key, wire,
 };
 
 /// The provider reads and byte observations that gave the settled program
@@ -303,7 +303,7 @@ impl DiscoveredSources {
 }
 
 /// Shared publication fence. No copied source table or second provider authority.
-struct Observed<'a> {
+struct Observed<'a, I> {
     cwd: &'a Path,
     target: TargetMinor,
     search: &'a SearchPlan,
@@ -311,13 +311,13 @@ struct Observed<'a> {
     sdk_root: Option<&'a Path>,
     entry_modules: &'a [(ModuleName, ModuleEntry)],
     entry_files: &'a [(PathBuf, FileEntry)],
-    sources: &'a BTreeMap<String, AdmittedSource>,
+    sources: &'a BTreeMap<String, AdmittedSource<I>>,
     refused: &'a BTreeMap<String, RefusedProvider>,
     namespaces: &'a BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     resolved: &'a BTreeMap<Box<str>, ProviderSelection>,
 }
 
-impl Observed<'_> {
+impl<I: SourceDemand> Observed<'_, I> {
     fn validate_with(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
         self.validate_providers(lookups)?;
         if let Some(root) = self.sdk_root {
@@ -406,7 +406,7 @@ impl Observed<'_> {
                     ProviderSelection::Catalog(SourceAdmission::Admitted(_)),
                     FilesystemProvider::Source { file, is_package },
                 ) => self.sources.get(name.as_ref()).is_some_and(|source| {
-                    source.input.package == is_package && source.capture.path() == file
+                    source.input.facts().package == is_package && source.capture.path() == file
                 }),
                 _ => false,
             };
@@ -453,8 +453,98 @@ fn validate_module_entries(
     Ok(())
 }
 
-struct AdmittedSource {
-    input: Arc<Input>,
+/// The selected consumer determines the product of admission. An image
+/// holds executable sources for its solver. Only a graph can acquire or
+/// publish a revision with declarations, callbacks and namespace proofs.
+struct AdmissionFacts<'a> {
+    id: ModuleId,
+    package: bool,
+    analysis: &'a SourceAnalysis,
+}
+
+trait SourceDemand: Sized {
+    const SETTLE_GRAPH: bool;
+
+    fn facts(&self) -> AdmissionFacts<'_>;
+
+    fn reuse(
+        revisions: &mut SourceRevisions,
+        view: SourceView,
+        binding: ProgramBinding<'_>,
+        prior: &Input,
+    ) -> Arc<Self>;
+
+    fn acquire(
+        revisions: &mut SourceRevisions,
+        view: SourceView,
+        binding: ProgramBinding<'_>,
+        id: ModuleId,
+        captured: &CapturedSource,
+    ) -> Result<Arc<Self>, SourceInputError>;
+}
+
+impl SourceDemand for Input {
+    const SETTLE_GRAPH: bool = true;
+
+    fn facts(&self) -> AdmissionFacts<'_> {
+        AdmissionFacts {
+            id: self.id,
+            package: self.package,
+            analysis: &self.analysis,
+        }
+    }
+
+    fn reuse(
+        revisions: &mut SourceRevisions,
+        view: SourceView,
+        binding: ProgramBinding<'_>,
+        prior: &Input,
+    ) -> Arc<Self> {
+        let target = view.target;
+        let revision = revisions
+            .slots
+            .entry(view)
+            .or_insert_with(|| super::SourceRevision {
+                products: Arc::clone(&prior.products),
+                digest: prior.key.clone(),
+                source: Arc::clone(&prior.source),
+                namespaces: [(
+                    binding.package.map(str::to_owned),
+                    Arc::clone(&prior.namespace),
+                )]
+                .into_iter()
+                .collect(),
+            });
+        OwnerSession::bind_program_input(binding, target, prior.id, revision)
+    }
+
+    fn acquire(
+        revisions: &mut SourceRevisions,
+        view: SourceView,
+        binding: ProgramBinding<'_>,
+        id: ModuleId,
+        captured: &CapturedSource,
+    ) -> Result<Arc<Self>, SourceInputError> {
+        let target = view.target;
+        let (revision, _) = revisions
+            .acquire_with(view, &captured.syntax_key, || {
+                Some(captured.text.as_str().into())
+            })
+            .map_err(SourceInputError::Refused)?
+            .ok_or_else(|| {
+                format!(
+                    "source snapshot unavailable: {}",
+                    binding.identity.module().unwrap_or("<string>")
+                )
+            })?;
+        Ok(OwnerSession::bind_program_input(
+            binding, target, id, revision,
+        ))
+    }
+}
+
+struct AdmittedSource<I = Input> {
+    input: Arc<I>,
     capture: Arc<SourceCapture>,
     view: SourceAcquisition,
     codec_authority: Option<[u8; 32]>,
@@ -905,15 +995,19 @@ impl UpstreamStdlib {
     }
 
     /// [`Self::expected`] checked the digest of each source it gives this root.
-    fn owns(&self, source: &AdmittedSource) -> bool {
+    fn owns<I>(&self, source: &AdmittedSource<I>) -> bool {
         source.capture.root() == Some(self.lib.as_path())
     }
 
-    fn runtime_imports(&self, source: &AdmittedSource) -> &'static [&'static str] {
+    fn runtime_imports<I>(
+        &self,
+        name: &str,
+        source: &AdmittedSource<I>,
+    ) -> &'static [&'static str] {
         if !self.owns(source) {
             return &[];
         }
-        self.member(source.input.name())
+        self.member(name)
             .map_or(&[], |member| member.runtime_imports)
     }
 
@@ -1048,18 +1142,18 @@ fn inputs<'a>(
         .chain(texts.values().map(|text| &**text))
 }
 
-struct DiscoveryStage<'prior> {
+struct DiscoveryStage<'prior, I = Input> {
     source_reads: usize,
     read_us: u64,
     provider_requests: usize,
-    sources: BTreeMap<String, AdmittedSource>,
+    sources: BTreeMap<String, AdmittedSource<I>>,
     texts: ProgramTextSources,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
     providers: ProgramProviderReads,
     resolved: BTreeMap<Box<str>, ProviderSelection>,
-    work: VecDeque<Arc<Input>>,
+    work: VecDeque<Arc<I>>,
     scheduled: BTreeSet<ModuleId>,
     /// Only reached star sites read their definer's export proof. Revisit
     /// those sites when settlement adds a provider or widens a writer.
@@ -1155,7 +1249,9 @@ impl DiscoveryStage<'_> {
         self.providers = catalog.into_provider_reads();
         result
     }
+}
 
+impl<I: SourceDemand> DiscoveryStage<'_, I> {
     fn allocate_slot(next_slot: &mut usize) -> Result<ModuleId, String> {
         let slot = *next_slot;
         *next_slot = slot
@@ -1206,9 +1302,21 @@ impl DiscoveryStage<'_> {
         let sdk_root = sdk_expected
             .and(self.sdk_sources.root())
             .or(upstream.as_ref().map(|(_, root)| *root));
-        let expected = sdk_expected
-            .or(upstream.as_ref().map(|(digest, _)| digest))
-            .or(binding.pinned.as_ref());
+        // Each applicable manifest is an obligation, including on a cache
+        // hit. One matching digest cannot overrule a different pin.
+        let mut pins = [
+            sdk_expected,
+            upstream.as_ref().map(|(digest, _)| digest),
+            binding.pinned.as_ref(),
+        ]
+        .into_iter()
+        .flatten();
+        let expected = pins.next();
+        if pins.any(|pin| Some(pin) != expected) {
+            return Err(format!(
+                "conflicting source digests for {name} at {path_text}"
+            ));
+        }
         let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
         if self.namespaces.contains_key(&name) || self.fixed.contains_key(&name) {
             return Err(format!("conflicting provider kinds for {}", name));
@@ -1225,13 +1333,14 @@ impl DiscoveryStage<'_> {
             return Ok(leaf(provider.id));
         }
         if let Some(prior) = self.sources.get(&name) {
+            let facts = prior.input.facts();
             if prior.capture.path() == path
-                && prior.input.package == is_package
+                && facts.package == is_package
                 && prior.view == view
-                && prior.input.analysis == policy.analysis
+                && facts.analysis == &policy.analysis
             {
                 verify_source_digest(&prior.capture, expected)?;
-                return Ok(SourceAdmission::Admitted(prior.input.id));
+                return Ok(SourceAdmission::Admitted(facts.id));
             }
             return Err(conflict());
         }
@@ -1265,25 +1374,14 @@ impl DiscoveryStage<'_> {
             // precisely this view. Rebind policy from scratch on edits.
             if prior.view.support_roots == view.support_roots && prior.input.package == is_package {
                 let slot = source_view(&prior.input.key);
-                let revision =
-                    session
-                        .revisions
-                        .slots
-                        .entry(slot)
-                        .or_insert_with(|| super::SourceRevision {
-                            products: Arc::clone(&prior.input.products),
-                            digest: prior.input.key.clone(),
-                            source: Arc::clone(&prior.input.source),
-                            namespaces: [(
-                                package.map(str::to_owned),
-                                Arc::clone(&prior.input.namespace),
-                            )]
-                            .into_iter()
-                            .collect(),
-                        });
-                if revision.digest == prior.input.key {
+                if session
+                    .revisions
+                    .slots
+                    .get(&slot)
+                    .is_none_or(|revision| revision.digest == prior.input.key)
+                {
                     let id = prior.input.id;
-                    let input = OwnerSession::bind_program_input(policy, target, id, revision);
+                    let input = I::reuse(&mut session.revisions, slot, policy, &prior.input);
                     self.sources.insert(
                         name,
                         AdmittedSource {
@@ -1347,21 +1445,13 @@ impl DiscoveryStage<'_> {
         };
         let diagnostic = match decoded {
             Ok((captured, codec_authority)) => {
-                let digest = &captured.syntax_key;
-                let input = session
-                    .revisions
-                    .acquire_with(source_view(digest), digest, || {
-                        Some(captured.text.as_str().into())
-                    })
-                    .map_err(SourceInputError::Refused)
-                    .and_then(|revision| {
-                        let (revision, _) = revision
-                            .ok_or_else(|| format!("source snapshot unavailable: {name}"))?;
-                        Ok(OwnerSession::bind_program_input(
-                            policy, target, id, revision,
-                        ))
-                    });
-                match input {
+                match I::acquire(
+                    &mut session.revisions,
+                    source_view(&captured.syntax_key),
+                    policy,
+                    id,
+                    &captured,
+                ) {
                     Ok(input) => {
                         self.sources.insert(
                             name,
@@ -1663,18 +1753,20 @@ impl DiscoveryStage<'_> {
     }
 
     fn schedule_initializer(&mut self, name: &str, id: ModuleId) {
-        if self.scheduled.insert(id) {
+        if I::SETTLE_GRAPH && self.scheduled.insert(id) {
             self.work.push_back(Arc::clone(&self.sources[name].input));
         }
     }
 
     fn upstream_runtime_imports(&self, name: &str) -> &'static [&'static str] {
         match (&self.admission.upstream, self.sources.get(name)) {
-            (Some(upstream), Some(source)) => upstream.runtime_imports(source),
+            (Some(upstream), Some(source)) => upstream.runtime_imports(name, source),
             _ => &[],
         }
     }
+}
 
+impl DiscoveryStage<'_> {
     fn pending_runtime_imports<'a>(
         &self,
         requests: &'a SettledProgram,
@@ -1809,7 +1901,9 @@ impl DiscoveryStage<'_> {
         }
         Ok(())
     }
+}
 
+impl<I: SourceDemand> DiscoveryStage<'_, I> {
     fn add_support_root(
         &mut self,
         session: &mut OwnerSession,
@@ -1862,7 +1956,9 @@ impl DiscoveryStage<'_> {
             _ => Err(format!("required support module has no source: {root}")),
         }
     }
+}
 
+impl DiscoveryStage<'_> {
     /// Expand only reached initializer imports. The call solver consumes the
     /// same cached scans when it projects cross-module callable effects.
     fn close_initializers(
@@ -2761,7 +2857,7 @@ enum EntrySelection<'a> {
     Module(&'a [(ModuleName, ModuleEntry)]),
 }
 
-impl DiscoveryStage<'_> {
+impl<I> DiscoveryStage<'_, I> {
     fn rejected_entry(
         &self,
         name: String,
@@ -2821,9 +2917,9 @@ impl DiscoveryStage<'_> {
 
 /// The product resolver after entry and support admission. No import wave
 /// has run. A requested module retains the exact tree and slot of its capture.
-pub(super) struct SourceSearch<'a, P> {
+struct SourceSearch<'a, P, I = Input> {
     session: &'a mut OwnerSession,
-    stage: DiscoveryStage<'a>,
+    stage: DiscoveryStage<'a, I>,
     search: PlannedSearch<'a>,
     target: TargetMinor,
     source_policy: P,
@@ -2860,18 +2956,20 @@ pub(super) fn discover(
     with_sources(session, resolver, request, source_policy, diagnose, settle)
 }
 
-pub(super) fn with_sources<T, P>(
+fn with_sources<T, P, I: SourceDemand>(
     session: &mut OwnerSession,
     resolver: &mut FilesystemResolver,
     request: DiscoveryRequest<'_>,
     mut source_policy: P,
     mut diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
-    operation: impl FnOnce(SourceSearch<'_, P>, AdmittedRoots<'_>) -> Result<T, DiscoveryError>,
+    operation: impl FnOnce(SourceSearch<'_, P, I>, AdmittedRoots<'_>) -> Result<T, DiscoveryError>,
 ) -> Result<T, DiscoveryError>
 where
     P: FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
 {
-    if let Some(stream) = session.revisions.profile.clone() {
+    if I::SETTLE_GRAPH
+        && let Some(stream) = session.revisions.profile.clone()
+    {
         session
             .evaluation
             .observe_solves(move |solve, elapsed| match solve {
@@ -2972,7 +3070,7 @@ where
     let parses = session.revisions.parses;
     let parse_us = session.revisions.parse_us;
     let bind_us = session.revisions.bind_us;
-    let mut stage = DiscoveryStage {
+    let mut stage = DiscoveryStage::<I> {
         source_reads: 0,
         read_us: 0,
         provider_requests: 0,

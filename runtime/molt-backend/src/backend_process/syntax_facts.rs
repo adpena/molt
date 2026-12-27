@@ -409,14 +409,44 @@ fn select_declarations(
             .iter()
             .map(|root| root.as_str().into())
             .collect();
-        let functions = syntax
-            .select_support(&roots)
-            .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
-        if let (Some(names), Some(functions)) = (names, functions) {
-            names.functions = function_facts(functions);
+        if let Some(names) = names {
+            if let Some(functions) = syntax
+                .select_support(&roots)
+                .map_err(ProgramSourceRefusal::UnknownSupportRoots)?
+            {
+                names.functions = function_facts(functions);
+            }
+        } else {
+            syntax
+                .prune_support(&roots)
+                .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
         }
     }
     Ok(())
+}
+
+/// The image solver consumes the canonical executable source directly.
+/// Check the original lexical result before pruning can report a root error.
+#[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+pub(super) fn bind_image_source(
+    syntax: ProgramSyntax,
+    support_roots: &[String],
+) -> Result<ProgramSource, ProgramSourceRefusal> {
+    syntax
+        .symbol_table()
+        .map_err(|error| ProgramSourceRefusal::SymbolTable(error.clone()))?;
+    executable_source(syntax.into_canonical(), support_roots, None)
+}
+
+fn executable_source(
+    mut syntax: CanonicalProgramSyntax,
+    support_roots: &[String],
+    names: Option<&mut ModuleNamesFacts>,
+) -> Result<ProgramSource, ProgramSourceRefusal> {
+    select_declarations(&mut syntax, support_roots, names)?;
+    syntax
+        .into_program()
+        .map_err(|e| ProgramSourceRefusal::SymbolTable(e.1))
 }
 
 pub(super) fn bind_declared_source(
@@ -426,12 +456,9 @@ pub(super) fn bind_declared_source(
     let names = syntax
         .declarations()
         .map_err(|error| ProgramSourceRefusal::SymbolTable(error.clone()))?;
-    let mut syntax = syntax.into_canonical();
+    let syntax = syntax.into_canonical();
     let mut names = canonical_declarations(&syntax, names);
-    select_declarations(&mut syntax, support_roots, Some(&mut names))?;
-    let program = syntax
-        .into_program()
-        .map_err(|e| ProgramSourceRefusal::SymbolTable(e.1))?;
+    let program = executable_source(syntax, support_roots, Some(&mut names))?;
     Ok((program, names))
 }
 

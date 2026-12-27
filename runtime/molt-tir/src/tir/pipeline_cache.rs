@@ -929,6 +929,11 @@ where
                 admission_time += start.elapsed();
             }
 
+            // Hits already passed ABI validation and transferred custody.
+            // An empty wave would only submit a no-op to the worker pool.
+            if misses.is_empty() {
+                continue;
+            }
             let (ordinary_wave, archive_waves) = if batch_native_admission {
                 (
                     None,
@@ -947,7 +952,7 @@ where
                 .into_iter()
                 .chain(archive_waves.into_iter().flatten())
             {
-                optimization_waves += usize::from(!misses.is_empty());
+                optimization_waves += 1;
                 uncached_count += misses.len();
                 let authored_ops = if batch_native_admission {
                     misses.iter().map(|input| input.authored_ops).sum::<usize>()
@@ -962,9 +967,7 @@ where
                     .iter()
                     .filter(|input| addressed_bodies.contains_key(&input.id))
                     .count();
-                if let Some(prefix) = options.progress_prefix
-                    && !misses.is_empty()
-                {
+                if let Some(prefix) = options.progress_prefix {
                     if ordinary_batch_count == 1 {
                         eprintln!(
                             "{prefix}: TIR optimizing {} uncached functions with {} worker(s)",

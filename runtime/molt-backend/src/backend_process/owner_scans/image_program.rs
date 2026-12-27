@@ -31,7 +31,7 @@ use molt_codegen_abi::{INTRINSIC_MANIFEST_FINGERPRINT, RUNTIME_ROOTS_FINGERPRINT
 use molt_discovery::TargetMinor;
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::ProgramSource;
-use molt_discovery::flow::solve::image::Image;
+use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
 use molt_discovery::flow::solve::{Access, Load, NativeMember, SolveOptions, Solver, Sources, Use};
 use molt_ir::FunctionIR;
 use molt_ir::addressed_program::{AddressedProgram, encode_complete_lease};
@@ -376,7 +376,7 @@ struct Lowered {
 /// Lower the initializer of each module. `entry` is the name that the search
 /// gave the first module.
 fn lower_modules(
-    image: Image,
+    image: Image<ProvidersOnly>,
     search: &dyn ImageSearch,
     entry: &str,
     start: Start,
@@ -563,6 +563,10 @@ struct Request {
     store: String,
     filesystem: wire::ProgramFilesystemInputs,
     output: ImageDestination,
+    /// Expand potential native and open dispatches to source locations.
+    /// Required import failures are always located.
+    #[serde(default)]
+    trace_imports: bool,
 }
 
 /// A build has exactly one publication. The judge can request a complete
@@ -607,8 +611,11 @@ struct Report {
     publish_us: u64,
     /// The memory of this process at the end of each stage.
     memory: Vec<Memory>,
-    /// Imports whose name the build cannot list, by module and site.
-    unlistable: Vec<Unlistable>,
+    open_import_sites: usize,
+    native_import_sites: usize,
+    /// Omit the trace entirely when the caller only requested counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unlistable: Option<Vec<Unlistable>>,
     refusals: Vec<Refusal>,
 }
 
@@ -626,12 +633,14 @@ struct ImportSite {
     source: wire::SourceKey,
 }
 
-fn unlistable(image: &Image, refusals: &mut Vec<Refusal>) -> Vec<Unlistable> {
-    use molt_discovery::flow::solve::image::ImportCause;
-    image
-        .unlistable()
-        .iter()
-        .map(|row| {
+impl Report {
+    fn record_imports(&mut self, image: &Image<ProvidersOnly>) -> Vec<Refusal> {
+        let mut refusals = Vec::new();
+        self.open_import_sites = image.import_count(ImportCause::Open);
+        self.native_import_sites = image.import_count(ImportCause::Native);
+        let mut trace = (image.import_sites() == ImportSites::All)
+            .then(|| Vec::with_capacity(image.unlistable().len()));
+        for row in image.unlistable() {
             let observation = Unlistable {
                 cause: match row.cause {
                     ImportCause::Open => "open",
@@ -652,15 +661,19 @@ fn unlistable(image: &Image, refusals: &mut Vec<Refusal>) -> Vec<Unlistable> {
                     ),
                 }),
             };
-            match row.cause {
-                ImportCause::Open | ImportCause::Native => (),
-                ImportCause::Target | ImportCause::Anchor | ImportCause::Export => {
+            if let Some(rows) = &mut trace {
+                if row.cause.requires_name() {
                     refusals.push(Refusal::UnlistableImport(observation.clone()));
                 }
+                rows.push(observation);
+            } else {
+                debug_assert!(row.cause.requires_name());
+                refusals.push(Refusal::UnlistableImport(observation));
             }
-            observation
-        })
-        .collect()
+        }
+        self.unlistable = trace;
+        refusals
+    }
 }
 
 /// The memory of this process at the end of one stage.
@@ -876,8 +889,13 @@ pub(crate) fn run_image(resources: &BackendResources) -> io::Result<()> {
             report.bind_us = micros(started.elapsed());
             report.memory.push(memory("bind"));
             let started = Instant::now();
+            let sites = if request.trace_imports {
+                ImportSites::All
+            } else {
+                ImportSites::Required
+            };
             let image = solver
-                .seal()
+                .seal_providers(sites)
                 .map_err(|refusal| Refusal::Unsealed(format!("{refusal:?}")))
                 .and_then(|image| {
                     search.unchanged().map_err(Refusal::Changed)?;
@@ -892,8 +910,7 @@ pub(crate) fn run_image(resources: &BackendResources) -> io::Result<()> {
                 report.excluded = image.excluded().len();
                 report.invalid = image.invalid().len();
                 report.open_natives = image.open_natives().to_vec();
-                let mut refusals = Vec::new();
-                report.unlistable = unlistable(&image, &mut refusals);
+                let mut refusals = report.record_imports(&image);
                 // A namespace suffices as a package prefix, but cannot
                 // initialize a mandatory runtime provider.
                 for name in startup.providers.iter().chain(&roots) {

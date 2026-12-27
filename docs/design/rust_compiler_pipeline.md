@@ -635,7 +635,7 @@ a generator suspended between writes.
 A single store site can run repeatedly. The initializer publishes a
 once-only binding only if its store dominates normal returns and lies
 outside executable cycles. Preserve deletes and unknown writes through
-the same publication (HF-981, donor `279bb63501`). Without that proof,
+the same publication (HF-981, landed in `b92fb66daa` from donor `279bb63501`). Without that proof,
 on Linux ARM the first read after a module-level loop condition assigned
 a value returned the pending sentinel. Across four CPython 3.15.2
 differentials the entered-frame change alone passed three. Adding the

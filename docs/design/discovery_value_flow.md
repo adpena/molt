@@ -1460,6 +1460,50 @@ varies storage while keeping the ordinary program as the oracle.
   member identity does not prove a native's effects. Keep HF-1445 open
   for the producer and for the independent coverage check.
 
+### Demand at the image boundary
+
+The same filesystem search admits either an executable source or a graph
+input. Both check every applicable digest before reuse, including negative
+and refused providers where a source was captured. A disagreement between
+the SDK and a native support pin is an error. Only graph inputs publish
+declarations, namespace summaries, callbacks and graph revisions at
+admission. A later lowering rule can still request its own branch facts.
+
+The solver builds constraints directly against one name table. An ID
+belongs to one solve. Compare spellings across solves. Both image
+projections check completion, provider identity, bottom values and import
+obligations. Only the full projection expands value sets into read
+answers and indexes writers and bodies. The dynamic namespace consumer
+cannot call those APIs. A future specializer must request those facts.
+
+The internal `--image` request reports `open_import_sites` and
+`native_import_sites` by default. Set `trace_imports` to `true` for
+the full `unlistable` array, including root and site provenance. A site
+can have multiple causes. Missing targets, anchors and exports always
+produce detailed refusals. Neither mode makes an open call pure.
+
+On 2026-12-27, randomized paired local runs on Apple Silicon compared
+`011f7552b7` and this change in `dev-fast` with the pinned 3.15.2 library.
+Each process received the same file request with independent cache roots
+and a fresh destination. The timer covers the backend process through
+output collection. It excludes Cargo, linking and guest execution.
+
+| File | Pairs after warm-up | Median wall before and after | Median reply bytes before and after |
+| --- | ---: | ---: | ---: |
+| Import the running module and a local helper | 8 | 458 and 449 ms | 120,580 and 894 |
+| `__import__(__name__)` | 5 | 27.3 and 19.7 ms | 119,818 and 911 |
+| `import functools` | 3 | 4.48 and 3.10 s | 55,843,698 and 121,292 |
+
+The helper produced one object digest across 19 builds, including the
+trace control. The linked executions printed the running module name,
+the helper's initialization and 42. The small wall difference is
+inconclusive. The second and third rows measure time to refusal.
+For `functools`, both arms saw 419 modules and 649 refusals. All 388,849
+observations matched with tracing enabled. The highest recorded stage
+peak fell from a median 922,816 to 772,080 KiB. Binding still took
+3.03 s of 3.10 s. No change to image precision, flagship qualification
+or guest speed follows from these measurements.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For
