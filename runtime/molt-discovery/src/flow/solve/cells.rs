@@ -24,7 +24,7 @@ impl Solver<'_> {
                 // delivered through a late inheritance edge.
                 || self.parts.get(&a) == Some(&(NativeRead::Method(self.words.object), self.words.new))
                 || self.identity(a).is_some_and(|identity| {
-                    import_callable(identity).is_some()
+                    import_operand(identity)
                         || matches!(
                             identity,
                             PythonIdentity::BUILTIN_GLOBALS

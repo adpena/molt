@@ -52,6 +52,9 @@ owns the current work and evidence.
   allocation can execute directly and unreachable code can leave the image.
   Use independent CPython controls for mutation, exceptions, identity, lifetime
   and extension boundaries. Measure emitted code against the C reference.
+  Carry the [same provider and argument facts](docs/design/discovery_value_flow.md#call-operands-and-provider-demand-hf-981-2026-12-27)
+  through import discovery, binding and emission. Check forwarded calls,
+  callbacks and edits against the linked program before removing a dependency.
   See [whole-program type flow](docs/design/foundation/78_whole_program_type_flow.md)
   and [call anatomy](docs/design/foundation/call_anatomy.md).
 - **Switch the frontend once.** The [Rust pipeline](docs/design/rust_compiler_pipeline.md#the-switch-adopted-2026-12-23)
@@ -67,8 +70,11 @@ owns the current work and evidence.
   unchanged return or effect summary keeps that analysis. Carry these identities
   through installed builds, worktrees and CI. Measure cold builds, representative
   leaf edits and the immediate unchanged rebuild independently of the runtime
-  performance of the resulting programs.
-  See [build early cutoff](docs/design/build_early_cutoff.md) and
+  performance of the resulting programs. Verify when the backend reuses an
+  object, compare its bytes with a fresh build and require an observable edit
+  to change the linked result. Track peak memory, working set and encoded
+  size separately from elapsed time. See the [compiler throughput milestones](docs/design/rust_compiler_pipeline.md#throughput-milestones),
+  [build early cutoff](docs/design/build_early_cutoff.md) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Qualify [disposable builders](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11).**
   Compare restored, warm and cold runs for heavy compiler builds and a full

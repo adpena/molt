@@ -24,6 +24,7 @@ use crate::catalog_generated::{
     IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING, MappingWriteScope, NamespaceSource,
     builtin_method_effect, namespace_members, namespace_source,
 };
+use crate::closed_world::scan::CompilerImport;
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::string_set::{SetPremises, StringSet, string_set};
 use crate::tree::{Constant, Ctx, ImportMode, Node, NodeId, SourceKey, Tree};
@@ -1411,16 +1412,17 @@ impl<'t> Collector<'t> {
                     level,
                     ..
                 } => {
+                    let compiler = CompilerImport::of(tree.node(node)).is_some();
                     let owner =
                         absolute_module(module.as_deref().unwrap_or(""), *level, self.package);
-                    if owner.is_none() {
+                    if !compiler && owner.is_none() {
                         self.guarded_import(site, NameArg::Absent, None);
                     }
                     for &alias in aliases {
                         let Node::Alias { name, asname } = tree.node(alias) else {
                             continue;
                         };
-                        if let Some(owner) = &owner {
+                        if !compiler && let Some(owner) = &owner {
                             let imported = if &**name == "*" {
                                 owner.clone()
                             } else {
@@ -3339,6 +3341,13 @@ impl<'t> Collector<'t> {
             if let Node::Module { body } = tree.node(Tree::ROOT) {
                 for &statement in body {
                     at.insert(statement, done.iter().cloned().collect::<Vec<_>>());
+                    // Neither a direct binding nor a pending import proves
+                    // that a package initializer ran.
+                    if CompilerImport::of(tree.node(statement)).is_some()
+                        || ImportMode::of(tree.node(statement)) == Some(ImportMode::Deferred)
+                    {
+                        continue;
+                    }
                     let names: Vec<String> = match tree.node(statement) {
                         Node::Import { names, .. } => names
                             .iter()
@@ -3445,6 +3454,38 @@ pub fn namespace_summary(
         own_namespace_line: collector.own_namespace_line,
         own_namespace_deletes,
     }
+}
+
+#[test]
+fn only_completed_imports_initialize_parents_before_guarded_operations() {
+    use crate::closed_world::program::ProgramSource;
+    let source = ProgramSource::parse(
+        concat!(
+            "import ready.child\n",
+            "from direct._intrinsics import require_intrinsic\n",
+            "lazy import pending.child\n",
+            "lazy from deferred._intrinsics import load_intrinsic\n",
+            "try:\n",
+            "    from another._intrinsics import other\n",
+            "    import observed\n",
+            "except ImportError:\n",
+            "    pass\n",
+        ),
+        TargetMinor::Py315,
+    )
+    .unwrap();
+    let summary = namespace_summary(source.tree(), None, TargetMinor::Py315);
+    let mut guarded = summary
+        .foreign_writes
+        .iter()
+        .filter(|row| row.construct == WriteConstruct::GuardedImport);
+    let observed = guarded.next().unwrap();
+    assert_eq!(observed.module.as_deref(), Some("observed"));
+    assert_eq!(
+        observed.initialized,
+        [Box::from("ready"), Box::from("ready.child")]
+    );
+    assert!(guarded.next().is_none());
 }
 
 /// Whoever receives `locals` or `vars` can call it without operands and

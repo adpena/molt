@@ -20,11 +20,79 @@ impl Solver<'_> {
         1_u64.checked_shl(u32::from(self.sorts[at])).unwrap_or(0)
     }
 
+    pub(super) fn display(&self, object: u32) -> Option<(usize, Site)> {
+        let module = *self.displays.get(&object)? as usize;
+        let row = &self.modules[module];
+        let local = object - (row.object + 1);
+        Some((module, row.extent.sites[local as usize]))
+    }
+
+    fn store_field(&mut self, object: u32, key: u32, src: u32) {
+        self.watch(
+            key,
+            Constraint::Key {
+                space: object,
+                src,
+                dst: NONE,
+            },
+        );
+    }
+
+    fn store_item(&mut self, id: u32, object: u32, key: u32, src: u32) {
+        let cell = self.cell(object, self.words.rest);
+        self.edge(src, cell, STORE);
+        self.edge(key, cell, STORE);
+        if self.a[object as usize] == self.words.dict
+            && matches!(
+                self.display(object),
+                Some((_, Site::Pairs(..) | Site::Kwargs(..)))
+            )
+        {
+            match self
+                .fields
+                .entry(object)
+                .or_insert(FieldDemand::Deferred(NONE))
+            {
+                FieldDemand::Observed => self.store_field(object, key, src),
+                FieldDemand::Deferred(head) => {
+                    let at = u32::try_from(self.links.len()).expect("link id overflow");
+                    self.links.push((id, *head));
+                    *head = at;
+                }
+            }
+        }
+    }
+
+    fn observe_fields(&mut self, object: u32, module: usize, initial: Run) {
+        let pending = match self.fields.insert(object, FieldDemand::Observed) {
+            Some(FieldDemand::Observed) => return,
+            Some(FieldDemand::Deferred(head)) => head,
+            None => NONE,
+        };
+        let offset = self.modules[module].value;
+        for at in initial.range().step_by(2) {
+            let items = &self.modules[module].extent.elements;
+            let (key, src) = (offset + items[at], offset + items[at + 1]);
+            self.store_field(object, key, src);
+        }
+        // Activating a key can install new constraints. Read its id again
+        // from the stable link instead of borrowing the watcher table.
+        let mut at = pending;
+        while at != NONE {
+            let (id, next) = self.links[at as usize];
+            let Constraint::SetItem { key, src, .. } = self.constraints[id as usize].1 else {
+                unreachable!("only item stores can defer a dictionary field");
+            };
+            self.store_field(object, key, src);
+            at = next;
+        }
+    }
+
     /// An unknown alternative is already responsible for the open result and
     /// its effects. Preserve concrete operands that can still resolve an
     /// import. An unknown receiver must not be connected to every escaped
     /// instance sharing its method. The receiver parameter remains open.
-    fn project_operand(&mut self, object: u32, row: Constraint) -> Projection {
+    fn project_operand(&mut self, id: u32, object: u32, row: Constraint) -> Projection {
         use Constraint as C;
         use Projection::{Absorbed, Transfer};
         let kind = self.kind[object as usize];
@@ -86,13 +154,16 @@ impl Solver<'_> {
                 self.bind(found, name, NONE, object, dst, from);
                 Absorbed
             }
+            (Kind::Container, C::First { .. } | C::Resume { .. } | C::Keyword { .. }) => Transfer,
             (Kind::Container, C::Iterate { dst, .. }) => {
                 // The opaque arm already covers later writes. Keep the
                 // display operands on this allocation only.
-                if let Some(&(module, initial)) = self.displays.get(&object) {
-                    let offset = self.modules[module as usize].value;
+                if let Some((module, site)) = self.display(object)
+                    && let Some(initial) = site.initial()
+                {
+                    let offset = self.modules[module].value;
                     for i in initial.range() {
-                        let src = self.modules[module as usize].extent.elements[i];
+                        let src = self.modules[module].extent.elements[i];
                         self.edge(offset + src, dst, LOAD);
                     }
                 }
@@ -107,9 +178,7 @@ impl Solver<'_> {
                 Absorbed
             }
             (Kind::Container, C::SetItem { src, key, .. }) => {
-                let cell = self.cell(object, self.words.rest);
-                self.edge(src, cell, STORE);
-                self.edge(key, cell, STORE);
+                self.store_item(id, object, key, src);
                 Absorbed
             }
             _ => Absorbed,
@@ -127,7 +196,7 @@ impl Solver<'_> {
         let origin = self.origin.replace(effects::Origin::Watch(id));
         let flow = if projected
             && matches!(
-                self.project_operand(object, constraint),
+                self.project_operand(id, object, constraint),
                 Projection::Absorbed
             ) {
             Flow::Before
@@ -221,9 +290,7 @@ impl Solver<'_> {
             Constraint::SetItem { key, src, from } => {
                 match kind {
                     Kind::Container => {
-                        let cell = self.cell(object, self.words.rest);
-                        self.edge(src, cell, STORE);
-                        self.edge(key, cell, STORE);
+                        self.store_item(id, object, key, src);
                         self.keyed(key, object, from);
                     }
                     Kind::Space => {
@@ -291,6 +358,11 @@ impl Solver<'_> {
                         let contents = self.contents(space);
                         self.edge(contents, dst, LOAD).into()
                     }
+                    (None, src) if self.kind[space as usize] == Kind::Container => {
+                        let unmatched = self.derive(Derived::UnknownEntry(space)).0;
+                        self.edge(src, unmatched, STORE);
+                        Flow::Effect
+                    }
                     (None, src) => {
                         self.write(space, self.words.rest, src);
                         Flow::Effect
@@ -317,6 +389,63 @@ impl Solver<'_> {
                     slot.0.into()
                 }
             },
+            Constraint::Keyword { name, dst } => {
+                if let Some((module, site @ (Site::Pairs(..) | Site::Kwargs(..)))) =
+                    self.display(object)
+                {
+                    self.observe_fields(object, module, site.initial().unwrap_or_default());
+                    let field = self.cell(object, name);
+                    // Explicitly bound parameters consume their keywords.
+                    // Later writes to the pack itself still reach its cell.
+                    if let Site::Kwargs(_, local) = site
+                        && !self.modules[module].extent.functions[local as usize]
+                            .named_parameters()
+                            .iter()
+                            .any(|&(key, _)| key == name)
+                    {
+                        let sources = self.derive(Derived::Forwarded(object)).0;
+                        self.watch(sources, Constraint::Keyword { name, dst: field });
+                    }
+                    let unmatched = self.derive(Derived::UnknownEntry(object)).0;
+                    self.edge(field, dst, LOAD);
+                    self.edge(unmatched, dst, LOAD).into()
+                } else if kind == Kind::Container {
+                    let all = self.members_of(object);
+                    self.edge(all, dst, LOAD).into()
+                } else {
+                    let value = self.only(object);
+                    self.watch(value, Constraint::Contents { dst }).into()
+                }
+            }
+            Constraint::Resume { rest, dst, pack } => {
+                self.first_argument(rest, dst, pack);
+                Given::to(dst).into()
+            }
+            Constraint::First { rest, dst, pack } => {
+                let site = self.display(object);
+                if let Some((_, Site::Args(_))) = site {
+                    let head = self.derive(Derived::PackHead(object)).0;
+                    if rest.length != 0 || pack != NONE {
+                        let empty = self.derive(Derived::EmptyPack(object)).0;
+                        self.watch(empty, Constraint::Resume { rest, dst, pack });
+                    }
+                    self.edge(head, dst, LOAD).into()
+                } else if let Some((module, Site::Tuple(_, initial))) = site {
+                    let row = &self.modules[module];
+                    let first = row.value + row.extent.elements[initial.start as usize];
+                    self.edge(first, dst, LOAD).into()
+                } else {
+                    self.first_argument(rest, dst, pack);
+                    if kind == Kind::Container {
+                        let source = self.cell(object, self.words.rest);
+                        self.edge(source, dst, LOAD).into()
+                    } else {
+                        let value = self.only(object);
+                        self.watch(value, Constraint::Iterate { dst, from: NONE })
+                            .into()
+                    }
+                }
+            }
             Constraint::Iterate { dst, from } => match kind {
                 Kind::Star => {
                     let operator = self.words.operator;
@@ -564,21 +693,18 @@ impl Solver<'_> {
                 }
                 Flow::Effect
             }
-            // The open call already accounts for unknown receivers and
-            // effects. Forward explicit arguments to source initializers
-            // without simulating another open constructor lookup.
-            // An escaped call has no reliable receiver identity. Carry the
-            // concrete name, package and importer evidence through each
-            // parameter without making this call a new alias between
-            // unrelated heap objects. All other arguments stay open.
+            // Unknown calls have no reliable receiver. Keep concrete
+            // import operands of explicit arguments alongside the open
+            // result. A container can carry a name in either direction
+            // across a call, including a write read after __init__ returns.
             Constraint::ImportArgument { dst } => {
-                if matches!(
+                if kind == Kind::Container {
+                    self.open(dst);
+                    self.add(dst, object);
+                } else if matches!(
                     kind,
                     Kind::Constant | Kind::Module | Kind::Space | Kind::Finder
-                ) || kind == Kind::Native
-                    && self
-                        .identity(a)
-                        .is_some_and(|id| import_callable(id).is_some())
+                ) || kind == Kind::Native && self.identity(a).is_some_and(import_operand)
                     || kind == Kind::Function && self.functions[a as usize].import.is_some()
                 {
                     self.add(dst, object);
@@ -640,10 +766,12 @@ impl Solver<'_> {
                         let callee = self.words.callee;
                         self.native(callee, NONE, arguments, dst, from).into()
                     }
-                    Kind::Finder => match self.arguments[arguments.range()].first() {
-                        Some(&(_, name)) => self.watch(name, Constraint::Find { dst }).into(),
-                        None => Flow::Raises(Raise::NoArgument),
-                    },
+                    Kind::Finder => {
+                        let finder = self
+                            .finder(object)
+                            .expect("source finder has an acquisition identity");
+                        self.find_native(finder, arguments, dst)
+                    }
                     _ => self.typed_slot(object, self.words.call, arguments, dst, from),
                 }
             }
@@ -967,7 +1095,13 @@ impl Solver<'_> {
                 self.slot(object, self.words.set_name, rows, void, from);
                 Flow::Effect
             }
-            Constraint::Find { dst } => {
+            Constraint::Find { finder, dst } => {
+                // A missing argument raises before optional lookup can
+                // supply a fallback. Wait for an actual name operand.
+                if finder == Acquisition::Optional {
+                    let none = self.scalar(Scalar::None);
+                    self.add(dst, none);
+                }
                 if let Some(name) = self.text_of(object) {
                     let name = self.names.id(&name);
                     let native = self.unique(Kind::Native, name, NONE);

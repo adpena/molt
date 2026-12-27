@@ -136,6 +136,12 @@ impl Solver<'_> {
                 for &(_, value) in &function.parameters {
                     self.open(base + value);
                 }
+                if function.star.1 != NONE {
+                    let pack = self.modules[module as usize].object + 1 + function.star.1;
+                    let head = self.derive(Derived::PackHead(pack)).0;
+                    self.open(head);
+                    self.empty_pack(pack);
+                }
                 for (_, pack) in [function.star, function.mapping] {
                     if pack != NONE {
                         let object = self.modules[module as usize].object + 1 + pack;
@@ -406,6 +412,11 @@ impl Solver<'_> {
         let Some(identity) = self.identity(native) else {
             return false;
         };
+        if receiver == NONE
+            && let Some(finder) = Acquisition::of(identity)
+        {
+            return self.find_native(finder, arguments, dst).reaches(dst);
+        }
         if import_callable(identity).is_some() {
             return self.import_call(identity, &rows, dst, from);
         }

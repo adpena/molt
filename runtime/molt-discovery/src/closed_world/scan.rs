@@ -37,7 +37,7 @@ use crate::closed_world::transfer::{
     SourceClass, SourceElement, decorator_application, is_loaded,
 };
 use crate::facts::result::DemandPhase;
-use crate::tree::{Node, NodeId, SourceKey, Tree};
+use crate::tree::{ImportMode, Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
 use molt_python_identity::{IdentityMask, PythonIdentity};
 
@@ -661,6 +661,34 @@ pub(super) enum MappingOperand {
 
 pub fn is_compiler_intrinsics_module(module: &str) -> bool {
     module == "_intrinsics" || module.ends_with("._intrinsics")
+}
+
+/// An ordinary absolute member declaration binds compiler-provided
+/// values directly. A deferred binding must still force its provider.
+/// Star imports have no individual member binding and remain subject
+/// to each consumer's star-import policy.
+#[derive(Clone, Copy)]
+pub struct CompilerImport(());
+
+impl CompilerImport {
+    pub fn of(declaration: &Node) -> Option<Self> {
+        if let Node::ImportFrom {
+            module: Some(module),
+            level: 0,
+            ..
+        } = declaration
+            && ImportMode::of(declaration) == Some(ImportMode::Ordinary)
+            && is_compiler_intrinsics_module(module)
+        {
+            return Some(Self(()));
+        }
+        None
+    }
+
+    /// An unlisted member has the inert value None.
+    pub fn callable(self, member: &str) -> Option<crate::catalog_generated::CompilerIntrinsic> {
+        crate::catalog_generated::compiler_intrinsic_callable(member)
+    }
 }
 
 /// `static_import_candidates`.
@@ -1467,7 +1495,7 @@ pub(super) fn lowering_import_inventory(
                     }
                 } else if let Some(base) = module
                     .as_deref()
-                    .filter(|name| !is_compiler_intrinsics_module(name))
+                    .filter(|_| CompilerImport::of(tree.node(node)).is_none())
                 {
                     let members = import_members(tree, names);
                     if members.contains(&"*") {
@@ -2767,7 +2795,7 @@ impl Projector<'_, '_, '_> {
     ) {
         let tree = self.tree;
         if !self.projection.contains(&statement)
-            || level == 0 && module.is_some_and(is_compiler_intrinsics_module)
+            || CompilerImport::of(tree.node(statement)).is_some()
         {
             return;
         }

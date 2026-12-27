@@ -1,9 +1,9 @@
 //! Certify import-only suites at their resolved source slots. An ordinary
 //! import is still executed. Only its impossible handler is omitted.
 use super::{DiscoveryStage, ImportRedirects, Input, SourceAdmission, builtin_bindings};
-use molt_discovery::catalog_generated::{compiler_intrinsic_callable, intrinsic_callable_identity};
+use molt_discovery::catalog_generated::intrinsic_callable_identity;
 use molt_discovery::closed_world::{
-    cfg::ImportSuite, scan::is_compiler_intrinsics_module, scope::ScopeId, transfer::ImportedValue,
+    cfg::ImportSuite, scan::CompilerImport, scope::ScopeId, transfer::ImportedValue,
 };
 use molt_discovery::namespace_summary::own_namespace_delete;
 use molt_discovery::{Node, NodeId, Tree};
@@ -64,20 +64,24 @@ fn exports(input: &Input) -> Result<BTreeMap<&str, Option<PythonIdentity>>, Refu
     let mut names = BTreeMap::new();
     let mut resolvers = BTreeSet::new();
     for &stmt in body {
-        match tree.node(stmt) {
+        let declaration = tree.node(stmt);
+        match declaration {
             Node::Expr { value } if literal(*value) => {}
             Node::ImportFrom {
-                level: 0,
-                is_lazy: false,
                 module: Some(module),
                 names: aliases,
-            } if is_compiler_intrinsics_module(module) => {
+                ..
+            } => {
+                let Some(provider) = CompilerImport::of(declaration) else {
+                    return Err(Refusal::Dependency(input.name(), module));
+                };
                 for &a in aliases {
                     let Node::Alias { name, .. } = tree.node(a) else {
                         return Err(Refusal::Initializer);
                     };
                     let binding = tree.import_binding(a);
-                    if !compiler_intrinsic_callable(name)
+                    if !provider
+                        .callable(name)
                         .is_some_and(|c| c.identity == PythonIdentity::INTRINSICS_REQUIRE)
                         || names.insert(binding, None).is_some()
                     {
@@ -85,12 +89,6 @@ fn exports(input: &Input) -> Result<BTreeMap<&str, Option<PythonIdentity>>, Refu
                     }
                     resolvers.insert(binding);
                 }
-            }
-            Node::ImportFrom {
-                module: Some(module),
-                ..
-            } => {
-                return Err(Refusal::Dependency(input.name(), module));
             }
             Node::Import { names, .. } if !names.is_empty() => {
                 let Node::Alias { name, .. } = tree.node(names[0]) else {

@@ -771,6 +771,92 @@ writers or roots. Compare [semi-naive evaluation](https://arxiv.org/abs/2105.144
 and [rustc query validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
 (MIT/Apache-2.0).
 
+#### Native image measurements (HF-981, 2026-12-27)
+
+Compare the combined changes with `2bbfefff9e` on macOS arm64 using
+`release-fast` builds of `molt-backend --image`. Both read the same
+3.15.2 library and runtime callable inventory. Each process gets a fresh
+destination. Within each pair the helper starts with a fresh cache,
+runs unchanged and then changes a sibling's value from 42 to 47. A
+defining-scope closure then runs twice with that cache. Cache hits must
+report a cached object. Fresh compilations must identify the running
+compiler process. Compare object bytes and all other answer fields except
+timing and memory. The edit must change the object.
+
+The scanner, binding inventories, namespace summaries, value solver and module
+initializer now ask `CompilerImport::of` for the same generated binding.
+An eager, absolute member import can supply a runtime callable or an
+inert value directly. Activation writes the original destination. A
+registry import, including an actual import of the enclosing module,
+retains the ordinary lookup, parent-package and hook obligations.
+
+Keep acquiring a callable separate from invoking it. A callable can be
+discarded, passed on, invoked or escape to unseen code. Only activation
+creates the value. A call or escape demands the callable's runtime roots.
+The generated acquisition identities cover both source and native
+functions. The optional contract can also return `None` after a name
+arrives. This distinction is observable when fetching a provider would fail.
+
+The native helper build that imports the running module and a sibling
+reached six modules instead of seven. It emitted 102 functions instead
+of 113, 13,997 operations instead of 16,596 and 100 code slots instead
+of 111. The arm64 object shrank from 1,602,720 to 1,344,792 bytes.
+This comparison uses the native image request with a pinned runtime
+symbol inventory. It covers neither installer startup nor Wasm.
+
+Eight linked cases per build agreed with CPython 3.15.2, including both
+helper results, a computed literal import, a closure, an inline cell,
+a class-private name, sum and Fibonacci. The command above measures
+through object publication. Linking and execution were separate checks.
+An earlier comparison during concurrent builds gave cold medians of
+957 and 1,028 ms, unchanged 84 and 74 ms, edited 363 and 243 ms over
+nine pairs. A repeat balanced which build ran first across 16 pairs.
+Cold wall time went from 722 to 575 ms, unchanged from 71 to 65 ms and
+edited from 223 to 188 ms. The corresponding median child CPU times
+were 1,069 to 866 ms, 69 to 63 ms and 309 to 257 ms. The closure went
+from 303 to 262 ms and its repeat from 75 to 69 ms of wall time. The
+shared host precludes a release speed claim.
+
+After integrating direct assembly, a fresh comparison against `f858b106b5`
+used 16 balanced pairs after warmup. The table gives medians in ms. All
+eight objects in each build matched their respective versions before the
+merge byte for byte. The four refusal probes also reproduced their
+respective answers, excluding timing and memory.
+
+| Native request | Wall before | Wall after | Child CPU before | Child CPU after |
+| --- | ---: | ---: | ---: | ---: |
+| Cold helper | 622.80 | 495.25 | 944.96 | 768.37 |
+| Same source, reused object | 54.61 | 50.45 | 52.64 | 48.64 |
+| Edited helper | 191.16 | 155.06 | 275.45 | 227.54 |
+| Closure after helper | 262.96 | 222.45 | 400.42 | 348.72 |
+| Repeated closure | 56.99 | 52.66 | 55.05 | 50.80 |
+
+The two larger probes still refused publication. `import functools` reached
+419 modules and the SQLGlot 30.24.0 pipeline reached 503. Their required
+diagnostics fell from 649 to 648 and 676 to 675. The one removed export
+diagnostic in both was at CPython's `doctest.py:228`. Passing a dictionary
+to `DocFileTest` had supplied the key spelling `package` as a possible
+module name. Restoring the aggregate input reproduced the diagnostic.
+The unresolved target at the same call remains. The regression
+`only_the_bound_keyword_value_can_name_the_import` requires the actual
+module and rejects both the key and an unrelated value in both work orders.
+Absent-name counts changed from 1,331 to 1,326 and 1,427 to 1,390.
+These are resolver candidates, separate from the required diagnostics.
+At matching cause, module and source span, the full traces added no sites.
+Besides the export change, they removed one open and one native observation
+per direct provider import at 46 and 47 sites respectively.
+
+Against `2bbfefff9e`, seven shuffled pairs per probe after warmup gave
+the following medians.
+The backend reports the highest stage peak in KiB. These times end at
+refusal. The installed CLI, linked Wasm and flagship execution goals remain
+open.
+
+| Probe | Wall time before and after | Peak KiB before and after |
+| --- | ---: | ---: |
+| `import functools` | 1,556 and 1,398 ms | 749,104 and 640,448 |
+| SQLGlot pipeline | 2,873 and 2,385 ms | 1,175,840 and 976,368 |
+
 #### Corpus work and completeness
 
 On molt-linux `c44be71f2b` (`bedb594e`) verified 65,540 of 153,750 module

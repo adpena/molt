@@ -2,6 +2,38 @@
 
 use super::*;
 
+/// Scratch for one depth-first search at a time. Values are already
+/// dense. Reusing the stack and stamping visits avoids allocating a
+/// hash table and path on each candidate edge.
+#[derive(Default)]
+pub(super) struct CycleSearch {
+    path: Vec<Link>,
+    visited: Vec<u32>,
+    generation: u32,
+}
+
+impl CycleSearch {
+    fn begin(&mut self, count: usize, first: u32, edge: u32) {
+        self.path.clear();
+        self.path.push((first, edge));
+        self.visited.resize(count, 0);
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.visited.fill(0);
+            self.generation = 1;
+        }
+        self.visited[first as usize] = self.generation;
+    }
+
+    fn visit(&mut self, value: u32) -> bool {
+        std::mem::replace(&mut self.visited[value as usize], self.generation) != self.generation
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.path.capacity() * size_of::<Link>() + self.visited.capacity() * size_of::<u32>()
+    }
+}
+
 impl Solver<'_> {
     pub(super) fn value(&mut self) -> u32 {
         let id = self.parent.len() as u32;
@@ -43,7 +75,7 @@ impl Solver<'_> {
                 .sets
                 .delta(value)
                 .first()
-                .is_some_and(|(i, b)| *i == 0 && b & 1 != 0)
+                .is_some_and(|(i, b)| i == 0 && b & 1 != 0)
         {
             *state = Pending::Escape;
             self.escapes.push_back(value);
@@ -66,20 +98,21 @@ impl Solver<'_> {
                 .sets
                 .full(self.held_values)
                 .first()
-                .is_some_and(|&(word, bits)| word == 0 && bits & 3 == 3)
+                .is_some_and(|(word, bits)| word == 0 && bits & 3 == 3)
     }
 
     pub(super) fn join(&mut self, value: u32, added: &[Chunk]) {
         let value = self.find(value);
-        let open = |set: &[Chunk]| set.first().is_some_and(|row| row.0 == 0 && row.1 & 1 == 1);
+        let open = |first: Option<Chunk>| first.is_some_and(|row| row.0 == 0 && row.1 & 1 == 1);
+        let was_open = open(self.sets.full(value).first());
         let sinks = [self.held_values, self.allocated].map(|sink| self.root(sink));
         let [held, _] = sinks;
-        if !sinks.contains(&value) && (open(added) || open(self.sets.full(value))) {
+        if !sinks.contains(&value) && (open(added.first().copied()) || was_open) {
             // An open value subsumes identities for specialization. Concrete
             // operands can still give additional import obligations. Preserve
             // those witnesses locally while sending escape facts to one sink.
             let absorbed = self.complete_sink();
-            if !open(self.sets.full(value)) {
+            if !was_open {
                 if !absorbed {
                     let before = self.sets.full(value).to_vec();
                     self.sets.join(held, &before);
@@ -144,7 +177,7 @@ impl Solver<'_> {
         self.edges[src as usize] = self.links.len() as u32 - 1;
         let mut copied = std::mem::take(&mut self.copied);
         copied.clear();
-        copied.extend_from_slice(self.sets.full(src));
+        copied.extend(self.sets.full(src).iter());
         self.join(dst, &copied);
         self.copied = copied;
         given
@@ -166,6 +199,17 @@ impl Solver<'_> {
         // The queued delta reaches the new watcher; give it the rest now.
         let (mut seen, mut members) = (Vec::new(), Vec::new());
         self.sets.seen(value, &mut seen);
+        // A projection can install another projection on the very same
+        // delivered value. Flat argument lists must not grow the call stack.
+        if !seen.is_empty()
+            && matches!(
+                constraint,
+                Constraint::First { .. } | Constraint::Resume { .. } | Constraint::Keyword { .. }
+            )
+        {
+            self.missed.push((value, [Vec::new(), vec![id]], seen));
+            return given;
+        }
         sets::members(&seen, &mut members);
         self.feed(value, id, &seen, &members);
         given
@@ -175,15 +219,21 @@ impl Solver<'_> {
     pub(super) fn try_cycle(&mut self, src: u32, dst: u32) {
         let (src, dst) = (self.find(src), self.find(dst));
         let sinks = [self.held_values, self.allocated].map(|sink| self.root(sink));
-        if src == dst || sinks.contains(&src) || !self.cycle_tried.insert((src, dst)) {
+        if src == dst || sinks.contains(&src) {
             return;
         }
-        let mut seen = IntSet::default();
-        let mut path = vec![(dst, self.edges[dst as usize])];
-        seen.insert(dst);
-        while let Some(&mut (_, ref mut edge)) = path.last_mut() {
+        // An unequal pair can become equal later. Only cache a real
+        // search, but never rescan whole runs for a pair already tried.
+        let (left, right) = (self.sets.full(src), self.sets.full(dst));
+        if left.len() != right.len() || self.cycle_tried.contains(&(src, dst)) || left != right {
+            return;
+        }
+        self.cycle_tried.insert((src, dst));
+        self.cycle_search
+            .begin(self.parent.len(), dst, self.edges[dst as usize]);
+        while let Some((_, edge)) = self.cycle_search.path.last_mut() {
             if *edge == NONE {
-                path.pop();
+                self.cycle_search.path.pop();
                 continue;
             }
             let (target, next) = self.links[*edge as usize];
@@ -194,15 +244,18 @@ impl Solver<'_> {
             }
             let target = self.find(target);
             if target == src {
-                let nodes: Vec<u32> = path.iter().map(|row| row.0).collect();
-                for node in nodes {
-                    self.merge(src, node);
+                for at in 0..self.cycle_search.path.len() {
+                    self.merge(src, self.cycle_search.path[at].0);
                 }
                 self.report.cycles += 1;
                 return;
             }
-            if self.sets.full(target) == self.sets.full(src) && seen.insert(target) {
-                path.push((target, self.edges[target as usize]));
+            // No set changes until a cycle closes and this walk ends.
+            // Even a failed comparison is final for this walk.
+            if self.cycle_search.visit(target) && self.sets.full(target) == self.sets.full(src) {
+                self.cycle_search
+                    .path
+                    .push((target, self.edges[target as usize]));
             }
         }
     }

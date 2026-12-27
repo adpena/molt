@@ -170,7 +170,7 @@ impl Solver<'_> {
         if !self.stored(class) && !self.rebased.contains(&class) {
             for base in self.base_values(class) {
                 let mut members = Vec::new();
-                sets::members(self.sets.full(self.root(base)), &mut members);
+                self.sets.full(self.root(base)).members(&mut members);
                 let mut one = if members.is_empty() {
                     Order::Open
                 } else {

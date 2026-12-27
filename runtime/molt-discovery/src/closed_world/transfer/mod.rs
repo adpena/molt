@@ -48,7 +48,7 @@ use crate::closed_world::cfg::{
     BlockId, EffectKind, Event, ImportSlot, Terminator, Var, WriteSource, globals_keyed_call,
 };
 use crate::closed_world::premise::{CallbackWritable, PolicyReadLog, PolicyReader};
-use crate::closed_world::scan::is_compiler_intrinsics_module;
+use crate::closed_world::scan::{CompilerImport, is_compiler_intrinsics_module};
 use crate::closed_world::scope::{ScopeId, ScopeKind, Storage};
 use crate::closed_world::ssa::{EventRef, ValueDef, ValueId};
 use crate::closed_world::table::ModuleTable;

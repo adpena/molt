@@ -20,6 +20,145 @@ impl Solver<'_> {
         self.only(object)
     }
 
+    /// Source functions and compiler bindings keep different object
+    /// identities. Both can implement the same acquisition operation.
+    pub(super) fn finder(&self, object: u32) -> Option<Acquisition> {
+        let index = object as usize;
+        let a = self.a[index];
+        let identity = match self.kind[index] {
+            Kind::Finder => self.functions[a as usize].import,
+            Kind::Native if self.b[index] == NONE => {
+                intrinsic_callable_identity(self.names.text(a))
+            }
+            _ => None,
+        };
+        identity.and_then(Acquisition::of)
+    }
+
+    fn expanded_argument(&mut self, pass: Pass, value: u32) -> u32 {
+        // Expansion includes protocol effects. A value created by an
+        // unrelated iterator or slot lookup does not own those effects.
+        match pass {
+            Pass::Star => self.memo(Derived::Spread(value), |this, dst| {
+                this.watch(value, Constraint::Iterate { dst, from: NONE });
+            }),
+            Pass::Mapping => self.memo(Derived::Keywords(value), |this, dst| {
+                this.watch(value, Constraint::Contents { dst });
+            }),
+            _ => unreachable!("only expansions have an element projection"),
+        }
+    }
+
+    /// An explicit keyword precludes every expansion from supplying the
+    /// same parameter in a successful call, regardless of their order.
+    pub(super) fn find_native(&mut self, finder: Acquisition, arguments: Run, dst: u32) -> Flow {
+        if arguments.length == 0 {
+            return Flow::Raises(Raise::NoArgument);
+        }
+        let named = self.arguments[arguments.range()]
+            .iter()
+            .find_map(|&(pass, value)| {
+                matches!(pass, Pass::Keyword(key)
+                if self.names.text(key) == molt_codegen_abi::NameId::Name.as_str())
+                .then_some(value)
+            });
+        // Evaluation of every expansion is unconditional. Selection of
+        // the first positional operand depends on earlier spreads.
+        for i in arguments.range() {
+            let (pass, value) = self.arguments[i];
+            if matches!(pass, Pass::Star | Pass::Mapping) {
+                self.expanded_argument(pass, value);
+            }
+        }
+        let name = named.unwrap_or_else(|| {
+            if let (Pass::Positional, first) = self.arguments[arguments.start as usize] {
+                return first;
+            }
+            self.memo(Derived::FirstArgument(arguments), |this, dst| {
+                this.first_argument(arguments, dst, NONE);
+            })
+        });
+        self.watch(name, Constraint::Find { finder, dst });
+        Given::to(dst).into()
+    }
+
+    /// Continue along a call only when the previous spread has an
+    /// alternative that can be empty. A later assignment can add one.
+    pub(super) fn first_argument(&mut self, arguments: Run, dst: u32, pack: u32) {
+        for i in arguments.range() {
+            let (pass, value) = self.arguments[i];
+            match pass {
+                Pass::Positional => {
+                    self.edge(value, dst, CALL);
+                    return;
+                }
+                Pass::Star => {
+                    let start = i as u32 + 1;
+                    let rest = Run {
+                        start,
+                        length: arguments.start + arguments.length - start,
+                    };
+                    self.watch(value, Constraint::First { rest, dst, pack });
+                    return;
+                }
+                Pass::Mapping if pack == NONE => {
+                    let name = self.names.id(molt_codegen_abi::NameId::Name.as_str());
+                    self.watch(value, Constraint::Keyword { name, dst });
+                }
+                Pass::Each => {
+                    self.open(dst);
+                    self.edge(value, dst, CALL);
+                }
+                Pass::Keyword(_) | Pass::Mapping => {}
+            }
+        }
+        if pack != NONE {
+            self.empty_pack(pack);
+        }
+    }
+
+    /// The pack itself witnesses a call that supplied no surplus arguments.
+    /// Absence of a head at an intermediate worklist step proves nothing.
+    pub(super) fn empty_pack(&mut self, pack: u32) {
+        let empty = self.derive(Derived::EmptyPack(pack)).0;
+        self.add(empty, pack);
+    }
+
+    fn bind_head(&mut self, pack: u32, aggregate: u32, positional: usize, rows: &[Argument]) {
+        let head = self.derive(Derived::PackHead(pack)).0;
+        if rows
+            .iter()
+            .take(positional)
+            .any(|(pass, _)| matches!(pass, Pass::Star | Pass::Each))
+        {
+            // The split between the fixed parameters and the pack depends
+            // on the length of a spread. Preserve all possible assignments.
+            self.edge(aggregate, head, CALL);
+            self.empty_pack(pack);
+            return;
+        }
+        let surplus = &rows[positional.min(rows.len())..];
+        match surplus.first() {
+            Some(&(Pass::Positional, value)) => {
+                self.edge(value, head, CALL);
+            }
+            Some((Pass::Star | Pass::Each, _)) => {
+                let args = self.pass(surplus);
+                self.first_argument(args, head, pack);
+            }
+            _ => self.empty_pack(pack),
+        }
+    }
+
+    /// An unknown argument can be both any named field of the keyword
+    /// pack and an entry in its aggregate contents.
+    fn pack_unknown(&mut self, mapping: u32, value: u32) {
+        let unmatched = self.derive(Derived::UnknownEntry(mapping)).0;
+        let rest = self.cell(mapping, self.words.rest);
+        self.edge(value, unmatched, CALL);
+        self.edge(value, rest, CALL);
+    }
+
     pub(super) fn invoke(
         &mut self,
         function: u32,
@@ -36,9 +175,9 @@ impl Solver<'_> {
         let result = self.result(module, function);
         let given = self.edge(result, dst, CALL);
         let rest = self.words.rest;
-        let star = (function.star.1 != NONE).then(|| first + function.star.1);
+        let pack = (function.star.1 != NONE).then(|| first + function.star.1);
         let mapping = (function.mapping.1 != NONE).then(|| first + function.mapping.1);
-        let star = star.map(|object| self.cell(object, rest));
+        let star = pack.map(|object| self.cell(object, rest));
         let mapping_rest = mapping.map(|object| self.cell(object, rest));
         let positional = function.positional as usize;
         let mut at = 0usize;
@@ -53,6 +192,9 @@ impl Solver<'_> {
         if let Some(identity) = import {
             self.import_call(identity, &rows, dst, from);
         }
+        if let (Some(pack), Some(aggregate)) = (pack, star) {
+            self.bind_head(pack, aggregate, positional, &rows);
+        }
         for (pass, value) in rows {
             match pass {
                 Pass::Positional if !spread => {
@@ -66,15 +208,7 @@ impl Solver<'_> {
                 Pass::Positional | Pass::Star => {
                     let value = if pass == Pass::Star {
                         spread = true;
-                        self.memo(Derived::Element(value), |this, element| {
-                            this.watch(
-                                value,
-                                Constraint::Iterate {
-                                    dst: element,
-                                    from: NONE,
-                                },
-                            );
-                        })
+                        self.expanded_argument(Pass::Star, value)
                     } else {
                         value
                     };
@@ -86,14 +220,15 @@ impl Solver<'_> {
                     }
                 }
                 Pass::Keyword(name) => {
-                    let known = function.parameters[function.positional_only as usize..]
-                        .iter()
-                        .find(|row| row.0 == name);
+                    let known = function.named_parameters().iter().find(|row| row.0 == name);
                     if let Some(&(_, parameter)) = known {
                         self.edge(value, base + parameter, CALL);
-                    } else if let Some(mapping) = mapping {
+                    } else if let (Some(mapping), Some(rest)) = (mapping, mapping_rest) {
                         let cell = self.cell(mapping, name);
                         self.edge(value, cell, CALL);
+                        // Projected item access sees the aggregate without
+                        // enumerating arbitrary objects.
+                        self.edge(value, rest, CALL);
                     }
                 }
                 Pass::Each => {
@@ -101,20 +236,30 @@ impl Solver<'_> {
                     for &(_, parameter) in &function.parameters {
                         self.edge(value, base + parameter, CALL);
                     }
-                    for rest in star.into_iter().chain(mapping_rest) {
+                    if let Some(rest) = star {
                         self.edge(value, rest, CALL);
+                    }
+                    if let Some(mapping) = mapping {
+                        self.pack_unknown(mapping, value);
                     }
                 }
                 Pass::Mapping => {
-                    let element = self.memo(Derived::Entry(value), |this, element| {
-                        this.watch(value, Constraint::Contents { dst: element });
-                    });
-                    let named = &function.parameters[function.positional_only as usize..];
-                    for &(_, parameter) in named {
-                        self.edge(element, base + parameter, CALL);
+                    let element = self.expanded_argument(Pass::Mapping, value);
+                    for &(name, parameter) in function.named_parameters() {
+                        self.watch(
+                            value,
+                            Constraint::Keyword {
+                                name,
+                                dst: base + parameter,
+                            },
+                        );
                     }
-                    if let Some(rest) = mapping_rest {
+                    if let (Some(mapping), Some(rest)) = (mapping, mapping_rest) {
+                        // General indexing observes the aggregate. Preserve
+                        // the original mappings for later named projections.
                         self.edge(element, rest, CALL);
+                        let sources = self.derive(Derived::Forwarded(mapping)).0;
+                        self.edge(value, sources, CALL);
                     }
                 }
             }

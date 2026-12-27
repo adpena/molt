@@ -7,8 +7,8 @@
 //! the transfers: a result with no object needs a proof from the final state.
 
 use super::{Derived, Kind, Known, Module, Operator, Solver, SourceId, package_relative_name};
-use crate::flow::extent::{Op, Run};
-use crate::flow::{IntSet, NONE, sets};
+use crate::flow::extent::{FromSource, Op, Pass, Run, Site};
+use crate::flow::{IntSet, NONE};
 use crate::tree::NodeId;
 use crate::value::Scalar;
 
@@ -190,7 +190,7 @@ impl Solver<'_> {
 
     fn objects(&self, value: u32) -> Vec<u32> {
         let mut members = Vec::new();
-        sets::members(self.sets.full(self.root(value)), &mut members);
+        self.sets.full(self.root(value)).members(&mut members);
         members
     }
 
@@ -202,6 +202,31 @@ impl Solver<'_> {
         [name, self.words.rest]
             .into_iter()
             .all(|name| (self.cells.get(&(object, name))).is_none_or(|&cell| self.nothing(cell)))
+    }
+
+    /// Check the final facts for every alternative. A syntactically
+    /// present spread can still contribute no argument to the call.
+    fn missing_name(&self, module: &Module, arguments: Run) -> bool {
+        let name = self.names.find(molt_codegen_abi::NameId::Name.as_str());
+        module.extent.arguments[arguments.range()]
+            .iter()
+            .all(|&(pass, value)| match pass {
+                Pass::Positional | Pass::Each => false,
+                Pass::Keyword(key) => Some(key) != name,
+                Pass::Star => self.all(module.value + value, |object| self.empty(object)),
+                Pass::Mapping => self.all(module.value + value, |object| {
+                    if let Some((_, Site::Pairs(..) | Site::Kwargs(..))) = self.display(object) {
+                        self.derived
+                            .get(&Derived::UnknownEntry(object))
+                            .is_some_and(|&rest| self.nothing(rest))
+                            && name
+                                .and_then(|key| self.cells.get(&(object, key)))
+                                .is_none_or(|&cell| self.nothing(cell))
+                    } else {
+                        self.empty(object)
+                    }
+                }),
+            })
     }
 
     /// The operation has its operands and gives nothing: it raises for each
@@ -231,10 +256,17 @@ impl Solver<'_> {
             Op::Slot { object, name, .. } => {
                 self.all(v + object, |object| self.no_slot(object, name, DEPTH))
             }
-            Op::Call { callee, .. } => self.all(v + callee, |callee| self.no_return(callee, DEPTH)),
-            Op::Import { name, level, .. } | Op::ImportFrom { name, level, .. } => {
-                self.no_module(module, name, level)
-            }
+            Op::Call {
+                callee, arguments, ..
+            } => self.all(v + callee, |callee| {
+                self.no_return(callee, DEPTH)
+                    || self.finder(callee).is_some() && self.missing_name(module, arguments)
+            }),
+            Op::Import { name, level, .. }
+            | Op::ImportFrom {
+                source: FromSource::Registry { name, level, .. },
+                ..
+            } => self.no_module(module, name, level),
             Op::Binary {
                 operator:
                     Operator::Arithmetic {

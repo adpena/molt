@@ -16,7 +16,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use super::{Derived, IntMap, Kind, NONE, STAR, Solver, sets};
+use super::{Derived, IntMap, Kind, NONE, Pass, STAR, Solver};
 use crate::flow::Literal;
 
 /// What made a value that is no value of a source.
@@ -235,6 +235,24 @@ impl Keys<'_, '_> {
             D::Element(value) => (17, self.value(value), 0, 0),
             D::Entries(value, frame) => (18, self.value(value), self.frame(frame), 0),
             D::Sliced(key, dst) => (19, self.value(key), self.value(dst), 0),
+            D::Spread(value) => (27, self.value(value), 0, 0),
+            D::UnknownEntry(object) => (29, self.object(object), 0, 0),
+            D::Forwarded(object) => (30, self.object(object), 0, 0),
+            D::PackHead(object) => (31, self.object(object), 0, 0),
+            D::EmptyPack(object) => (32, self.object(object), 0, 0),
+            D::FirstArgument(arguments) => {
+                let mut hash = DefaultHasher::new();
+                for index in arguments.range() {
+                    let (pass, value) = self.solver.arguments[index];
+                    std::mem::discriminant(&pass).hash(&mut hash);
+                    if let Pass::Keyword(key) = pass {
+                        self.text(key).hash(&mut hash);
+                    }
+                    self.value(value).hash(&mut hash);
+                }
+                (33, hash.finish(), 0, 0)
+            }
+            D::Keywords(value) => (28, self.value(value), 0, 0),
             D::Entry(value) => (20, self.value(value), 0, 0),
             D::Iterator(object) => (21, self.object(object), 0, 0),
             D::Hook(object, class, name) => (
@@ -332,7 +350,7 @@ impl Solver<'_> {
             let (sum, open_alone) = match sums.get(&root) {
                 Some(&row) => row,
                 None => {
-                    sets::members(self.sets.full(root), &mut members);
+                    self.sets.full(root).members(&mut members);
                     if self.sets.contains(root, STAR) {
                         members.retain(|&object| !keys.covered(object));
                     }

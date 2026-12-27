@@ -30,7 +30,8 @@ use super::extent::{self, Argument, CompareOrder, Extent, Op, Operator, Pass, Ru
 use super::sets::{self, Chunk, Sets};
 use super::{ANY, IntMap, IntSet, Literal, NONE, Names, STAR};
 use crate::catalog_generated::{
-    CANONICAL_IMPORT_MODULES, DictLookup, FRAME_LOCALS, ImportArgumentRole, ImportBehavior,
+    CANONICAL_IMPORT_MODULES, DictLookup, FRAME_LOCALS, INTRINSIC_ACQUISITION_IDENTITIES,
+    ImportArgumentRole, ImportBehavior, OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES,
     canonical_import_identity, canonical_member_identities, import_callable,
     intrinsic_callable_identity, sym,
 };
@@ -304,6 +305,22 @@ enum Constraint {
     Contents {
         dst: u32,
     },
+    /// Individual arguments supplied by a spread.
+    Keyword {
+        name: u32,
+        dst: u32,
+    },
+    First {
+        rest: Run,
+        dst: u32,
+        pack: u32,
+    },
+    /// Resume the remaining arguments if a preceding pack can be empty.
+    Resume {
+        rest: Run,
+        dst: u32,
+        pack: u32,
+    },
     Iterate {
         dst: u32,
         from: u32,
@@ -497,6 +514,7 @@ enum Constraint {
         from: u32,
     },
     Find {
+        finder: Acquisition,
         dst: u32,
     },
     /// On a module name that a call imports.
@@ -578,8 +596,20 @@ enum Derived {
     Entries(u32, u32),
     /// The containers that a key can cut a part from.
     Sliced(u32, u32),
-    /// The contents of a mapping passed as `**value`.
+    /// The result of an implicit call to a bound method.
     Entry(u32),
+    /// Positional or keyword values together with their protocol effects.
+    Spread(u32),
+    Keywords(u32),
+    /// Values assigned to keys with no concrete spelling.
+    UnknownEntry(u32),
+    /// Source mappings contributing to a keyword pack.
+    Forwarded(u32),
+    /// First argument of one acquisition, before interpreting its name.
+    FirstArgument(Run),
+    /// Head values and the existence of an empty alternative for *args.
+    PackHead(u32),
+    EmptyPack(u32),
     /// What `__iter__` of an object gives.
     Iterator(u32),
     /// A hook of the first object bound to the second.
@@ -627,6 +657,14 @@ enum Order {
 /// A linked list row: the payload and the next row.
 type Link = (u32, u32);
 
+/// Stores to an ordinary dictionary need only their aggregate contents
+/// until an expansion reads a particular keyword. Retain the original
+/// watcher ids, then publish to the key cells for all subsequent stores.
+enum FieldDemand {
+    Deferred(u32),
+    Observed,
+}
+
 struct Module {
     /// The source and the search's id of it. `None`: a namespace package.
     origin: Option<(std::sync::Arc<ProgramSource>, SourceId)>,
@@ -651,7 +689,33 @@ impl Module {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+enum Acquisition {
+    Required,
+    Optional,
+}
+
+impl Acquisition {
+    fn of(identity: PythonIdentity) -> Option<Self> {
+        if identity
+            .mask()
+            .intersects(OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES)
+        {
+            Some(Self::Optional)
+        } else if identity.mask().intersects(INTRINSIC_ACQUISITION_IDENTITIES) {
+            Some(Self::Required)
+        } else {
+            None
+        }
+    }
+}
+
+fn import_operand(id: PythonIdentity) -> bool {
+    import_callable(id).is_some() || Acquisition::of(id).is_some()
+}
+
 struct Function {
+    /// Source callable that can perform an import or select a runtime entry.
     import: Option<PythonIdentity>,
     module: u32,
     local: u32,
@@ -787,6 +851,7 @@ pub struct Solver<'a> {
     links: Vec<Link>,
     edge_seen: IntSet<(u32, u32)>,
     cycle_tried: IntSet<(u32, u32)>,
+    cycle_search: values::CycleSearch,
     /// The registration key owns the rule. Its insertion index is the watcher
     /// ID even if later merges retire the original receiving value.
     constraints: indexmap::IndexSet<
@@ -824,7 +889,10 @@ pub struct Solver<'a> {
     /// The values of `singles` for a class.
     single_classes: IntSet<u32>,
     star_targets: IntMap<u32, Vec<u32>>,
-    displays: IntMap<u32, (u32, Run)>,
+    /// Owning module for a live display. Its allocation site already
+    /// records the shape and range of the initial operands.
+    displays: IntMap<u32, u32>,
+    fields: IntMap<u32, FieldDemand>,
     called: IntMap<Invocation, u32>,
     effects: effects::Effects,
     derived: IntMap<Derived, u32>,
@@ -954,6 +1022,9 @@ impl Constraint {
             C::Attribute { dst, .. }
             | C::Item { dst, .. }
             | C::Contents { dst }
+            | C::Keyword { dst, .. }
+            | C::First { dst, .. }
+            | C::Resume { dst, .. }
             | C::Iterate { dst, .. }
             | C::Next { dst, .. }
             | C::Await { dst, .. }
@@ -967,7 +1038,7 @@ impl Constraint {
             | C::Inherit { dst, .. }
             | C::Meta { dst, .. }
             | C::Bind { dst, .. }
-            | C::Find { dst }
+            | C::Find { dst, .. }
             | C::Level { dst, .. }
             | C::ImportName { dst, .. }
             | C::Relative { dst, .. } => Some(dst),
@@ -1090,6 +1161,7 @@ impl<'a> Solver<'a> {
             links: Vec::new(),
             edge_seen: IntSet::default(),
             cycle_tried: IntSet::default(),
+            cycle_search: values::CycleSearch::default(),
             constraints: indexmap::IndexSet::default(),
             queue: std::collections::VecDeque::new(),
             kind: Vec::new(),
@@ -1116,6 +1188,7 @@ impl<'a> Solver<'a> {
             single_classes: IntSet::default(),
             star_targets: IntMap::default(),
             displays: IntMap::default(),
+            fields: IntMap::default(),
             called: IntMap::default(),
             effects: effects::Effects::default(),
             derived: IntMap::default(),
@@ -1400,10 +1473,7 @@ impl<'a> Solver<'a> {
             let (edges, watchers) = subscribers.split_at(split);
             for &target in edges {
                 self.join(target, &delta);
-                let (source, reached) = (self.find(value), self.find(target));
-                if self.sets.full(reached) == self.sets.full(source) {
-                    self.try_cycle(value, target);
-                }
+                self.try_cycle(value, target);
             }
             if watchers.is_empty() {
                 continue;

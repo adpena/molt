@@ -1504,6 +1504,88 @@ peak fell from a median 922,816 to 772,080 KiB. Binding still took
 3.03 s of 3.10 s. No change to image precision, flagship qualification
 or guest speed follows from these measurements.
 
+## Call operands and provider demand (HF-981, 2026-12-27)
+
+Construct one ordered argument run for all callees. Fixed-size sequence
+displays expose positions directly. Nested expansions retain their own
+source sites and protocol effects. A dictionary display with literal
+string keys exposes named fields. Repeated keys retain their original
+position and final value, and overwritten value expressions still run.
+For an expansion that can call user code, preserve the iteration or
+mapping protocol even when another argument already binds the requested
+parameter. The solver memoizes each protocol separately from unrelated
+lookups and subscribes every caller to its effects.
+
+A generated provider binding retains its destination and callable
+identity. Acquiring by name can return a runtime entry without invoking
+it. An optional acquisition can return `None` too. Prematurely opening
+a known return value can make it escape and request a module the program
+never calls. For a named argument, an explicit keyword rules out every
+mapping expansion as a second source in a successful call. An immutable
+tuple with a known first slot supplies just that slot. For a dictionary
+of key/value pairs, project the requested field and stores through
+unknown keys. A dictionary with pending stores retains the original
+watcher ids. Its first named expansion activates those stores and the
+initial fields. Later writes go straight to key cells. A packed keyword
+also reaches the aggregate cell used by projected item access.
+
+A keyword pack retains its contributing mappings. Look up each requested
+key in those mappings unless a named parameter consumed it. Positional-only
+parameters leave the key in the pack. Writes to the pack itself still reach
+its readers. A positional pack records possible first values and positive
+evidence of an empty alternative separately. Only that evidence admits the
+next positional argument. A call from unseen code admits both an open head
+and an empty pack. The aggregate remains available for general iteration.
+A projection on an already delivered value uses the solver's catch-up
+queue, so a flat list of spreads takes no recursive stack per spread.
+
+An empty expansion can leave the required parameter unbound. Check all
+remaining candidates after the fixed point before concluding that a
+call cannot return. Mutable sequences and unknown packs can still
+overestimate possible arguments.
+
+When a source initializer runs through an open receiver, its explicit
+container argument keeps the original allocation identity alongside
+uncertainty. A read-only copy loses a store read by the caller after
+construction. A write can also reach an expansion in the initializer
+itself. Preserve both. This remains a context-insensitive analysis, so
+two calls sharing a formal can contribute to the same result. Connecting
+all later stores to every ordinary iteration pulled extra dependencies
+into the 419-module probe. Keep the first-argument and named-argument
+queries distinct from general iteration.
+
+## Sparse object sets and cycle search (HF-981, 2026-12-27)
+
+In an optimized arm64 sample of the SQLGlot pipeline, equality of set
+slices was the largest leaf. A separate counter build counted 32,402,582
+input words to joins. Cycle detection compared 487,859,670 equal word
+pairs on vertices already visited during the same search, 110,380,565
+on previously tried edges and 7,337,280 on self edges. Another 333,686,663
+matched on other equal candidate vertices within searches.
+
+Resolve representatives first. Skip self edges, sinks as sources and
+already searched pairs. An unequal pair can become equal later, so
+record a pair only when the search starts. Within one depth-first
+search no set changes until contraction, which ends that search.
+Visit each target once, including failed comparisons. The next search
+can revisit any of those vertices. Keep one indexed visit generation
+per value and reuse the path storage. Clear all marks before reusing a
+generation on wrap. Preserve edge order, cancellation checks and the
+order of merges down the path.
+
+The set pool stores aligned 32-bit word indices and 64-bit bitsets in
+two columns. They use one row, free list and relocation range. A
+`WordRun` borrows both slices from `Sets::full` or `Sets::delta`.
+A search reads just the index column. Equality compares both slices
+exactly. This removes four padding bytes from each 16-byte pool slot
+on arm64. Delivery buffers still carry pairs so subscribers can mutate
+the pool. A monotone cursor brackets gaps by doubling. Merge existing
+bits in place and move each old span at most once when opening gaps.
+The full and pending runs can have different holes. Only bits new to
+the full run enter the pending one. Neither the split storage nor the
+visit generation changes the members, their order or the facts that
+enter a fixed-point fingerprint.
+
 ## First delivery and delayed readers
 
 Before first delivery a value has one sorted run. All of it is pending until the first
