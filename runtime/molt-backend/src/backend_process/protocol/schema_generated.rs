@@ -426,15 +426,6 @@ pub(crate) enum ProgramLookupKind {
     Unlisted,
 }
 
-/// The remaining evidence or runtime protocol required at a lowering site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ProgramLoweringImportRequirement {
-    ResolveAtRuntime,
-    ExecuteRuntimeProtocol,
-    ReadStarExports,
-}
-
 /// One source to describe, identified by its content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1459,16 +1450,7 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) filesystem: Option<ProgramFilesystemInputs>,
 }
 
-/// An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramLoweringImport {
-    pub(crate) source: SourceKey,
-    pub(crate) requirement: ProgramLoweringImportRequirement,
-    pub(crate) candidates: Vec<String>,
-}
-
-/// The source and direct providers of one selected lowering unit, with pending import and admission questions in its context.
+/// The declarations, source, providers and proven namespace facts needed by a lowering client.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramLoweringModule {
@@ -1479,13 +1461,9 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) source: SyntaxFactsSource,
     /// The selected view can issue a callable or module body.
     pub(crate) can_publish: bool,
-    pub(crate) resolver_context: Option<String>,
     pub(crate) dependencies: Vec<String>,
     /// The shared premise closure of the module's component.
     pub(crate) closure: Option<u32>,
-    pub(crate) open_imports: Vec<ProgramLoweringImport>,
-    /// Unanswered names in this row's source and resolver context.
-    pub(crate) provider_queries: Vec<String>,
     /// IdentityMask words: the builtins this module reads that no writer reaches.
     pub(crate) builtins: Vec<u64>,
     /// The builtin names this module reads that a writer reaches, each with its writer.
@@ -1534,14 +1512,6 @@ pub(crate) struct ProgramLoweringPlan {
     pub(crate) closures: Vec<ProgramLoweringClosure>,
 }
 
-/// A plan for this source revision, omitted only when the requested selection is already retained by the caller.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramLoweringResult {
-    pub(crate) revision: u64,
-    pub(crate) plan: Option<ProgramLoweringPlan>,
-}
-
 /// The texts that the build compiled for `eval` and `exec`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1561,7 +1531,7 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) application_entries: Option<Vec<ProgramInitializerBody>>,
     /// Present with the application entries.
     pub(crate) texts: Option<ProgramTexts>,
-    pub(crate) lowering: Option<ProgramLoweringResult>,
+    pub(crate) lowering: Option<ProgramLoweringPlan>,
     pub(crate) filesystem: Option<ProgramFilesystemResult>,
 }
 

@@ -475,7 +475,6 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
         assert_eq!(module.name, "app");
         assert_eq!(module.source.key, first.sources["app"].input.key);
         assert_eq!(module.dependencies, ["broken"]);
-        assert!(module.provider_queries.is_empty());
     }
 
     let unchanged = run(

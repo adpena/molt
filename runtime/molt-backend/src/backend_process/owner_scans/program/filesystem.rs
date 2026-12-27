@@ -2,11 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
+mod fragments;
+pub(in crate::backend_process::owner_scans) use fragments::{EntryRevision, FragmentInput};
 mod namespace;
 mod native_support;
 mod qualified;
 mod text_bodies;
-use molt_discovery::closed_world::scan::LoweringImportRequirement;
 use molt_discovery::closed_world::transfer::{SourceOrigin, UnitEntry};
 use molt_discovery::namespace_graph::ImportRedirects;
 use std::path::{Path, PathBuf};
@@ -304,208 +305,6 @@ impl DiscoveredSources {
             }
         }
         Ok(())
-    }
-
-    /// Project only for a caller that still consumes names and wire source
-    /// keys. Native lowering can read the held typed plan directly.
-    pub(super) fn lowering_projection(&self) -> Option<wire::ProgramLoweringPlan> {
-        let plan = self.lowering.as_deref()?;
-        let names = self
-            .sources
-            .iter()
-            .map(|(name, source)| (source.input.id, name.as_str()))
-            .chain(
-                self.texts
-                    .inputs
-                    .values()
-                    .map(|text| (text.id, text.name())),
-            )
-            .chain(
-                self.refused
-                    .iter()
-                    .map(|(name, provider)| (provider.id, name.as_str())),
-            )
-            .chain(
-                self.namespaces
-                    .iter()
-                    .map(|(name, (id, _))| (*id, name.as_str())),
-            )
-            .chain(
-                self.native_artifacts
-                    .iter()
-                    .map(|(name, (id, _))| (*id, name.as_str())),
-            )
-            .collect::<BTreeMap<_, _>>();
-        let mappings = builtin_bindings::MappingSites::new(&self.mapping_writes, &names);
-        // A writer can be outside the set selected for lowering.
-        let admitted = inputs(&self.sources, &self.texts.inputs)
-            .map(Input::builtin_inputs)
-            .collect::<Vec<_>>();
-        let name = |id| names[&id];
-        let mut read = BTreeMap::<ModuleId, BTreeSet<_>>::new();
-        let demand = self.program.demand();
-        for &(provider, key) in &demand.read_callables {
-            read.entry(provider).or_default().insert(key);
-        }
-        let mut closure_names = Vec::new();
-        let mut closures = Vec::new();
-        let mut closure_of = BTreeMap::new();
-        let schedule = plan.schedule();
-        {
-            let mut slots = BTreeMap::new();
-            for stage in schedule.stages() {
-                let (members, width) = match stage {
-                    LoweringStage::Independent(members) => (members, 1),
-                    LoweringStage::Cycle(members) => (members, members.len()),
-                };
-                for component in members.chunks(width) {
-                    let slot = u32::try_from(closures.len()).expect("wire closure capacity");
-                    closure_of.extend(component.iter().map(|&id| (id, slot)));
-                    let modules = schedule
-                        .closure(component[0])
-                        .expect("scheduled component")
-                        .iter()
-                        .map(|&id| {
-                            *slots.entry(id).or_insert_with(|| {
-                                let slot = u32::try_from(closure_names.len())
-                                    .expect("wire module capacity");
-                                closure_names.push(name(id).to_owned());
-                                slot
-                            })
-                        })
-                        .collect();
-                    closures.push(wire::ProgramLoweringClosure { modules });
-                }
-            }
-        }
-        let mut modules: Vec<_> = plan
-            .dependencies
-            .iter()
-            .map(|(&id, providers)| {
-                let module = name(id);
-                let admitted_source = &self.sources[module];
-                let source = &admitted_source.input;
-                let mut keys = read.remove(&id).unwrap_or_default();
-                if let Some(found) = demand.modules.get(&id) {
-                    keys.extend(reached_bodies(found, source).map(|owner| owner.source));
-                }
-                let mut dependencies: Vec<_> = providers
-                    .iter()
-                    .map(|&provider| name(provider).to_owned())
-                    .collect();
-                dependencies.sort_unstable();
-                let (builtins, builtin_refusals) = builtin_bindings::lowering_fields(
-                    id,
-                    &source.builtin_inputs(),
-                    &admitted,
-                    &mappings,
-                );
-                // An own-namespace table row reaches no mapping only while
-                // `globals` is the builtin here and its key set holds.
-                let globals_proven = builtins
-                    .intersects(molt_python_identity::PythonIdentity::BUILTIN_GLOBALS.mask());
-                let (proven, unproven): (Vec<_>, Vec<_>) = source
-                    .namespace
-                    .own_namespace_deletes
-                    .iter()
-                    .partition(|row| {
-                        globals_proven && !self.voided_premises.contains(&row.names.premises)
-                    });
-                let own_namespace_line = unproven
-                    .iter()
-                    .map(|row| row.line)
-                    .chain(Some(source.namespace.own_namespace_line))
-                    .filter(|&line| line != 0)
-                    .min()
-                    .unwrap_or(0);
-                // Scanning keeps initializer writes ordered. A lowering consumer
-                // without that timeline must invalidate forwarded values for
-                // every key a mapping store could have replaced or removed.
-                let namespace = &source.namespace;
-                let binding_writers = namespace.own_writes.as_ref().and_then(|deferred| {
-                    let mut names: Vec<_> = deferred.iter().map(ToString::to_string).collect();
-                    if !namespace.initializer_writes.is_empty() {
-                        for write in &namespace.initializer_writes {
-                            names.extend(write.names.as_ref()?.iter().map(ToString::to_string));
-                        }
-                        names.sort_unstable();
-                        names.dedup();
-                    }
-                    Some(names)
-                });
-                wire::ProgramLoweringModule {
-                    name: module.into(),
-                    binding_writers,
-                    own_namespace_line,
-                    own_namespace_deletes: proven
-                        .iter()
-                        .map(|row| source_key(row.statement))
-                        .collect(),
-                    source: admitted_source.body_source(),
-                    can_publish: source.products.declarations.needs_body_publication
-                        || admitted_source.view.support_roots.is_empty(),
-                    demanded_callables: keys.into_iter().map(source_key).collect(),
-                    declarations: source.products.declarations.clone(),
-                    resolver_context: source.resolver_context.clone(),
-                    dependencies,
-                    closure: closure_of.get(&id).copied(),
-                    open_imports: plan
-                        .open_imports
-                        .get(&id)
-                        .into_iter()
-                        .flatten()
-                        .map(|obligation| wire::ProgramLoweringImport {
-                            source: source_key(obligation.source),
-                            requirement: match obligation.requirement {
-                                LoweringImportRequirement::ResolveAtRuntime => {
-                                    wire::ProgramLoweringImportRequirement::ResolveAtRuntime
-                                }
-                                LoweringImportRequirement::ExecuteRuntimeProtocol => {
-                                    wire::ProgramLoweringImportRequirement::ExecuteRuntimeProtocol
-                                }
-                                LoweringImportRequirement::ReadStarExports => {
-                                    wire::ProgramLoweringImportRequirement::ReadStarExports
-                                }
-                            },
-                            candidates: obligation.candidates.clone(),
-                        })
-                        .collect(),
-                    provider_queries: plan
-                        .provider_queries
-                        .get(&id)
-                        .into_iter()
-                        .flatten()
-                        .map(|candidate| candidate.to_string())
-                        .collect(),
-                    builtins: builtins.0.to_vec(),
-                    builtin_refusals,
-                }
-            })
-            .collect();
-        modules.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        let stages = schedule
-            .stages()
-            .iter()
-            .map(|stage| {
-                let (members, cycle) = match stage {
-                    LoweringStage::Cycle(members) => (members, true),
-                    LoweringStage::Independent(members) => (members, false),
-                };
-                wire::ProgramLoweringStage {
-                    modules: members
-                        .iter()
-                        .map(|&module| name(module).to_owned())
-                        .collect(),
-                    cycle,
-                }
-            })
-            .collect();
-        Some(wire::ProgramLoweringPlan {
-            modules,
-            stages,
-            closure_names,
-            closures,
-        })
     }
 
     fn validate_providers(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
@@ -1351,7 +1150,6 @@ impl DiscoveryStage<'_> {
             .ok_or_else(|| format!("non-UTF-8 source path {}", path.display()))?;
         let policy = ProgramBinding {
             identity: SourceIdentity::Module(&name),
-            resolver_context: Some(&self.context),
             package,
             is_package,
             analysis: binding.analysis,
@@ -2312,6 +2110,15 @@ impl<'a> FilesystemOutputFence<'a> {
     }
 }
 
+/// Only a validated source revision may supply an in-process answer.
+/// A lookup or diagnostic owns no source generation or body.
+pub(in crate::backend_process::owner_scans) enum Admission<T> {
+    Held(T),
+    Providers(Box<wire::ProgramFilesystemResult>),
+    Rejected(Box<wire::ProgramRefusedSource>),
+    NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
+}
+
 impl OwnerSession {
     pub(super) fn check_filesystem_consumer(
         &self,
@@ -2359,12 +2166,13 @@ impl OwnerSession {
         }
     }
 
-    pub(super) fn stage_filesystem_input(
+    fn prepare_filesystem<T>(
         &mut self,
         request: &wire::ProgramRevisionRequest,
         input: &wire::ProgramFilesystemInputs,
         target: TargetMinor,
-    ) -> Result<wire::ProgramRevisionResponse, String> {
+        consume: impl FnOnce(&Arc<DiscoveredSources>, &RootTable, ProviderLookups) -> Result<T, String>,
+    ) -> Result<Admission<T>, String> {
         if request.previous.is_some()
             || request.revision == 0
             || (self.operation == Some(request.operation) && self.program.revision.is_some())
@@ -2387,9 +2195,9 @@ impl OwnerSession {
             let held = StagedFilesystemRevision {
                 operation: request.operation,
                 base: Some(Arc::clone(&prior)),
-                sources: prior,
+                sources: Arc::clone(&prior),
             };
-            return self.hold_graph(request, input, target, &roots, held, lookups);
+            return Ok(self.hold_graph(request, target, held, consume(&prior, &roots, lookups)?));
         }
         let mut search = SearchPlan::new(roots.paths(&input.search)?);
         if let Some(policy) = &input.sdk_search {
@@ -2428,15 +2236,6 @@ impl OwnerSession {
             .collect();
         let native = native_support::NativeSupport::from_input(input, &runtime_imports, target)?;
         let fixed = fixed_providers(&input.providers, &native)?;
-        let unheld = |result| wire::ProgramRevisionResponse {
-            revision: request.revision,
-            initializers: Vec::new(),
-            callables: Vec::new(),
-            application_entries: None,
-            texts: None,
-            lowering: None,
-            filesystem: Some(result),
-        };
         if input
             .selectors
             .first()
@@ -2511,17 +2310,19 @@ impl OwnerSession {
                     refusal,
                 });
             }
-            return Ok(unheld(wire::ProgramFilesystemResult {
-                lookups: Vec::new(),
-                entries,
-                module_names: names,
-                modules,
-                refusals: Vec::new(),
-                import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
-                rejected_entry: None,
-                undiagnosed: Vec::new(),
-                support: Vec::new(),
-            }));
+            return Ok(Admission::Providers(Box::new(
+                wire::ProgramFilesystemResult {
+                    lookups: Vec::new(),
+                    entries,
+                    module_names: names,
+                    modules,
+                    refusals: Vec::new(),
+                    import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
+                    rejected_entry: None,
+                    undiagnosed: Vec::new(),
+                    support: Vec::new(),
+                },
+            )));
         }
         let selectors = input
             .selectors
@@ -2627,32 +2428,14 @@ impl OwnerSession {
                 diagnostic,
                 ..
             }) => {
-                return Ok(unheld(wire::ProgramFilesystemResult {
-                    lookups: Vec::new(),
-                    entries: Vec::new(),
-                    modules: Vec::new(),
-                    module_names: Vec::new(),
-                    refusals: Vec::new(),
-                    import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
-                    rejected_entry: Some(refused_row(&name, &capture, &diagnostic)?),
-                    undiagnosed: Vec::new(),
-
-                    support: Vec::new(),
-                }));
+                return Ok(Admission::Rejected(Box::new(refused_row(
+                    &name,
+                    &capture,
+                    &diagnostic,
+                )?)));
             }
             Err(DiscoveryError::Input(_)) if !undiagnosed.is_empty() => {
-                return Ok(unheld(wire::ProgramFilesystemResult {
-                    lookups: Vec::new(),
-                    entries: Vec::new(),
-                    modules: Vec::new(),
-                    module_names: Vec::new(),
-                    refusals: Vec::new(),
-                    import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
-                    rejected_entry: None,
-                    undiagnosed,
-
-                    support: Vec::new(),
-                }));
+                return Ok(Admission::NeedsAssessment(undiagnosed));
             }
             Err(DiscoveryError::Input(message)) => return Err(message),
         };
@@ -2660,38 +2443,70 @@ impl OwnerSession {
             Arc::get_mut(&mut staged.sources).ok_or("unpublished graph already shared")?;
         sources.request = Some((Box::new(input.clone()), request.target_sys_platform.clone()));
         let lookups = sources.validated_lookups()?;
-        self.hold_graph(request, input, target, &roots, staged, lookups)
+        let answer = consume(&staged.sources, &roots, lookups)?;
+        Ok(self.hold_graph(request, target, staged, answer))
     }
 
-    fn hold_graph(
+    fn hold_graph<T>(
+        &mut self,
+        request: &wire::ProgramRevisionRequest,
+        target: TargetMinor,
+        staged: StagedFilesystemRevision,
+        answer: T,
+    ) -> Admission<T> {
+        self.program.revision = Some(request.revision);
+        self.program.target = Some((target, request.target_sys_platform.clone()));
+        self.program.staged_filesystem = Some(staged);
+        Admission::Held(answer)
+    }
+
+    pub(super) fn stage_filesystem_input(
         &mut self,
         request: &wire::ProgramRevisionRequest,
         input: &wire::ProgramFilesystemInputs,
         target: TargetMinor,
-        roots: &RootTable,
-        staged: StagedFilesystemRevision,
-        lookups: ProviderLookups,
     ) -> Result<wire::ProgramRevisionResponse, String> {
-        let projection = Instant::now();
-        let sources = &staged.sources;
-        let plan = sources
-            .lowering_projection()
-            .ok_or("filesystem revision did not settle a lowering plan")?;
-        let selection = sources.selection(roots, &input.selectors, lookups)?;
-        self.program.work.projection_us = projection.elapsed().as_micros() as u64;
-        self.program.revision = Some(request.revision);
-        self.program.target = Some((target, request.target_sys_platform.clone()));
-        self.program.staged_filesystem = Some(staged);
+        let answer =
+            self.prepare_filesystem(request, input, target, |sources, roots, lookups| {
+                let projection = Instant::now();
+                let plan = sources
+                    .lowering_projection()
+                    .ok_or("filesystem revision did not settle a lowering plan")?;
+                let selection = sources.selection(roots, &input.selectors, lookups)?;
+                Ok((selection, plan, projection.elapsed()))
+            })?;
+        let diagnostic = |rejected_entry, undiagnosed| {
+            (
+                wire::ProgramFilesystemResult {
+                    lookups: Vec::new(),
+                    entries: Vec::new(),
+                    modules: Vec::new(),
+                    module_names: Vec::new(),
+                    refusals: Vec::new(),
+                    import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
+                    rejected_entry,
+                    undiagnosed,
+                    support: Vec::new(),
+                },
+                None,
+            )
+        };
+        let (selection, lowering) = match answer {
+            Admission::Held((selection, plan, elapsed)) => {
+                self.program.work.projection_us = elapsed.as_micros() as u64;
+                (selection, Some(plan))
+            }
+            Admission::Providers(selection) => (*selection, None),
+            Admission::Rejected(entry) => diagnostic(Some(*entry), Vec::new()),
+            Admission::NeedsAssessment(rows) => diagnostic(None, rows),
+        };
         Ok(wire::ProgramRevisionResponse {
             revision: request.revision,
             initializers: Vec::new(),
             callables: Vec::new(),
             application_entries: None,
             texts: None,
-            lowering: Some(wire::ProgramLoweringResult {
-                revision: request.revision,
-                plan: Some(plan),
-            }),
+            lowering,
             filesystem: Some(selection),
         })
     }
@@ -2943,7 +2758,7 @@ impl RootTable {
 
     /// The deepest root that holds `path`, and the path below it with `/`
     /// separators.
-    fn locate(&self, path: &Path) -> Result<wire::ProgramRootPath, String> {
+    fn relative<'a>(&self, path: &'a Path) -> Result<(u32, &'a Path), String> {
         let (index, relative) = self
             .physical
             .iter()
@@ -2958,6 +2773,17 @@ impl RootTable {
             .max_by_key(|&(_, depth, _)| depth)
             .map(|(index, _, relative)| (index, relative))
             .ok_or_else(|| format!("{} lies under no admitted root", path.display()))?;
+        if relative.to_str().is_none() {
+            return Err(format!("non-UTF-8 source path {}", path.display()));
+        }
+        Ok((
+            u32::try_from(index).map_err(|_| "filesystem root index overflow")?,
+            relative,
+        ))
+    }
+
+    fn locate(&self, path: &Path) -> Result<wire::ProgramRootPath, String> {
+        let (root, relative) = self.relative(path)?;
         let relative_path = relative
             .components()
             .map(|part| {
@@ -2968,7 +2794,7 @@ impl RootTable {
             .collect::<Result<Vec<_>, String>>()?
             .join("/");
         Ok(wire::ProgramRootPath {
-            root: u32::try_from(index).map_err(|_| "filesystem root index overflow")?,
+            root,
             relative_path,
         })
     }

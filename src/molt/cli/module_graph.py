@@ -861,7 +861,7 @@ def _prepare_import_plan(
             Path(rejected.path)
         )
         raise ValueError(f"Syntax error in {filename}: {error}")
-    if response.lowering is None or response.lowering.plan is None:
+    if response.lowering is None:
         raise ValueError("the compiler omitted the program's lowering plan")
     for lookup in selection.lookups:
         if lookup.kind == "absent":
@@ -875,7 +875,7 @@ def _prepare_import_plan(
                 observed is None or not observed[0] or observed[1] != expected
             ):
                 input_report.refuse(f"provider changed during the build: {lookup.path}")
-    plan: ProgramLoweringPlan = response.lowering.plan
+    plan: ProgramLoweringPlan = response.lowering
     if (
         len(selection.entries) != 1
         or (entry_slot := selection.entries[0].module) is None

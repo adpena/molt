@@ -22,7 +22,6 @@ struct Input {
     identity: OwnedSourceIdentity,
     key: String,
     source: Arc<ProgramSource>,
-    resolver_context: Option<String>,
     package: bool,
     analysis: SourceAnalysis,
     callback: CallbackWritable,
@@ -34,6 +33,8 @@ struct Input {
 mod filesystem;
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 pub(in crate::backend_process) use filesystem::FilesystemState;
+#[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+pub(super) use filesystem::{Admission, EntryRevision, FragmentInput};
 
 impl Input {
     /// The module name. A text has the file name CPython gives it, which is
@@ -158,7 +159,6 @@ enum SourceInputError {
 
 struct ProgramBinding<'a> {
     identity: SourceIdentity<&'a str>,
-    resolver_context: Option<&'a str>,
     package: Option<&'a str>,
     is_package: bool,
     analysis: SourceAnalysis,
@@ -280,7 +280,6 @@ impl OwnerSession {
             identity: binding.identity.to_owned(),
             key: revision.digest.clone(),
             source: Arc::clone(&revision.source),
-            resolver_context: binding.resolver_context.map(str::to_owned),
             package: binding.is_package,
             callback,
             premise,

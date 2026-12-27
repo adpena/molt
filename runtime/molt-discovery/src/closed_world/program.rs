@@ -2723,7 +2723,7 @@ mod tests {
         let mut cache = ProgramScanCache::default();
         let before = cache.plan_lowering(&catalog(2), &selected).unwrap();
         assert_eq!(cache.lowering.evaluations, 2);
-        assert!(before.open_imports.is_empty());
+        assert!(before.open_imports().is_empty());
         assert_eq!(before.schedule().closure(app).unwrap(), [package, app]);
         assert!(before.catalog_reads_hold(&catalog(3)));
         assert!(!before.catalog_reads_hold(&catalog(4)));
@@ -2836,9 +2836,9 @@ mod tests {
                     .plan_lowering(&catalog, &selected)
                     .unwrap();
                 assert_eq!(plan.dependencies, fresh.dependencies);
-                assert_eq!(plan.open_imports, fresh.open_imports);
+                assert_eq!(plan.open_imports(), fresh.open_imports());
                 use crate::closed_world::scan::LoweringImportRequirement as Requirement;
-                let obligations = &plan.open_imports[&app];
+                let obligations = &plan.open_imports()[&app];
                 assert!(
                     obligations
                         .iter()

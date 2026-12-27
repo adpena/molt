@@ -1,6 +1,7 @@
 //! One compiler invocation, one independent program per selector. The same
 //! source session admits files for normal builds and for a corpus. Only
 //! immutable module answers with identical lowering inputs can cross programs.
+use super::program::{Admission, EntryRevision, FragmentInput};
 use super::{OwnerSession, initializers, source_bodies::lowering_sites, wire};
 use crate::backend_process::{read_bounded_request_bytes, stdin_request_limit_bytes};
 use molt_backend::source_bodies::{
@@ -52,11 +53,6 @@ enum Diagnostic {
     CompilerPanic(String),
     Rejected(Box<wire::ProgramRefusedSource>),
     NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
-    Resolution {
-        module: Option<String>,
-        reason: wire::ProgramResolutionRefusalKind,
-        message: String,
-    },
     Provider {
         module: String,
         source: String,
@@ -154,16 +150,21 @@ enum LowerError {
     Refused(Vec<wire::LoweringSite>),
 }
 
-/// Only these two answers are determined by a held import and its full
-/// initializer input. An invalid body or a failed admission is never one.
+/// An invalid body or failed admission is never a reusable fragment.
 enum Fragment {
     Verified(Rc<Module>),
     Refused(Rc<[wire::LoweringSite]>),
 }
 
-struct Shared {
+#[derive(PartialEq)]
+struct FragmentKey {
     source: wire::SyntaxFactsSource,
     context: wire::ProgramInitializerContext,
+    entry_revision: Option<EntryRevision>,
+}
+
+struct Shared {
+    key: FragmentKey,
     fragment: Fragment,
     progress: FragmentProgress,
 }
@@ -206,15 +207,15 @@ struct Row<'a> {
 impl Fragment {
     fn record(
         &self,
-        row: &wire::ProgramLoweringModule,
+        row: &FragmentInput<'_>,
         modules: &mut Vec<Rc<Module>>,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         match self {
             Self::Verified(module) => modules.push(Rc::clone(module)),
             Self::Refused(sites) => diagnostics.push(Diagnostic::Lowering {
-                module: row.name.clone(),
-                source: row.source.key.clone(),
+                module: row.name.to_owned(),
+                source: row.key().to_owned(),
                 sites: Rc::clone(sites),
             }),
         }
@@ -302,7 +303,7 @@ impl Compiler<'_> {
     ) -> Result<(), String> {
         let started = Instant::now();
         self.session.revisions.profile = self.environment.profile().cloned();
-        let answer = self.session.settle_program(request);
+        let answer = self.session.fragments(request, self.target);
         if let Some(stream) = self.environment.profile() {
             let entry = &request
                 .filesystem
@@ -328,78 +329,34 @@ impl Compiler<'_> {
         program.timings.discovery_work = self.session.program.work;
         program.timings.initializer_solves = self.session.evaluation.initializer_solves();
         program.timings.contextual_solves = self.session.evaluation.contextual_solves();
-        let selection = answer.filesystem.ok_or("missing filesystem answer")?;
-        if let Some(rejected) = selection.rejected_entry {
-            program
-                .diagnostics
-                .push(Diagnostic::Rejected(Box::new(rejected)));
-            return Ok(());
-        }
-        if !selection.undiagnosed.is_empty() {
-            program
-                .diagnostics
-                .push(Diagnostic::NeedsAssessment(selection.undiagnosed));
-            return Ok(());
-        }
-        program
-            .diagnostics
-            .extend(selection.refusals.into_iter().map(|refusal| {
-                Diagnostic::Resolution {
-                    module: refusal
-                        .module
-                        .and_then(|id| selection.module_names.get(id as usize).cloned()),
-                    reason: refusal.kind,
-                    message: refusal.message,
-                }
-            }));
-        let Some(plan) = answer.lowering.and_then(|answer| answer.plan) else {
-            if program.diagnostics.is_empty() {
-                return Err("no lowering plan or diagnostic".into());
+        let plan = match answer {
+            Admission::Held(plan) => plan,
+            Admission::Providers(_) => return Err("expected a file or module entry".into()),
+            Admission::Rejected(entry) => {
+                self.shared.clear();
+                program.diagnostics.push(Diagnostic::Rejected(entry));
+                return Ok(());
             }
-            return Ok(());
+            Admission::NeedsAssessment(rows) => {
+                self.shared.clear();
+                program.diagnostics.push(Diagnostic::NeedsAssessment(rows));
+                return Ok(());
+            }
         };
-        let policy = request
-            .filesystem
-            .as_ref()
-            .ok_or("missing filesystem inputs")?;
-        let entry = selection
-            .entries
-            .first()
-            .and_then(|row| row.module)
-            .and_then(|index| selection.module_names.get(index as usize))
-            .ok_or("missing entry")?;
-        let providers: BTreeMap<&str, _> = selection
-            .module_names
-            .iter()
-            .map(String::as_str)
-            .zip(&selection.modules)
-            .collect();
-        let mut refused_sources = 0;
-        for (name, provider) in &providers {
-            if provider.diagnostic.is_some() || provider.codegen_refusal.is_some() {
-                refused_sources += 1;
-                let digest = provider
-                    .raw_sha256
-                    .as_deref()
-                    .ok_or("refused source has no capture digest")?;
-                program.diagnostics.push(Diagnostic::Provider {
-                    source: molt_ir::content_digest::bytes_to_lower_hex(digest),
-                    module: name.to_string(),
-                    diagnostic: provider.diagnostic.clone().map(Box::new),
-                    refusal: provider.codegen_refusal.clone().map(Box::new),
-                });
-            }
+        self.shared.retain(|name, _| plan.contains(name));
+        let refused_sources = plan.refused().len();
+        for refused in plan.refused() {
+            let row = refused?;
+            program.diagnostics.push(Diagnostic::Provider {
+                source: row.raw_digest,
+                module: row.module,
+                diagnostic: row.diagnostic.map(Box::new),
+                refusal: row.codegen_refusal.map(Box::new),
+            });
         }
-        // The physical path's display root can be an alias of the SDK.
-        // Ownership follows the actual admitted source and the complete
-        // lowering input. Bound retention by the current closure, never by
-        // the number of programs. Never retain an entry as an import.
-        self.shared
-            .retain(|name, _| providers.contains_key(name.as_str()));
-        let spawn = selection
-            .support
-            .iter()
-            .any(|row| row.role == wire::ProgramSupportRole::Spawn && !row.modules.is_empty());
+        let entry = plan.entry();
+        let spawn = plan.spawn();
+        let policy = request.filesystem.as_ref().expect("held filesystem");
         let script = policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File;
         let entry_mode = match (script, spawn) {
             (true, true) => wire::ProgramInitializerMode::ScriptUnlessSpawning,
@@ -409,41 +366,44 @@ impl Compiler<'_> {
         };
         let units = program
             .plan
-            .insert(vec![FragmentProgress::Settled; plan.modules.len()]);
+            .insert(vec![FragmentProgress::Settled; plan.len()]);
         // Source refusals are graph leaves omitted from the lowering plan.
         // Include them in the denominator even if the first lowering unwinds.
         units.extend(std::iter::repeat_n(
             FragmentProgress::RefusedSource,
             refused_sources,
         ));
-        for (row, progress) in plan.modules.into_iter().zip(units) {
-            let provider = providers.get(row.name.as_str()).ok_or("missing provider")?;
-            let mode = if &row.name != entry {
+        for (row, progress) in plan.modules().zip(units) {
+            let mode = if row.name != entry {
                 wire::ProgramInitializerMode::Imported
             } else {
                 entry_mode
             };
-            let context = context(&row, provider, mode)?;
+            let input = FragmentKey {
+                source: row.identity(),
+                context: context(&row, mode)?,
+                entry_revision: (row.name == entry).then(|| plan.entry_revision()),
+            };
             let profile = self.environment.profile().map(|stream| {
                 let mut key = molt_ir::content_digest::CompilationCacheKey::new(b"module-profile");
-                key.field(b"source", &serde_json::to_vec(&row.source).expect("source"));
+                key.field(
+                    b"source",
+                    &serde_json::to_vec(&input.source).expect("source"),
+                );
                 key.field(
                     b"context",
-                    &serde_json::to_vec(&context).expect("initializer"),
+                    &serde_json::to_vec(&input.context).expect("initializer"),
                 );
                 (stream, key.finish_hex())
             });
-            let imported = mode == wire::ProgramInitializerMode::Imported;
-            if imported
-                && let Some(prior) = self.shared.get(&row.name)
-                && prior.source == row.source
-                && prior.context == context
+            if let Some(prior) = self.shared.get(row.name)
+                && prior.key == input
             {
                 if let Some((stream, context)) = &profile {
                     CompilerEvent::new(
                         CompilerStage::Lower,
                         Unit::Module {
-                            module: &row.name,
+                            module: row.name,
                             context,
                         },
                         Duration::ZERO,
@@ -463,8 +423,7 @@ impl Compiler<'_> {
             }
             let fragment = match self.lower(
                 &row,
-                &context,
-                provider,
+                &input.context,
                 &mut program.timings,
                 progress,
                 profile
@@ -474,34 +433,31 @@ impl Compiler<'_> {
                 Ok(module) => Fragment::Verified(Rc::new(module)),
                 Err(LowerError::Refused(sites)) => Fragment::Refused(sites.into()),
                 Err(LowerError::Invalid(message)) => {
+                    self.shared.remove(row.name);
                     program.diagnostics.push(Diagnostic::InvalidBody {
-                        module: row.name,
+                        module: row.name.to_owned(),
                         message,
                     });
                     continue;
                 }
             };
             fragment.record(&row, &mut program.modules, &mut program.diagnostics);
-            if imported {
-                self.shared.insert(
-                    row.name,
-                    Shared {
-                        source: row.source,
-                        context,
-                        fragment,
-                        progress: *progress,
-                    },
-                );
-            }
+            self.shared.insert(
+                row.name.to_owned(),
+                Shared {
+                    key: input,
+                    fragment,
+                    progress: *progress,
+                },
+            );
         }
         Ok(())
     }
 
     fn lower(
         &self,
-        row: &wire::ProgramLoweringModule,
+        row: &FragmentInput<'_>,
         context: &wire::ProgramInitializerContext,
-        provider: &wire::ProgramFilesystemModule,
         timing: &mut Timings,
         progress: &mut FragmentProgress,
         profile: Option<(&molt_ir::backend_environment::ProfileStream, &str)>,
@@ -510,12 +466,7 @@ impl Compiler<'_> {
         let invalid = LowerError::Invalid;
         *progress = FragmentProgress::Lowering;
         let lowering = || {
-            let selected = self
-                .session
-                .held_filesystem_source(&row.name, &row.source, self.target)
-                .map_err(invalid)?
-                .ok_or_else(|| invalid("missing held source".into()))?;
-            let source = &selected.source;
+            let source = row.source;
             let symbols =
                 molt_backend::source_bodies::reserve_code_symbols(source, &context.function_prefix)
                     .ok_or_else(|| {
@@ -537,13 +488,12 @@ impl Compiler<'_> {
                 fixed_rows: &BTreeMap::new(),
                 hook: ImportHook::ObserveFrame,
             };
-            let deletes = initializers::own_namespace_deletes(context).map_err(invalid)?;
             let input = initializers::lowering_input(
                 context,
                 &code_symbols,
                 imports,
                 self.target_sys_platform.as_deref(),
-                &deletes,
+                &row.deletes,
             );
             let frame_writer = input.frame_locals_may_be_written;
             let is_entry = context.mode != wire::ProgramInitializerMode::Imported;
@@ -555,12 +505,8 @@ impl Compiler<'_> {
             let initializer = lower(source, input)
                 .map_err(|refusal| LowerError::Refused(lowering_sites(source, &refusal)))?;
             let bindings = if is_entry {
-                let premise = provider
-                    .premise
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing entry premise".into()))?;
                 Some(
-                    initializers::entry_bindings(&initializer, source.tree(), row, premise)
+                    initializers::entry_bindings(&initializer, source.tree(), row)
                         .map_err(invalid)?,
                 )
             } else {
@@ -578,7 +524,7 @@ impl Compiler<'_> {
             CompilerEvent::new(
                 CompilerStage::Lower,
                 Unit::Module {
-                    module: &row.name,
+                    module: row.name,
                     context,
                 },
                 start.elapsed(),
@@ -630,7 +576,7 @@ impl Compiler<'_> {
         }
         if self.through == Stage::Optimization {
             let start = Instant::now();
-            let mut fragment = TirModule::with_own_table(&row.name, functions);
+            let mut fragment = TirModule::with_own_table(row.name, functions);
             run_module_pipeline(
                 self.environment,
                 &mut fragment,
@@ -691,7 +637,7 @@ impl Compiler<'_> {
         timing.footprint_us += measurement.as_micros() as u64;
         Ok(Module {
             entry_bindings,
-            name: row.name.clone(),
+            name: row.name.to_owned(),
             functions,
             footprint,
             declined,
@@ -700,16 +646,12 @@ impl Compiler<'_> {
 }
 
 fn context(
-    row: &wire::ProgramLoweringModule,
-    provider: &wire::ProgramFilesystemModule,
+    row: &FragmentInput<'_>,
     mode: wire::ProgramInitializerMode,
 ) -> Result<wire::ProgramInitializerContext, String> {
-    let filename = row.source.path.as_ref().ok_or("held source has no path")?;
-    let premise = provider
-        .premise
-        .as_ref()
-        .ok_or("missing namespace premise")?;
-    let package_directory = if provider.kind == wire::ProgramModuleKind::Package {
+    let filename = row.filename();
+    let premise = row.premise;
+    let package_directory = if row.package() {
         Some(
             Path::new(filename)
                 .parent()
@@ -732,7 +674,6 @@ fn context(
         })
         .collect();
     let globals: BTreeSet<_> = row
-        .declarations
         .initializer_bindings
         .iter()
         .chain(row.binding_writers.iter().flatten())
@@ -740,8 +681,8 @@ fn context(
         .cloned()
         .collect();
     Ok(wire::ProgramInitializerContext {
-        module: row.name.clone(),
-        filename: filename.clone(),
+        module: row.name.to_owned(),
+        filename: filename.to_owned(),
         mode,
         requires_app_bindings: false,
         package_directory,
@@ -754,7 +695,12 @@ fn context(
         } else {
             wire::ProgramFrameLocals::Stable
         },
-        own_namespace_deletes: row.own_namespace_deletes.clone(),
+        own_namespace_deletes: row
+            .deletes
+            .iter()
+            .copied()
+            .map(crate::backend_process::syntax_facts::source_key)
+            .collect(),
     })
 }
 
@@ -1296,6 +1242,112 @@ mod tests {
 
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     #[test]
+    fn entry_reuse_is_fenced_by_a_writer_in_another_file() {
+        use initializers::Decision::*;
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let helper = cwd.join("helper.py");
+        std::fs::write(cwd.join("app.py"), "def f(): return 1\nimport helper\n").unwrap();
+        std::fs::write(&helper, "pass\n").unwrap();
+        visit(
+            files(&cwd, 5, serde_json::json!([])),
+            &BackendEnvironment::default(),
+            |_| {},
+            |index, selector, program| {
+                let row = program.row(index, selector, Stage::Frontend);
+                let entries = row.entry_bindings.unwrap_or_else(|| {
+                    panic!("{}", serde_json::to_string(row.diagnostics).unwrap())
+                });
+                assert_eq!(row.reused, [0, 2, 0, 2, 0][index]);
+                assert_eq!(row.timings.lowering_calls, 2 - row.reused);
+                let decision = &entries["f"].decision;
+                if matches!(index, 2 | 3) {
+                    assert_eq!(*decision, DynamicModuleBindingRequiresModuleDispatch);
+                } else {
+                    assert!(matches!(decision, Candidate(_)), "{decision:?}");
+                }
+                if index == 1 {
+                    std::fs::write(&helper, "import app\napp.f = 42\n").unwrap();
+                } else if index == 3 {
+                    std::fs::write(&helper, "pass\n").unwrap();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    #[test]
+    fn imports_survive_only_consecutive_admitted_imports() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        std::fs::write(cwd.join("app.py"), "import helper\n").unwrap();
+        std::fs::write(cwd.join("helper.py"), "answer = 42\n").unwrap();
+        std::fs::write(cwd.join("bad.py"), "def ):\n").unwrap();
+        let mut request = files(&cwd, 6, serde_json::json!([]));
+        request.filesystem.selectors[2].value = "bad.py".into();
+        request.filesystem.selectors[4].value = "helper.py".into();
+        visit(
+            request,
+            &BackendEnvironment::default(),
+            |_| {},
+            |index, _, program| {
+                assert_eq!(
+                    program.reused,
+                    2 * usize::from(index == 1),
+                    "selector {index}"
+                );
+                assert_eq!(program.timings.lowering_calls, [2, 0, 0, 2, 1, 2][index]);
+                if index == 2 {
+                    assert!(matches!(
+                        program.diagnostics.as_slice(),
+                        [Diagnostic::NeedsAssessment(_)]
+                    ));
+                } else {
+                    assert!(program.diagnostics.is_empty());
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    #[test]
+    fn a_refused_spawn_root_cannot_enable_a_spawning_initializer() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        std::fs::write(cwd.join("app.py"), "import multiprocessing\n").unwrap();
+        std::fs::write(cwd.join("multiprocessing.py"), "pass\n").unwrap();
+        let bad = cwd.join("bad.py");
+        let invalid = "def ):\n";
+        std::fs::write(&bad, invalid).unwrap();
+        let digest = molt_ir::content_digest::bytes_to_lower_hex(&Sha256::digest(invalid));
+        let mut request = files(
+            &cwd,
+            1,
+            serde_json::json!([{
+                "path": bad, "raw_digest": digest,
+                "diagnostic": {"kind": "syntax", "message": "unmatched ')'", "overrides": []}
+            }]),
+        );
+        request.filesystem.spawn_root = Some("bad".into());
+        visit(
+            request, &BackendEnvironment::default(), |_| {},
+            |_, _, program| {
+                let diagnostics = program.diagnostics.as_slice();
+                assert!(matches!(diagnostics, [Diagnostic::Admission(message)] if message == "support root without an admitted source"), "{}", serde_json::to_string(diagnostics).unwrap());
+                assert!(program.plan.is_none());
+                assert_eq!(program.timings.lowering_calls, 0);
+                Ok(())
+            },
+        ).unwrap();
+    }
+
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    #[test]
     fn each_import_keeps_its_own_stage_on_reuse() {
         use CompilerStage::*;
         let root = tempfile::tempdir().unwrap();
@@ -1346,6 +1398,7 @@ mod tests {
                     return Ok(());
                 }
                 assert_eq!(census.unpublished, 0);
+                assert_eq!(row.timings.reused_refusals, index);
                 assert_eq!(census.modules.len(), 2, "{diagnostics}");
                 assert_eq!(
                     (row.reached, row.lowered, row.reused),
@@ -1404,9 +1457,9 @@ mod tests {
                 assert_eq!(row.footprint, walked);
                 assert!(walked.ops > 0);
                 assert_eq!(row.reached, 2);
-                assert_eq!(row.timings.lowering_calls, [2, 1, 2, 1, 2][index]);
+                assert_eq!(row.timings.lowering_calls, [2, 0, 2, 0, 2][index]);
                 assert_eq!(row.timings.reused_refusals, usize::from(index == 1));
-                assert_eq!(row.reused, usize::from(index == 3));
+                assert_eq!(row.reused, [0, 1, 0, 2, 0][index]);
                 if matches!(index, 2 | 3) {
                     assert_eq!(row.lowered, 2);
                     assert!(row.diagnostics.is_empty());

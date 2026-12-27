@@ -1402,6 +1402,23 @@ and eight programs, all 16 pairs differed on bodies and four differed on
 modules. Discard that change. Keep the 60 s and 8 GiB bounds. An incomplete
 run cannot authorize an image or rank native effects.
 
+On 2026-12-27, replaying the solver from `fdf31676d7` on `12dca22ba9`
+reproduced the lost relative import. The first cut discarded pending
+known names. Sending later names only to the held set also lost the
+original relative-import edge. A diagnostic experiment kept that edge
+for every contribution, linked held values immediately and ran one
+uncut solve. It folded nested entries back to the original key. The
+relative witness passed, but the expected cut in the known-name test
+was absent. With the pinned 3.15.2 sources and 4,133 native member rows
+the 8 GiB process guard stopped the debug `functools` image at 8.30 GiB
+after 27.54 s. Discard the unbounded experiment. Keep both work orders,
+the bound and exact live-body equality as admission conditions.
+
+The older `340041a431` consumer also needs a publication fence. A source
+read error must reach the publisher before any judged row or executable
+is released. Runtime admission must precede publication. Neither branch
+provides a qualified executable.
+
 ## Sources
 
 I read [1, 3, 4, 5, 7, 8, 10, 17, 18, 24 to 30] as source or manual pages, through a tool that summarizes them. For

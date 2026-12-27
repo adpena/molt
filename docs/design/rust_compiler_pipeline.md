@@ -1549,7 +1549,12 @@ output, deleted, or donor only. The source inventory, native package support
 and provider-cycle consumers are accounted for below. The full lowering
 and launcher census remains open.
 
-**Import consumers on protocol 64.** The CLI holds the source revision.
+**Import consumers on protocol 65.** The CLI holds the source revision.
+The revision response carries its optional lowering plan directly. The
+revision number occurs once. Unresolved imports, outstanding provider
+queries and resolver context stay in Rust. The scheduler and its reuse
+check share one immutable plan with its original import inventories.
+Provider replacement cannot change the obligations in a retained plan.
 The backend reuses the admitted Ruff program or requests exactly the missing
 text. Its ordered answer binds each module, target, package and namespace
 premise. An unreadable source is an explicit per-source refusal for the cycle
@@ -1707,6 +1712,44 @@ avoided lowering attempts and `footprint_us` accounts for measurement
 separately from verification. Entry modules, invalid bodies and compiler
 faults cannot supply an import answer. A failed publication clears the
 retained set. The source fence still runs on every selector.
+
+For an entry, the key must also identify the **same revalidated graph**.
+A callable can lose eligibility when another module writes its name,
+without any change to its own source or initializer layout. The compiler
+retains a weak reference to the graph with the entry fragment. It can
+compare that identity only inside this invocation, after validating all
+providers and sources. Entry and import modes are distinct. Drop departed
+modules at selection, clear answers on a rejected or unassessed entry,
+and check the entire graph again at publication, including on hits.
+
+The Rust compiler reads admitted sources, namespace premises and typed
+delete sites directly. It needs the program-wide builtin writer analysis
+only for candidate own deletes. Only wire clients request scheduling
+closures and provider locations. On 2026-12-27 the CLI read the same
+65-module chain in a 151,740-byte response, down from 159,952 bytes on
+protocol 64. The remaining fields matched after removing the old wrapper
+and unused fields. Python still drives the installed build.
+
+On arm64 macOS, eleven alternating pairs of dev-fast processes compared
+`--corpus` to `12dca22ba9` with target 3.15. Each process read one request.
+Rows apart from timing and expected reuse counts and both summaries
+agreed. The table gives median process wall including startup, median
+selector time after the first, and median maximum resident memory.
+These measurements stop before image binding or emission.
+
+| Ordered file selectors | Wall ms before → after | Subsequent ms | Peak MiB |
+|---|---:|---:|---:|
+| Orders ETL ×12 through optimization | 1,856.3 → 183.4 | 152.899 → 1.096 | 33.11 → 33.34 |
+| Orders ETL ×12 through frontend | 87.0 → 34.5 | 5.876 → 1.101 | 24.77 → 24.67 |
+| Same entry and 64 imports ×12 through frontend | 78.1 → 72.0 | 2.355 → 1.797 | 32.36 → 32.23 |
+| 12 distinct entries over the same 64 imports | 152.6 → 148.1 | 9.035 → 8.677 | 33.67 → 33.39 |
+| Orders ETL, fib, dict comprehension and loop invariant shift twice | 54.7 → 55.1 | 2.691 → 2.704 | 25.41 → 25.52 |
+
+Orders ETL lowered once instead of twelve times. Its first optimized
+selector took 165.3 ms before and 165.2 ms after. The mixed run had no
+entry reuse and shows no speedup. An edit introducing an imported writer
+changed the entry from a callable candidate to dynamic dispatch. Removing
+that writer restored the candidate. The graph fence runs in both cases.
 
 On 2026-12-26, eleven alternating pairs of fresh dev-fast compiler
 processes each ran 30 different file selectors per workload. Excluding

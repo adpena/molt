@@ -1249,10 +1249,10 @@ class SyntaxFactsTable:
                 if started is not None:
                     # Assessment and every repeated request after the first.
                     self.stats.assessment_s += time.perf_counter() - started
-                if response.lowering is not None and response.lowering.plan is not None:
+                if response.lowering is not None:
                     self.stats.builtin_refusals = [
                         (row.name, refusal.name, refusal.writer)
-                        for row in response.lowering.plan.modules
+                        for row in response.lowering.modules
                         for refusal in row.builtin_refusals
                     ]
                 return response

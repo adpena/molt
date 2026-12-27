@@ -604,7 +604,7 @@ mod tests {
                 .map(|at| (at.root, at.relative_path.as_str())),
             Some((0, "helper.py"))
         );
-        let plan = result.lowering.unwrap().plan.unwrap();
+        let plan = result.lowering.unwrap();
         let application = plan.modules.iter().find(|row| row.name == "app").unwrap();
         assert!(application.dependencies.iter().any(|name| name == "helper"));
         assert!(has(&graph, "vendor"));

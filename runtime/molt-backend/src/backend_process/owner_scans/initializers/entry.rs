@@ -1,7 +1,7 @@
 //! Entry binding candidates for the Rust path. A candidate names a body in
 //! this verified fragment. Whole-image sealing must still bind that identity.
 use super::{
-    Effect, InitializerContext, OpKind, validate_function_transport_execution, visit_writes, wire,
+    Effect, InitializerContext, OpKind, validate_function_transport_execution, visit_writes,
 };
 use molt_backend::source_bodies::{EntryOrigin, ModuleInitializer};
 use molt_ir::ParameterCustody;
@@ -65,8 +65,7 @@ impl Writes {
 pub(in crate::backend_process::owner_scans) fn entry_bindings(
     initializer: &ModuleInitializer,
     tree: &molt_discovery::Tree,
-    row: &wire::ProgramLoweringModule,
-    premise: &wire::ProgramNamespacePremise,
+    row: &super::super::program::FragmentInput<'_>,
 ) -> Result<EntryBindings, String> {
     use Decision::*;
     let origins = initializer
@@ -86,6 +85,7 @@ pub(in crate::backend_process::owner_scans) fn entry_bindings(
     };
     // A live namespace mapping may be obtained by a dynamic call, so its
     // writes need not have a recognizable receiver in the operations below.
+    let premise = row.premise;
     let mut open = row.binding_writers.is_none()
         || premise.foreign_writes.is_none()
         || premise.namespace_reflected
@@ -95,9 +95,9 @@ pub(in crate::backend_process::owner_scans) fn entry_bindings(
         .binding_writers
         .iter()
         .flatten()
-        .chain(premise.foreign_writes.iter().flatten())
-        .chain(premise.escape_writes.iter().map(|w| &w.name))
         .map(String::as_str)
+        .chain(premise.foreign_writes.iter().flatten().map(AsRef::as_ref))
+        .chain(premise.escape_writes.iter().map(|(name, _)| name.as_ref()))
         .collect();
     let mut writes = BTreeMap::<&str, Writes>::new();
     visit_writes(

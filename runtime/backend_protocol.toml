@@ -17,7 +17,7 @@
 # operation, ...) are still hand-written on both sides; HF-994 migrates them
 # here. A compile job is already a schema type (`CompileJobRequest`).
 
-version = 64
+version = 65
 
 [[enum]]
 name = "OpenNamespaceWrite"
@@ -1238,32 +1238,15 @@ fields = [
 ]
 
 [[struct]]
-name = "ProgramLoweringImport"
-doc = "An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence."
-fields = [
-  { name = "source", type = "SourceKey" },
-  { name = "requirement", type = "ProgramLoweringImportRequirement" },
-  { name = "candidates", type = "[str]" },
-]
-
-[[enum]]
-name = "ProgramLoweringImportRequirement"
-doc = "The remaining evidence or runtime protocol required at a lowering site."
-variants = ["resolve_at_runtime", "execute_runtime_protocol", "read_star_exports"]
-
-[[struct]]
 name = "ProgramLoweringModule"
-doc = "The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."
+doc = "The declarations, source, providers and proven namespace facts needed by a lowering client."
 fields = [
   { name = "name", type = "str" },
   { name = "declarations", type = "ModuleNamesFacts", doc = "Lexical declarations of the admitted revision with functions restricted to the selected support view." },
   { name = "source", type = "SyntaxFactsSource", doc = "The held revision and support view to use for body requests." },
   { name = "can_publish", type = "bool", doc = "The selected view can issue a callable or module body." },
-  { name = "resolver_context", type = "str?" },
   { name = "dependencies", type = "[str]" },
   { name = "closure", type = "u32?", doc = "The shared premise closure of the module's component." },
-  { name = "open_imports", type = "[ProgramLoweringImport]" },
-  { name = "provider_queries", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
   { name = "builtins", type = "[u64]", doc = "IdentityMask words: the builtins this module reads that no writer reaches." },
   { name = "builtin_refusals", type = "[ProgramBuiltinRefusal]", doc = "The builtin names this module reads that a writer reaches, each with its writer." },
   { name = "binding_writers", type = "[str]?", doc = "Sorted globals writable by deferred code or through the initializer's own mapping. Absent for an unbounded writer." },
@@ -1304,14 +1287,6 @@ fields = [
 ]
 
 [[struct]]
-name = "ProgramLoweringResult"
-doc = "A plan for this source revision, omitted only when the requested selection is already retained by the caller."
-fields = [
-  { name = "revision", type = "u64" },
-  { name = "plan", type = "ProgramLoweringPlan?" },
-]
-
-[[struct]]
 name = "ProgramTexts"
 doc = "The texts that the build compiled for `eval` and `exec`."
 fields = [
@@ -1328,7 +1303,7 @@ fields = [
   { name = "callables", type = "[ProgramCallableResult]" },
   { name = "application_entries", type = "[ProgramInitializerBody]?" },
   { name = "texts", type = "ProgramTexts?", doc = "Present with the application entries." },
-  { name = "lowering", type = "ProgramLoweringResult?" },
+  { name = "lowering", type = "ProgramLoweringPlan?" },
   { name = "filesystem", type = "ProgramFilesystemResult?" },
 ]
 

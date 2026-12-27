@@ -322,11 +322,6 @@ type ProgramResolutionRefusalKind = Literal[
 # A provider candidate observed by the resolver. An unlisted directory precludes reuse.
 type ProgramLookupKind = Literal["absent", "file", "directory", "unlisted"]
 
-# The remaining evidence or runtime protocol required at a lowering site.
-type ProgramLoweringImportRequirement = Literal[
-    "resolve_at_runtime", "execute_runtime_protocol", "read_star_exports"
-]
-
 
 class SyntaxFactsSource(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
@@ -1447,20 +1442,10 @@ class ProgramRevisionRequest(
     filesystem: ProgramFilesystemInputs | None
 
 
-class ProgramLoweringImport(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence."""
-
-    source: SourceKey
-    requirement: ProgramLoweringImportRequirement
-    candidates: tuple[str, ...]
-
-
 class ProgramLoweringModule(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."""
+    """The declarations, source, providers and proven namespace facts needed by a lowering client."""
 
     name: str
     # Lexical declarations of the admitted revision with functions restricted to the selected support view.
@@ -1469,13 +1454,9 @@ class ProgramLoweringModule(
     source: SyntaxFactsSource
     # The selected view can issue a callable or module body.
     can_publish: bool
-    resolver_context: str | None
     dependencies: tuple[str, ...]
     # The shared premise closure of the module's component.
     closure: int | None
-    open_imports: tuple[ProgramLoweringImport, ...]
-    # Unanswered names in this row's source and resolver context.
-    provider_queries: tuple[str, ...]
     # IdentityMask words: the builtins this module reads that no writer reaches.
     builtins: tuple[int, ...]
     # The builtin names this module reads that a writer reaches, each with its writer.
@@ -1528,15 +1509,6 @@ class ProgramLoweringPlan(
     closures: tuple[ProgramLoweringClosure, ...]
 
 
-class ProgramLoweringResult(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A plan for this source revision, omitted only when the requested selection is already retained by the caller."""
-
-    revision: int
-    plan: ProgramLoweringPlan | None
-
-
 class ProgramTexts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -1558,7 +1530,7 @@ class ProgramRevisionResponse(
     application_entries: tuple[ProgramInitializerBody, ...] | None
     # Present with the application entries.
     texts: ProgramTexts | None
-    lowering: ProgramLoweringResult | None
+    lowering: ProgramLoweringPlan | None
     filesystem: ProgramFilesystemResult | None
 
 
