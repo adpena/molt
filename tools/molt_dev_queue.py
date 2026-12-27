@@ -36,6 +36,7 @@ from enum import StrEnum
 from heapq import nlargest
 from pathlib import Path
 
+from tools.check_ref_namespaces import LINUX_VM_NAMESPACE
 from tools.controller_source import (
     controller_for_source,
     controller_source,
@@ -3088,6 +3089,7 @@ _OWNED_REF_PREFIXES = (
     "refs/remotes/",
     "refs/tags/",
     LAST_GREEN_REF,
+    LINUX_VM_NAMESPACE,
 )
 
 
@@ -3107,6 +3109,7 @@ def custody_counts(repo: Path) -> dict[str, object]:
             unowned[namespace] = unowned.get(namespace, 0) + 1
     return {
         "branches": sum(ref.startswith("refs/heads/") for ref in refs),
+        "linux_vm_refs": sum(ref.startswith(LINUX_VM_NAMESPACE) for ref in refs),
         "worktrees": len(git.worktree_paths()),
         "unowned_refs": sum(unowned.values()),
         "unowned_refs_by_namespace": unowned,

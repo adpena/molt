@@ -1054,7 +1054,7 @@ port to the host. Design, measurements and costs:
 ```bash
 python3 tools/linux_vm.py check                      # drift from the definition: exit 1
 python3 tools/linux_vm.py push molt-linux --checkout # this checkout's HEAD into ~/molt-main
-python3 tools/linux_vm.py push molt-x86 origin/main --ref main # as refs/heads/host/main
+python3 tools/linux_vm.py push molt-x86 origin/main --ref main # as refs/molt/linux-vm/main
 python3 tools/linux_vm.py release                    # free host files a mounting VM pins
 python3 tools/linux_vm.py render molt-linux
 python3 tools/linux_vm.py apply molt-linux --confirm-restart
@@ -1062,8 +1062,14 @@ python3 tools/linux_vm.py apply molt-linux --confirm-restart
 
 - **Moving commits in.** `push <vm> [rev]` sends a commit of the checkout you
   run it from into the guest clone (`~/molt-main`) over Lima's SSH, as
-  `refs/heads/host/head` (`--ref <name>`: `refs/heads/host/<name>`). It writes
-  only that host-owned namespace, so a guest branch is never moved. With
+  `refs/molt/linux-vm/head`. The host advances one tip per stream by fast-forward.
+  Reuse the default or choose a stable `--ref <name>` for an independent stream.
+  Guest branches, including earlier transport branches, stay untouched.
+  The guest's `queue status` counts these tips as `linux_vm_refs`. When a named
+  transfer ends and the last reader exits, the host operator verifies that
+  the host retains its history and retires it in the guest with
+  `git -C ~/molt-main update-ref -d refs/molt/linux-vm/<name> <verified-tip-oid>`.
+  A changed tip requires a fresh review. The default retires with the clone. With
   `--checkout` it checks the exact commit out, detached, but refuses while the
   clone has changes (untracked files too), a Git command holds its index, or
   a guest process has its working directory or an open file in the clone
@@ -1073,7 +1079,7 @@ python3 tools/linux_vm.py apply molt-linux --confirm-restart
   the clone only by path between file accesses (`git -C`, `cargo
   --manifest-path`), or one that starts between the check and the checkout:
   on a shared VM, check by hand. For a writable tree,
-  `git -C ~/molt-main archive host/head | tar -x -C /tmp/<x>` in the guest.
+  `git -C ~/molt-main archive refs/molt/linux-vm/head | tar -x -C /tmp/<x>` in the guest.
   Copy a single file with `limactl copy <file> <vm>:/tmp/`. A guest cannot
   fetch from a host path: nothing is mounted, and the clones' `origin`
   remotes, which still name `~/Molt/molt-src` on the host, no longer work.

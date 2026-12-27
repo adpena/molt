@@ -924,7 +924,7 @@ abort, so count completed starts from coordination records.
 
 An intent lasts until publication of the owner record or verified removal
 of the failed start's ref. `lane list --json` reports outstanding paths
-in `pending_creations`. A later admission under the slot lock removes an
+in `pending_creations`. A later admission under the slot lock removes a
 duplicate intent whose creation ID, branch, base, slot and owner match
 the published record, even if that record has since closed. An
 interrupted start without that evidence reserves its worker capacity,
@@ -1028,14 +1028,18 @@ or hidden ref exists. We land early, so the only unlanded work is work in
 progress. Unlanded work decays: main moves under it, and its signal
 becomes hard to tell from noise.
 
-- **Target.** Zero refs outside `refs/heads`, `refs/remotes`, `refs/tags`
-  and the queue's own `refs/molt/last-green`. Every other ref counts as
-  debt, the stash included. `queue status` reports the count; the count
-  only falls.
-- **No archive namespace.** No tool writes `refs/archive` or any other
-  hidden namespace; `tools/check_ref_namespaces.py` refuses one in tracked
-  tooling. No bundle stands in either: `lane retire` drops an unlanded tip
-  only when upstream holds its content, and refuses any other (HF-769).
+- **Target.** Primary owns only branches, remote tracking refs, tags and
+  the queue's `refs/molt/last-green`. Count other refs as debt, including
+  stashes. A receiving Linux VM also holds [transport tips](linux_vm_apparatus.md)
+  at `refs/molt/linux-vm/<name>`. Each transfer label owns one fast-forward
+  tip for the transfer's lifetime. A refused checkout must remain recoverable.
+  Retire a label against the verified tip when its transfer ends. This
+  keeps unpublished commits visible to the attribution check and creates
+  no guest development branch. Review any old `host/` branch independently.
+- **No archive namespace.** `tools/check_ref_namespaces.py` rejects
+  unowned namespaces in tracked tools. Never use a transfer tip for archival
+  storage. A bundle cannot authorize deletion. `lane retire` requires
+  evidence of integration or an admitted successor (HF-769).
 - **Exit.** LAND, DISTILL (restate the idea on today's main), RECORD (write
   the fact into its design or ledger row) or DROP (nothing unique). The ref
   goes when its exit lands. Measured staleness ranks the order:

@@ -1401,7 +1401,7 @@ def test_push_sends_the_resolved_commit_over_limas_ssh_and_checks_it_out(
         "--no-verify",
         "--quiet",
         "lima-molt-linux:molt-main",
-        f"{'c' * 40}:refs/heads/host/head",
+        f"{'c' * 40}:refs/molt/linux-vm/head",
     )
     # GIT_SSH_COMMAND outranks every other ssh setting Git reads.
     assert host.env_overrides[push_index] == {
@@ -1438,7 +1438,7 @@ def test_push_reports_a_refused_checkout_with_the_exact_commit(
     assert push(checkout=True) == 1
     out = capsys.readouterr().out
     assert "REFUSED: checkout in molt-linux: processes work" in out
-    assert "waits as refs/heads/host/lane/x" in out
+    assert "waits as refs/molt/linux-vm/lane/x" in out
     assert push(checkout=False) == 0
     assert f"git -C ~/molt-main checkout --detach {'c' * 40}" in capsys.readouterr().out
 
@@ -1446,9 +1446,9 @@ def test_push_reports_a_refused_checkout_with_the_exact_commit(
 @pytest.mark.parametrize(
     ("ref", "full"),
     [
-        ("head", "refs/heads/host/head"),
-        ("lane/vm-followups", "refs/heads/host/lane/vm-followups"),
-        ("v1.0_rc-2", "refs/heads/host/v1.0_rc-2"),
+        ("head", "refs/molt/linux-vm/head"),
+        ("lane/vm-followups", "refs/molt/linux-vm/lane/vm-followups"),
+        ("v1.0_rc-2", "refs/molt/linux-vm/v1.0_rc-2"),
         ("../x", None),
         ("a..b", None),
         (".hidden", None),
@@ -1460,6 +1460,7 @@ def test_push_reports_a_refused_checkout_with_the_exact_commit(
         ("-x", None),
         ("", None),
         ("x y", None),
+        ("x\n", None),
         ("x@{1}", None),
     ],
 )
@@ -1600,6 +1601,13 @@ def git_guest(
     repo, home = tmp_path / "repo", tmp_path / "guest-home"
     for directory in (repo, home / "molt-main"):
         run_git("init", "-q", str(directory))
+    run_git(
+        "-C",
+        str(home / "molt-main"),
+        "config",
+        "core.hooksPath",
+        str(ROOT / ".githooks"),
+    )
     (repo / "a.txt").write_text("a\n", encoding="utf-8")
     run_git("-C", str(repo), "add", "a.txt")
     run_git("-C", str(repo), "commit", "-qm", "a")
@@ -1666,6 +1674,11 @@ def test_push_moves_a_commit_into_the_guest_clone_through_real_git(
     `GIT_SSH_COMMAND` or `GIT_SSH_VARIANT` in the caller's environment
     outranks `core.sshCommand` (A-2); the push sets its own.
     """
+    help_result = _run_fast_captured_command(
+        [sys.executable, "-I", "-B", str(ROOT / "tools/linux_vm.py"), "push", "--help"]
+    )
+    assert help_result.returncode == 0, help_result.stderr
+    assert linux_vm.PUSH_NAMESPACE in help_result.stdout
     host, repo, clone, head = git_guest(definitions, tmp_path)
     host.environment.update(
         {"GIT_SSH_COMMAND": "false", "GIT_SSH_VARIANT": "tortoiseplink"}
@@ -1688,8 +1701,22 @@ def test_push_moves_a_commit_into_the_guest_clone_through_real_git(
         )
         == 0
     )
-    assert run_git("-C", str(clone), "rev-parse", "refs/heads/host/main") == head
-    assert run_git("-C", str(clone), "rev-parse", "refs/heads/main") == guest_main
+    # Repeat the same transfer to an unclaimed branch. The receiving
+    # reference-transaction hook must actually be active under fake SSH.
+    rejected = host.run(
+        [*host.calls[-1][:-1], f"{head}:refs/heads/host/main"],
+        timeout=60,
+        env_overrides=host.env_overrides[-1],
+    )
+    assert rejected.returncode != 0 and "no matching creation claim" in rejected.stderr
+    assert run_git("-C", str(clone), "show-ref") == (
+        f"{guest_main} refs/heads/main\n{head} refs/molt/linux-vm/main"
+    )
+    from tools.molt_dev_queue import custody_counts
+
+    counts = custody_counts(clone)
+    assert counts["branches"] == counts["linux_vm_refs"] == 1
+    assert counts["unowned_refs"] == 0
 
 
 def test_push_preserves_divergent_guest_commits_before_checkout(
@@ -1706,12 +1733,12 @@ def test_push_preserves_divergent_guest_commits_before_checkout(
     assert linux_vm.push("molt-linux", checkout=False, **common) == 0
     receive_ref = linux_vm.push_ref(linux_vm.DEFAULT_PUSH_REF)
     assert receive_ref is not None
-    run_git("-C", str(clone), "checkout", "-q", "host/head")
+    run_git("-C", str(clone), "checkout", "-q", "--detach", receive_ref)
     (clone / "guest.txt").write_text("guest work\n", encoding="utf-8")
     run_git("-C", str(clone), "add", "guest.txt")
     run_git("-C", str(clone), "commit", "-qm", "guest work")
     guest_head = run_git("-C", str(clone), "rev-parse", "HEAD")
-    run_git("-C", str(clone), "checkout", "--detach", "-q")
+    run_git("-C", str(clone), "update-ref", receive_ref, guest_head, head)
     (repo / "host.txt").write_text("host work\n", encoding="utf-8")
     run_git("-C", str(repo), "add", "host.txt")
     run_git("-C", str(repo), "commit", "-qm", "host work")
@@ -1818,7 +1845,7 @@ def test_push_checks_out_the_exact_commit_only_into_a_clean_idle_clone(
         repo=repo,
     )
     out = capsys.readouterr().out
-    assert run_git("-C", str(clone), "rev-parse", "refs/heads/host/head") == head
+    assert run_git("-C", str(clone), "rev-parse", "refs/molt/linux-vm/head") == head
     after = run_git("-C", str(clone), "rev-parse", "HEAD")
     if state == "clean":
         assert rc == 0, out
@@ -1856,7 +1883,7 @@ def test_push_checks_out_the_exact_commit_only_into_a_clean_idle_clone(
     assert expected in out, out
     if state == "no-sudo":
         assert "sudo said: sudo: a password is required" in out
-        assert "waits as refs/heads/host/head" in out
+        assert "waits as refs/molt/linux-vm/head" in out
     elif state == "listing-without-the-shell":
         assert "lacks /proc/1/cwd" not in out, "init's line is there"
     elif "listing" not in state:
