@@ -325,7 +325,7 @@ exports during classification. Actual import custody is checked separately.
 ### Standard First Commands
 Run these first to establish current state:
 ```bash
-python3 tools/gen_stdlib_stubs.py --check
+python3 tools/gen_stdlib_module_union.py --check
 python3 tools/check_stdlib_intrinsics.py
 python3 tools/check_stdlib_intrinsics.py --critical-allowlist
 cat tools/stdlib_intrinsics_ratchet.json
@@ -364,89 +364,22 @@ uv run pytest -q \
   tests/cli/test_runtime_wasm_single_compile.py::test_app_path_freestanding_also_requires_atomic_pair
 ```
 
-### Failure String -> Copy-Paste Response
-`stdlib intrinsics lint failed: stdlib top-level coverage gate violated`
+### Standard library coverage failures
+
+For missing modules, collisions or package kind mismatches, inspect the
+audit diagnostics. They include both SDK and verified CPython sources.
+
 ```bash
-python3 tools/gen_stdlib_stubs.py --write
-python3 tools/check_stdlib_intrinsics.py
+uv run --no-project python -B tools/venv_exec.py python tools/gen_stdlib_module_union.py --check
+uv run --no-project python -B tools/venv_exec.py python tools/check_stdlib_intrinsics.py --critical-allowlist
 ```
 
-`stdlib intrinsics lint failed: top-level module/package duplicate mapping`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-root = Path("src/molt/stdlib")
-mods = {}
-pkgs = {}
-for p in root.rglob("*.py"):
-    rel = p.relative_to(root)
-    if p.name == "__init__.py" and len(rel.parts) == 2:
-        pkgs[rel.parts[0]] = str(rel)
-    elif len(rel.parts) == 1 and p.suffix == ".py":
-        mods[p.stem] = str(rel)
-for name in sorted(set(mods) & set(pkgs)):
-    print(name, mods[name], pkgs[name])
-PY
-```
+Check the path and pin against the
+[coverage requirements](spec/areas/compat/surfaces/stdlib/stdlib_union_baseline.md#6-triage).
+A package needs its initializer. Preserve the upstream source and the named
+refusal for any missing native provider.
 
-`stdlib intrinsics lint failed: stdlib package kind gate violated`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-import runpy
-base = runpy.run_path("tools/stdlib_module_union.py")
-required_packages = set(base["STDLIB_PACKAGE_UNION"])
-root = Path("src/molt/stdlib")
-for name in sorted(required_packages):
-    mod = root / f"{name}.py"
-    pkg = root / name / "__init__.py"
-    if mod.exists() and not pkg.exists():
-        print(f"convert-to-package: {mod} -> {pkg}")
-PY
-```
-
-`stdlib intrinsics lint failed: stdlib submodule coverage gate violated`
-```bash
-python3 tools/gen_stdlib_stubs.py --write
-python3 tools/check_stdlib_intrinsics.py
-```
-
-`stdlib intrinsics lint failed: submodule/package duplicate mapping`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-root = Path("src/molt/stdlib")
-mods = {}
-pkgs = {}
-for p in root.rglob("*.py"):
-    rel = p.relative_to(root)
-    if p.name == "__init__.py":
-        if len(rel.parts) > 1:
-            pkgs[".".join(rel.parts[:-1])] = str(rel)
-    else:
-        mods[".".join((*rel.parts[:-1], p.stem))] = str(rel)
-for name in sorted((set(mods) & set(pkgs))):
-    if "." in name:
-        print(name, mods[name], pkgs[name])
-PY
-```
-
-`stdlib intrinsics lint failed: stdlib subpackage kind gate violated`
-```bash
-uv run python - <<'PY'
-from pathlib import Path
-import runpy
-base = runpy.run_path("tools/stdlib_module_union.py")
-required = set(base["STDLIB_PY_SUBPACKAGE_UNION"])
-root = Path("src/molt/stdlib")
-for name in sorted(required):
-    parts = name.split(".")
-    mod = root.joinpath(*parts[:-1], f"{parts[-1]}.py")
-    pkg = root.joinpath(*parts, "__init__.py")
-    if mod.exists() and not pkg.exists():
-        print(f"convert-to-package: {mod} -> {pkg}")
-PY
-```
+### Intrinsic failures
 
 `stdlib intrinsics lint failed: unknown intrinsic names`
 ```bash
@@ -563,7 +496,7 @@ PY
 `stdlib intrinsics lint failed: ...` (dynamic message, e.g. baseline invalid/missing)
 ```bash
 python3 tools/gen_stdlib_module_union.py --write
-python3 tools/gen_stdlib_stubs.py --write
+python3 tools/gen_stdlib_members.py --write
 python3 tools/check_stdlib_intrinsics.py
 ```
 

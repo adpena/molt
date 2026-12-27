@@ -968,8 +968,7 @@ discovery_only = false
 [[generator]]
 tool = "tools/gen_stdlib_module_union.py"
 # The development interpreter is independently pinned by .python-version.
-outputs = ["src/molt/_python_release_generated.py"]
-output_family = "tools/stdlib_module_union.py and tools/stdlib_module_union_<major>_<minor>.py for the canonical admitted target catalog; pending pins produce no module baseline"
+outputs = ["src/molt/_python_release_generated.py", "tools/stdlib_module_union.json"]
 source = "config/cpython_stdlib_snapshot.json (stdlib, AST, startup, ABI, release-note and token source inputs at config/cpython_regrtest_sources.toml revisions; pending source evidence is distinct from admitted target projections) + src/molt/target_python_policy.py + tools/generator_io.py"
 check_mode = true
 toolchains = []

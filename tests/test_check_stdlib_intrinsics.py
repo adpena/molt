@@ -574,13 +574,13 @@ def _configure_required_top_level(module, monkeypatch, stdlib_root: Path) -> Non
                 required_submodules.add(sub_name)
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset(required_modules), frozenset(required_packages)),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(required_submodules), frozenset(required_subpackages)),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset(required_modules),
+            frozenset(required_packages),
+            frozenset(required_submodules),
+            frozenset(required_subpackages),
+        ),
     )
     monkeypatch.setattr(
         module,
@@ -850,8 +850,6 @@ def test_manifest_evaluation_failure_replaces_stale_report(
 @pytest.mark.parametrize(
     "loader",
     [
-        "_load_required_top_level_stdlib",
-        "_load_required_stdlib_submodules",
         "_load_fully_covered_stdlib_modules",
         "_load_full_coverage_required_intrinsics",
     ],
@@ -862,10 +860,29 @@ def test_all_manifest_loaders_normalize_evaluation_errors(
     module = check_stdlib_intrinsics
     manifest = tmp_path / "broken_manifest.py"
     manifest.write_text("BROKEN = UNDEFINED\n", encoding="utf-8")
-    monkeypatch.setattr(module, "STDLIB_UNION_BASELINE", manifest)
-    args = () if loader.startswith("_load_required_") else (manifest,)
     with pytest.raises(RuntimeError, match="failed to evaluate.*NameError"):
-        getattr(module, loader)(*args)
+        getattr(module, loader)(manifest)
+
+
+def test_required_stdlib_refuses_wrong_cohort_and_inconsistent_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = check_stdlib_intrinsics
+    data = json.loads(module.STDLIB_UNION_BASELINE.read_bytes())
+    path = tmp_path / "baseline.json"
+    monkeypatch.setattr(module, "STDLIB_UNION_BASELINE", path)
+    for field, values in (
+        ("versions", data["versions"][:-1]),
+        ("modules", []),
+        ("packages", ["absent_package"]),
+        ("subpackages", ["email.not_in_lib"]),
+        ("submodules", ["duplicate.member"] * 2),
+        ("submodules", [None]),
+    ):
+        path.write_text(json.dumps({**data, field: values}), encoding="utf-8")
+        with pytest.raises(RuntimeError, match="stdlib module baseline"):
+            module._load_required_stdlib()
 
 
 def test_report_publication_failure_is_not_a_success(
@@ -1362,13 +1379,10 @@ def test_top_level_union_gate_rejects_missing_entries(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha", "beta"}), frozenset()),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(), frozenset()),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha", "beta"}), frozenset(), frozenset(), frozenset()
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1398,10 +1412,9 @@ def _run_union_gate(
     sub: frozenset[str],
 ) -> int:
     monkeypatch.setattr(
-        module, "_load_required_top_level_stdlib", lambda: (top, frozenset())
-    )
-    monkeypatch.setattr(
-        module, "_load_required_stdlib_submodules", lambda: (sub, frozenset())
+        module,
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(top, frozenset(), sub, frozenset()),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "AUDIT_DOC", tmp_path / "audit.md")
@@ -1471,13 +1484,10 @@ def test_top_level_union_gate_rejects_module_package_collision(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha"}), frozenset({"alpha"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(), frozenset()),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha"}), frozenset({"alpha"}), frozenset(), frozenset()
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1509,13 +1519,10 @@ def test_top_level_union_gate_rejects_package_kind_mismatch(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"xml"}), frozenset({"xml"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset(), frozenset()),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"xml"}), frozenset({"xml"}), frozenset(), frozenset()
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1547,13 +1554,13 @@ def test_submodule_union_gate_rejects_missing_entries(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha"}), frozenset({"alpha"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset({"alpha.beta", "alpha.gamma"}), frozenset({"alpha"})),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha"}),
+            frozenset({"alpha"}),
+            frozenset({"alpha.beta", "alpha.gamma"}),
+            frozenset({"alpha"}),
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)
@@ -1585,13 +1592,13 @@ def test_submodule_union_gate_rejects_subpackage_kind_mismatch(
 
     monkeypatch.setattr(
         module,
-        "_load_required_top_level_stdlib",
-        lambda: (frozenset({"alpha"}), frozenset({"alpha"})),
-    )
-    monkeypatch.setattr(
-        module,
-        "_load_required_stdlib_submodules",
-        lambda: (frozenset({"alpha.beta"}), frozenset({"alpha.beta"})),
+        "_load_required_stdlib",
+        lambda: module._RequiredStdlib(
+            frozenset({"alpha"}),
+            frozenset({"alpha"}),
+            frozenset({"alpha.beta"}),
+            frozenset({"alpha.beta"}),
+        ),
     )
     _disable_full_coverage_contract(module, monkeypatch)
     monkeypatch.setattr(module, "STDLIB_ROOT", stdlib_root)

@@ -1,11 +1,10 @@
 # Pinned CPython sources: every supported target-Python version needs one row;
 # a pending release may be captured here without admitting it to the target catalog.
 # Source pins are not measured-reference or qualification receipts.
-# Supported target-Python authority
-# (src/molt/target_python.py), each an exact tag and its commit.
-# tools/cpython_regrtest.py clones a row for regrtest; its default is the first
-# row. tools/gen_stdlib_module_union.py derives the stdlib union from every row;
-# after a pin changes, run its --refresh-sources mode and then --write.
+# Each source has an exact tag and commit. src/molt/target_python_policy.py
+# selects admitted targets. tools/gen_stdlib_module_union.py derives release
+# facts for every pin and audit requirements for admitted targets only.
+# After a pin changes, run its --refresh-sources mode and then --write.
 schema = "molt.cpython-regrtest-sources.v1"
 
 [[source]]

@@ -734,7 +734,8 @@ We recommend reading them in this order:
     modules. `tests/tools/test_import_file.py` enforces these rules.
   - tests import tools by name, never by path: the test session refuses a
     `spec_from_file_location` load of a `tools/` file under any other name.
-    Read a generated data file, such as the stdlib union, with `runpy.run_path`.
+    Read the generated stdlib requirements with the typed audit loader in
+    `tools/check_stdlib_intrinsics.py`.
   - legacy debug wrappers remain additive-only while the canonical `molt debug`
     surface absorbs their behavior.
 - **`bench/`**: Benchmark harnesses, friend suites, benchmark-specific helper scripts, and benchmark result artifacts.

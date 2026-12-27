@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path
+from typing import NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -35,7 +36,7 @@ from molt.compiler_analysis.python_imports import (  # noqa: E402
 from molt.compiler_analysis.python_namespace_graph import (  # noqa: E402
     python_namespace_stability_reason,
 )
-from molt._stdlib_members_generated import STDLIB_INDEX, UNPROVIDED  # noqa: E402
+from molt._stdlib_members_generated import STDLIB_INDEX  # noqa: E402
 from molt.stdlib_intrinsic_policy import (  # noqa: E402
     INTRINSIC_CALL_NAMES,
     STATUS_INTRINSIC,
@@ -70,7 +71,12 @@ AUDIT_DOC = (
     / "stdlib"
     / "stdlib_intrinsics_audit.generated.md"
 )
-STDLIB_UNION_BASELINE = ROOT / "tools" / "stdlib_module_union.py"
+UNPROVIDED = frozenset(
+    name
+    for short in SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
+    for name in STDLIB_INDEX[short].missing
+)
+STDLIB_UNION_BASELINE = ROOT / "tools" / "stdlib_module_union.json"
 INTRINSIC_PARTIAL_RATCHET = ROOT / "tools" / "stdlib_intrinsics_ratchet.json"
 FINDINGS_LEDGER = ROOT / finding_status.LEDGER_PATH
 STDLIB_FULL_COVERAGE_MANIFEST = ROOT / "tools" / "stdlib_full_coverage_manifest.py"
@@ -213,48 +219,51 @@ def _run_manifest(path: Path, label: str) -> dict[str, object]:
         ) from exc
 
 
-def _load_required_top_level_stdlib() -> tuple[frozenset[str], frozenset[str]]:
-    if not STDLIB_UNION_BASELINE.exists():
-        raise RuntimeError(
-            f"stdlib module baseline missing: {_display_path(STDLIB_UNION_BASELINE)}"
-        )
-    namespace = _run_manifest(STDLIB_UNION_BASELINE, "stdlib module baseline")
-    raw_union = namespace.get("STDLIB_MODULE_UNION")
-    raw_packages = namespace.get("STDLIB_PACKAGE_UNION")
-    if not isinstance(raw_union, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_MODULE_UNION tuple missing"
-        )
-    if not isinstance(raw_packages, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_PACKAGE_UNION tuple missing"
-        )
-    union = frozenset(name for name in raw_union if isinstance(name, str))
-    packages = frozenset(name for name in raw_packages if isinstance(name, str))
-    if not union:
-        raise RuntimeError("stdlib module baseline is invalid: union is empty")
-    return union, packages
+class _RequiredStdlib(NamedTuple):
+    modules: frozenset[str]
+    packages: frozenset[str]
+    submodules: frozenset[str]
+    subpackages: frozenset[str]
 
 
-def _load_required_stdlib_submodules() -> tuple[frozenset[str], frozenset[str]]:
-    if not STDLIB_UNION_BASELINE.exists():
-        raise RuntimeError(
-            f"stdlib module baseline missing: {_display_path(STDLIB_UNION_BASELINE)}"
+def _load_required_stdlib() -> _RequiredStdlib:
+    """Compare providers against an independent projection of the admitted pins."""
+    try:
+        data = json.loads(STDLIB_UNION_BASELINE.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot read stdlib module baseline: {exc}") from exc
+    if not isinstance(data, dict) or data.get("versions") != list(
+        SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
+    ):
+        raise RuntimeError("stdlib module baseline does not cover the admitted targets")
+
+    def names(field: str) -> frozenset[str]:
+        values = data.get(field)
+        if not isinstance(values, list) or not all(
+            isinstance(name, str) and name for name in values
+        ):
+            raise RuntimeError(f"invalid stdlib module baseline field: {field}")
+        result = frozenset(values)
+        if not result or len(result) != len(values):
+            raise RuntimeError(
+                f"empty or duplicate entries in stdlib module baseline: {field}"
+            )
+        return result
+
+    required = _RequiredStdlib(
+        names("modules"), names("packages"), names("submodules"), names("subpackages")
+    )
+    if (
+        not required.packages <= required.modules
+        or not required.subpackages <= required.submodules
+        or any("." in name for name in required.modules)
+        or any(
+            "." not in name or name.partition(".")[0] not in required.modules
+            for name in required.submodules
         )
-    namespace = _run_manifest(STDLIB_UNION_BASELINE, "stdlib module baseline")
-    raw_union = namespace.get("STDLIB_PY_SUBMODULE_UNION")
-    raw_packages = namespace.get("STDLIB_PY_SUBPACKAGE_UNION")
-    if not isinstance(raw_union, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_PY_SUBMODULE_UNION tuple missing"
-        )
-    if not isinstance(raw_packages, tuple):
-        raise RuntimeError(
-            "stdlib module baseline is invalid: STDLIB_PY_SUBPACKAGE_UNION tuple missing"
-        )
-    union = frozenset(name for name in raw_union if isinstance(name, str))
-    packages = frozenset(name for name in raw_packages if isinstance(name, str))
-    return union, packages
+    ):
+        raise RuntimeError("inconsistent stdlib module baseline")
+    return required
 
 
 def _top_level_entry(path: Path) -> tuple[str, str] | None:
@@ -644,17 +653,17 @@ def _build_audit_doc(audits: list[ModuleAudit]) -> str:
             "- Coverage and shared provider reads span the verified Python sources of all supported releases.",
             "- E4 requires an unmapped C module to report its exact name in a ModuleNotFoundError in every declaring release. These refusals remain open provider gaps.",
             f"- Global rule: account for every top-level CPython stdlib entry in the {'/'.join(SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)} union baseline.",
-            "- Exception: `molt._stdlib_members_generated.UNPROVIDED` names union members Molt does not provide (no stub); the gate refuses an entry Molt provides or the union omits.",
+            "- For admitted targets, `STDLIB_INDEX[version].missing` records unavailable members. The gate rejects entries Molt provides or the baseline omits.",
             "- Global rule: required package names must be implemented as packages (not single-file modules).",
             "- Global rule: do not provide both `name.py` and `name/__init__.py` for the same top-level entry.",
-            "- Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
+            "- Baseline source: `tools/stdlib_module_union.json` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
             "- Enforced by: `python3 tools/check_stdlib_intrinsics.py` (default mode).",
             "",
             "## CPython Submodule Union Gate",
             f"- Global rule: Molt must expose one stdlib submodule/subpackage for every CPython stdlib `.py` module in the {'/'.join(SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS)} union baseline.",
             "- Global rule: required subpackage names must be implemented as packages (`pkg/subpkg/__init__.py`), not single-file modules.",
             "- Global rule: do not provide both `pkg/name.py` and `pkg/name/__init__.py` for the same submodule entry.",
-            "- Baseline source: `tools/stdlib_module_union.py` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
+            "- Baseline source: `tools/stdlib_module_union.json` (regenerate with `python3 tools/gen_stdlib_module_union.py --write`).",
             "- Enforced by: `python3 tools/check_stdlib_intrinsics.py` (default mode).",
             "",
             "## Backlog Focus",
@@ -1097,8 +1106,7 @@ def stdlib_module_statuses(
 def _run_audit(args: argparse.Namespace) -> int:
     if not STDLIB_ROOT.is_dir():
         raise RuntimeError(f"stdlib root missing: {STDLIB_ROOT}")
-    required_top_level, required_top_level_packages = _load_required_top_level_stdlib()
-    required_submodules, required_subpackages = _load_required_stdlib_submodules()
+    baseline = _load_required_stdlib()
     budgets = _load_ratchet(args.intrinsic_partial_ratchet_file)
     fully_covered_modules = _load_fully_covered_stdlib_modules(
         args.full_coverage_manifest
@@ -1308,13 +1316,13 @@ def _run_audit(args: argparse.Namespace) -> int:
     )
     present_top_level = set(top_level_files) | set(top_level_packages)
     present_top_level.update(name for name in shared.names if "." not in name)
-    gaps = required_top_level - present_top_level - UNPROVIDED
+    gaps = baseline.modules - present_top_level - UNPROVIDED
     refused = _missing_c_providers(gaps)
     missing_top_level = tuple(sorted(gaps.difference(*refused.values())))
     package_kind_mismatches = tuple(
         sorted(
             name
-            for name in required_top_level_packages
+            for name in baseline.packages
             if name in present_top_level
             and name not in top_level_packages
             and name not in shared.packages
@@ -1329,7 +1337,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         name for name in shared.names if "." in name and name != "molt.stdlib"
     )
     missing_submodules = tuple(
-        sorted(required_submodules - present_submodules - UNPROVIDED)
+        sorted(baseline.submodules - present_submodules - UNPROVIDED)
     )
     # A declared-unavailable module must be a union member Molt still lacks.
     stale_unavailable = tuple(
@@ -1338,13 +1346,13 @@ def _run_audit(args: argparse.Namespace) -> int:
             for name in UNPROVIDED
             if name in present_top_level
             or name in present_submodules
-            or name not in required_top_level | required_submodules
+            or (name not in baseline.modules and name not in baseline.submodules)
         )
     )
     subpackage_kind_mismatches = tuple(
         sorted(
             name
-            for name in required_subpackages
+            for name in baseline.subpackages
             if name in present_submodules
             and name not in module_packages
             and name not in shared.packages
@@ -1681,14 +1689,14 @@ def _run_audit(args: argparse.Namespace) -> int:
             {"module": module, "status": status}
             for module, status in bootstrap_root_status_violations
         ],
-        "required_top_level_modules": sorted(required_top_level),
-        "required_top_level_packages": sorted(required_top_level_packages),
+        "required_top_level_modules": sorted(baseline.modules),
+        "required_top_level_packages": sorted(baseline.packages),
         "refused_c_providers": refused,
         "missing_top_level_modules": list(missing_top_level),
         "top_level_package_kind_mismatches": list(package_kind_mismatches),
         "top_level_collisions": list(top_level_collisions),
-        "required_submodules": sorted(required_submodules),
-        "required_subpackages": sorted(required_subpackages),
+        "required_submodules": sorted(baseline.submodules),
+        "required_subpackages": sorted(baseline.subpackages),
         "missing_submodules": list(missing_submodules),
         "unavailable_modules": sorted(UNPROVIDED),
         "stale_unavailable_modules": list(stale_unavailable),
