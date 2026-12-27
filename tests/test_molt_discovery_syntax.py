@@ -242,6 +242,10 @@ def _rust(
             "cargo",
             "run",
             "--quiet",
+            "--locked",
+            # All probes read frontend facts. Even the backend's scope probe
+            # uses NameOperation without generating native code.
+            "--no-default-features",
             "--profile",
             "release-fast",
             "-p",

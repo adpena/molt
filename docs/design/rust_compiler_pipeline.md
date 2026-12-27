@@ -3289,6 +3289,15 @@ request for a local helper, binding went from 3.21 to 2.99 ms while
 total wall stayed at 201 ms. Object emission dominates this small case.
 These measurements leave installed CLI, edit and SQLGlot goals open.
 
+The [syntax comparisons](../../tests/test_molt_discovery_syntax.py) build
+only the features their examples need. `scopes_dump` reads the backend's
+production `NameOperation` decision without emitting code. The default
+build pulled in Cranelift and the native backend. Its Cargo invocation
+timed out at 300 s on Linux. On macOS arm64, omitting default features
+reduced the backend dependency graph from 212 distinct package names to
+120. Both builds produced the same 36,133,968 bytes over 4,857 sources.
+Keep the release-fast profile, source corpus and time limit fixed.
+
 #### Syntax storage and traversal (HF-981, 2026-12-27)
 
 Keep the tree's dense node arena and 32-bit child IDs. Store completed
