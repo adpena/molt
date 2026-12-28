@@ -538,8 +538,12 @@ It refuses publication residue, then validates recorded directories, probes,
 listings and files. A consumed source row checks current bytes through the
 stable-file hash owner even when tokens match and after aging. A metadata row
 with a changed token and a recorded digest falls back to a digest comparison.
-A final output/product generation fence rejects replacements during input
-validation. Malformed records, trailing bytes and retired epochs are misses.
+Before returning a hit, the reader scans the distinct output and product
+parents again in first-seen order for journals and stages, then rechecks
+the file generations. This catches a transaction started during validation
+even before any file has changed. Repeated roles for one path ID must agree
+on its token. These checks describe the decision instant. The native
+launcher retains its separate checks before execution. Malformed records, trailing bytes and retired epochs are misses.
 There is no artifact copy or compatibility reader.
 
 The reader validates every parent index, path length and the aggregate
