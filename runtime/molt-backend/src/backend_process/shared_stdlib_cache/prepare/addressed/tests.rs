@@ -596,10 +596,12 @@ fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
     // Two calls and the return form one statement with no legal split.
     let mut document = program(false);
     let cold = prepare(&encode_complete_lease(&document).unwrap(), 2, &resident);
-    document
-        .ir
-        .functions
-        .insert(0, function("sibling", "app", Vec::new()));
+    // With no compiled entry, reachability starts at row zero. Keep the
+    // old root reachable through the new caller when its dense ID shifts.
+    document.ir.functions.insert(
+        0,
+        function("sibling", "app", vec![call(OpKind::CallInternal, "entry")]),
+    );
     let delta = encode_lease(&document, |position| position == 0).unwrap();
     let edited = prepare(&delta, 2, &resident);
     let fresh = prepare(
