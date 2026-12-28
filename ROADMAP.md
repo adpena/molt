@@ -100,6 +100,11 @@ those workloads through the installed product as their dependencies close.
 See the [application coverage and template boundary](docs/design/foundation/69_benchmark_corpus_union_and_dynamic_calibration.md#p0-delivery-workloads)
 and the [generated-code quality protocol](docs/spec/areas/perf/0008-benchmarking.md#4-generated-code-quality).
 
+Use the same typed assumptions to [avoid reopening unchanged bodies](docs/design/discovery_value_flow.md#reuse-before-body-decoding)
+and explain the code left in a hot path. Check [linked code identity](docs/design/optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+on the first measured regression before adding profiling infrastructure.
+Keep external readers optional and off the build path.
+
 ### Typed identity comes first
 
 String-literal identity is absolute poison. Op kinds, exceptions, classes,

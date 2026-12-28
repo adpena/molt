@@ -1617,6 +1617,52 @@ document and hashes its functions. The installed native executable
 uses archives. Output-changing application edits, cold build speed,
 Wasm and the installed frontend switch remain unqualified.
 
+### Reuse before body decoding
+
+Proposed extension for HF-908. The [Zerolang study](optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+separates reuse of compiler work from evidence about linked bytes. Its
+[leaf cache](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/verify/leaf-cache.ts#L120) distinguishes local code from
+code that observes its placement or environment. Calls, nonlocal branches,
+RIP-relative reads and address formation can require context. It pins
+**every supplied nonempty read-only region** within bounds and skips reuse
+on overlap with code or excess input. The [lookup](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/verify/index.ts#L475)
+already has decoded instructions, bypasses ABI contexts, contracts and
+waiver windows, and rechecks the regions on a hit. A cached oracle count
+can therefore describe prior work. Instrument actual invocations.
+
+Molt can decide earlier because it produces the program. At the point the
+compiler consumes a binding, record the resolved member and the exact
+answer used, including absent members, slot or writer assumptions and
+observable effects. Retain the summary with the existing addressed unit.
+Use the same typed answer for specialization, invalidation and explanation.
+Do not rediscover dependencies by scanning machine code or by serializing
+another copy of every function.
+
+1. Admit current sources, provider topology, declarations, callable ABI and
+   producer settings. A broken current input still fails admission.
+2. For an unchanged addressed unit, compare the retained dependencies
+   against current answers before opening the body. A different provider
+   may give the same answer only if identity and initialization order are
+   unobservable under the recorded contract. Keep duplicate support until
+   the last equivalent contribution disappears.
+3. On missing evidence, a changed answer or unknown effects, replan the
+   affected unit and its conservative dependency closure. Propagate further
+   only when observable answers change. Preserve the full existing key
+   until the summary proves every omitted dependency. Never splice bytes
+   into the whole-object entry. Reuse parts only at existing independently
+   emitted boundaries.
+4. Restore code and late facts together. Recheck held inputs before
+   publication. Rebinding a relocated symbol can invalidate linked evidence
+   even when the relocatable object remains reusable.
+
+Falsify with an unrelated sibling edit, a new writer, an absent name becoming
+present, one then both equal providers withdrawn, and recovery. Compare each
+retained result with a fresh build including refusals and observable effects.
+Count bytes actually decoded, functions planned, jobs emitted and peak memory
+alongside end-to-end edit time. Reject a smaller scan count that hides
+equivalent decoding or slower applications. Keep the
+[existing product controls](../spec/areas/perf/0008-benchmarking.md#4-generated-code-quality).
+
 ### Binding a complete image in place
 
 When Rust owns the whole document, the function table already contains

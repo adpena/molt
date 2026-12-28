@@ -440,6 +440,15 @@ and the [generated-code quality protocol](../spec/areas/perf/0008-benchmarking.m
 SQLGlot is the first application witness. The existing rows retain their gates
 and closure evidence.
 
+The [Zerolang study](../design/optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+checked three tracked Wasm modules and two synthetic ELF controls. Both
+historical linked applications exceeded the decoder budget. V1-07 still
+needs a measured installed hot site and a held-out win. HF-908 still needs
+[work skipped before body decoding](../design/discovery_value_flow.md#reuse-before-body-decoding)
+on edits. HF-460 retains its existing priority and scope. Challenge its
+context matching with unchanged object bytes under changed placement,
+callee contract and verifier version. These controls close no product row.
+
 The conservative frame-local policy at `5123b1a145` repaired the dataclass
 and reached-dialect graph and preserved observable frame writes. Shared TIR
 frame-home forwarding at `49dff8300a` recovered the imported integer loop from

@@ -89,6 +89,151 @@ Each entry names what it changes in this design.
   *Change:* refusals are anchors with outcome "refused" and their reason as a feature, so a
   context change that removes a reason reopens exactly the sites it unblocks.
 
+## Zerolang as an independent reader
+
+Decision for [Zerolang 0.20.0 at c2748309](https://github.com/vercel-labs/zerolang/tree/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546), reviewed against
+Molt `75c505e218`. Use its unmodified source CLI on saved artifacts during
+investigation. The highest-value piece to adopt in Rust is the **identity of
+the exact code a claim covers**. A compiler request, a linked range and a
+measurement each answer a different question. Sharing one key across all
+three either invalidates too much work or admits stale observations.
+
+### Direct reuse and limits
+
+From that source root, Node 26.15.0 ran the following read-only operations
+without package installation, a guest build or execution of the input. Use
+an absolute path to an immutable sample. Keep Node outside the product,
+normal build and landing gates.
+
+~~~sh
+node src/cli.ts validate-wasm --wasm "$module" --json
+node src/cli.ts symbols --wasm "$module" --json
+node src/cli.ts disassemble --wasm "$module" --func 0 --json
+node src/cli.ts symbols --elf "$image" --json
+node src/cli.ts disassemble --elf "$image" --symbol "$symbol" --json
+node src/cli.ts verify-leaf --elf "$image" --symbol "$symbol" --json
+node src/cli.ts profile --layout-check --layout-input "$samples" --threshold-pct 5 --json
+~~~
+
+**Wasm.** [Validation](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/wasm/validate.ts#L2876) can
+cross-check two decoders. Inspect `oracle.used`, `checked` and disagreements
+alongside the result. The [leaf verifier](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/wasm/verify-leaf.ts)
+asks a stronger, profile-specific question. On Molt's tracked files,
+`wasm-tools` 1.264.0 and default Zerolang validation agreed on all three.
+
+| Input under `deploy/` | Bytes | Defined functions | Instructions checked by the second decoder |
+| --- | ---: | ---: | ---: |
+| `browser/simd-ops.wasm` | 5180 | 15 | 2137 |
+| `cloudflare/simd-ops.wasm` | 3508 | 16 | 1588 |
+| `cloudflare/matmul.wasm` | 686 | 2 | 316 |
+
+On `matmul`, symbols and disassembly agree on function 0 (`matmul_f32`),
+body offset 94 and length 279. The first instruction starts at 103 after
+locals. All 151 decoded instruction byte slices matched the file and
+covered `[103, 373)` exactly. An export spelling alone cannot identify that
+body. Disabling SIMD rejects byte 200. `verify-wasm-leaf --func 0` refuses
+the 4096-page maximum under its one-page default. Removing the final byte
+instead produces `wasm-truncated` and a second rejection from `wasm-tools`.
+
+Two archived linked outputs show where direct reuse ends. Both passed
+`wasm-tools validate`. The default 1 MiB input bound stopped both. With
+`--max-module-bytes` set to each file length, the first unknown opcode was
+`0x12` (`return_call` confirmed with `wasm-tools print --print-offsets`).
+Adding `--wasm-features tail-call` reached the
+[million-instruction budget](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/wasm/decode.ts#L269)
+before the second decoder ran. These are historical bytes, with no current
+product qualification.
+
+| Archived case | SHA-256 | Bytes | First tail call | Budget stop |
+| --- | --- | ---: | ---: | ---: |
+| `llvmK_fib` | `c995186e8422663f0ee1e1abecd615ff9ef26f355a7b1dc542d71838fe772b31` | 9118593 | 27203 | 2338420 |
+| `wasm_bench_calls` | `7684459703076ac93481c9de9ad229bf422e5059415a97c8e7df8b16cc68804b` | 8129701 | 105218 | 2267307 |
+
+Keep [Molt's wasmparser scan](../../runtime/molt-wasm-facts/src/scan.rs)
+as the link-facts owner. Borrow the
+[conformance partition](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/wasm/conformance-partition.ts#L73)
+and [feature controls](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/test/wasm-feature-refusals.test.ts).
+Record validator outcome, enabled features, profile refusal and executed
+behavior independently. An unknown opcode with mismatched feature sets
+remains unresolved. A budget stop gives no verdict. Conflicting results
+under matched assumptions require reduction. Keep the original full module
+in coverage even when a reduced case fits.
+
+**Native.** Apple clang 21 and LLD 23.1.7 produced unstripped Linux
+ELF64 controls from `unsigned zero(void){return 0;}` at `-O2`, linked with
+`-e zero`. Symbols, disassembly and leaf checks succeeded on x86-64 (3 bytes)
+and AArch64 (8 bytes), two instructions each. These check the reader only.
+Try the [foreign ELF reader](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/foreign/elf-symbols.ts)
+on a real Linux hot symbol before claiming coverage. Its foreign subject
+supports ET_EXEC and ET_DYN. The separate
+[sealed host table](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/xplat/host-abi.ts) belongs to
+Zerolang apps. Its macOS and Windows shims give no foreign Mach-O or PE
+validation and cannot replace Molt's callable registry or Python ABI.
+
+**Sampling.** Directly replaying the [upstream perf fixture](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/test/profile.test.ts#L74)
+with `profile --file` and `--perf-input` mapped 6 of 8 samples at
+`--load-va 0x555555554000`, accounting for 356250 of 506250 cycles of
+sample weight. Base zero mapped none. The first listed line had two
+samples weighing 75000 and the second had one weighing 250000.
+For cost, rank by period within each event. The donor sorts by count
+first, so taking its top line would identify the wrong site. Reuse
+[parsePerfScript](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/profile/perf-script.ts)
+offline. Preserve `ipText` for addresses beyond JavaScript's exact integer
+range and join with checked Rust addresses on the production side.
+
+**Layout.** The [offline analyzer](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/profile/layout-sensitivity.ts#L285)
+ran on `zero-layout-samples-v1` groups of `{offset, samples_ns}`. With
+offset 0 fixed at `[999,1000,1001]` and offset 16 varied, `[1160,1161,1159]`
+gave sensitive, `[1000,1001,999]` stable and `[700,1000,1300]` noisy at
+5%. This classifies synthetic controls. The spread is relative to the
+fastest median and noise uses the median within-group coefficient of
+variation. Never promote the displayed speedup to a benchmark. Its live
+sweep can substitute host elapsed time for zero guest microseconds and
+compares return values. Require one clock, verified placement, unchanged
+code and complete effects for Molt. Stop if relocation changed bytes.
+
+### What to carry into Molt
+
+1. **Select work before decoding.** Carry the [assumptions used for
+   reuse](discovery_value_flow.md#reuse-before-body-decoding) forward from
+   typed decisions. A request may reuse relocatable code across placements.
+   Never require final addresses or profiling input to compile.
+2. **Identify the linked subject once.** Follow
+   [ForeignSymbolSubject](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/foreign/subject.ts).
+   Extend the optional [native facts reader](../../runtime/molt-backend/src/native_artifact_facts.rs)
+   where attribution needs more than its existing section ranges and symbols.
+   Bind image digest, target and slice, file and virtual ranges, relocation
+   evidence, referenced immutable data, ABI and callee contracts. Resolve
+   load bias per mapping. Deduplicate overlapping ranges by interval union.
+   Keep ambiguous samples unattributed. For Wasm bind module digest, absolute
+   function index including imports, type, body interval and feature set.
+   Engine PCs need a separate engine mapping. Never equate them to bytecode
+   offsets. Reuse [alias and relocation test cases](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/test/foreign-elf-symbols.test.ts)
+   and [ambiguous Wasm selectors](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/test/wasm-symbols-disassemble-coverage.test.ts).
+3. **Measure only on demand.** Join this subject to existing source and TIR
+   decisions through `tools/opt_explorer.py` and retain the measurement
+   context below. Borrow [sample accounting](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/profile/sample-map.ts#L151)
+   by period and count, including unmapped totals. Its input maps hex lines.
+   Molt needs linked ranges, inlining provenance and explicit unknowns.
+   `tools/perf_instructions.py` counts retired instructions. Aggregate
+   counts cannot supply a PC distribution.
+4. **Replay claims independently.** The experimental
+   [evidence reader](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/src/experimental/prove/evidence-cache.ts#L153)
+   binds statement, verifier build, tool lock, verification conditions and
+   payload to a caller-supplied certificate checker. Reuse its negative
+   [replay cases](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/test/experimental/prove-evidence-cache-replay.test.ts).
+   A stale assumption, missing checker or changed obligation prevents proof
+   reuse even if object bytes match. Molt's
+   [representation check](../../runtime/molt-passes/src/tir/translation_validator.rs)
+   has a narrower scope than source equivalence. Neither an object hit nor
+   a successful decoder comparison discharges guest differential checks.
+
+No upstream code or fixtures are vendored. For direct copies, retain the
+pin, applicable notices and [Apache 2.0 terms](https://github.com/vercel-labs/zerolang/blob/c2748309dd1e8d1a42b8500b46cbcc46ee5aa546/LICENSE),
+mark changes and check fixture provenance. Prefer the existing Rust readers
+for permanent behavior. Drop a proposed adapter if it adds no independent
+observation over the existing readers.
+
 ## Design
 
 1. **Anchors.** One typed record per measured outcome:
