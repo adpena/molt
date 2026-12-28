@@ -207,7 +207,12 @@ no frames. A second warm sample attributed 197 of 199 self samples to
 `py.bench_fib.fib__tf_i` with the image's context suffix. Subtracting the
 slide (`0x100908000 - 0x100000000`) mapped two recursive **return PCs**
 to `0x100006b2c` and `0x100006f5c`. The preceding four-byte instructions
-both call `0x1000064e0`. Never sum inclusive counts across recursive frames.
+both call `0x1000064e0`. Attribute inclusive weight to the outermost matching frame, even across
+intervening helpers. Count sibling calls independently. The explorer
+names an indirect ARM64 target only for an adjacent page definition,
+address addition or GOT load, and call in the same decoded basic block.
+Report other register calls as indirect, including a backedge into a call
+that can bypass the definition.
 
 For a repeat, match UUID, architecture and digest first. Map the selected
 instruction run through the image section's address and file offset. Here

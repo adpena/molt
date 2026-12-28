@@ -137,7 +137,10 @@ def direct_callers(frames: list[Frame], target: str) -> Counter[str]:
     for frame in frames:
         while stack and stack[-1].depth >= frame.depth:
             stack.pop()
-        if target in frame.symbol and stack and target not in stack[-1].symbol:
+        # A counted frame owns every descendant, including indirect recursion.
+        if stack and target in stack[-1].symbol:
+            continue
+        if stack and target in frame.symbol:
             callers[stack[-1].symbol] += frame.samples
         stack.append(frame)
     return callers
