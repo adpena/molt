@@ -7916,7 +7916,9 @@ def test_published_lane_survives_failure_reporting_progress(
     assert not (work / ".git/molt/lane-start/published.creating").exists()
 
 
-def test_main_without_a_controller_refuses_before_any_gate(origin_and_clone, tmp_path):
+def test_main_without_a_controller_refuses_before_any_gate(
+    origin_and_clone: tuple[Path, Path],
+) -> None:
     _, work = origin_and_clone
     env = dict(os.environ)
     result = run_guarded_test_process(
