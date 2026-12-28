@@ -535,7 +535,13 @@ fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
     let resources = crate::backend_process::BackendResources::default();
     let resident = DaemonCache::new(Some(1 << 20));
     let partition = RetainedStdlibPartition::fixture([3; 32]);
-    let archive = std::env::temp_dir().join("molt-addressed-archive-plan-test.a");
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("program.a");
+    let service = BackendEnvironment::from_process_settings([(
+        "MOLT_CACHE".into(),
+        dir.path().as_os_str().to_owned(),
+    )])
+    .unwrap();
     let manifest = serde_json::json!({
         "schema": "stdlib-manifest-v2-archive",
         "artifact_kind": "archive",
@@ -545,9 +551,9 @@ fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
         "compiler_fingerprint": "test-compiler",
     })
     .to_string();
-    let prepare = |changed: bool, limit: usize, cache: &DaemonCache| {
+    let prepare = |mut wire: &[u8], limit: usize, cache: &DaemonCache| {
         let environment = Arc::new(
-            BackendEnvironment::default()
+            service
                 .from_request(
                     serde_json::json!({"MOLT_MAX_FUNCTION_OPS":limit.to_string()})
                         .as_object()
@@ -569,17 +575,10 @@ fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
         )
         .unwrap()
         .unwrap();
-        let mut document = program(false);
-        if changed {
-            document
-                .ir
-                .functions
-                .insert(0, function("sibling", "app", Vec::new()));
-        }
-        let resolved = AddressedProgram::from_compiler_document(document)
-            .unwrap()
-            .resolve(|_, _| unreachable!())
-            .unwrap();
+        let program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut wire).unwrap();
+        let (pinned, _) = cache.admit_program(&program, |_| false).unwrap();
+        let mut bodies = pinned.into_iter();
+        let resolved = program.resolve(|_, _| bodies.next()).unwrap();
         let selection = Selection::build(&resolved, &request);
         let (ir, options) =
             prepare_application(resolved, request, selection, &partition, objects, cache).unwrap();
@@ -595,15 +594,25 @@ fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
     };
 
     // Two calls and the return form one statement with no legal split.
-    let cold = prepare(false, 2, &resident);
-    let edited = prepare(true, 2, &resident);
-    let fresh = prepare(true, 2, &DaemonCache::new(Some(1 << 20)));
+    let mut document = program(false);
+    let cold = prepare(&encode_complete_lease(&document).unwrap(), 2, &resident);
+    document
+        .ir
+        .functions
+        .insert(0, function("sibling", "app", Vec::new()));
+    let delta = encode_lease(&document, |position| position == 0).unwrap();
+    let edited = prepare(&delta, 2, &resident);
+    let fresh = prepare(
+        &encode_complete_lease(&document).unwrap(),
+        2,
+        &DaemonCache::new(Some(1 << 20)),
+    );
     assert_eq!(cold.0, 3);
     assert_eq!(fresh.0, 3);
     assert_eq!(edited.0, 0, "the retained row should still be a header");
     assert_eq!(edited.1, fresh.1);
     assert_eq!(
-        prepare(true, 1, &resident).0,
+        prepare(&delta, 1, &resident).0,
         3,
         "changed split policy must reopen"
     );
