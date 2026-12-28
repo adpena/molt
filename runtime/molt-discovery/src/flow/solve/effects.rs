@@ -283,6 +283,9 @@ impl Solver<'_> {
                 | Constraint::SetItem { .. }
                 | Constraint::Key { .. }
                 | Constraint::Contents { .. }
+                | Constraint::Keyword { .. }
+                | Constraint::First { .. }
+                | Constraint::Resume { .. }
                 | Constraint::Iterate { .. }
                 | Constraint::Next { .. }
                 | Constraint::Slot { .. }

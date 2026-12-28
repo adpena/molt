@@ -42,10 +42,10 @@ fn assignment_bound_names(tree: &Tree, statement: NodeId) -> BTreeSet<Box<str>> 
     names
 }
 
-fn module_body(tree: &Tree) -> Vec<NodeId> {
+fn module_body(tree: &Tree) -> &[NodeId] {
     match tree.node(Tree::ROOT) {
-        Node::Module { body } => body.clone(),
-        _ => Vec::new(),
+        Node::Module { body } => body,
+        _ => &[],
     }
 }
 
@@ -66,7 +66,7 @@ pub fn support_binding_names(tree: &Tree) -> BTreeSet<Box<str>> {
 /// that last binds it.
 fn support_bindings(tree: &Tree) -> BTreeMap<Box<str>, NodeId> {
     let mut bindings = BTreeMap::new();
-    for statement in module_body(tree) {
+    for &statement in module_body(tree) {
         if let Some(name) = definition_name(tree, statement) {
             bindings.insert(name.into(), statement);
             continue;
@@ -185,7 +185,7 @@ pub fn support_import_reads(
     let reach = reach(tree, roots)?;
     let mut names: BTreeMap<Box<str>, (Box<str>, Box<str>)> = BTreeMap::new();
     let mut modules: BTreeMap<Box<str>, Box<str>> = BTreeMap::new();
-    for statement in module_body(tree) {
+    for &statement in module_body(tree) {
         match tree.node(statement) {
             Node::Import { names: aliases, .. } => {
                 for &alias in aliases {
@@ -294,7 +294,7 @@ pub fn prune_support_slice(tree: &mut Tree, roots: &[Box<str>]) -> Result<(), Ve
         ..
     } = reach(tree, roots)?;
     let mut body = Vec::new();
-    for statement in module_body(tree) {
+    for &statement in module_body(tree) {
         match tree.node(statement) {
             Node::ImportFrom {
                 module: Some(module),
@@ -321,9 +321,11 @@ pub fn prune_support_slice(tree: &mut Tree, roots: &[Box<str>]) -> Result<(), Ve
         if let Node::FunctionDef { decorator_list, .. } | Node::ClassDef { decorator_list, .. } =
             &mut tree.nodes[statement.index()]
         {
-            decorator_list.clear();
+            *decorator_list = Box::default();
         }
     }
-    tree.nodes[Tree::ROOT.index()] = Node::Module { body };
+    tree.nodes[Tree::ROOT.index()] = Node::Module {
+        body: body.into_boxed_slice(),
+    };
     Ok(())
 }

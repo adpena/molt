@@ -12,6 +12,9 @@ use super::values::{TirValue, ValueId};
 use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi, ParameterCustody};
 
 mod block_retention;
+mod block_store;
+use block_store::BlockStore;
+pub(super) use block_store::OrderedBlocks;
 
 /// Spill area and final byte size of a suspended activation's frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -106,8 +109,8 @@ pub struct TirFunction {
     pub exact_param_types: Vec<TirType>,
     /// Return type of this function.
     pub return_type: TirType,
-    /// All basic blocks, keyed by BlockId.
-    pub(crate) blocks: HashMap<BlockId, TirBlock>,
+    /// Contiguous blocks with stable function-local identities.
+    pub(super) blocks: BlockStore,
     /// The entry block of this function.
     pub entry_block: BlockId,
     /// Counter for allocating fresh ValueIds.
@@ -198,7 +201,7 @@ impl TirFunction {
 
     /// Iterate over the function's blocks. Sort by `BlockId` when order matters.
     pub fn blocks(&self) -> impl Iterator<Item = &TirBlock> + Clone {
-        self.blocks.values()
+        self.blocks.rows.iter()
     }
 
     /// Stack places belong to the activation, including across link and finish.
@@ -211,20 +214,30 @@ impl TirFunction {
     }
 
     pub fn blocks_mut(&mut self) -> impl Iterator<Item = &mut TirBlock> {
-        self.blocks.values_mut()
+        self.blocks.rows.iter_mut()
     }
 
     /// Edit blocks with access to the function name for diagnostics.
     pub fn blocks_mut_with_name(&mut self) -> (&str, impl Iterator<Item = &mut TirBlock>) {
-        (&self.name, self.blocks.values_mut())
+        (&self.name, self.blocks.rows.iter_mut())
     }
 
     pub fn block_ids(&self) -> impl Iterator<Item = BlockId> {
-        self.blocks.keys().copied()
+        self.blocks.ids()
+    }
+
+    /// Snapshot ids in canonical order before a rewrite assigns fresh
+    /// identities. Physical order can change after an unrelated removal.
+    pub fn ordered_block_ids(&self) -> Vec<BlockId> {
+        self.blocks.ordered_ids()
+    }
+
+    pub(super) fn ordered_blocks(&self) -> OrderedBlocks<'_> {
+        self.blocks.ordered()
     }
 
     pub fn block_entries(&self) -> impl Iterator<Item = (BlockId, &TirBlock)> {
-        self.blocks.iter().map(|(&id, block)| (id, block))
+        self.blocks.entries()
     }
 
     pub fn block_entries_mut_with_names(
@@ -233,26 +246,23 @@ impl TirFunction {
         &TirNameInterner,
         impl Iterator<Item = (BlockId, &mut TirBlock)>,
     ) {
-        (
-            &self.names,
-            self.blocks.iter_mut().map(|(&id, block)| (id, block)),
-        )
+        (&self.names, self.blocks.entries_mut())
     }
 
     pub fn block_entries_mut(&mut self) -> impl Iterator<Item = (BlockId, &mut TirBlock)> {
-        self.blocks.iter_mut().map(|(&id, block)| (id, block))
+        self.blocks.entries_mut()
     }
 
     pub fn block_count(&self) -> usize {
-        self.blocks.len()
+        self.blocks.rows.len()
     }
 
     pub fn get_block(&self, id: BlockId) -> Option<&TirBlock> {
-        self.blocks.get(&id)
+        self.blocks.get(id)
     }
 
     pub fn get_block_mut(&mut self, id: BlockId) -> Option<&mut TirBlock> {
-        self.blocks.get_mut(&id)
+        self.blocks.get_mut(id)
     }
 
     #[track_caller]
@@ -273,7 +283,7 @@ impl TirFunction {
         &mut self,
         id: BlockId,
     ) -> Option<(&mut TirBlock, &mut HashMap<ValueId, TirType>)> {
-        let block = self.blocks.get_mut(&id)?;
+        let block = self.blocks.get_mut(id)?;
         Some((block, &mut self.value_types))
     }
 
@@ -283,7 +293,7 @@ impl TirFunction {
     ) -> impl Iterator<Item = (&mut TirValue, &TirType, Option<&TirType>)> {
         let exact_types = &self.exact_param_types;
         self.blocks
-            .get_mut(&self.entry_block)
+            .get_mut(self.entry_block)
             .into_iter()
             .flat_map(|block| &mut block.args)
             .zip(&self.param_types)
@@ -292,15 +302,15 @@ impl TirFunction {
     }
 
     pub fn contains_block(&self, id: BlockId) -> bool {
-        self.blocks.contains_key(&id)
+        self.get_block(id).is_some()
     }
 
     pub fn insert_block(&mut self, block: TirBlock) -> Option<TirBlock> {
-        self.blocks.insert(block.id, block)
+        self.blocks.insert(block)
     }
 
     pub fn remove_block(&mut self, id: BlockId) -> Option<TirBlock> {
-        self.blocks.remove(&id)
+        self.blocks.remove(id)
     }
 
     pub fn clear_blocks(&mut self) {
@@ -309,7 +319,7 @@ impl TirFunction {
 
     /// Replace the block set with an iterator owned by the caller.
     pub fn replace_blocks(&mut self, blocks: impl IntoIterator<Item = TirBlock>) {
-        self.blocks = blocks.into_iter().map(|block| (block.id, block)).collect();
+        self.blocks = BlockStore::from(blocks.into_iter().collect::<Vec<_>>());
     }
 
     pub fn get_or_insert_block_with(
@@ -317,16 +327,16 @@ impl TirFunction {
         id: BlockId,
         make_block: impl FnOnce() -> TirBlock,
     ) -> &mut TirBlock {
-        self.blocks.entry(id).or_insert_with(|| {
-            let block = make_block();
-            assert_eq!(id, block.id);
-            block
-        })
+        self.blocks.get_or_insert_with(id, make_block)
     }
 
     /// Number of operations the backend walks, including one terminator per block.
     pub fn operation_count(&self) -> usize {
-        self.blocks.values().map(|block| block.ops.len() + 1).sum()
+        self.blocks
+            .rows
+            .iter()
+            .map(|block| block.ops.len() + 1)
+            .sum()
     }
 
     pub fn is_codegen_partition(&self) -> bool {
@@ -478,7 +488,7 @@ impl TirFunction {
             param_types,
             exact_param_types: Vec::new(),
             return_type,
-            blocks: HashMap::default(),
+            blocks: BlockStore::default(),
             entry_block: BlockId(0),
             next_value: 0,
             next_block: 0,
@@ -511,7 +521,10 @@ impl TirFunction {
     /// Allocate a fresh BlockId.
     pub fn fresh_block(&mut self) -> BlockId {
         let id = BlockId(self.next_block);
-        self.next_block += 1;
+        self.next_block = self
+            .next_block
+            .checked_add(1)
+            .expect("TIR block ids exhausted");
         id
     }
 
@@ -580,7 +593,7 @@ impl TirFunction {
     ///
     /// [`has_exception_handling`]: TirFunction::has_exception_handling
     pub fn has_exception_handlers(&self) -> bool {
-        self.blocks.values().any(|block| {
+        self.blocks.rows.iter().any(|block| {
             block
                 .ops
                 .iter()
@@ -601,7 +614,7 @@ impl TirFunction {
     /// returns and releases invocation-local owners through the shared analysis.
     pub fn has_state_machine(&self) -> bool {
         use super::blocks::Terminator;
-        self.blocks.values().any(|block| {
+        self.blocks.rows.iter().any(|block| {
             // The `state_switch` dispatch is now a first-class `StateDispatch`
             // terminator (not a body op), so detect it there; the suspend ops
             // (`StateYield`/`StateTransition`/`Chan*Yield`) remain body ops.
@@ -739,7 +752,7 @@ mod tests {
         assert_eq!(func.next_value, 2);
         assert_eq!(func.next_block, 1);
 
-        let entry = &func.blocks[&func.entry_block];
+        let entry = func.block(func.entry_block);
         assert_eq!(entry.args.len(), 2);
         assert_eq!(entry.args[0].ty, TirType::I64);
         assert_eq!(entry.args[1].id, ValueId(1));
@@ -800,7 +813,7 @@ mod tests {
 
         // Patch entry block terminator to branch.
         let cond = ValueId(0); // first param
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+        func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
             cond,
             then_block: then_id,
             then_args: vec![],
@@ -808,12 +821,12 @@ mod tests {
             else_args: vec![],
         };
 
-        func.blocks.insert(then_id, then_block);
-        func.blocks.insert(else_id, else_block);
+        func.insert_block(then_block);
+        func.insert_block(else_block);
 
-        assert_eq!(func.blocks.len(), 3);
-        assert!(func.blocks.contains_key(&then_id));
-        assert!(func.blocks.contains_key(&else_id));
+        assert_eq!(func.block_count(), 3);
+        assert!(func.contains_block(then_id));
+        assert!(func.contains_block(else_id));
     }
 
     #[test]

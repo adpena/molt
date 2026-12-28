@@ -2,12 +2,14 @@
 //! artifact, relocations, validation and deterministic ordering. The MLIR-like
 //! diagnostic dump in printer.rs is intentionally lossy.
 
+mod packed;
+
 use crate::deterministic_hash::HashMap;
 
 use serde::{Deserialize, Serialize};
 
 use super::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
-use super::function::TirFunction;
+use super::function::{OrderedBlocks, TirFunction};
 use super::names::TirNameInterner;
 use super::op_flags::TirOpFlags;
 use super::op_routing::{ClassDefinition, OpRouting};
@@ -19,6 +21,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v50: operations use a presence mask and a typed sequence in the cache.
 /// v44: qualified runtime acquisitions decode through the runtime ABI table.
 /// v43: builtin exception identity has only its numeric tag.
 /// v42: numeric immediates and source coordinates are typed; attribute maps were removed.
@@ -58,7 +61,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v49\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v50\0";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +116,7 @@ struct TirFunctionArtifact {
 struct TirBlockArtifact {
     id: BlockId,
     args: Vec<TirValue>,
+    #[serde(with = "packed")]
     ops: Vec<TirOpArtifact>,
     terminator: Terminator,
 }
@@ -171,7 +175,7 @@ struct TirFunctionArtifactRef<'a> {
     param_types: &'a [TirType],
     exact_param_types: &'a [TirType],
     return_type: &'a TirType,
-    blocks: Vec<(BlockId, TirBlockArtifactRef<'a>)>,
+    blocks: BlockRefs<'a>,
     entry_block: BlockId,
     next_value: u32,
     next_block: u32,
@@ -205,7 +209,7 @@ struct TirFunctionArtifactRef<'a> {
 struct TirBlockArtifactRef<'a> {
     id: BlockId,
     args: &'a [TirValue],
-    ops: Vec<TirOpArtifactRef<'a>>,
+    ops: OpRefs<'a>,
     terminator: &'a Terminator,
 }
 
@@ -289,35 +293,68 @@ impl TirFunctionArtifact {
     }
 }
 
-/// First-use relocation of a body's callees (I5).
-struct CalleeRelocations<'t> {
-    table: &'t crate::FunctionTable,
+/// Keep the canonical order and relocation table, without allocating a
+/// second tree of operations just to serialize or hash a function.
+struct BlockRefs<'a> {
+    blocks: OrderedBlocks<'a>,
+    names: &'a TirNameInterner,
     slots: HashMap<crate::FunctionId, u32>,
-    symbols: Vec<&'t str>,
 }
 
-impl<'t> CalleeRelocations<'t> {
-    fn slot(&mut self, id: crate::FunctionId) -> u32 {
-        let table = self.table;
-        let symbols = &mut self.symbols;
-        *self.slots.entry(id).or_insert_with(|| {
-            symbols.push(table.symbol(id));
-            u32::try_from(symbols.len() - 1).expect("callee relocations exceed u32")
-        })
+impl Serialize for BlockRefs<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.blocks.iter().map(|(id, block)| {
+            (
+                id,
+                TirBlockArtifactRef {
+                    id: block.id,
+                    args: &block.args,
+                    ops: OpRefs {
+                        ops: &block.ops,
+                        names: self.names,
+                        slots: &self.slots,
+                    },
+                    terminator: &block.terminator,
+                },
+            )
+        }))
+    }
+}
+
+struct OpRefs<'a> {
+    ops: &'a [TirOp],
+    names: &'a TirNameInterner,
+    slots: &'a HashMap<crate::FunctionId, u32>,
+}
+
+impl Serialize for OpRefs<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let human = s.is_human_readable();
+        let mut seq = s.serialize_seq(Some(self.ops.len()))?;
+        for op in self.ops {
+            let record = artifact_op_ref(op, self.names, self.slots);
+            if human {
+                seq.serialize_element(&record)?;
+            } else {
+                seq.serialize_element(&packed::Packed(&record))?;
+            }
+        }
+        seq.end()
     }
 }
 
 fn artifact_op_ref<'a>(
     op: &'a TirOp,
     names: &'a TirNameInterner,
-    relocations: &mut CalleeRelocations<'_>,
+    slots: &HashMap<crate::FunctionId, u32>,
 ) -> TirOpArtifactRef<'a> {
     TirOpArtifactRef {
         dialect: op.dialect,
         opcode: op.opcode,
         origin: op.origin,
         runtime: op.runtime,
-        callee: op.callee.map(|id| relocations.slot(id)),
+        callee: op.callee.map(|id| slots[&id]),
         definition_facts: op
             .definition_facts
             .as_deref()
@@ -349,44 +386,30 @@ fn artifact_op_ref<'a>(
     }
 }
 
-fn artifact_block_ref<'a>(
-    block: &'a TirBlock,
-    names: &'a TirNameInterner,
-    relocations: &mut CalleeRelocations<'_>,
-) -> TirBlockArtifactRef<'a> {
-    TirBlockArtifactRef {
-        id: block.id,
-        args: &block.args,
-        ops: block
-            .ops
-            .iter()
-            .map(|op| artifact_op_ref(op, names, relocations))
-            .collect(),
-        terminator: &block.terminator,
-    }
-}
-
 impl<'a> TirFunctionArtifactRef<'a> {
     fn new(function: &'a TirFunction, table: &'a crate::FunctionTable) -> Self {
-        let mut ids = function.blocks.keys().copied().collect::<Vec<_>>();
-        ids.sort_unstable();
-        // Blocks in id order, so first-use relocation order is canonical.
-        let mut relocations = CalleeRelocations {
-            table,
-            slots: HashMap::default(),
-            symbols: Vec::new(),
+        let blocks = function.ordered_blocks();
+        // The symbol list precedes the blocks on the wire. Number only
+        // referenced callees, in their canonical first-use order.
+        let mut slots = HashMap::default();
+        let mut callee_symbols = Vec::new();
+        for (_, block) in blocks.iter() {
+            for id in block.ops.iter().filter_map(|op| op.callee) {
+                slots.entry(id).or_insert_with(|| {
+                    let slot =
+                        u32::try_from(callee_symbols.len()).expect("callee relocations exceed u32");
+                    callee_symbols.push(table.symbol(id));
+                    slot
+                });
+            }
+        }
+        let blocks = BlockRefs {
+            blocks,
+            names: function.names(),
+            slots,
         };
-        let blocks = ids
-            .into_iter()
-            .map(|id| {
-                (
-                    id,
-                    artifact_block_ref(&function.blocks[&id], function.names(), &mut relocations),
-                )
-            })
-            .collect::<Vec<_>>();
         Self {
-            callee_symbols: relocations.symbols,
+            callee_symbols,
             name: &function.name,
             return_abi: function.return_abi,
             execution_context: function.execution_context,
@@ -513,8 +536,9 @@ impl TirFunctionArtifact {
             blocks: function
                 .blocks
                 .into_iter()
-                .map(|(id, block)| Some((id, block.into_block(callees, &mut names)?)))
-                .collect::<Option<_>>()?,
+                .map(|(_, block)| block.into_block(callees, &mut names))
+                .collect::<Option<Vec<_>>>()?
+                .into(),
             names: Arc::new(names),
             entry_block: function.entry_block,
             next_value: function.next_value,
@@ -578,7 +602,11 @@ pub fn deserialize_tir_function(
     if payload.is_empty() {
         return None;
     }
-    let artifact = rmp_serde::from_slice::<TirFunctionArtifact>(payload).ok()?;
+    let mut reader = rmp_serde::Deserializer::new(payload);
+    let artifact = TirFunctionArtifact::deserialize(&mut reader).ok()?;
+    if !reader.get_ref().is_empty() {
+        return None;
+    }
     bind_function(artifact, resolve).ok()
 }
 
@@ -678,6 +706,21 @@ mod tests {
         deserialize_tir_function(bytes, &|_| None)
     }
 
+    // Exercise the real binary reader. Check the unmodified round trip
+    // through Value first so conversion cannot explain a rejection.
+    fn reject_operation_edit(encoded: &[u8], edit: impl FnOnce(&mut Vec<serde_json::Value>)) {
+        let mut artifact: serde_json::Value =
+            rmp_serde::from_slice(encoded.strip_prefix(TIR_FUNCTION_CACHE_MAGIC).unwrap()).unwrap();
+        let encode = |body: &serde_json::Value| {
+            let mut bytes = TIR_FUNCTION_CACHE_MAGIC.to_vec();
+            bytes.extend(rmp_serde::to_vec_named(body).unwrap());
+            bytes
+        };
+        assert!(deserialize(&encode(&artifact)).is_some());
+        edit(artifact["blocks"][0][1]["ops"][0].as_array_mut().unwrap());
+        assert!(deserialize(&encode(&artifact)).is_none());
+    }
+
     fn table(names: &[&str]) -> crate::FunctionTable {
         let functions = names
             .iter()
@@ -720,6 +763,60 @@ mod tests {
         assert!(restored.exact_param_types.is_empty());
     }
 
+    #[test]
+    fn sparse_storage_keeps_relocation_order_and_entry_first_printing() {
+        let mut f = TirFunction::new(
+            "sparse".into(),
+            vec![],
+            TirType::None,
+            FunctionReturnAbi::Void,
+        );
+        let first = BlockId(0);
+        let last = BlockId(u32::MAX - 1);
+        f.entry_block = last;
+        f.next_block = u32::MAX;
+        f.insert_block(TirBlock {
+            id: last,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: first,
+                args: vec![],
+            },
+        });
+        for (key, callee) in [(last, 0), (first, 1)] {
+            let result = f.fresh_value();
+            f.block_mut(key).ops.push(
+                TirOp::new(OpCode::Call, vec![], vec![result])
+                    .with_origin(crate::OpKind::CallInternal)
+                    .with_callee(crate::FunctionId(callee)),
+            );
+        }
+        let mut reversed = f.clone();
+        reversed.replace_blocks([f.block(last).clone(), f.block(first).clone()]);
+        assert_eq!(reversed, f);
+        let functions = table(&["high", "low"]);
+        let wire = serialize_tir_function(&f, &functions).unwrap();
+        for body in [&f, &reversed] {
+            assert_eq!(serialize_tir_function(body, &functions).unwrap(), wire);
+            let text = super::super::printer::print_function(body);
+            assert!(
+                text.find(&format!("^{last}:")).unwrap()
+                    < text.find(&format!("^{first}:")).unwrap()
+            );
+        }
+        let restored = deserialize_tir_function(&wire, &|symbol| match symbol {
+            "low" => Some(crate::FunctionId(1)),
+            "high" => Some(crate::FunctionId(0)),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(restored, f);
+        f.block_mut(last).id = first;
+        let bad = serialize_tir_function(&f, &functions).unwrap();
+        assert!(deserialize_tir_function(&bad, &|_| Some(crate::FunctionId(0))).is_none());
+    }
+
     /// I5: a cached body does not depend on the order of the document it came
     /// from, and restore binds each callee to the current document's id.
     #[test]
@@ -733,7 +830,7 @@ mod tests {
             );
             let result = function.fresh_value();
             let entry = function.entry_block;
-            function.blocks.get_mut(&entry).unwrap().ops.push(
+            function.block_mut(entry).ops.push(
                 TirOp::new(OpCode::Call, vec![], vec![result])
                     .with_origin(crate::OpKind::CallInternal)
                     .with_callee(crate::FunctionId(callee)),
@@ -764,7 +861,7 @@ mod tests {
             (symbol == "helper").then_some(crate::FunctionId(7))
         })
         .expect("relocations bind");
-        let op = &restored.blocks[&restored.entry_block].ops[0];
+        let op = &restored.block(restored.entry_block).ops[0];
         assert_eq!(op.callee, Some(crate::FunctionId(7)));
         assert!(deserialize_tir_function(&first, &|_| None).is_none());
     }
@@ -781,7 +878,7 @@ mod tests {
         );
         let entry = function.entry_block;
         let result = function.fresh_value();
-        let block = function.blocks.get_mut(&entry).unwrap();
+        let block = function.block_mut(entry);
         let args = block.args.iter().map(|arg| arg.id).collect();
         block.ops.push(
             TirOp::new(OpCode::ModuleGetAttr, args, vec![result])
@@ -811,13 +908,14 @@ mod tests {
                 .is_none()
         );
 
-        let mut stale: serde_json::Value =
-            rmp_serde::from_slice(&bytes[TIR_FUNCTION_CACHE_MAGIC.len()..]).unwrap();
-        stale["blocks"][0][1]["ops"][0]["routing"]["runtime_symbol"] =
-            serde_json::json!(format!("{}_missing", RuntimeFn::Getframe.symbol()));
-        let mut stale_bytes = TIR_FUNCTION_CACHE_MAGIC.to_vec();
-        stale_bytes.extend(rmp_serde::to_vec_named(&stale).unwrap());
-        assert!(deserialize(&stale_bytes).is_none());
+        reject_operation_edit(&bytes, |op| {
+            let routing = op
+                .iter_mut()
+                .find(|v| v.get("runtime_symbol").is_some())
+                .unwrap();
+            routing["runtime_symbol"] =
+                serde_json::json!(format!("{}_missing", RuntimeFn::Getframe.symbol()));
+        });
     }
 
     #[test]
@@ -831,7 +929,7 @@ mod tests {
             FunctionReturnAbi::Value,
         );
         let entry = func.entry_block;
-        let fallback = func.blocks[&entry].args[0].id;
+        let fallback = func.block(entry).args[0].id;
         let word = func.fresh_value();
         let handler_arg = func.fresh_value();
         let copied = func.fresh_value();
@@ -843,7 +941,7 @@ mod tests {
         check.set_exception_label(Some(73));
         check.set_exception_edge_kind(ExceptionEdgeKind::Unwind);
         check.bind_checked_invocation(word);
-        let body = func.blocks.get_mut(&entry).unwrap();
+        let body = func.block_mut(entry);
         body.ops = vec![
             call,
             TirOp::new(OpCode::RecursionRelease, vec![], vec![]),
@@ -851,34 +949,31 @@ mod tests {
             check,
         ];
         body.terminator = Terminator::Return { values: vec![word] };
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![TirValue {
-                    id: handler_arg,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![handler_arg],
-                },
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![TirValue {
+                id: handler_arg,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![handler_arg],
             },
-        );
+        });
         func.label_id_map.insert(handler.0, 73);
         let roundtrip = |func: &TirFunction| {
             let bytes = serialize_tir_function(func, &table(&["helper"])).unwrap();
             deserialize_tir_function(&bytes, &|_| Some(crate::FunctionId(8)))
         };
         let restored = roundtrip(&func).expect("the checked word is not a second handler argument");
-        let body = &restored.blocks[&entry];
+        let body = restored.block(entry);
         let edge = checked_invocation(body, 3, &exception_label_to_block(&restored)).unwrap();
         assert_eq!(edge.physical, body.ops[0].results[0]);
         assert_eq!(edge.normal, (entry, body.ops.len()));
         assert_eq!(edge.exceptional, handler);
         assert_eq!(edge.payload, &[fallback]);
 
-        let check = &mut func.blocks.get_mut(&entry).unwrap().ops[3];
+        let check = &mut func.block_mut(entry).ops[3];
         check.operands.swap(0, 1);
         assert!(
             roundtrip(&func).is_none(),
@@ -894,10 +989,10 @@ mod tests {
             TirType::DynBox,
             FunctionReturnAbi::Value,
         );
-        let arg = function.blocks[&function.entry_block].args[0].id;
+        let arg = function.block(function.entry_block).args[0].id;
         let result = ValueId(function.next_value);
         function.next_value += 1;
-        let block = function.blocks.get_mut(&function.entry_block).unwrap();
+        let block = function.block_mut(function.entry_block);
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![arg], vec![result]).with_origin(crate::OpKind::Len),
         );
@@ -907,26 +1002,42 @@ mod tests {
         let encoded = serialize(&function).unwrap();
         let restored = deserialize(&encoded).expect("typed origin survives the cache");
         assert_eq!(
-            restored.blocks[&restored.entry_block].ops[0].origin,
+            restored.block(restored.entry_block).ops[0].origin,
             Some(crate::OpKind::Len)
         );
         for invalid in [
             serde_json::json!(2),
             serde_json::json!("future_unregistered_op"),
+            serde_json::Value::Null,
         ] {
-            let mut artifact: serde_json::Value =
-                rmp_serde::from_slice(&encoded[TIR_FUNCTION_CACHE_MAGIC.len()..]).unwrap();
-            artifact["blocks"][0][1]["ops"][0]["origin"] = invalid.clone();
-            let mut poisoned_cache = TIR_FUNCTION_CACHE_MAGIC.to_vec();
-            poisoned_cache.extend(rmp_serde::to_vec_named(&artifact).unwrap());
-            assert!(deserialize(&poisoned_cache).is_none());
+            reject_operation_edit(&encoded, |op| {
+                assert_eq!(op[0], 1);
+                op[5] = invalid;
+            });
         }
-        let mut old_version = b"MOLT:TIRFUNC:v4\0".to_vec();
+        for index in [1, 2] {
+            reject_operation_edit(&encoded, |op| op[index] = serde_json::json!(0));
+        }
+        reject_operation_edit(&encoded, |op| {
+            op[0] = serde_json::json!(1u32 << 31);
+        });
+        reject_operation_edit(&encoded, |op| {
+            op.pop();
+        });
+        reject_operation_edit(&encoded, |op| op.push(serde_json::Value::Null));
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        assert!(deserialize(&trailing).is_none());
+        let mut old_version = b"MOLT:TIRFUNC:v49\0".to_vec();
         old_version.extend_from_slice(&encoded[TIR_FUNCTION_CACHE_MAGIC.len()..]);
         assert!(deserialize(&old_version).is_none());
-        let mut artifact: serde_json::Value =
-            rmp_serde::from_slice(&encoded[TIR_FUNCTION_CACHE_MAGIC.len()..]).unwrap();
+
+        let text = print_function_text(&function, &Default::default()).unwrap();
+        let parsed = parse_function_text(&text, &|_| None).unwrap();
+        assert_eq!(serialize(&parsed).unwrap(), encoded);
+        let mut artifact: serde_json::Value = serde_json::from_str(&text).unwrap();
         artifact["blocks"][0][1]["ops"][0]["attrs"] = serde_json::json!([["s_value", "len"]]);
+        assert!(parse_function_text(&artifact.to_string(), &|_| None).is_err());
         let mut poisoned_cache = TIR_FUNCTION_CACHE_MAGIC.to_vec();
         poisoned_cache.extend(rmp_serde::to_vec_named(&artifact).unwrap());
         assert!(deserialize(&poisoned_cache).is_none());
@@ -944,11 +1055,7 @@ mod tests {
                 TirType::None,
                 FunctionReturnAbi::Value,
             );
-            function
-                .blocks
-                .get_mut(&function.entry_block)
-                .unwrap()
-                .terminator = terminator;
+            function.block_mut(function.entry_block).terminator = terminator;
             let bytes = serialize(&function).unwrap();
             let restored = deserialize(&bytes).unwrap();
             assert_eq!(restored.return_abi, FunctionReturnAbi::Value);
@@ -969,9 +1076,8 @@ mod tests {
             crate::FunctionReturnAbi::Value,
         );
         func.execution_context = ExecutionContextPolicy::Inherited;
-        let arg = func.blocks[&func.entry_block].args[0].id;
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-            Terminator::Return { values: vec![arg] };
+        let arg = func.block(func.entry_block).args[0].id;
+        func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![arg] };
         let bytes = serialize(&func).expect("TIR artifact serialization");
         assert!(bytes.starts_with(TIR_FUNCTION_CACHE_MAGIC));
         let restored = deserialize(&bytes).expect("TIR artifact roundtrip");
@@ -1016,7 +1122,7 @@ mod tests {
             function.intern_name(spelling);
         }
         let name = function.names().find("call").unwrap();
-        let mut entry = function.blocks.remove(&function.entry_block).unwrap();
+        let mut entry = function.remove_block(function.entry_block).unwrap();
         let mut literal = TirOp::const_float(nan, ValueId(2)).with_span((4, 8));
         literal.set_source_site(super::super::ops::SourceSite {
             line: 9,
@@ -1036,7 +1142,7 @@ mod tests {
             terminator: Terminator::Unreachable,
         };
         for block in ordered(vec![entry, second], reverse) {
-            function.blocks.insert(block.id, block);
+            function.insert_block(block);
         }
         function.next_block = 2;
         function.source_file = Some("fixture.py".to_string());

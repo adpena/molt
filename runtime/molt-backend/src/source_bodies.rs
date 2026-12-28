@@ -2352,7 +2352,7 @@ impl<'t> Emitter<'t> {
         let Node::Attribute { value, attr, .. } = self.tree.node(*func) else {
             return None;
         };
-        let [pairs] = args.as_slice() else {
+        let [pairs] = args.as_ref() else {
             return None;
         };
         (!self.writable_frame

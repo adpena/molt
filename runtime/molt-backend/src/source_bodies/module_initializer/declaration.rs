@@ -143,13 +143,13 @@ impl Emitter<'_> {
                     kwarg,
                     defaults,
                 }) => (
-                    posonlyargs.as_slice(),
-                    args.as_slice(),
+                    posonlyargs.as_ref(),
+                    args.as_ref(),
                     *vararg,
-                    kwonlyargs.as_slice(),
-                    kw_defaults.as_slice(),
+                    kwonlyargs.as_ref(),
+                    kw_defaults.as_ref(),
                     *kwarg,
-                    defaults.as_slice(),
+                    defaults.as_ref(),
                 ),
                 None => (&[][..], &[][..], None, &[][..], &[][..], None, &[][..]),
                 Some(

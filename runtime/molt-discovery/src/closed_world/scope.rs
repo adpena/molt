@@ -103,9 +103,9 @@ impl ScopeTree {
         symbols: std::sync::Arc<SymbolTable>,
         annotation_execution: AnnotationExecution,
     ) -> Self {
-        let module_body = match tree.node(Tree::ROOT) {
-            Node::Module { body } => body.clone(),
-            _ => Vec::new(),
+        let module_body: &[NodeId] = match tree.node(Tree::ROOT) {
+            Node::Module { body } => body,
+            _ => &[],
         };
         let declarations = symbols.entry(SymbolTable::TOP).declarations.clone();
         let mut built = ScopeTree {
@@ -127,7 +127,7 @@ impl ScopeTree {
             annotations: HashMap::new(),
             annotation_execution,
         };
-        for statement in module_body {
+        for &statement in module_body {
             built.collect(tree, statement, ScopeId::MODULE);
         }
         built.finish_scope(ScopeId::MODULE);
@@ -137,7 +137,7 @@ impl ScopeTree {
                 .block_for(scope.node, scope.kind == ScopeKind::Annotation)
             {
                 built.owners.insert(entry, ScopeId(idx as u32));
-                scope.cells = built.symbols.entry(entry).cells();
+                scope.cells = built.symbols.cells(entry);
             }
         }
         built
@@ -333,7 +333,10 @@ impl ScopeTree {
         self.owners.get(&entry).copied()
     }
 
-    pub(super) fn uses(&self, scope: ScopeId) -> impl Iterator<Item = (&str, Storage)> {
+    pub(super) fn uses(
+        &self,
+        scope: ScopeId,
+    ) -> impl Iterator<Item = (crate::symtable::LexicalName, Storage)> {
         let block = self.scope(scope);
         self.symbols
             .block_for(block.node, block.kind == ScopeKind::Annotation)
@@ -346,7 +349,7 @@ impl ScopeTree {
         self.project(self.symbols.resolve(node).storage)
     }
 
-    fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
+    pub(super) fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
         use crate::symtable::Storage as Place;
         match binding {
             Place::Cell(owner) => self

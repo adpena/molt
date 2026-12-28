@@ -142,13 +142,16 @@ pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
 
 pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
     let mut universe: BTreeSet<Box<str>> = BTreeSet::new();
-    universe.extend(table.entry(SymbolTable::TOP).names().map(Box::from));
+    universe.extend(
+        table
+            .symbol_scopes(SymbolTable::TOP)
+            .map(|(name, _)| Box::from(name)),
+    );
     let mut pending: Vec<usize> = table.children(SymbolTable::TOP).to_vec();
     while let Some(child) = pending.pop() {
-        let entry = table.entry(child);
         universe.extend(
-            entry
-                .symbol_scopes()
+            table
+                .symbol_scopes(child)
                 .filter_map(|(name, scope)| {
                     matches!(scope, Some(Scope::GlobalImplicit | Scope::GlobalExplicit))
                         .then_some(name)
@@ -224,14 +227,13 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
             _ => {}
         }
     }
-    let top = table.entry(SymbolTable::TOP);
     let namespaces: BTreeSet<&str> = table
         .children(SymbolTable::TOP)
         .iter()
         .map(|&child| table.entry(child).name())
         .collect();
-    let initializer_bindings = top
-        .declarations_with_flags()
+    let initializer_bindings = table
+        .declarations_with_flags(SymbolTable::TOP)
         .filter_map(|(name, flags)| {
             (flags & (DEF_LOCAL | DEF_IMPORT) != 0 || namespaces.contains(name)).then_some(name)
         })

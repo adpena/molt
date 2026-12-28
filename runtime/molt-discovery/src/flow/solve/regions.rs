@@ -63,14 +63,11 @@ impl Solver<'_> {
                         .iter()
                         .find(|row_id| row.module_level && Some(row_id.0) == owner)
                         .map(|row| row.1);
-                    let finder = matches!(
-                        identity,
-                        Some(PythonIdentity::INTRINSICS_REQUIRE | PythonIdentity::INTRINSICS_LOAD)
-                    );
+                    let finder = identity.and_then(Acquisition::of).is_some();
                     self.functions.push(Function {
                         module: id,
                         local,
-                        import: identity.filter(|&id| import_callable(id).is_some()),
+                        import: identity.filter(|&id| import_operand(id)),
                     });
                     let kind = if finder { Kind::Finder } else { Kind::Function };
                     self.object(kind, function + local, NONE);
@@ -94,7 +91,12 @@ impl Solver<'_> {
                         self.definite.insert((object, name));
                     }
                 }
-                Site::Container(kind, _) => {
+                Site::Container(kind, _)
+                | Site::Tuple(kind, _)
+                | Site::TupleHead(kind, _)
+                | Site::Pairs(kind, _)
+                | Site::Args(kind)
+                | Site::Kwargs(kind, _) => {
                     self.object(Kind::Container, kind, NONE);
                 }
             }
@@ -202,10 +204,8 @@ impl Solver<'_> {
             let from = frame + extent.op_frames[at as usize];
             match extent.ops[at as usize] {
                 Op::Object { dst, object } => {
-                    if let Site::Container(_, initial) = extent.sites[object as usize]
-                        && initial.length != 0
-                    {
-                        self.displays.insert(o + object, (id, initial));
+                    if let Some(initial) = extent.sites[object as usize].initial() {
+                        self.displays.insert(o + object, id);
                         let elements = self.cell(o + object, self.words.rest);
                         for index in initial.range() {
                             let src = self.modules[id as usize].extent.elements[index];
@@ -359,22 +359,31 @@ impl Solver<'_> {
                     };
                     self.import_statement(row, v + dst);
                 }
-                Op::ImportFrom {
-                    name,
-                    level,
-                    member,
-                    dst,
-                } => {
-                    let row = Lazy {
-                        from,
-                        at,
+                Op::ImportFrom { source, dst } => match source {
+                    extent::FromSource::Registry {
                         name,
                         level,
                         member,
-                        leaf: true,
-                    };
-                    self.import_statement(row, v + dst);
-                }
+                    } => {
+                        let row = Lazy {
+                            from,
+                            at,
+                            name,
+                            level,
+                            member,
+                            leaf: true,
+                        };
+                        self.import_statement(row, v + dst);
+                    }
+                    extent::FromSource::Native(symbol) => {
+                        let object = self.unique(Kind::Native, symbol, NONE);
+                        self.add(v + dst, object);
+                    }
+                    extent::FromSource::Inert => {
+                        let object = self.scalar(Scalar::None);
+                        self.add(v + dst, object);
+                    }
+                },
                 Op::ImportLazy {
                     binding,
                     name,
@@ -473,8 +482,11 @@ impl Solver<'_> {
                 for &(parameter, value) in &function.defaults {
                     self.edge(v + value, v + parameter, CALL);
                 }
+                // A pack receives its fields through argument binding
+                // instead of an Object operation.
                 for (parameter, pack) in [function.star, function.mapping] {
                     if pack != NONE {
+                        self.displays.insert(first + pack, id);
                         self.add(v + parameter, first + pack);
                     }
                 }

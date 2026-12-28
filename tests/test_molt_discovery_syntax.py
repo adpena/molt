@@ -242,6 +242,10 @@ def _rust(
             "cargo",
             "run",
             "--quiet",
+            "--locked",
+            # All probes read frontend facts. Even the backend's scope probe
+            # uses NameOperation without generating native code.
+            "--no-default-features",
             "--profile",
             "release-fast",
             "-p",
@@ -370,6 +374,14 @@ def test_assignment_expression_scopes(
         "conv=int\ndef f(conv):\n    class C:\n        conv=conv\n        def m(self,s):return conv(s)",
         "def f():\n    __class__=2\n    class C:\n        r=[__class__ for _ in [1]]",
         "def f(ns):return [ns[k] for k in ks]",
+        # Siblings borrow the same enclosing bindings. Neither class shadowing
+        # nor an explicit global in one child can leak into the next.
+        "def outer[T]():\n    class C:\n        T = 1\n        def method():\n            nonlocal T\n            return T",
+        "def outer[T]():\n    class C:\n        T = 1\n    def sibling():\n        nonlocal T\n        return T",
+        "def outer():\n    x = 0\n    def child():\n        global x\n        def inner(): return x\n    def sibling():\n        nonlocal x\n        return x",
+        "def outer():\n    x = 0\n    class C:\n        global x\n        def inner(): return x\n    def sibling(): return x",
+        "class Outer[__T]:\n    def method(self, __x: __T): return __x",
+        "def outer():\n    def first():\n        z = 0\n        return lambda: z\n    def sibling():\n        nonlocal z\n        return z",
         "def outer():\n    x=5\n    def f():\n        a=[x for x in [1]]\n        b=[x for _ in [1]]\n        return a,b",
         "x=5\ndef f():\n    a=[x for x in [1]]\n    b=[x for _ in [1]]\n    return a,b",
     )
@@ -482,6 +494,11 @@ def truth(expr):
         return isinstance(expr.op,ast.Or)
     return None
 
+def contains(extent, position):
+    return (extent is not None
+            and (extent.lineno,extent.col_offset) <= (position.lineno,position.col_offset)
+            and (position.end_lineno,position.end_col_offset) <= (extent.end_lineno,extent.end_col_offset))
+
 def dump(code, sites, parents=()):
     # CPython locals-plus places free slots after locals and unshared
     # cells. A PEP 709 target can create a cell at a free slot for the
@@ -497,7 +514,10 @@ def dump(code, sites, parents=()):
     inline_cells={}
     for inst in dis.get_instructions(code):
         if inst.opname=="MAKE_CELL" and inst.positions.lineno is not None:
-            inline_cells[inst.arg]=inst.positions
+            # Nested comprehensions may replace the same free slot. Both
+            # cells belong to this frame until the outer extent ends.
+            if not contains(inline_cells.get(inst.arg), inst.positions):
+                inline_cells[inst.arg]=inst.positions
         op = inst.opname
         if not op.startswith(("LOAD_", "STORE_", "DELETE_")):
             continue
@@ -526,9 +546,7 @@ def dump(code, sites, parents=()):
             for depth,owner in enumerate((code,*parents)):
                 local=inst.argval in owner.co_cellvars
                 if depth==0 and inst.argval in owner.co_freevars:
-                    extent=inline_cells.get(inst.arg)
-                    inside=extent and (extent.lineno,extent.col_offset)<=(p.lineno,p.col_offset) and (p.end_lineno,p.end_col_offset)<=(extent.end_lineno,extent.end_col_offset)
-                    local=inst.arg<first_free or inside
+                    local=inst.arg<first_free or contains(inline_cells.get(inst.arg), p)
                 if local:
                     print("C",*key,depth,sep="\t")
                     break

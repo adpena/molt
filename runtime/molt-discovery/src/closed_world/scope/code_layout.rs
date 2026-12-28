@@ -36,7 +36,7 @@ impl ScopeTree {
     ) -> Option<CodeNameLayout<'a>> {
         let scope = self.scope(owner);
         let (namespace, body, parameters) = match (scope.kind, tree.node(scope.node)) {
-            (ScopeKind::Module, Node::Module { body }) => (true, body.as_slice(), &[][..]),
+            (ScopeKind::Module, Node::Module { body }) => (true, body.as_ref(), &[][..]),
             (ScopeKind::Comprehension, _) if !self.symbols.inline_comprehension(scope.node) => {
                 (false, scope.regions.as_ref()?.body.as_slice(), &[][..])
             }

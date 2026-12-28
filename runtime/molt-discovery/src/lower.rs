@@ -269,11 +269,11 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn stmts(&mut self, body: &[Stmt], parent: NodeId) -> Vec<NodeId> {
+    fn stmts(&mut self, body: &[Stmt], parent: NodeId) -> Box<[NodeId]> {
         body.iter().map(|stmt| self.stmt(stmt, parent)).collect()
     }
 
-    fn exprs(&mut self, exprs: &[Expr], parent: NodeId) -> Vec<NodeId> {
+    fn exprs(&mut self, exprs: &[Expr], parent: NodeId) -> Box<[NodeId]> {
         exprs.iter().map(|expr| self.expr(expr, parent)).collect()
     }
 
@@ -379,7 +379,7 @@ impl<'a> Lower<'a> {
                         self.exprs(&arguments.args, id),
                         self.keywords(&arguments.keywords, id),
                     ),
-                    None => (Vec::new(), Vec::new()),
+                    None => (Box::default(), Box::default()),
                 };
                 let body = self.stmts(&class.body, id);
                 let decorator_list = class
@@ -639,9 +639,9 @@ impl<'a> Lower<'a> {
         clauses: &[ast::ElifElseClause],
         end: TextSize,
         parent: NodeId,
-    ) -> Vec<NodeId> {
+    ) -> Box<[NodeId]> {
         let Some((first, rest)) = clauses.split_first() else {
-            return Vec::new();
+            return Box::default();
         };
         match &first.test {
             None => self.stmts(&first.body, parent),
@@ -652,12 +652,12 @@ impl<'a> Lower<'a> {
                 let body = self.stmts(&first.body, id);
                 let orelse = self.elif_chain(rest, end, id);
                 self.set(id, Node::If { test, body, orelse });
-                vec![id]
+                Box::new([id])
             }
         }
     }
 
-    fn aliases(&mut self, aliases: &[ast::Alias], parent: NodeId) -> Vec<NodeId> {
+    fn aliases(&mut self, aliases: &[ast::Alias], parent: NodeId) -> Box<[NodeId]> {
         aliases
             .iter()
             .map(|alias| {
@@ -675,7 +675,7 @@ impl<'a> Lower<'a> {
             .collect()
     }
 
-    fn keywords(&mut self, keywords: &[ast::Keyword], parent: NodeId) -> Vec<NodeId> {
+    fn keywords(&mut self, keywords: &[ast::Keyword], parent: NodeId) -> Box<[NodeId]> {
         keywords
             .iter()
             .map(|keyword| {
@@ -694,9 +694,9 @@ impl<'a> Lower<'a> {
             .collect()
     }
 
-    fn type_params(&mut self, params: Option<&ast::TypeParams>, parent: NodeId) -> Vec<NodeId> {
+    fn type_params(&mut self, params: Option<&ast::TypeParams>, parent: NodeId) -> Box<[NodeId]> {
         let Some(params) = params else {
-            return Vec::new();
+            return Box::default();
         };
         params
             .type_params
@@ -767,23 +767,23 @@ impl<'a> Lower<'a> {
             self.set(
                 id,
                 Node::Arguments {
-                    posonlyargs: Vec::new(),
-                    args: Vec::new(),
+                    posonlyargs: Box::default(),
+                    args: Box::default(),
                     vararg: None,
-                    kwonlyargs: Vec::new(),
-                    kw_defaults: Vec::new(),
+                    kwonlyargs: Box::default(),
+                    kw_defaults: Box::default(),
                     kwarg: None,
-                    defaults: Vec::new(),
+                    defaults: Box::default(),
                 },
             );
             return id;
         };
-        let posonlyargs: Vec<NodeId> = parameters
+        let posonlyargs: Box<[NodeId]> = parameters
             .posonlyargs
             .iter()
             .map(|param| self.parameter(&param.parameter, id))
             .collect();
-        let args: Vec<NodeId> = parameters
+        let args: Box<[NodeId]> = parameters
             .args
             .iter()
             .map(|param| self.parameter(&param.parameter, id))
@@ -792,7 +792,7 @@ impl<'a> Lower<'a> {
             .vararg
             .as_deref()
             .map(|param| self.star_parameter(param, id));
-        let kwonlyargs: Vec<NodeId> = parameters
+        let kwonlyargs: Box<[NodeId]> = parameters
             .kwonlyargs
             .iter()
             .map(|param| self.parameter(&param.parameter, id))
@@ -828,7 +828,11 @@ impl<'a> Lower<'a> {
         id
     }
 
-    fn comprehensions(&mut self, generators: &[ast::Comprehension], parent: NodeId) -> Vec<NodeId> {
+    fn comprehensions(
+        &mut self,
+        generators: &[ast::Comprehension],
+        parent: NodeId,
+    ) -> Box<[NodeId]> {
         generators
             .iter()
             .map(|generator| {
@@ -1025,7 +1029,7 @@ impl<'a> Lower<'a> {
                 let left = self.expr(left, id);
                 Node::Compare {
                     left,
-                    ops: compare.ops.to_vec(),
+                    ops: compare.ops.clone(),
                     comparators: self.exprs(rest, id),
                 }
             }
@@ -1039,7 +1043,7 @@ impl<'a> Lower<'a> {
                         Expr::Generator(generator) if !generator.parenthesized
                     );
                 let args = if sole_generator {
-                    vec![self.expr_at(&arguments.args[0], id, Some(arguments.range))]
+                    Box::from([self.expr_at(&arguments.args[0], id, Some(arguments.range))])
                 } else {
                     self.exprs(&arguments.args, id)
                 };
@@ -1269,7 +1273,7 @@ impl<'a> Lower<'a> {
 
     /// Merge adjacent literal pieces into `Constant` nodes, dropping empty
     /// ones. The merged constant spans from its first piece to its last.
-    fn merge(&mut self, elements: Vec<Element>, parent: NodeId) -> Vec<NodeId> {
+    fn merge(&mut self, elements: Vec<Element>, parent: NodeId) -> Box<[NodeId]> {
         let mut values = Vec::new();
         let mut pending: Option<Piece> = None;
         for element in elements {
@@ -1298,7 +1302,7 @@ impl<'a> Lower<'a> {
         if let Some(piece) = pending.take() {
             values.push(self.constant(Constant::Str(piece.value), piece.range, parent));
         }
-        values
+        values.into_boxed_slice()
     }
 
     fn pattern(&mut self, pattern: &Pattern, parent: NodeId) -> NodeId {

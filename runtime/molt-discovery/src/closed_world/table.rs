@@ -200,11 +200,11 @@ pub(super) fn module_table_with_scopes(
     // The table starts with the catalog symbols, so the implicit module slots
     // the loader, export and namespace queries read have their ids (`sym::`)
     // even when the tree never spells them.
-    let mut names = LocalSymbols::default();
+    let mut builder = cfg::ModuleGraphs::new(tree, &scopes);
     let graphs = (0..scopes.scopes.len())
         .map(|index| {
             let scope = ScopeId(index as u32);
-            let cfg = cfg::build(tree, &scopes, scope, &mut names);
+            let cfg = builder.build(scope);
             let ssa = if scope == ScopeId::MODULE {
                 OnceLock::from(ssa::build(tree, &cfg))
             } else {
@@ -217,6 +217,7 @@ pub(super) fn module_table_with_scopes(
             }
         })
         .collect::<Vec<_>>();
+    let names = builder.into_names();
     let resolution = Resolution::build(tree, &scopes, &names, &graphs);
     let (owners, star_import_origins) = owners(tree, &scopes);
     ModuleTable {

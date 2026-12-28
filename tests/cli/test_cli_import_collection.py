@@ -26772,12 +26772,15 @@ def _real_frontend_fake_backend(
     project: Path,
     cache_root: Path,
     workers: int,
-    records: list[dict[str, object]],
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
-) -> Iterator[None]:
+    *,
+    observe: Callable[[dict[str, Any], FunctionDigests], dict[str, object]]
+    | None = None,
+) -> Iterator[list[dict[str, object]]]:
     """Share the session's admitted compiler, keeping each build's records private."""
     from molt.default_paths import syntax_facts_store_root
-    from tests.determinism.test_ir_determinism import _executable_ir_record
+
+    records: list[dict[str, object]] = []
 
     producer = replace(host_syntax_facts, store=syntax_facts_store_root(cache_root))
     backend_bin = project / "fixture-backend"
@@ -26827,22 +26830,22 @@ def _real_frontend_fake_backend(
 
         def capture(**kwargs):
             result = prepare(**kwargs)
+            if observe is None:
+                return result
             # Observe the real final CLI IR and actual cache authority, including
             # on a warm backend hit. No test-side IR sorting or fake frontend.
-            record = _executable_ir_record(
-                kwargs["ir"], function_digests=kwargs["function_digests"]
-            )
+            record = observe(kwargs["ir"], kwargs["function_digests"])
             record["actual_cache_key"] = result.cache_key
             record["actual_function_cache_key"] = result.function_cache_key
-            assert record["actual_cache_key"]
+            assert record["actual_cache_key"] and record["actual_function_cache_key"]
             records.append(record)
             return result
 
         patch.setattr(cli_backend_cache_setup, "_prepare_backend_cache_setup", capture)
-        yield
+        yield records
 
 
-def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, object]:
+def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, Any]:
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
         result = cli_build_command.build(
@@ -26860,65 +26863,107 @@ def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, 
     return json.loads(stdout.getvalue())["data"]["compile_diagnostics"]
 
 
+def _assert_lowering_owners(
+    diagnostics: Mapping[str, Any],
+    *,
+    workers: int,
+    required_rust: set[str],
+    misses: set[str] | frozenset[str] = frozenset(),
+    hits: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Account for every module once. Only Python workers observe a cache."""
+    frontend = diagnostics["frontend_parallel"]
+    assert frontend["workers"] == workers
+    assert frontend["enabled"] is (workers > 0)
+    digests = frontend["rust_module_initializer_digests"]
+    assert required_rust <= set(digests), (
+        f"missing Rust owners {required_rust - set(digests)}"
+    )
+    assert sorted(frontend["rust_module_initializer_owners"]) == sorted(digests)
+    counts = frontend["rust_module_initializer_source_lowering"]
+    assert set(counts) == set(digests)
+    for name, digest in digests.items():
+        assert len(bytes.fromhex(digest)) == 32, (
+            f"invalid initializer digest for {name}"
+        )
+        assert counts[name]["rust_module_initializers"] == 1, name
+        assert counts[name]["rust_initializer_source_reparses"] == 0, name
+
+    python_modules = misses | hits
+    assert not misses & hits and not python_modules.intersection(digests)
+    expected = dict.fromkeys(digests, "rust_module_initializer")
+    expected.update(dict.fromkeys(misses, "parallel" if workers else "serial_disabled"))
+    expected.update(
+        dict.fromkeys(hits, "parallel_cache_hit" if workers else "serial_cache_hit")
+    )
+    rows = frontend["worker_timings"]
+    actual = {row["module"]: row["mode"] for row in rows}
+    assert len(actual) == len(rows), "duplicate module lowering"
+    _assert_same_fields(expected, actual, "module lowering owner or cache mode")
+
+    lowering = frontend["source_lowering"]
+    assert lowering["cached_modules"] == len(hits)
+    if not misses:
+        assert lowering.get("python_modules_visited", 0) == 0
+    if python_modules:
+        cache = diagnostics["frontend_lowering_cache"]
+        assert cache["observed"] == len(python_modules)
+        assert cache["hits"] == len(hits) and cache["misses"] == len(misses)
+    else:
+        assert "frontend_lowering_cache" not in diagnostics, (
+            "unexpected Python lowering"
+        )
+    return digests
+
+
+def _assert_same_fields(
+    first: Mapping[str, object], second: Mapping[str, object], context: str
+) -> None:
+    """Identify a changed module or wire format without dumping the entire IR."""
+    changed = set(first) ^ set(second)
+    changed.update(k for k in first.keys() & second.keys() if first[k] != second[k])
+    assert not changed, f"{context} differs in {sorted(changed)}"
+
+
 def _capture_hashseed_cli_builds(
     project: Path,
     cache_root: Path,
     workers: int,
     output: str,
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
+    mixed: bool,
 ) -> dict[str, object]:
     """Real CLI/frontend/cache inputs; replace only native artifact production."""
-    records: list[dict[str, object]] = []
+    from tests.determinism.test_ir_determinism import _executable_ir_record
+
+    def observe(ir: dict[str, Any], digests: FunctionDigests) -> dict[str, object]:
+        return _executable_ir_record(ir, function_digests=digests)
+
     with _real_frontend_fake_backend(
-        project, cache_root, workers, records, host_syntax_facts
-    ):
-        diagnostics = [
-            _cli_build_diagnostics(project, "main.py", output)
-            for _generation in ("cold", "warm")
-        ]
-    for generation in diagnostics:
-        parallel = generation["frontend_parallel"]
-        assert parallel["workers"] == workers
-        assert parallel["enabled"] is (workers > 0)
+        project, cache_root, workers, host_syntax_facts, observe=observe
+    ) as records:
+        cold = _cli_build_diagnostics(project, "main.py", output)
+        warm = _cli_build_diagnostics(project, "main.py", output)
     assert len(records) == 2
-    assert records[0] == records[1], (
-        "warm frontend hydration changed emitted IR/cache identity"
+    _assert_same_fields(records[0], records[1], "cold and warm CLI output")
+    leaves = {"alpha", "beta"} if mixed else set()
+    required = {"__future__", "main", "alpha", "beta"} - leaves
+    initializers = _assert_lowering_owners(
+        cold, workers=workers, required_rust=required, misses=leaves
     )
-    assert diagnostics[1]["frontend_lowering_cache"]["hits"] > 0
-    if workers:
-        assert diagnostics[0]["frontend_parallel"]["enabled"] is True
-        assert any(
-            row["mode"] == "parallel_cache_hit"
-            for row in diagnostics[1]["frontend_parallel"]["worker_timings"]
-        )
-    return {
-        "records": records,
-        "warm_hits": diagnostics[1]["frontend_lowering_cache"]["hits"],
-    }
-
-
-def _assert_reused_rust_initializers(
-    first: dict[str, Any], second: dict[str, Any], expected: set[str]
-) -> None:
-    digests = first["rust_module_initializer_digests"]
-    assert set(digests) == expected
-    assert digests == second["rust_module_initializer_digests"]
-    for frontend in (first, second):
-        counts = frontend["rust_module_initializer_source_lowering"]
-        assert {
-            name: row["rust_module_initializers"] for name, row in counts.items()
-        } == dict.fromkeys(expected, 1)
-        assert sorted(
-            row["module"]
-            for row in frontend["worker_timings"]
-            if row["mode"] == "rust_module_initializer"
-        ) == sorted(expected)
+    reused = _assert_lowering_owners(
+        warm, workers=workers, required_rust=required, hits=leaves
+    )
+    _assert_same_fields(initializers, reused, "cold and warm initializer identity")
+    return {"record": records[0], "initializers": initializers}
 
 
 @pytest.mark.slow
 @pytest.mark.long_pole
+@pytest.mark.parametrize("mixed", [False, True], ids=["rust", "mixed"])
 def test_programs_share_the_lowered_form_of_every_imported_module(
     tmp_path: Path,
+    mixed: bool,
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> None:
     # The entry's name once entered every module's lowering identity, so each
@@ -26929,31 +26974,50 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
     (project / "shared.py").write_text(
         "def value():\n    return 41 + 1\n", encoding="utf-8"
     )
-    for name in ("first", "second"):
-        (project / f"{name}.py").write_text(
-            "import shared\nprint(shared.value())\n", encoding="utf-8"
+    entry_text = "import shared\nprint(shared.value())\n"
+    if mixed:
+        # Non-annotation future features require the Python worker. Keep a
+        # Rust-owned shared dependency underneath two real cache consumers.
+        for name in ("left", "right"):
+            (project / f"{name}.py").write_text(
+                "from __future__ import division\nimport shared\nvalue = shared.value()\n",
+                encoding="utf-8",
+            )
+        entry_text = (
+            "from __future__ import division\nimport left\nimport right\n"
+            "print(left.value + right.value)\n"
         )
-    with _real_frontend_fake_backend(
-        project, tmp_path / "cache", 0, [], host_syntax_facts
-    ):
-        first = _cli_build_diagnostics(project, "first.py", "first.o")
-        second = _cli_build_diagnostics(project, "second.py", "second.o")
-    for generation in (first, second):
-        assert generation["frontend_parallel"]["workers"] == 0
-        assert generation["frontend_parallel"]["enabled"] is False
-    cold, warm = first["frontend_lowering_cache"], second["frontend_lowering_cache"]
-    assert cold["hits"] == 0 and cold["observed"] == warm["observed"] > 2
-    assert warm["hits"] == warm["observed"] - 1
-    first_frontend = first["frontend_parallel"]
-    second_frontend = second["frontend_parallel"]
-    _assert_reused_rust_initializers(
-        first_frontend, second_frontend, {"__future__", "shared"}
-    )
-    assert [
-        row["module"]
-        for row in second_frontend["worker_timings"]
-        if row["mode"] not in {"serial_cache_hit", "rust_module_initializer"}
-    ] == ["second"]
+    for name in ("first", "second"):
+        (project / f"{name}.py").write_text(entry_text, encoding="utf-8")
+    shared = {"__future__", "shared"}
+    imports = {"left", "right"} if mixed else set()
+    with _real_frontend_fake_backend(project, tmp_path / "cache", 0, host_syntax_facts):
+        first = _assert_lowering_owners(
+            _cli_build_diagnostics(project, "first.py", "first.o"),
+            workers=0,
+            required_rust=shared if mixed else shared | {"first"},
+            misses=imports | {"first"} if mixed else set(),
+        )
+        second = _assert_lowering_owners(
+            _cli_build_diagnostics(project, "second.py", "second.o"),
+            workers=0,
+            required_rust=shared if mixed else shared | {"second"},
+            misses={"second"} if mixed else set(),
+            hits=imports,
+        )
+        _assert_same_fields(
+            {k: v for k, v in first.items() if k != "first"},
+            {k: v for k, v in second.items() if k != "second"},
+            "shared initializer identity across entry points",
+        )
+        if mixed:
+            repeat = _assert_lowering_owners(
+                _cli_build_diagnostics(project, "second.py", "repeat.o"),
+                workers=0,
+                required_rust=shared,
+                hits=imports | {"second"},
+            )
+            _assert_same_fields(second, repeat, "repeated initializer identity")
 
 
 @pytest.mark.slow
@@ -26971,33 +27035,57 @@ def test_warm_module_products_reuse_serialized_ir(
         "from collections import ChainMap\nprint(ChainMap({'x': 42})['x'])\n",
         encoding="utf-8",
     )
-    records: list[dict[str, object]] = []
-    with _real_frontend_fake_backend(
-        project, tmp_path / "cache", workers, records, host_syntax_facts
+    # Compare the bytes the CLI sends, including the full lease. Keeping two
+    # base64 copies of every serialization in pytest used over 18 GiB here.
+    import filecmp
+    import tempfile
+
+    def observe(ir: dict[str, Any], digests: FunctionDigests) -> dict[str, object]:
+        assert ir["functions"] and any(fn.get("ops") for fn in ir["functions"])
+        for view in ("lease", "json"):
+            path = Path(directory) / f"{view}-{len(records)}"
+            if view == "lease":
+                with path.open("wb") as binary:
+                    BackendIrProgram(ir, digests).write(binary)
+            else:
+                with path.open("w", encoding="utf-8", newline="") as text:
+                    CACHE_KEYS._write_backend_ir_text(text, ir)
+            assert path.stat().st_size > 0
+            if records:
+                reference = path.with_name(f"{view}-0")
+                assert filecmp.cmp(reference, path, shallow=False), (
+                    f"cold and warm {view} differ "
+                    f"({reference.stat().st_size} and {path.stat().st_size} bytes)"
+                )
+                path.unlink()
+                reference.unlink()
+        # The product identifies the payload by header and ordered body digests.
+        # Re-encoding all functions in one Python JSON string adds another 2.4 GB.
+        payload = CACHE_KEYS._cache_backend_payload_ir(ir)
+        return {"cache_digest": CACHE_KEYS._cache_payload_digest(payload, digests)}
+
+    with (
+        tempfile.TemporaryDirectory(dir=tmp_path) as directory,
+        _real_frontend_fake_backend(
+            project, tmp_path / "cache", workers, host_syntax_facts, observe=observe
+        ) as records,
     ):
         cold = _cli_build_diagnostics(project, "main.py", "program.o")
-
         warm = _cli_build_diagnostics(project, "main.py", "program.o")
-    assert len(records) == 2 and records[0] == records[1]
-    cache = warm["frontend_lowering_cache"]
-    assert cache["observed"] > 2 and cache["hits"] == cache["observed"]
-    cold_frontend = cold["frontend_parallel"]
-    warm_frontend = warm["frontend_parallel"]
-    _assert_reused_rust_initializers(
-        cold_frontend,
-        warm_frontend,
-        {"__future__", "importlib._bootstrap_external", "operator"},
-    )
-    modes = {
-        row["mode"]
-        for row in warm_frontend["worker_timings"]
-        if row["mode"] != "rust_module_initializer"
+    assert len(records) == 2
+    _assert_same_fields(records[0], records[1], "cold and warm cache identity")
+    required = {
+        "main",
+        "collections",
+        "__future__",
+        "importlib._bootstrap_external",
+        "operator",
     }
-    lowering = warm_frontend["source_lowering"]
-    assert lowering["cached_modules"] == cache["hits"]
-    assert lowering.get("python_modules_visited", 0) == 0
-    assert modes <= {"serial_cache_hit", "parallel_cache_hit"}
-    assert ("parallel_cache_hit" if workers else "serial_cache_hit") in modes
+    _assert_same_fields(
+        _assert_lowering_owners(cold, workers=workers, required_rust=required),
+        _assert_lowering_owners(warm, workers=workers, required_rust=required),
+        "cold and warm initializer identity",
+    )
 
 
 # Each frontend worker mode under two fixed and two independently random hash
@@ -27017,8 +27105,10 @@ _HASHSEED_BUILDS = (
 
 @pytest.mark.slow
 @pytest.mark.long_pole
+@pytest.mark.parametrize("mixed", [False, True], ids=["rust", "mixed"])
 def test_cli_cold_warm_production_bytes_and_cache_keys_ignore_hashseed(
     tmp_path: Path,
+    mixed: bool,
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> None:
     project = tmp_path / "project"
@@ -27030,16 +27120,18 @@ def test_cli_cold_warm_production_bytes_and_cache_keys_ignore_hashseed(
         "import beta\nimport alpha\nprint(alpha.VALUE + beta.compute(4))\n",
         encoding="utf-8",
     )
+    prefix = "from __future__ import division\n" if mixed else ""
     (project / "alpha.py").write_text(
-        "LEFT, RIGHT, *TAIL = [1, 2, 3, 4]\nVALUE = LEFT + RIGHT + TAIL[0]\n",
+        prefix + "LEFT, RIGHT, *TAIL = [1, 2, 3, 4]\nVALUE = LEFT + RIGHT + TAIL[0]\n",
         encoding="utf-8",
     )
     (project / "beta.py").write_text(
-        "def compute(limit):\n    return sum([value := item * 2 for item in range(limit)])\n",
+        prefix
+        + "def compute(limit):\n    return sum([value := item * 2 for item in range(limit)])\n",
         encoding="utf-8",
     )
 
-    def build(index: int) -> tuple[object, ...]:
+    def build(index: int) -> dict[str, dict[str, object]]:
         workers, seed = _HASHSEED_BUILDS[index]
         cache = tmp_path / f"cache-{index}"
         # Fresh interpreters inherit pytest's isolated storage and Cargo
@@ -27057,7 +27149,7 @@ producer = SyntaxFactsProducer(
     cache_compiler_fingerprint={host_syntax_facts.cache_compiler_fingerprint!r},
 )
 print(json.dumps(_capture_hashseed_cli_builds(
-    Path({str(project)!r}), Path({str(cache)!r}), {workers}, "output-{index}.o", producer
+    Path({str(project)!r}), Path({str(cache)!r}), {workers}, "output-{index}.o", producer, {mixed!r}
 )))
 """
         completed = run_cli_test_process(
@@ -27070,15 +27162,18 @@ print(json.dumps(_capture_hashseed_cli_builds(
         )
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout.strip()
-        result = json.loads(completed.stdout)
-        assert result["warm_hits"] > 0
-        return (workers, seed, result["records"])
+        return json.loads(completed.stdout)
 
     first = build(0)
     with ThreadPoolExecutor(max_workers=3) as executor:
         rest = list(executor.map(build, range(1, len(_HASHSEED_BUILDS))))
-    differing = [record[:2] for record in rest if record[2] != first[2]]
-    assert not differing, f"builds differ from {first[:2]}: {differing}"
+    for (workers, seed), result in zip(_HASHSEED_BUILDS[1:], rest, strict=True):
+        for field in ("initializers", "record"):
+            _assert_same_fields(
+                first[field],
+                result[field],
+                f"{field} with {workers} workers and seed {seed}",
+            )
 
 
 def test_frontend_semantic_fingerprint_ignores_hashseed(tmp_path: Path) -> None:

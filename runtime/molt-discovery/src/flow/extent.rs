@@ -11,6 +11,7 @@ use ruff_python_ast::{CmpOp, UnaryOp};
 use super::{Literal, NONE, Names};
 use crate::catalog_generated::SyntaxMember;
 use crate::closed_world::program::ProgramSource;
+use crate::closed_world::scan::CompilerImport;
 use crate::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use crate::lexical;
 use crate::symtable::BindingId;
@@ -85,6 +86,15 @@ impl Run {
     pub fn range(self) -> std::ops::Range<usize> {
         self.start as usize..(self.start + self.length) as usize
     }
+}
+
+/// What an eager from-import reads before writing its ordinary binding.
+/// Each name is an id in the same table as the rest of this extent.
+#[derive(Clone, Copy, Debug)]
+pub enum FromSource {
+    Registry { name: u32, level: u32, member: u32 },
+    Native(u32),
+    Inert,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -179,9 +189,7 @@ pub enum Op {
         dst: u32,
     },
     ImportFrom {
-        name: u32,
-        level: u32,
-        member: u32,
+        source: FromSource,
         dst: u32,
     },
     /// A `lazy` statement of the module: the import runs when code reads
@@ -237,6 +245,33 @@ pub enum Site {
     Class(u32),
     /// A display, generator or argument pack, with the native type's name.
     Container(u32, Run),
+    /// A fixed-length immutable sequence, including the empty tuple.
+    Tuple(u32, Run),
+    /// The first element is known, but a spread can change the length.
+    TupleHead(u32, Run),
+    /// A dictionary display with adjacent key and value operands.
+    Pairs(u32, Run),
+    /// A tuple of surplus positional arguments.
+    Args(u32),
+    /// A dictionary of surplus keywords, owned by this local function.
+    Kwargs(u32, u32),
+}
+
+impl Site {
+    /// An empty mapping can still acquire named entries through later stores.
+    pub(super) fn initial(self) -> Option<Run> {
+        match self {
+            Self::Container(_, initial) if initial.length != 0 => Some(initial),
+            Self::Tuple(_, initial) | Self::TupleHead(_, initial) | Self::Pairs(_, initial) => {
+                Some(initial)
+            }
+            Self::Args(_)
+            | Self::Kwargs(..)
+            | Self::Container(..)
+            | Self::Class(_)
+            | Self::Function(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -260,6 +295,12 @@ pub struct Function {
     pub annotations: u32,
     pub module_level: bool,
     pub frame: u32,
+}
+
+impl Function {
+    pub(super) fn named_parameters(&self) -> &[(u32, u32)] {
+        &self.parameters[self.positional_only as usize..]
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -391,7 +432,7 @@ pub(super) fn build(source: &ProgramSource, names: &mut Names) -> Extent {
     builder.finish()
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     fn finish(mut self) -> Extent {
         self.ops.sort_by_key(|row| row.0);
         self.out.regions = Vec::with_capacity(self.region_count as usize + 1);
@@ -468,6 +509,10 @@ impl Builder<'_> {
     }
 
     fn container(&mut self, kind: &str, parts: &[u32]) -> u32 {
+        self.allocate_container(kind, parts, Site::Container)
+    }
+
+    fn allocate_container(&mut self, kind: &str, parts: &[u32], site: fn(u32, Run) -> Site) -> u32 {
         let kind = self.names.id(kind);
         // Construction stores directly into fresh storage. Key protocols
         // for sets and mappings are modeled at their own expression sites.
@@ -476,7 +521,7 @@ impl Builder<'_> {
             length: parts.len() as u32,
         };
         self.out.elements.extend_from_slice(parts);
-        let object = self.site(Site::Container(kind, initial));
+        let object = self.site(site(kind, initial));
         let dst = self.value();
         self.emit(Op::Object { dst, object });
         dst
@@ -794,20 +839,71 @@ impl Builder<'_> {
         dst
     }
 
-    fn passed(&mut self, args: &[NodeId], keywords: &[NodeId]) -> Vec<Argument> {
-        let mut rows = Vec::new();
-        for &argument in args {
-            rows.push(match self.tree.node(argument) {
-                Node::Starred { value, .. } => (Pass::Star, self.expression(*value)),
-                _ => (Pass::Positional, self.expression(argument)),
-            });
+    /// String literal keys cannot run user code. Replacements retain the
+    /// first insertion position and the last value. Evaluate every value
+    /// in source order, including ones that will be overwritten.
+    fn literal_fields(
+        &mut self,
+        keys: &[Option<NodeId>],
+        values: &[NodeId],
+    ) -> Option<indexmap::IndexMap<&'a str, (NodeId, u32)>> {
+        let tree = self.tree;
+        let spelling = |key: Option<NodeId>| match tree.node(key?) {
+            Node::Constant { value } => value.as_str(),
+            _ => None,
+        };
+        if !keys.iter().all(|&key| spelling(key).is_some()) {
+            return None;
         }
+        let mut fields = indexmap::IndexMap::with_capacity(keys.len());
+        for (&key, &item) in keys.iter().zip(values) {
+            let name = spelling(key).expect("literal field");
+            fields.insert(name, (key.expect("literal key"), self.expression(item)));
+        }
+        Some(fields)
+    }
+
+    /// Preserve positions and literal keywords of fixed-size argument
+    /// displays before container flow joins their contents. A spread
+    /// inside a display runs its own protocol at its own source site.
+    fn passed(&mut self, args: &[NodeId], keywords: &[NodeId]) -> Vec<Argument> {
+        let mut rows = Vec::with_capacity(args.len() + keywords.len());
+        for &argument in args {
+            let Node::Starred { value, .. } = self.tree.node(argument) else {
+                rows.push((Pass::Positional, self.expression(argument)));
+                continue;
+            };
+            if let Node::Tuple { elts, .. } | Node::List { elts, .. } = self.tree.node(*value)
+                && !elts
+                    .iter()
+                    .any(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
+            {
+                for &item in elts {
+                    rows.push((Pass::Positional, self.expression(item)));
+                }
+            } else {
+                rows.push((Pass::Star, self.expression(*value)));
+            }
+        }
+        let tree = self.tree;
         for &keyword in keywords {
-            if let Node::Keyword { arg, value } = self.tree.node(keyword) {
-                let pass = arg
-                    .as_deref()
-                    .map_or(Pass::Mapping, |arg| Pass::Keyword(self.names.id(arg)));
-                rows.push((pass, self.expression(*value)));
+            let Node::Keyword { arg, value } = tree.node(keyword) else {
+                continue;
+            };
+            if let Some(name) = arg {
+                rows.push((Pass::Keyword(self.names.id(name)), self.expression(*value)));
+                continue;
+            }
+            if let Node::Dict { keys, values } = tree.node(*value)
+                && let Some(fields) = self.literal_fields(keys, values)
+            {
+                rows.extend(
+                    fields
+                        .into_iter()
+                        .map(|(key, (_, value))| (Pass::Keyword(self.names.id(key)), value)),
+                );
+            } else {
+                rows.push((Pass::Mapping, self.expression(*value)));
             }
         }
         rows
@@ -1104,6 +1200,7 @@ impl Builder<'_> {
                 level,
                 is_lazy,
             } => {
+                let provider = CompilerImport::of(tree.node(node));
                 let name = self.names.id(module.as_deref().unwrap_or(""));
                 for &alias in names {
                     let Node::Alias { name: member, .. } = tree.node(alias) else {
@@ -1116,8 +1213,8 @@ impl Builder<'_> {
                         });
                         continue;
                     }
-                    let member = self.names.id(member);
                     if *is_lazy {
+                        let member = self.names.id(member);
                         let binding = self.names.id(tree.import_binding(alias));
                         self.emit(Op::ImportLazy {
                             binding,
@@ -1128,13 +1225,19 @@ impl Builder<'_> {
                         });
                         continue;
                     }
+                    let source = match provider {
+                        Some(provider) => match provider.callable(member) {
+                            Some(binding) => FromSource::Native(self.names.id(binding.symbol)),
+                            None => FromSource::Inert,
+                        },
+                        None => FromSource::Registry {
+                            name,
+                            level: *level,
+                            member: self.names.id(member),
+                        },
+                    };
                     let dst = self.value();
-                    self.emit(Op::ImportFrom {
-                        name,
-                        level: *level,
-                        member,
-                        dst,
-                    });
+                    self.emit(Op::ImportFrom { source, dst });
                     self.write(alias, tree.import_binding(alias), dst);
                 }
             }
@@ -1345,16 +1448,13 @@ impl Builder<'_> {
         let tuple = self.names.id("tuple");
         let dict = self.names.id("dict");
         let star = match vararg {
-            Some(node) => (
-                parameter(self, *node).1,
-                self.site(Site::Container(tuple, Run::default())),
-            ),
+            Some(node) => (parameter(self, *node).1, self.site(Site::Args(tuple))),
             None => (NONE, NONE),
         };
         let mapping = match kwarg {
             Some(node) => (
                 parameter(self, *node).1,
-                self.site(Site::Container(dict, Run::default())),
+                self.site(Site::Kwargs(dict, self.out.functions.len() as u32)),
             ),
             None => (NONE, NONE),
         };
@@ -1861,24 +1961,36 @@ impl Builder<'_> {
             }
             Node::Dict { keys, values } => {
                 let (mut parts, mut hashed) = (Vec::new(), Vec::new());
-                for (key, &value) in keys.iter().zip(values) {
-                    let value = self.expression(value);
-                    match key {
-                        Some(key) => {
-                            let key = self.expression(*key);
-                            hashed.push(key);
-                            parts.push(key);
-                            parts.push(value);
-                        }
-                        None => {
-                            let dst = self.value();
-                            self.emit(Op::Contents { src: value, dst });
-                            self.emit(Op::Iterate { src: value, dst });
-                            parts.push(dst);
+                if let Some(fields) = self.literal_fields(keys, values) {
+                    for (key, value) in fields.into_values() {
+                        let key = self.expression(key);
+                        hashed.push(key);
+                        parts.extend([key, value]);
+                    }
+                } else {
+                    for (key, &value) in keys.iter().zip(values) {
+                        let value = self.expression(value);
+                        match key {
+                            Some(key) => {
+                                let key = self.expression(*key);
+                                hashed.push(key);
+                                parts.push(key);
+                                parts.push(value);
+                            }
+                            None => {
+                                let dst = self.value();
+                                self.emit(Op::Contents { src: value, dst });
+                                self.emit(Op::Iterate { src: value, dst });
+                                parts.push(dst);
+                            }
                         }
                     }
                 }
-                let table = self.container("dict", &parts);
+                let table = if keys.iter().all(Option::is_some) {
+                    self.allocate_container("dict", &parts, Site::Pairs)
+                } else {
+                    self.container("dict", &parts)
+                };
                 self.hashed(&hashed, table);
                 table
             }
@@ -1889,7 +2001,18 @@ impl Builder<'_> {
                 table
             }
             Node::List { elts, .. } => self.display("list", elts),
-            Node::Tuple { elts, .. } => self.display("tuple", elts),
+            Node::Tuple { elts, .. } => {
+                let site = match elts
+                    .iter()
+                    .position(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
+                {
+                    None => Site::Tuple,
+                    Some(0) => Site::Container,
+                    Some(_) => Site::TupleHead,
+                };
+                let parts = self.expressions(elts.iter().copied());
+                self.allocate_container("tuple", &parts, site)
+            }
             Node::ListComp { elt, generators } => {
                 self.comprehension(node, "list", &[*elt], generators)
             }

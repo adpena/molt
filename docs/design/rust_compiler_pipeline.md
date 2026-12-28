@@ -771,6 +771,157 @@ writers or roots. Compare [semi-naive evaluation](https://arxiv.org/abs/2105.144
 and [rustc query validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
 (MIT/Apache-2.0).
 
+#### Native image measurements (HF-981, 2026-12-27)
+
+Compare the combined changes with `2bbfefff9e` on macOS arm64 using
+`release-fast` builds of `molt-backend --image`. Both read the same
+3.15.2 library and runtime callable inventory. Each process gets a fresh
+destination. Within each pair the helper starts with a fresh cache,
+runs unchanged and then changes a sibling's value from 42 to 47. A
+defining-scope closure then runs twice with that cache. Cache hits must
+report a cached object. Fresh compilations must identify the running
+compiler process. Compare object bytes and all other answer fields except
+timing and memory. The edit must change the object.
+
+The scanner, binding inventories, namespace summaries, value solver and module
+initializer now ask `CompilerImport::of` for the same generated binding.
+An eager, absolute member import can supply a runtime callable or an
+inert value directly. Activation writes the original destination. A
+registry import, including an actual import of the enclosing module,
+retains the ordinary lookup, parent-package and hook obligations.
+
+Keep acquiring a callable separate from invoking it. A callable can be
+discarded, passed on, invoked or escape to unseen code. Only activation
+creates the value. A call or escape demands the callable's runtime roots.
+The generated acquisition identities cover both source and native
+functions. The optional contract can also return `None` after a name
+arrives. This distinction is observable when fetching a provider would fail.
+
+The native helper build that imports the running module and a sibling
+reached six modules instead of seven. It emitted 102 functions instead
+of 113, 13,997 operations instead of 16,596 and 100 code slots instead
+of 111. The arm64 object shrank from 1,602,720 to 1,344,792 bytes.
+This comparison uses the native image request with a pinned runtime
+symbol inventory. It covers neither installer startup nor Wasm.
+
+Eight linked cases per build agreed with CPython 3.15.2, including both
+helper results, a computed literal import, a closure, an inline cell,
+a class-private name, sum and Fibonacci. The command above measures
+through object publication. Linking and execution were separate checks.
+An earlier comparison during concurrent builds gave cold medians of
+957 and 1,028 ms, unchanged 84 and 74 ms, edited 363 and 243 ms over
+nine pairs. A repeat balanced which build ran first across 16 pairs.
+Cold wall time went from 722 to 575 ms, unchanged from 71 to 65 ms and
+edited from 223 to 188 ms. The corresponding median child CPU times
+were 1,069 to 866 ms, 69 to 63 ms and 309 to 257 ms. The closure went
+from 303 to 262 ms and its repeat from 75 to 69 ms of wall time. The
+shared host precludes a release speed claim.
+
+After integrating direct assembly, a fresh comparison of `f858b106b5`
+with `3b719a199b` used 16 balanced pairs after warmup. This pair predates
+the final refinement of [forwarded arguments](discovery_value_flow.md#call-operands-and-provider-demand-hf-981-2026-12-27). The table gives medians in ms. All
+eight objects in each build matched their respective versions before the
+merge byte for byte. The four refusal probes also reproduced their
+respective answers, excluding timing and memory.
+
+| Native request | Wall before | Wall after | Child CPU before | Child CPU after |
+| --- | ---: | ---: | ---: | ---: |
+| Cold helper | 622.80 | 495.25 | 944.96 | 768.37 |
+| Same source, reused object | 54.61 | 50.45 | 52.64 | 48.64 |
+| Edited helper | 191.16 | 155.06 | 275.45 | 227.54 |
+| Closure after helper | 262.96 | 222.45 | 400.42 | 348.72 |
+| Repeated closure | 56.99 | 52.66 | 55.05 | 50.80 |
+
+The two larger probes still refused publication. `import functools` reached
+419 modules and the SQLGlot 30.24.0 pipeline reached 503. Their required
+diagnostics fell from 649 to 648 and 676 to 675. The one removed export
+diagnostic in both was at CPython's `doctest.py:228`. Passing a dictionary
+to `DocFileTest` had supplied the key spelling `package` as a possible
+module name. Restoring the aggregate input reproduced the diagnostic.
+The unresolved target at the same call remains. The regression
+`only_the_bound_keyword_value_can_name_the_import` requires the actual
+module and rejects both the key and an unrelated value in both work orders.
+Absent-name counts changed from 1,331 to 1,326 and 1,427 to 1,390.
+These are resolver candidates, separate from the required diagnostics.
+At matching cause, module and source span, the full traces added no sites.
+Besides the export change, they removed one open and one native observation
+per direct provider import at 46 and 47 sites respectively.
+
+Against `2bbfefff9e`, seven shuffled pairs per probe after warmup gave
+the following medians.
+The backend reports the highest stage peak in KiB. These times end at
+refusal. The installed CLI, linked Wasm and flagship execution goals remain
+open.
+
+| Probe | Wall time before and after | Peak KiB before and after |
+| --- | ---: | ---: |
+| `import functools` | 1,556 and 1,398 ms | 749,104 and 640,448 |
+| SQLGlot pipeline | 2,873 and 2,385 ms | 1,175,840 and 976,368 |
+
+#### Rust initializer ownership and image admission (HF-981, HF-1487, 2026-12-27)
+
+The Python driver can issue every module initializer to Rust while the
+standalone Rust compiler still refuses the same source. Measure both.
+
+* In the CLI test with the real frontend and a stand-in backend, the two
+  entry points shared five initializer digests. The hash-seed program had
+  seven Rust owners. In the `ChainMap` program the cold and warm builds
+  each had 388 Rust initializers and zero initializer source reparses.
+  No Python lowering cache observation exists for these inputs. Equal
+  digests establish identity. They do not show that lowering was skipped.
+* Require one initializer per Rust owner, matching worker records and
+  digests, and no Python workers on these inputs. Exercise Python cache
+  hits separately with non-annotation future imports. Compare the binary
+  lease and streamed JSON byte for byte, along with the payload digest
+  and both cache keys. The large case has 12,888 functions and writes
+  2.40 GB of JSON and 1.75 GB of binary data per build. Compare one
+  representation at a time. The smaller cases retain all four byte
+  comparisons across hash seeds and worker counts.
+* With `molt-backend --image`, both `f858b106b5` and `413eae763e` produced
+  linked native programs for hello, the shared import and the hash-seed
+  source. Their stdout matched CPython 3.15.2 (`hello`, `42`, `18`).
+  The latter compiler admitted five, six and seven modules respectively.
+  This exercises direct native compilation. The installed driver and
+  linked Wasm still need separate qualification.
+
+On `413eae763e` the 419-module `ChainMap` image stopped at the same 648
+import refusals as `import functools`. All 648 also occur in the 503-module
+SQLGlot image, matching by cause, module and source span with multiplicity.
+SQLGlot adds 21 export and six target refusals.
+
+| Shared cause | Operations | Distinct source spans |
+| --- | ---: | ---: |
+| Relative package anchor | 553 | 405 |
+| Export | 57 | 57 |
+| Target | 38 | 38 |
+
+The first question at those 405 statements in 104 modules is which writes
+can change the package that resolves the import. A known child alone
+cannot answer it. In the [package write fixture](../../tests/harness/corpus/fixtures/discovery/package_store_pkg/first/entry.py),
+line 3 imports the same spelling throughout. With line 1 removed, present
+and removed again, CPython 3.15.2 printed `first`, `second`, `first`.
+The Rust image visited 9, 11 and 9 modules. It refused the anchor at
+line 3 each time and emitted no object.
+
+Derive [writer and premise facts in the solver](discovery_value_flow.md#the-four-kinds-are-not-all-reads)
+from loader initialization through reachable stores and native effects.
+Resolve cycles together. A consumer records the facts it actually used.
+If an edit leaves an answer unchanged, stop at that consumer. If it changes
+an import, revisit the affected bindings, bodies, objects and link inputs.
+Keep the source span and cause for an unknown writer. Never publish an
+object on that path. Check both work orders against a fresh solve and
+compare the linked output with CPython after each edit.
+
+Judge a representation by the work it removes across the whole build.
+A no-change hit should return the verified product before opening the
+graph. A leaf edit should read only the dependency columns it needs.
+On a cold build include the cost of constructing those columns, retained
+memory, bytes crossing process boundaries, link time and guest performance.
+Count full IR materializations separately from the test's byte comparisons.
+Recount refusals on all three images and name the last completed stage.
+The table counts import operations before judgment. Later stages can still
+expose additional root refusals.
+
 #### Corpus work and completeness
 
 On molt-linux `c44be71f2b` (`bedb594e`) verified 65,540 of 153,750 module
@@ -2972,13 +3123,14 @@ second resolver.
    interner would make the tree's numbers depend on interning order, so a
    resident tree could not be reused in the next build. Two types carry the
    two domains, and rustc refuses to compare them:
-   - `LocalSymbol(u32)`, one table per module. The table exists today:
-     `ModuleTable.names` (`cfg::Names`), filled by `module_table_with_scopes`
-     while it builds each scope's CFG, and immutable afterwards. That is
-     the boundary where every identifier, attribute and keyword selector of
-     the module is interned, once per occurrence. It becomes `LocalSymbol`
-     instead of `Id<Box<str>>`.
-   - `Symbol(u32)`, one domain per build. The catalog generator pre-seeds
+   - `LocalSymbol(u32)` belongs to its source table. Lexical analysis
+     records the mangled identifier once for the occurrence and reuses
+     its ID for definition, classification and storage. The CFG builder
+     fills a separate `ModuleTable.names` in evaluation order. A temporary
+     relocation owned by `cfg::ModuleGraphs` maps lexical IDs to graph IDs
+     on first use. Captures carry lexical IDs from their actual bindings.
+     An event's reported location alone cannot identify its variable.
+   - `Symbol(u32)`, one domain per build. The catalog generator reserves
      `[0, K)` with every catalogued spelling: builtin names, the member
      names of each catalog column, and the names the language fixes. Each
      is a generated constant (`sym::POP`, `sym::SUPER`,
@@ -2987,11 +3139,12 @@ second resolver.
      take ids from `K` in the build's join order. A change of `K` or of a
      catalog spelling changes the compiler fingerprint, which invalidates
      resident trees.
-   - The one conversion is the relocation. When a module joins a build,
-     the program interner maps the module's local table once: a
-     `Vec<Symbol>` indexed by `LocalSymbol`, one hash per distinct
-     spelling. Every later consumer converts by one array load. A
-     catalogued spelling relocates to its constant.
+   - On joining a module to a build, catalog IDs relocate to themselves.
+     Only the module's dynamic suffix needs a `Vec<Symbol>`, indexed by
+     local ID minus `K`. The generated `sym::SPELLINGS` defines the order
+     of a single lazy, immutable lookup index. A lookup can find a catalog
+     symbol before the module uses it. Only interning marks it as admitted
+     for that module's `spelled()` iterator.
    - Counters: `tree_intern` counts local interning calls and `build_join`
      counts program interner calls. Both appear in the build diagnostics.
      The demand solve holds no interner, so both stay unchanged while it
@@ -3095,9 +3248,8 @@ second resolver.
    `binds_only_definitions`, `initializer_write` and the callee of `visit_call`.
    It also covers `string_set` functions `module_binds` and `builtin`,
    in `closed_world/cfg.rs`, `occurrence`, `read`,
-   `write` and `delete`; in `symtable.rs`, `flags`, `set_flags`, `contains`,
-   `remove`, `scope`, `lookup`, the `add_def` family, `members` and
-   `module_flags`; the `method` parameter in `call_shapes.rs` and
+   `write` and `delete`. Other remaining boundaries include
+   `ModuleImports::members` in `symtable.rs`, the `method` parameter in `call_shapes.rs` and
    `builtin_shapes.rs`; and the generated `builtin_method_effect` and
    `builtin_identity`, which become arrays indexed by `Symbol`. The interner
    is the only string-to-id function, called once per identifier
@@ -3108,6 +3260,68 @@ second resolver.
    catalog code and no name table. One generated `FutureFeature` enum
    replaces the two `FUTURE_FEATURES` tables (`admission.rs:21`,
    `symtable.rs:533`).
+
+#### Lexical scope cost (HF-981, 2026-12-27)
+
+One insertion-ordered map per block holds the flags, count, scope and
+resolved access for each `LocalSymbol`. A hidden class-comprehension name
+retains access for its original occurrences. Detached annotations can
+have a declaration without a resolved scope. Spelling projections borrow
+the owning table. CPython's `Python/symtable.c` (PSF license) supplies the
+scope rules and the locked `indexmap` crate (MIT or Apache-2.0) preserves
+declaration order.
+
+The enclosing environment has a slot per symbol and an undo log. Each
+child sees exactly its ancestors' changes. A class can shadow a type
+parameter while leaving an enclosing variable visible to a method, so
+the two facts change independently. Returning restores only changed
+slots. This removes the product of parent width and sibling count from
+environment construction. Propagating actual free names, sorting new
+closure slots and producing spelling projections still cost work.
+
+On macOS arm64 against `bd5395f276`, five interleaved `release-fast`
+processes per arm after one warmup gave the following wall medians.
+`module_names_dump` includes parsing, scope analysis and output. The
+688 non-test files in the pinned 3.15.2 library went from 338 to 256 ms.
+The 3,598 differential sources went from 387 to 287 ms. Both output
+streams matched byte for byte. On a fresh-store `molt-backend --image`
+request for a local helper, binding went from 3.21 to 2.99 ms while
+total wall stayed at 201 ms. Object emission dominates this small case.
+These measurements leave installed CLI, edit and SQLGlot goals open.
+
+The [syntax comparisons](../../tests/test_molt_discovery_syntax.py) build
+only the features their examples need. `scopes_dump` reads the backend's
+production `NameOperation` decision without emitting code. The default
+build pulled in Cranelift and the native backend. Its Cargo invocation
+timed out at 300 s on Linux. On macOS arm64, omitting default features
+reduced the backend dependency graph from 212 distinct package names to
+120. Both builds produced the same 36,133,968 bytes over 4,857 sources.
+Keep the release-fast profile, source corpus and time limit fixed.
+
+#### Syntax storage and traversal (HF-981, 2026-12-27)
+
+Keep the tree's dense node arena and 32-bit child IDs. Store completed
+child lists as boxed slices. A growable list in a wide enum variant
+charges its capacity field to every node. Fixed lengths preserve direct
+indexing and avoid adding an indirection to the node itself. Building
+an initially unsized list can still require a final resize. The child
+arrays and nonempty strings still own separate allocations.
+
+On macOS arm64 with Rust 1.100, the node stride fell from 144 to 104
+bytes. The pinned 688 library files contain 842,458 nodes, saving
+32.1 MiB of aggregate node payload. Peak resident memory depends on
+which trees are live together. On the 419-module `functools` request,
+the median peak reported by the backend fell from 733 to 695 MiB
+after the lexical changes. Both versions refused the same 649 imports.
+
+Readers borrow the lists, including control-flow construction. The
+private-name visitor borrows a node exclusively while visiting its
+children and restores it in place. Annotation rewriting reuses its work
+stack. Across the 4,286 library and differential sources, all 1,860,999
+canonical nodes, positions, parents, definition names and import bindings
+matched the earlier projection. Median cumulative canonicalization fell
+from 113 to 36 ms across five runs per version after warmup, excluding
+parsing, symbol collection and output.
 
 #### Three kinds of spelled site
 
@@ -3188,12 +3402,15 @@ with no catalog row: callee 515 (exception classes 197, `int` 69, `bool` 45,
 
 #### Compile cost (owner: "1000x")
 
-- Per identifier occurrence: one local interner hash when the module
-  table is built. It replaces the repeated hashes and comparisons in the symtable, the scope
-  resolvers, `builtin_identity` and each `matches!`.
-- Per distinct spelling per module: one program interner hash when the
-  module joins a build. Per occurrence after that: one array load
-  through the relocation.
+- A dynamic lookup miss also probes the shared catalog. During graph
+  construction a matching lexical identifier requires interning only on
+  first graph use. Absent sites, changed canonical spellings and explicit
+  dictionary keys enter by spelling. Storage still follows the lexical
+  site. On the 4,286-source run this reduced graph interner calls from
+  923,006 to 155,332, preserving all 155,318 admitted names in order and
+  the complete sequence of blocks and events.
+- The build interns each distinct dynamic spelling once per module.
+  Subsequent uses resolve by the catalog identity or one array load.
 - Per name or attribute node: one 8-byte `Resolved`, written once.
 - Per call site: one load from `resolution`, one index into `ClassRow` or
   `MemberRow`, and one `physical_arguments` check. No string hash and no

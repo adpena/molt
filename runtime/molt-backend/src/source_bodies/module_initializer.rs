@@ -583,7 +583,7 @@ fn lower_initializer(
     let (doc, statements) = body
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
-        .unwrap_or((&Constant::None, body.as_slice()));
+        .unwrap_or((&Constant::None, body.as_ref()));
     let doc = emit.literal(doc, None);
     emit.store_module_attribute(
         &module,

@@ -2013,6 +2013,45 @@ mod tests {
     }
 
     #[test]
+    fn compiler_members_bypass_only_ordinary_absolute_provider_requests() {
+        let context = ModuleContext {
+            module_name: Some("pkg.app"),
+            is_package: false,
+        };
+        let mut policy = premise_policy(&ANY_CALLBACK_WITHOUT_STORES);
+        policy.target_minor = 15;
+        for (statement, providers) in [
+            ("from _intrinsics import require_intrinsic as f", &[][..]),
+            ("from nested._intrinsics import other as f", &[][..]),
+            (
+                "from ._intrinsics import other as f",
+                &["pkg._intrinsics", "pkg._intrinsics.other"][..],
+            ),
+            (
+                "lazy from _intrinsics import load_intrinsic as f",
+                &["_intrinsics", "_intrinsics.load_intrinsic"][..],
+            ),
+            ("import _intrinsics as f", &["_intrinsics"][..]),
+        ] {
+            let source =
+                ProgramSource::parse(&format!("{statement}\nvalue = f\n"), TargetMinor::Py315)
+                    .unwrap();
+            let inventory =
+                source.lowering_import_inventory(&context, &policy, &PolicyReadLog::default());
+            assert_eq!(
+                inventory.providers.into_iter().collect::<Vec<_>>(),
+                providers,
+                "{statement}"
+            );
+            let init = source
+                .initialization_import_inventory(&context, &policy)
+                .into_initialization();
+            assert_eq!(init.immediate, providers, "{statement}");
+            assert!(init.deferred.is_empty(), "{statement}");
+        }
+    }
+
+    #[test]
     fn explicit_lazy_files_stay_in_the_image_and_reads_force_the_initializer() {
         let source = ProgramSource::parse(
             concat!(

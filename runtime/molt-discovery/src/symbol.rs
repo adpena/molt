@@ -7,11 +7,12 @@
 //! The two types do not compare. The one conversion is a module's
 //! [`Relocation`], built once when the module joins a build.
 //!
-//! Both domains pre-seed the generated catalog (`sym::`) at ids `[0, K)`,
+//! Both domains share the generated catalog (`sym::`) at ids `[0, K)`,
 //! so a catalog spelling has the same number in every table and build. A
 //! change of the catalog changes the compiler fingerprint.
 
 use indexmap::IndexSet;
+use std::sync::LazyLock;
 
 pub use crate::catalog_generated::sym;
 
@@ -75,11 +76,36 @@ impl LocalSymbol {
     }
 }
 
-fn seeded() -> IndexSet<Box<str>> {
-    sym::SPELLINGS
-        .iter()
-        .map(|&spelling| spelling.into())
-        .collect()
+/// The immutable prefix belongs to the compiler, never to an individual
+/// module. The local suffix has the same insertion order as a seeded table.
+static CATALOG: LazyLock<IndexSet<&'static str>> =
+    LazyLock::new(|| sym::SPELLINGS.into_iter().collect());
+
+#[derive(Clone, Debug, Default)]
+struct Spellings {
+    dynamic: IndexSet<Box<str>>,
+}
+
+impl Spellings {
+    fn find(&self, spelling: &str) -> Option<usize> {
+        self.dynamic
+            .get_index_of(spelling)
+            .map(|at| sym::COUNT + at)
+            .or_else(|| CATALOG.get_index_of(spelling))
+    }
+
+    fn intern(&mut self, spelling: impl AsRef<str> + Into<Box<str>>) -> usize {
+        self.find(spelling.as_ref())
+            .unwrap_or_else(|| sym::COUNT + self.dynamic.insert_full(spelling.into()).0)
+    }
+
+    fn get(&self, index: usize) -> &str {
+        if index < sym::COUNT {
+            sym::SPELLINGS[index]
+        } else {
+            &self.dynamic[index - sym::COUNT]
+        }
+    }
 }
 
 fn id(index: usize) -> u32 {
@@ -90,7 +116,7 @@ fn id(index: usize) -> u32 {
 /// built and is immutable afterwards.
 #[derive(Clone, Debug)]
 pub struct LocalSymbols {
-    spellings: IndexSet<Box<str>>,
+    spellings: Spellings,
     /// The catalog ids this module admitted; every table holds them all.
     admitted: [bool; sym::COUNT],
     /// Interner calls: one per identifier occurrence the table admits.
@@ -100,7 +126,12 @@ pub struct LocalSymbols {
 /// Two tables are equal when they spell the same symbols at the same ids.
 impl PartialEq for LocalSymbols {
     fn eq(&self, other: &Self) -> bool {
-        self.admitted == other.admitted && self.spellings.iter().eq(other.spellings.iter())
+        self.admitted == other.admitted
+            && self
+                .spellings
+                .dynamic
+                .iter()
+                .eq(other.spellings.dynamic.iter())
     }
 }
 impl Eq for LocalSymbols {}
@@ -108,7 +139,7 @@ impl Eq for LocalSymbols {}
 impl Default for LocalSymbols {
     fn default() -> Self {
         Self {
-            spellings: seeded(),
+            spellings: Spellings::default(),
             admitted: [false; sym::COUNT],
             interned: 0,
         }
@@ -117,7 +148,7 @@ impl Default for LocalSymbols {
 
 impl LocalSymbols {
     pub fn intern(&mut self, spelling: Box<str>) -> LocalSymbol {
-        let index = self.spellings.insert_full(spelling).0;
+        let index = self.spellings.intern(spelling);
         self.admit(index)
     }
 
@@ -130,40 +161,45 @@ impl LocalSymbols {
     }
 
     pub fn intern_str(&mut self, spelling: &str) -> LocalSymbol {
-        match self.spellings.get_index_of(spelling) {
-            Some(index) => self.admit(index),
-            None => self.intern(spelling.into()),
-        }
+        let index = self.spellings.intern(spelling);
+        self.admit(index)
     }
 
     pub fn get(&self, symbol: LocalSymbol) -> &str {
-        &self.spellings[symbol.index()]
+        self.spellings.get(symbol.index())
     }
 
     /// The id of a spelling this table holds. Lookups by spelling are for
     /// spelled inputs at a boundary (a wire premise, a test).
     pub fn find(&self, spelling: &str) -> Option<LocalSymbol> {
         self.spellings
-            .get_index_of(spelling)
+            .find(spelling)
             .map(|index| LocalSymbol(id(index)))
     }
 
     /// The symbols this module admitted, with their spellings, in id
     /// order: catalog symbols it spells, then its own.
     pub fn spelled(&self) -> impl Iterator<Item = (LocalSymbol, &str)> {
-        self.spellings
+        self.admitted
             .iter()
             .enumerate()
-            .filter(|&(index, _)| self.admitted.get(index).copied().unwrap_or(true))
-            .map(|(index, spelling)| (LocalSymbol(id(index)), &**spelling))
+            .filter(|&(_, admitted)| *admitted)
+            .map(|(i, _)| (LocalSymbol(id(i)), sym::SPELLINGS[i]))
+            .chain(
+                self.spellings
+                    .dynamic
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| (LocalSymbol(id(sym::COUNT + i)), text.as_ref())),
+            )
     }
 
     pub fn len(&self) -> usize {
-        self.spellings.len()
+        sym::COUNT + self.spellings.dynamic.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.spellings.is_empty()
+        self.len() == 0
     }
 
     /// The interner calls that filled this table (`tree_intern`).
@@ -173,56 +209,37 @@ impl LocalSymbols {
 }
 
 /// One build's symbol domain.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Symbols {
-    spellings: IndexSet<Box<str>>,
+    spellings: Spellings,
     /// Interner calls (`build_join`): one per distinct spelling of each
     /// joined module, and one per spelled input at a boundary.
     joined: u64,
-}
-
-impl Default for Symbols {
-    fn default() -> Self {
-        Self {
-            spellings: seeded(),
-            joined: 0,
-        }
-    }
 }
 
 impl Symbols {
     /// The build's symbol for a spelled input.
     pub fn intern(&mut self, spelling: &str) -> Symbol {
         self.joined += 1;
-        match self.spellings.get_index_of(spelling) {
-            Some(index) => Symbol(id(index)),
-            None => Symbol(id(self.spellings.insert_full(spelling.into()).0)),
-        }
+        Symbol(id(self.spellings.intern(spelling)))
     }
 
     pub fn find(&self, spelling: &str) -> Option<Symbol> {
-        self.spellings
-            .get_index_of(spelling)
-            .map(|index| Symbol(id(index)))
+        self.spellings.find(spelling).map(|index| Symbol(id(index)))
     }
 
     pub fn get(&self, symbol: Symbol) -> &str {
-        &self.spellings[symbol.index()]
+        self.spellings.get(symbol.index())
     }
 
     /// Join one module table to this build: one interner call per
     /// distinct spelling the module holds beyond the catalog.
     pub fn join(&mut self, table: &LocalSymbols) -> Relocation {
-        let catalog = sym::SPELLINGS.len();
-        let symbols = (0..catalog)
-            .map(|index| Symbol(id(index)))
-            .chain(
-                table
-                    .spellings
-                    .iter()
-                    .skip(catalog)
-                    .map(|spelling| self.intern(spelling)),
-            )
+        let symbols = table
+            .spellings
+            .dynamic
+            .iter()
+            .map(|name| self.intern(name))
             .collect();
         Relocation { symbols }
     }
@@ -233,7 +250,7 @@ impl Symbols {
     }
 }
 
-/// One module's map from its table into a build: one array load per use.
+/// Only the module's own spellings need a relocation slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relocation {
     symbols: Vec<Symbol>,
@@ -241,11 +258,62 @@ pub struct Relocation {
 
 impl Relocation {
     pub fn symbol(&self, local: LocalSymbol) -> Symbol {
-        self.symbols[local.index()]
+        local
+            .catalog()
+            .unwrap_or_else(|| self.symbols[local.index() - sym::COUNT])
     }
 
     /// The build symbol of each local id, in local id order.
     pub fn symbols(&self) -> impl Iterator<Item = Symbol> + '_ {
-        self.symbols.iter().copied()
+        (0..sym::COUNT)
+            .map(|i| Symbol::catalog(id(i)))
+            .chain(self.symbols.iter().copied())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_lookup_does_not_admit_a_builtin_or_shift_module_names() {
+        let mut build = Symbols::default();
+        let mut left = LocalSymbols::default();
+        let mut right = LocalSymbols::default();
+        let builtin = "len";
+        let lookup = left.find(builtin).unwrap();
+        assert!(lookup.catalog().unwrap().builtin().is_some());
+        assert_eq!(left.get(lookup), builtin);
+        assert_eq!(left.spelled().count(), 0);
+        let empty = build.join(&left);
+        assert_eq!(
+            empty.symbols().map(|s| build.get(s)).collect::<Vec<_>>(),
+            sym::SPELLINGS
+        );
+        left.intern_str("first");
+        left.intern_str(builtin);
+        left.intern(builtin.into());
+        left.intern("second".into());
+        right.intern_str("second");
+        right.intern_str("first");
+        assert_eq!(
+            left.spelled().map(|(_, s)| s).collect::<Vec<_>>(),
+            [builtin, "first", "second"]
+        );
+        assert_eq!(
+            right.spelled().map(|(_, s)| s).collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+        for table in [&left, &right] {
+            let map = build.join(table);
+            assert_eq!(map.symbols().count(), table.len());
+            for (local, spelling) in table.spelled() {
+                let global = map.symbol(local);
+                assert_eq!(build.get(global), spelling);
+                assert_eq!(build.find(spelling), Some(global));
+                assert_eq!(map.symbols().nth(local.index()), Some(global));
+            }
+        }
+        assert_eq!(build.joined(), 4);
     }
 }

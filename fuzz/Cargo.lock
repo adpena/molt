@@ -541,6 +541,7 @@ name = "molt-ir"
 version = "0.1.0"
 dependencies = [
  "hashbrown",
+ "indexmap",
  "libc",
  "molt-python-identity",
  "molt-python-text",

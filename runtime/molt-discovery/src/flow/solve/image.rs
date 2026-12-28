@@ -21,7 +21,7 @@ use std::sync::Arc;
 use super::{Kind, Solver, SourceId};
 use crate::closed_world::program::ProgramSource;
 use crate::flow::extent::Op;
-use crate::flow::{IntSet, NONE, Names, STAR, sets};
+use crate::flow::{IntSet, NONE, Names, STAR};
 use crate::tree::NodeId;
 use crate::value::Scalar;
 
@@ -435,7 +435,7 @@ impl Solver<'_> {
                     };
                     let objects = |value: u32, members: &mut Vec<u32>| {
                         let value = self.root(module.value + value);
-                        sets::members(self.sets.full(value), members);
+                        self.sets.full(value).members(members);
                     };
                     let read = match extent.ops[at as usize] {
                         Op::Global { name, dst } => Some((Reference::Global, dst, name)),
@@ -944,9 +944,38 @@ mod tests {
     /// builtins, so without this empty source each read is open.
     ///
     /// The search admits `ext` only when the entry module imports it.
-    struct Program(&'static str);
+    struct Program<'a>(&'a str);
 
     const MAIN: SourceId = SourceId(0);
+
+    #[test]
+    fn cycle_candidates_are_rechecked_when_a_late_value_closes_the_path() {
+        use crate::flow::solve::{ANY, COPY, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let [src, early, late, shared] = std::array::from_fn(|_| solver.value());
+            for via in [early, late] {
+                solver.edge(src, via, COPY);
+                solver.edge(via, shared, COPY);
+            }
+            solver.edge(shared, src, COPY);
+            for value in [src, early] {
+                solver.add(value, ANY);
+            }
+            // The first pair is unequal. The second search visits the
+            // shared vertex but cannot yet follow its return edge.
+            solver.try_cycle(src, late);
+            solver.try_cycle(src, early);
+            assert_ne!(solver.root(src), solver.root(shared));
+            for value in [late, shared] {
+                solver.add(value, ANY);
+            }
+            solver.try_cycle(src, late);
+            assert_eq!(solver.root(src), solver.root(shared));
+            assert_eq!(solver.root(src), solver.root(late));
+        }
+    }
 
     #[test]
     fn a_second_merge_keeps_the_open_receiver_of_a_late_delivery() {
@@ -1115,7 +1144,7 @@ mod tests {
         }
     }
 
-    impl Sources for Program {
+    impl Sources for Program<'_> {
         fn load(&mut self, name: &str, usage: Use) -> Load {
             let (text, id) = match name {
                 "__main__" | "named_entry" => (self.0, MAIN),
@@ -1222,6 +1251,330 @@ mod tests {
         definer: &'static str,
     ) -> NativeMember<'static> {
         NativeMember::attribute(owner, name, NativeRead::Descriptor(definer))
+    }
+
+    // Inspect the acquisition before calling a native can expose the
+    // frame to arbitrary writes. Merely checking the root set would
+    // miss a second, unused native acquired from the namespace argument.
+    #[test]
+    fn flat_spreads_replay_iteratively() {
+        use crate::flow::solve::WorkOrder;
+        let text = format!(
+            "from _intrinsics import require_intrinsic as get\na=()\nget({}'molt_runtime_active_runtime')",
+            "*a,".repeat(4096),
+        );
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(&text);
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            assert!(solver.kind.iter().enumerate().any(|(index, kind)| {
+                *kind == Kind::Native
+                    && solver.names.text(solver.a[index]) == "molt_runtime_active_runtime"
+            }));
+            assert_eq!(solver.fingerprint().unkeyed, 0);
+            solver.seal().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_first_nonempty_spread_supplies_the_acquired_identity() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "from _intrinsics import require_intrinsic as get\nargs=('molt_runtime_active_runtime',)\nget(*args, 'molt_copyreg_reduce_ex')",
+            "from _intrinsics import require_intrinsic as get\ndef relay(*xs): get(*xs, 'molt_copyreg_reduce_ex')\nrelay('molt_runtime_active_runtime')",
+            "from _intrinsics import require_intrinsic as get\ndef relay(dummy,*xs): get(*xs, 'molt_copyreg_reduce_ex')\na=()\nrelay(*a,'molt_runtime_active_runtime','molt_runtime_active_runtime')",
+            "from _intrinsics import require_intrinsic as get\ndef relay(dummy,*xs): get(*xs, 'molt_copyreg_reduce_ex')\na=('molt_copyreg_reduce_ex','molt_runtime_active_runtime')\nrelay(*a)",
+            "from _intrinsics import require_intrinsic as get\ndef relay(dummy,*xs): get(*xs, 'molt_copyreg_reduce_ex')\na=[]\nrelay(*a,'molt_runtime_active_runtime','molt_runtime_active_runtime')",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let selected = |name: &str| {
+                    solver.kind.iter().enumerate().any(|(index, kind)| {
+                        *kind == Kind::Native && solver.names.text(solver.a[index]) == name
+                    })
+                };
+                assert!(selected("molt_runtime_active_runtime"));
+                assert!(!selected("molt_copyreg_reduce_ex"), "{text}, {order:?}");
+                assert_eq!(solver.fingerprint().unkeyed, 0);
+                solver.seal().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn compiler_members_bind_without_registry_reads_and_keep_native_demand() {
+        use crate::flow::solve::WorkOrder;
+        use molt_codegen_abi::RuntimeRoot;
+        let members = [NativeMember::callable("print")];
+        let root = RuntimeRoot::Copyreg.name();
+        let selected = Some(("molt_copyreg_reduce_ex", root));
+        for (text, expected) in [
+            (
+                "from _intrinsics import load_intrinsic as get\nargs=()\nif get(*args) is None:\n    import unreachable",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nkw={'name':'molt_copyreg_reduce_ex','name':'molt_runtime_active_runtime'}\nget(**kw)()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)()\nrelay(name='molt_runtime_active_runtime', namespace='molt_copyreg_reduce_ex')",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(name, **kw): get(name)()\nd={}\nrelay(name='molt_runtime_active_runtime', **d)\nd['name']='molt_copyreg_reduce_ex'",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)()\nd={}\nrelay(**d, name='molt_runtime_active_runtime')\nd['name']='molt_copyreg_reduce_ex'",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)(None,0)\nd={}\nrelay(**d, name='molt_runtime_active_runtime')\nd['name']='molt_copyreg_reduce_ex'\nrelay(**d)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)()\nd={'name':'molt_runtime_active_runtime','namespace':'molt_copyreg_reduce_ex'}\nrelay(**d)",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(name,namespace=None): get(name)()\nd={'name':'molt_runtime_active_runtime','namespace':'molt_copyreg_reduce_ex'}\nrelay(**d)",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(name, **kw):\n    kw['name']='molt_copyreg_reduce_ex'\n    get(**kw)(None,0)\nd={'name':None}\nrelay(**d)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(*xs): get(*xs)()\nrelay('molt_runtime_active_runtime','molt_copyreg_reduce_ex')",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(*xs): get(*xs, 'molt_copyreg_reduce_ex')(None,0)\ndef forward(*xs): relay(*xs)\nforward('molt_runtime_active_runtime')\nforward()",
+                selected,
+            ),
+            (
+                "def cb(*xs):\n    from _intrinsics import require_intrinsic as get\n    get(*xs, 'molt_copyreg_reduce_ex')(None,0)\nprint(cb)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(**kw): get(**kw)(None,0)\ndef forward(**kw): relay(**kw)\nd={}\nforward(**d)\nd['name']='molt_copyreg_reduce_ex'",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(name, **kw): get(**kw)(None,0)\nd={'name':'molt_copyreg_reduce_ex','namespace':None}\nrelay(**d)",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef relay(name, /, **kw): get(**kw)(None,0)\nd={'name':'molt_copyreg_reduce_ex'}\nrelay(None, **d)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nclass A:\n    def __init__(self, f, kw): f(kw['name'])(None,0)\ndef relay(**kw):\n    a=print(1)\n    a=A\n    a(get,kw)\nrelay(**{'name':'molt_copyreg_reduce_ex'})",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nargs=()\nget(*args)",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nkw={}\nget(**kw)",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nkw={'namespace':None}\nget(**kw)",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nargs=()\nget(*args, 'molt_copyreg_reduce_ex')(None,0)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\na=()\na=('molt_runtime_active_runtime',)\nb=('molt_copyreg_reduce_ex',)\nget(*a,*b)(None,0)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nclass A:\n    def __init__(self, args): args[0] = 'molt_copyreg_reduce_ex'\na=print(1)\na=A\nargs=['unused']\na(args)\nget(*args)(None, 0)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nclass A:\n    def __init__(self, f, args):\n        args[0] = 'molt_copyreg_reduce_ex'\n        f(*args)(None,0)\na=print(1)\na=A\na(get, ['unused'])",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nclass A:\n    def __init__(self, f, kw): f(**kw)(None,0)\ndef relay(**kw):\n    a=print(1)\n    a=A\n    a(get,kw)\nrelay(name='molt_copyreg_reduce_ex')",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nkw={'namespace':'molt_copyreg_reduce_ex','name':'molt_runtime_active_runtime'}\nget(**kw)()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nkw={'name':'unused'}\nkw['name']='molt_copyreg_reduce_ex'\nget(**kw)(None,0)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nkw={'name':'molt_runtime_active_runtime'}\nkw['namespace']='molt_copyreg_reduce_ex'\nget(**kw)()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nargs=('molt_copyreg_reduce_ex',)\nget(*args)",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nkw={'namespace':'molt_copyreg_reduce_ex'}\nget(**kw, name='molt_runtime_active_runtime')()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nargs=('molt_runtime_active_runtime','molt_copyreg_reduce_ex')\nget(*args)()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget(**{'name':'molt_copyreg_reduce_ex', 'name':'molt_runtime_active_runtime'})()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nargs = print(1)\nargs = ['unused']\nargs[0] = 'molt_copyreg_reduce_ex'\nget(*args)(None, 0)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nclass A:\n    def __init__(self, f, args): f(*args)(None, 0)\na = print(1)\na = A\na(get, ('molt_copyreg_reduce_ex',))",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget(*('molt_copyreg_reduce_ex',))",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget(*('molt_runtime_active_runtime', 'molt_copyreg_reduce_ex'))()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget(**{'namespace': 'molt_copyreg_reduce_ex', 'name': 'molt_runtime_active_runtime'})()",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nalias = get\nalias('molt_copyreg_reduce_ex')(None, 0)",
+                selected,
+            ),
+            (
+                "from pkg._intrinsics import _load_intrinsic as get\nget(namespace=None, name='molt_copyreg_reduce_ex')(None, 0)",
+                selected,
+            ),
+            (
+                "def f():\n    from _intrinsics import _require_intrinsic as get\n    return get('molt_copyreg_reduce_ex')\nprint(f())",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget('molt_copyreg_reduce_ex')",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget()",
+                None,
+            ),
+            (
+                "from _intrinsics import other\nif other:\n    import unreachable",
+                None,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nf = print(1)\nf = get\nf('molt_copyreg_reduce_ex')(None, 0)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nclass A:\n    def __init__(self, f): f('molt_copyreg_reduce_ex')(None, 0)\na = print(1)\na = A\na(get)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget(*('molt_copyreg_reduce_ex',))(None, 0)",
+                selected,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nget(**{'name': 'molt_copyreg_reduce_ex'})(None, 0)",
+                selected,
+            ),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let run = |sources| {
+                    let mut solver =
+                        Solver::new(sources, &members, SolveOptions { order, limit: None });
+                    solver.solve(&["__main__".into()]);
+                    solver
+                };
+                let mut sources = Program(text);
+                let solved = run(&mut sources);
+                assert_eq!(solved.fingerprint().unkeyed, 0, "{text}, {order:?}");
+                let image = solved
+                    .seal()
+                    .unwrap_or_else(|e| panic!("{text} {order:?}: {e:?}"));
+                assert!(
+                    image.absent().is_empty(),
+                    "{text}, {order:?}: {:?}",
+                    image.absent()
+                );
+                assert!(image.invalid().is_empty(), "{text}, {order:?}");
+                assert!(
+                    image.native_imports().eq(expected),
+                    "{text}, {order:?}: {:?}",
+                    image.native_imports().collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    image.modules().any(|m| image.name(m) == root),
+                    expected.is_some(),
+                    "{text}, {order:?}"
+                );
+                let mut other = Program(text);
+                let projected = run(&mut other)
+                    .seal_providers(ImportSites::Required)
+                    .unwrap();
+                assert_eq!(projected.loaded(), image.loaded());
+                assert_eq!(projected.absent(), image.absent());
+            }
+        }
+    }
+
+    #[test]
+    fn compiler_member_declarations_preserve_real_module_requests_and_optional_results() {
+        use crate::flow::solve::WorkOrder;
+        for (text, target) in [
+            (
+                "from _intrinsics import require_intrinsic as get\nclass Args:\n    def __iter__(self):\n        import iterated\n        yield None\nget('molt_runtime_active_runtime', *Args())",
+                "iterated",
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nclass Kw:\n    def keys(self):\n        import expanded\n        return []\nget(name='molt_runtime_active_runtime', **Kw())",
+                "expanded",
+            ),
+            (
+                "from _intrinsics import load_intrinsic as get\nif get('missing') is None:\n    import fallback",
+                "fallback",
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\nimport _intrinsics",
+                "_intrinsics",
+            ),
+            (
+                "lazy from _intrinsics import require_intrinsic as get\nget",
+                "_intrinsics",
+            ),
+            ("from _intrinsics import *", "_intrinsics"),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert_eq!(
+                    image.absent(),
+                    [Box::<str>::from(target)],
+                    "{text}, {order:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1430,7 +1783,22 @@ mod tests {
                 method("list", "__reduce__", "object"),
                 NativeMember::callable("print"),
             ];
+            // Selection alone does not activate a native root, even
+            // when loading that root would fail for the provider.
+            let mut unused = Missing {
+                program: "from _intrinsics import require_intrinsic as get\nget(*('molt_copyreg_reduce_ex',))",
+                reason: why,
+                loads: 0,
+            };
+            let mut solver = Solver::new(&mut unused, &members, SolveOptions::default());
+            solver.solve(&["__main__".into()]);
+            solver.seal_providers(ImportSites::Required).unwrap();
+            assert_eq!(unused.loads, 0);
             for (program, required) in [
+                (
+                    "from _intrinsics import require_intrinsic as get\nget('molt_copyreg_reduce_ex')(None, 0)",
+                    true,
+                ),
                 (
                     "try:\n    import copyreg\nexcept ImportError:\n    pass",
                     false,
@@ -1532,12 +1900,41 @@ mod tests {
         assert_eq!(cells.next(), None);
     }
 
+    // A key such as "package" in a forwarded mapping is not itself
+    // the package to import. Keep the value and the actual fromlist.
+    #[test]
+    fn only_the_bound_keyword_value_can_name_the_import() {
+        use crate::flow::solve::WorkOrder;
+        for text in [
+            "def load(package, **rest): __import__(package, None, None, ['*'])\ndef forward(**kw):\n    kw['package']='bisect'\n    load(**kw)\nforward(other='bad')",
+            "def load(package, **rest): __import__(package, None, None, ['*'])\nd={'package':'bisect','other':'bad'}\nload(**d)",
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert!(
+                    image.modules().any(|m| image.name(m) == "bisect"),
+                    "{text}, {order:?}"
+                );
+                assert!(
+                    image.absent().is_empty(),
+                    "{text}, {order:?}: {:?}",
+                    image.absent()
+                );
+                assert!(image.invalid().is_empty(), "{text}, {order:?}");
+            }
+        }
+    }
+
     #[test]
     fn providers_preserve_the_bound_import_obligations() {
         use crate::flow::solve::WorkOrder;
         let text = "__import__(__file__)\nimport ns.child, helper, bad, absent\n";
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
-            fn run(sources: &mut Program, order: WorkOrder) -> Solver<'_> {
+            fn run<'a>(sources: &'a mut Program<'_>, order: WorkOrder) -> Solver<'a> {
                 let mut solver =
                     Solver::new(sources, &IMPORTER, SolveOptions { order, limit: None });
                 solver.solve(&["__main__".into()]);
@@ -1586,7 +1983,7 @@ mod tests {
     #[test]
     fn syntax_reaches_the_provider_body() {
         use crate::catalog_generated::SyntaxMember;
-        struct Provider(Program, SyntaxMember);
+        struct Provider(Program<'static>, SyntaxMember);
         impl Sources for Provider {
             fn load(&mut self, name: &str, usage: Use) -> Load {
                 let (module, member) = self.1.binding();
@@ -1924,7 +2321,7 @@ mod tests {
     #[test]
     fn a_failed_provider_stops_reads_and_cannot_publish_a_partial_image() {
         struct ReadFault {
-            program: Program,
+            program: Program<'static>,
             failed: bool,
         }
         impl Sources for ReadFault {

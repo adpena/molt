@@ -65,7 +65,7 @@ impl Solver<'_> {
         let mut objects = Vec::new();
         for (key, value) in self.cell_values(self.registry) {
             objects.clear();
-            sets::members(self.sets.full(self.root(value)), &mut objects);
+            self.sets.full(self.root(value)).members(&mut objects);
             if objects.first() == Some(&STAR) {
                 (self.report.open_entries).push(self.names.text(key).to_owned());
             }
@@ -193,6 +193,10 @@ impl Solver<'_> {
         self.report.words = self.sets.words_joined;
         self.report.cost = self.cost();
         self.report.bytes = set_bytes
+            + self.cycle_search.bytes()
+            + self.fields.capacity() * (size_of::<(u32, FieldDemand)>() + 1)
+            + self.forwarding.capacity() * (size_of::<(u32, u32)>() + 1)
+            + self.forwarded_runs.capacity() * size_of::<(Run, u32)>()
             + self.parent.capacity() * 13
             + self.links.capacity() * size_of::<Link>()
             + self.constraints.capacity() * size_of::<(u32, Constraint)>()
