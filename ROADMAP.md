@@ -63,11 +63,14 @@ owns the current work and evidence.
   under different work orders. Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
-  separate in qualification. Reject any return to Python lowering on the
-  Rust workloads. Prioritize the shared relative-import refusals by proving
-  which writes can change the package at each import. Keep unresolved writes
-  visible. Require zero root refusals and successful publication on hello
-  and the flagships before retiring Python lowering.
+  separate in qualification. Check every module against the admitted plan
+  and reject a return to Python lowering on the Rust workloads. Prioritize
+  the shared relative imports. Track package writers through native effects
+  and shared calls. Require the linked guest to follow CPython when a write
+  to `__package__` changes the target and when that edit is reversed.
+  Keep [source-located refusals](docs/design/discovery_value_flow.md#import-cause-storage-and-order)
+  for unknown writers. Require zero root refusals and successful publication
+  on hello and the flagships before retiring Python lowering.
 - **Reuse the work that survives an edit.** Keep the dependencies of a semantic
   summary, optimized body, target object and linked product explicit. Changing a
   callee's body invalidates callers that inline it. A caller that reads only an

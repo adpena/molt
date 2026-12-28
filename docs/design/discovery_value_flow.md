@@ -1504,6 +1504,50 @@ peak fell from a median 922,816 to 772,080 KiB. Binding still took
 3.03 s of 3.10 s. No change to image precision, flagship qualification
 or guest speed follows from these measurements.
 
+### Import cause storage and order
+
+The [effect solver](../../runtime/molt-discovery/src/flow/solve/effects.rs)
+keeps a byte of causes per source operation in a lazily grown column for
+each module. The first bit schedules one operand hold. Further causes
+update the mask even after that hold runs. The environment has a mask
+and no operands. Only computations can have readers. Each keeps a link
+to its readers and a delta for propagation. A new reader immediately
+receives any known causes, including across a cycle.
+
+[Sealing](../../runtime/molt-discovery/src/flow/solve/image.rs) visits
+the environment first, then modules in name order, operations in source
+index order and set bits in cause order. Count all causes before filtering
+to the requested witnesses. This removes the final trace sort. For
+the same solved facts, the two work orders emit the same ordered
+witnesses.
+
+On 2026-12-28 the release Cranelift backend on arm64 macOS ran against
+`bc500e1a7889` with CPython 3.15.2 inputs and SQLGlot 30.24.0. One warmup
+pair preceded eight pairs per request, alternating which binary went first.
+Each arm used an empty cache followed by an immediate repeat. The table
+uses median cold peak RSS at the reported stages and the median of paired
+wall-time changes through collection of the reply.
+
+| Request | Peak MiB before / after | Cold wall | Repeat wall |
+| --- | ---: | ---: | ---: |
+| ChainMap | 619.66 / 612.04 | −0.77% | +0.25% |
+| SQLGlot | 909.20 / 900.82 | −0.91% | −0.40% |
+| ChainMap with full trace | 639.31 / 635.92 | +0.60% | +2.95% |
+
+The source slot shrank from eight bytes to one. Whole-process savings
+were smaller. All 387,603 ordered trace rows matched. Both compilers
+reported 648 refusals on each of ChainMap, functools and copyreg, and
+675 on SQLGlot.
+These are times to refusal. Binding still dominates the run.
+
+In the first trace sample the two cold wall medians were 1,374 and
+1,511 ms. Large swings between adjacent pairs made that difference
+sensitive to sampling. A separate 12-pair cold trace run split evenly
+on wall time, with a median paired change of −0.11%. Sealing was faster
+in every pair, from a median 24.59 to 17.60 ms. The measurements support
+a smaller working set and faster full-trace sealing. Overall compile
+speed remains unproven.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence
@@ -1891,7 +1935,9 @@ fell from 894 to 892. The two removed native effects were signed defaults
 in the builtins facade. There are still 682 observations in `sys`. With the
 current startup inventory the bound, aliased, replacement-writer and
 computed-selector guests still fail on missing `copyreg`. Explicit
-`copyreg` and `functools` each reach 419 modules and 649 refusals.
+`copyreg` and `functools` each reached 419 modules and 649 refusals in
+that run. The [December 28 replay](#import-cause-storage-and-order)
+measured 648 refusals in both after the keyword binding correction.
 
 ## Sources
 

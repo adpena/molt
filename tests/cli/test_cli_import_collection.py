@@ -26776,7 +26776,7 @@ def _real_frontend_fake_backend(
     *,
     observe: Callable[[dict[str, Any], FunctionDigests], dict[str, object]]
     | None = None,
-) -> Iterator[list[dict[str, object]]]:
+) -> Iterator[tuple[list[dict[str, object]], list[Path]]]:
     """Share the session's admitted compiler, keeping each build's records private."""
     from molt.default_paths import syntax_facts_store_root
 
@@ -26820,7 +26820,8 @@ def _real_frontend_fake_backend(
             ),
         )
         stub_compiler_admission(patch)
-        _install_fake_backend_compile(patch)
+        backend_ir_files: list[Path] = []
+        _install_fake_backend_compile(patch, backend_ir_files=backend_ir_files)
         patch.setattr(
             cli_frontend_pipeline,
             "build_syntax_facts_table",
@@ -26842,10 +26843,35 @@ def _real_frontend_fake_backend(
             return result
 
         patch.setattr(cli_backend_cache_setup, "_prepare_backend_cache_setup", capture)
-        yield records
+        yield records, backend_ir_files
 
 
-def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, Any]:
+def _assert_backend_reuse(
+    cache: Mapping[str, Any], *, warm: bool, dispatches: int
+) -> None:
+    # The final CLI result includes the lookup under the compile lock. A reported
+    # hit alone cannot show that the one-shot backend never ran.
+    assert cache["enabled"] is True
+    assert cache["hit"] is warm, f"expected backend cache hit={warm}"
+    assert dispatches == (0 if warm else 1), f"backend dispatches={dispatches}"
+
+
+def test_warm_backend_proof_rejects_a_miss_or_a_hidden_recompile() -> None:
+    with pytest.raises(AssertionError, match="expected backend cache hit"):
+        _assert_backend_reuse({"enabled": True, "hit": False}, warm=True, dispatches=0)
+    with pytest.raises(AssertionError, match="backend dispatches"):
+        _assert_backend_reuse({"enabled": True, "hit": True}, warm=True, dispatches=1)
+
+
+def _cli_build_diagnostics(
+    project: Path,
+    entry: str,
+    output: str,
+    backend_ir_files: Sequence[Path],
+    *,
+    warm: bool = False,
+) -> dict[str, Any]:
+    before = len(backend_ir_files)
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
         result = cli_build_command.build(
@@ -26859,8 +26885,15 @@ def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, 
                 diagnostics=True,
             )
         )
-    assert result == 0, (entry, stdout.getvalue())
-    return json.loads(stdout.getvalue())["data"]["compile_diagnostics"]
+    if result != 0:
+        raise AssertionError(
+            f"{entry} build failed with {result} ({stdout.getvalue()[:800]})"
+        )
+    data = json.loads(stdout.getvalue())["data"]
+    _assert_backend_reuse(
+        data["cache"], warm=warm, dispatches=len(backend_ir_files) - before
+    )
+    return data["compile_diagnostics"]
 
 
 def _assert_lowering_owners(
@@ -26875,23 +26908,41 @@ def _assert_lowering_owners(
     frontend = diagnostics["frontend_parallel"]
     assert frontend["workers"] == workers
     assert frontend["enabled"] is (workers > 0)
+
+    # Start with the admitted plan. The initializer reports and timing rows
+    # can all lose the same transitive module together.
+    planned = diagnostics["binary_image_closure"]["compile_modules"]
+    modules = set(planned)
+    assert len(modules) == len(planned) == diagnostics["compile_module_count"]
+    assert misses.isdisjoint(hits), "a Python module cannot both hit and miss"
+    python_modules = misses | hits
+    if outside := python_modules - modules:
+        raise AssertionError(f"Unplanned Python owners {sorted(outside)[:5]}")
+    rust_modules = modules - python_modules
+    if missing := required_rust - rust_modules:
+        raise AssertionError(f"missing Rust owners {sorted(missing)[:5]}")
     digests = frontend["rust_module_initializer_digests"]
-    assert required_rust <= set(digests), (
-        f"missing Rust owners {required_rust - set(digests)}"
-    )
-    assert sorted(frontend["rust_module_initializer_owners"]) == sorted(digests)
     counts = frontend["rust_module_initializer_source_lowering"]
-    assert set(counts) == set(digests)
+    for label, names in (
+        ("digests", digests),
+        ("owners", frontend["rust_module_initializer_owners"]),
+        ("counts", counts),
+    ):
+        changed = rust_modules.symmetric_difference(names)
+        if changed:
+            raise AssertionError(
+                f"Rust {label} differ from compile plan in {sorted(changed)[:5]}"
+            )
+        assert len(names) == len(rust_modules), f"duplicate Rust {label}"
     for name, digest in digests.items():
         assert len(bytes.fromhex(digest)) == 32, (
             f"invalid initializer digest for {name}"
         )
+        assert counts[name]["rust_modules"] == 1, name
         assert counts[name]["rust_module_initializers"] == 1, name
         assert counts[name]["rust_initializer_source_reparses"] == 0, name
 
-    python_modules = misses | hits
-    assert not misses & hits and not python_modules.intersection(digests)
-    expected = dict.fromkeys(digests, "rust_module_initializer")
+    expected = dict.fromkeys(rust_modules, "rust_module_initializer")
     expected.update(dict.fromkeys(misses, "parallel" if workers else "serial_disabled"))
     expected.update(
         dict.fromkeys(hits, "parallel_cache_hit" if workers else "serial_cache_hit")
@@ -26902,9 +26953,26 @@ def _assert_lowering_owners(
     _assert_same_fields(expected, actual, "module lowering owner or cache mode")
 
     lowering = frontend["source_lowering"]
+    assert lowering["rust_modules"] == len(rust_modules)
+    assert lowering["rust_module_initializers"] == len(rust_modules)
+    assert lowering["rust_initializer_source_reparses"] == 0
     assert lowering["cached_modules"] == len(hits)
+    for field, count in (
+        ("python_module_initializers", len(python_modules)),
+        ("python_modules_visited", len(misses)),
+        ("cold_modules", len(misses)),
+    ):
+        assert lowering.get(field, 0) == count, field
+    # A Python worker can admit Rust callable bodies on a miss. With no
+    # misses, every Rust body and operation comes from the initializer rows.
+    for field in ("rust_bodies", "rust_ops"):
+        published = sum(row[field] for row in counts.values())
+        if misses:
+            assert lowering[field] >= published, field
+        else:
+            assert lowering[field] == published, field
     if not misses:
-        assert lowering.get("python_modules_visited", 0) == 0
+        assert lowering.get("python_bodies", 0) == lowering.get("python_ops", 0) == 0
     if python_modules:
         cache = diagnostics["frontend_lowering_cache"]
         assert cache["observed"] == len(python_modules)
@@ -26922,7 +26990,10 @@ def _assert_same_fields(
     """Identify a changed module or wire format without dumping the entire IR."""
     changed = set(first) ^ set(second)
     changed.update(k for k in first.keys() & second.keys() if first[k] != second[k])
-    assert not changed, f"{context} differs in {sorted(changed)}"
+    if changed:
+        raise AssertionError(
+            f"{context} differs in {sorted(changed)[:5]} ({len(changed)} total)"
+        )
 
 
 def _capture_hashseed_cli_builds(
@@ -26941,9 +27012,9 @@ def _capture_hashseed_cli_builds(
 
     with _real_frontend_fake_backend(
         project, cache_root, workers, host_syntax_facts, observe=observe
-    ) as records:
-        cold = _cli_build_diagnostics(project, "main.py", output)
-        warm = _cli_build_diagnostics(project, "main.py", output)
+    ) as (records, calls):
+        cold = _cli_build_diagnostics(project, "main.py", output, calls)
+        warm = _cli_build_diagnostics(project, "main.py", output, calls, warm=True)
     assert len(records) == 2
     _assert_same_fields(records[0], records[1], "cold and warm CLI output")
     leaves = {"alpha", "beta"} if mixed else set()
@@ -26991,15 +27062,17 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
         (project / f"{name}.py").write_text(entry_text, encoding="utf-8")
     shared = {"__future__", "shared"}
     imports = {"left", "right"} if mixed else set()
-    with _real_frontend_fake_backend(project, tmp_path / "cache", 0, host_syntax_facts):
+    with _real_frontend_fake_backend(
+        project, tmp_path / "cache", 0, host_syntax_facts
+    ) as (_, calls):
         first = _assert_lowering_owners(
-            _cli_build_diagnostics(project, "first.py", "first.o"),
+            _cli_build_diagnostics(project, "first.py", "first.o", calls),
             workers=0,
             required_rust=shared if mixed else shared | {"first"},
             misses=imports | {"first"} if mixed else set(),
         )
         second = _assert_lowering_owners(
-            _cli_build_diagnostics(project, "second.py", "second.o"),
+            _cli_build_diagnostics(project, "second.py", "second.o", calls),
             workers=0,
             required_rust=shared if mixed else shared | {"second"},
             misses={"second"} if mixed else set(),
@@ -27011,13 +27084,49 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
             "shared initializer identity across entry points",
         )
         if mixed:
+            diagnostics = _cli_build_diagnostics(
+                project, "second.py", "repeat.o", calls, warm=True
+            )
+            hits = imports | {"second"}
             repeat = _assert_lowering_owners(
-                _cli_build_diagnostics(project, "second.py", "repeat.o"),
-                workers=0,
-                required_rust=shared,
-                hits=imports | {"second"},
+                diagnostics, workers=0, required_rust=shared, hits=hits
             )
             _assert_same_fields(second, repeat, "repeated initializer identity")
+
+            # Challenge the plan without naming any required Rust modules.
+            def check_plan() -> None:
+                _assert_lowering_owners(
+                    diagnostics, workers=0, required_rust=set(), hits=hits
+                )
+
+            check_plan()
+            frontend = diagnostics["frontend_parallel"]
+            totals = frontend["source_lowering"]
+            for field in ("python_module_initializers", "rust_ops"):
+                totals[field] += 1
+                with pytest.raises(AssertionError, match=field):
+                    check_plan()
+                totals[field] -= 1
+
+            rows = frontend["worker_timings"]
+            cached = next(row for row in rows if row["module"] in hits)
+            cached["mode"] = "serial_disabled"
+            with pytest.raises(AssertionError, match="cache mode"):
+                check_plan()
+            cached["mode"] = "serial_cache_hit"
+
+            # Drop the transitive import from every owner projection,
+            # including its share of the totals.
+            del frontend["rust_module_initializer_digests"]["shared"]
+            frontend["rust_module_initializer_owners"].remove("shared")
+            omitted = frontend["rust_module_initializer_source_lowering"].pop("shared")
+            for field, value in omitted.items():
+                totals[field] -= value
+            frontend["worker_timings"] = [
+                row for row in rows if row["module"] != "shared"
+            ]
+            with pytest.raises(AssertionError, match="compile plan.*shared"):
+                check_plan()
 
 
 @pytest.mark.slow
@@ -27068,10 +27177,10 @@ def test_warm_module_products_reuse_serialized_ir(
         tempfile.TemporaryDirectory(dir=tmp_path) as directory,
         _real_frontend_fake_backend(
             project, tmp_path / "cache", workers, host_syntax_facts, observe=observe
-        ) as records,
+        ) as (records, calls),
     ):
-        cold = _cli_build_diagnostics(project, "main.py", "program.o")
-        warm = _cli_build_diagnostics(project, "main.py", "program.o")
+        cold = _cli_build_diagnostics(project, "main.py", "program.o", calls)
+        warm = _cli_build_diagnostics(project, "main.py", "program.o", calls, warm=True)
     assert len(records) == 2
     _assert_same_fields(records[0], records[1], "cold and warm cache identity")
     required = {

@@ -353,9 +353,10 @@ impl Solver<'_> {
             .collect();
         open_natives.sort_unstable();
         let mut import_counts = [0; ImportCause::ALL.len()];
-        let mut unlistable: Vec<_> = self
+        // Emit in UnlistableImport order, without sorting the full trace.
+        let unlistable = self
             .effects
-            .sites()
+            .sites_in(order.iter().copied())
             .filter(|&(_, cause)| {
                 import_counts[cause as usize] += 1;
                 sites == ImportSites::All || cause.requires_name()
@@ -368,7 +369,6 @@ impl Solver<'_> {
                 cause,
             })
             .collect();
-        unlistable.sort_unstable();
         let providers = order
             .iter()
             .map(|&index| {
@@ -1925,6 +1925,63 @@ mod tests {
                     image.absent()
                 );
                 assert!(image.invalid().is_empty(), "{text}, {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn import_witnesses_follow_name_order_even_when_loaded_backwards() {
+        use crate::flow::solve::WorkOrder;
+        use ImportCause::{Anchor, Export, Native, Open, Target};
+
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for demand in [ImportSites::Required, ImportSites::All] {
+                let mut sources = Program("import helper\n");
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["named_entry".into()]);
+                let index = |name| {
+                    solver
+                        .modules
+                        .iter()
+                        .position(|m| solver.names.text(m.name) == name)
+                        .unwrap() as u32
+                };
+                let (entry, helper) = (index("named_entry"), index("helper"));
+                assert!(entry < helper);
+
+                // Isolate sealing from transfer. The empty builtins module
+                // has no source effects. Only Open implies a second cause.
+                solver.effects = Default::default();
+                solver.unlistable(Native);
+                solver.unlistable_statement(entry, 0, Anchor);
+                solver.unlistable_statement(helper, 0, Target);
+                solver.unlistable_statement(helper, 0, Open);
+                solver.unlistable_statement(helper, 0, Export);
+                let image = solver.seal_providers(demand).unwrap();
+
+                let mut expected = vec![
+                    (Some(("named_entry", 0)), Anchor),
+                    (Some(("helper", 0)), Target),
+                    (Some(("helper", 0)), Open),
+                    (Some(("helper", 0)), Native),
+                    (Some(("helper", 0)), Export),
+                    (None, Native),
+                ];
+                for cause in [Open, Native, Export, Target, Anchor] {
+                    let count = expected.iter().filter(|row| row.1 == cause).count();
+                    assert_eq!(image.import_count(cause), count);
+                }
+                if demand == ImportSites::Required {
+                    expected.retain(|&(_, cause)| matches!(cause, Export | Target | Anchor));
+                }
+                expected.sort_unstable();
+                let actual: Vec<_> = image
+                    .unlistable()
+                    .iter()
+                    .map(|row| (row.site.map(|s| (image.name(s.module), s.op)), row.cause))
+                    .collect();
+                assert_eq!(actual, expected);
             }
         }
     }
