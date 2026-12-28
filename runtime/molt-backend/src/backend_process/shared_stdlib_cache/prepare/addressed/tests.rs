@@ -529,3 +529,82 @@ fn prepared_generation_keeps_one_charged_plan_through_wire_cache_pressure() {
     assert!(cache.lease_stdlib(authority).is_none());
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
+    let resources = crate::backend_process::BackendResources::default();
+    let resident = DaemonCache::new(Some(1 << 20));
+    let partition = RetainedStdlibPartition::fixture([3; 32]);
+    let archive = std::env::temp_dir().join("molt-addressed-archive-plan-test.a");
+    let manifest = serde_json::json!({
+        "schema": "stdlib-manifest-v2-archive",
+        "artifact_kind": "archive",
+        "cache_key": "program",
+        "target_triple": null,
+        "cache_variant": "test-profile",
+        "compiler_fingerprint": "test-compiler",
+    })
+    .to_string();
+    let prepare = |changed: bool, limit: usize, cache: &DaemonCache| {
+        let environment = Arc::new(
+            BackendEnvironment::default()
+                .from_request(
+                    serde_json::json!({"MOLT_MAX_FUNCTION_OPS":limit.to_string()})
+                        .as_object()
+                        .unwrap(),
+                )
+                .unwrap(),
+        );
+        let mut request = native_request(&resources);
+        request.environment = &environment;
+        request.native_output_kind = NativeArtifactKind::Archive;
+        request.stdlib_archive_path = archive.to_str();
+        let objects = NativeObjectCache::for_archive(
+            &environment,
+            &resources,
+            &archive,
+            Some("program"),
+            Some(&manifest),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let mut document = program(false);
+        if changed {
+            document
+                .ir
+                .functions
+                .insert(0, function("sibling", "app", Vec::new()));
+        }
+        let resolved = AddressedProgram::from_compiler_document(document)
+            .unwrap()
+            .resolve(|_, _| unreachable!())
+            .unwrap();
+        let selection = Selection::build(&resolved, &request);
+        let (ir, options) =
+            prepare_application(resolved, request, selection, &partition, objects, cache).unwrap();
+        let index = ir
+            .functions
+            .iter()
+            .position(|row| row.name == "entry")
+            .unwrap();
+        let facts = &options.source_facts.as_ref().unwrap()[index];
+        assert!(facts.split_refused_for(limit, None));
+        assert!(!facts.split_refused_for(limit, Some(CompiledExecutionEntry::MoltIsolateImport)));
+        (ir.functions[index].ops.len(), facts.contract.unwrap())
+    };
+
+    // Two calls and the return form one statement with no legal split.
+    let cold = prepare(false, 2, &resident);
+    let edited = prepare(true, 2, &resident);
+    let fresh = prepare(true, 2, &DaemonCache::new(Some(1 << 20)));
+    assert_eq!(cold.0, 3);
+    assert_eq!(fresh.0, 3);
+    assert_eq!(edited.0, 0, "the retained row should still be a header");
+    assert_eq!(edited.1, fresh.1);
+    assert_eq!(
+        prepare(true, 1, &resident).0,
+        3,
+        "changed split policy must reopen"
+    );
+}

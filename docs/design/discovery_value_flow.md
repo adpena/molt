@@ -1729,6 +1729,14 @@ Restoration still decodes optimized TIR and checks positions. A summary
 present during graph construction can also come from this very build.
 Count neither case as a body left unopened.
 
+The addressed native archive reader can also leave an oversized source
+closed when the original body was indivisible under the current operation
+limit and entry role. Check that proof before rebinding the role. A split
+stub's smaller size cannot establish it. A name collision can disappear
+after an unrelated edit, so it requires replanning. The local TIR miss
+still opens the deferred body. Source admission and optimized TIR decode
+are separate counts.
+
 Molt can decide earlier because it produces the program. At the point the
 compiler consumes a binding, record the resolved member and the exact
 answer used, including absent members, slot or writer assumptions and

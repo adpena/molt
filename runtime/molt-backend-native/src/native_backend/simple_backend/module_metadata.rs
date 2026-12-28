@@ -807,6 +807,12 @@ impl NativeSourceFunction {
         self
     }
 
+    /// A whole body can survive projection only when the splitter refused
+    /// the body itself under the same entry protection and size policy.
+    pub fn split_refused_for(&self, limit: usize, entry: Option<CompiledExecutionEntry>) -> bool {
+        self.unsplittable_at == Some(limit) && self.compiled_entry == entry
+    }
+
     pub fn record_split(
         &mut self,
         outcome: Option<crate::passes::SourceSplitOutcome>,
