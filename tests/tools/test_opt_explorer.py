@@ -13,7 +13,7 @@ import pytest
 from tools import opt_explorer as opt
 
 
-# An outer loop (0x10-0x34) holding an inner loop (0x18-0x24). Calls: one direct
+# An outer loop (0x10-0x34) holding an inner loop (0x14-0x24). Calls: one direct
 # `bl`, one register call through `adrp`+`add`, one through a GOT slot, and one
 # whose register the function never set.
 ARM64 = """
@@ -26,12 +26,12 @@ Disassembly of section __TEXT,__text:
 100000004:     \tmov\tx19, #0x0                ; =0
 100000008:     \tbl\t0x100140378 <_setenv+0x100140378>
 10000000c:     \tmov\tx20, #0x0
-100000010:     \tadrp\tx14, 0x100008000 <_molt_other+0x10>
-100000014:     \tadd\tx14, x14, #0x40
-100000018:     \tblr\tx14
-10000001c:     \tadd\tx20, x20, #0x1
-100000020:     \tcmp\tx20, #0xa
-100000024:     \tb.lt\t0x100000018 <_py.prog.main+0x18>
+100000010:     \tmov\tx20, #0x3
+100000014:     \tadrp\tx14, 0x100008000 <_molt_other+0x10>
+100000018:     \tadd\tx14, x14, #0x40
+10000001c:     \tblr\tx14
+100000020:     \tsubs\tx20, x20, #0x1
+100000024:     \tb.ne\t0x100000014 <_py.prog.main+0x14>
 100000028:     \tadrp\tx16, 0x100010000
 10000002c:     \tldr\tx16, [x16, #0x8]
 100000030:     \tblr\tx16
@@ -94,13 +94,16 @@ def test_symbol_sources_parse_text_symbols_and_got_targets() -> None:
     }
 
 
-def test_arm64_calls_resolve_through_registers_and_got_slots() -> None:
-    arch, functions = opt.parse_disassembly(ARM64)
+def _arm(text: str = ARM64) -> opt.FunctionAnatomy:
+    arch, functions = opt.parse_disassembly(text)
     assert arch == "arm64"
-    anatomy = opt.analyze_function(
+    return opt.analyze_function(
         arch, "py.prog.main", functions["py.prog.main"], _table()
     )
 
+
+def test_arm64_calls_resolve_through_registers_and_got_slots() -> None:
+    anatomy = _arm()
     assert anatomy.whole.instructions == 16
     assert anatomy.whole.calls == {
         "molt_module_get_global": 1,  # Mach-O stub, despite objdump printing setenv
@@ -108,18 +111,26 @@ def test_arm64_calls_resolve_through_registers_and_got_slots() -> None:
         "molt_get_attr_object_ic": 1,  # adrp + add
         "<indirect>": 1,  # x9 was never materialized here
     }
-    # b.lt and cbnz; `ret` ends flow but is not a branch.
+    # b.ne and cbnz; `ret` ends flow but is not a branch.
     assert anatomy.whole.branches == 2
 
 
-def test_natural_loops_nest_and_count_only_their_own_blocks() -> None:
-    arch, functions = opt.parse_disassembly(ARM64)
-    anatomy = opt.analyze_function(
-        arch, "py.prog.main", functions["py.prog.main"], _table()
+@pytest.mark.parametrize("replacement", ["blr x14", "mov w14, #0", "b.eq 0x100000020"])
+def test_arm64_register_target_requires_an_unbroken_local_definition(
+    replacement: str,
+) -> None:
+    text = ARM64.replace("subs\tx20, x20, #0x1", "blr x14").replace(
+        "blr\tx14", replacement
     )
+    assert _arm(text).whole.calls["<indirect>"] == 2
 
-    inner, outer = anatomy.loops  # sorted by size
-    assert (inner.start, inner.end, inner.instructions) == (0x100000018, 0x100000024, 4)
+
+def test_natural_loops_nest_and_count_only_their_own_blocks() -> None:
+    inner, outer = _arm().loops
+    assert _arm(ARM64.replace("0x100000014 <", "0x10000001c <")).loops[0].calls == {
+        "<indirect>": 1
+    }
+    assert (inner.start, inner.end, inner.instructions) == (0x100000014, 0x100000024, 5)
     assert inner.calls == {"molt_get_attr_object_ic": 1}
     assert (outer.start, outer.end, outer.instructions) == (
         0x100000010,

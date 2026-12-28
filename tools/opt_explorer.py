@@ -216,8 +216,6 @@ def _plain_symbol(name: str) -> str:
 
 _ARM64_ENDS = frozenset({"b", "br", "ret", "retaa", "retab"})
 _X86_ENDS = frozenset({"jmp", "jmpq", "ret", "retq"})
-_REGISTER = re.compile(r"^[xw](\d+)$")
-_IMMEDIATE = re.compile(r"#(-?0x[0-9a-fA-F]+|-?\d+)")
 
 
 def _is_call(arch: str, insn: Insn) -> bool:
@@ -244,11 +242,6 @@ def _branch_target(insn: Insn) -> int | None:
     return int(targets[-1], 16) if targets else None
 
 
-def _immediate(text: str) -> int:
-    match = _IMMEDIATE.search(text)
-    return int(match.group(1), 0) if match else 0
-
-
 @dataclass
 class SymbolTable:
     """Address to symbol for direct and register-materialized call targets."""
@@ -256,57 +249,43 @@ class SymbolTable:
     symbols: dict[int, str] = field(default_factory=dict)
     got: dict[int, str] = field(default_factory=dict)
 
-    def name(self, address: int) -> str:
-        return self.symbols.get(address, f"<{address:#x}>")
-
-
-def _callees(arch: str, insns: list[Insn], table: SymbolTable) -> list[str | None]:
-    """The callee of each instruction (None for non-calls).
-
-    On arm64 a call through a register is resolved when the function itself
-    materialized the address: `adrp` + `add`, or `adrp` + `ldr` from a GOT slot.
-    """
-    out: list[str | None] = []
-    registers: dict[str, int] = {}
-    for insn in insns:
-        operands = [part.strip() for part in insn.operands.split(",")]
-        if arch == "arm64" and insn.mnemonic == "adrp" and len(operands) >= 2:
-            page = _ADDRESS.search(operands[1])
-            if page:
-                registers[operands[0]] = int(page.group(1), 16)
-        elif arch == "arm64" and insn.mnemonic == "add" and len(operands) == 3:
-            if operands[1] in registers and operands[2].startswith("#"):
-                registers[operands[0]] = registers[operands[1]] + _immediate(
-                    operands[2]
-                )
-            else:
-                registers.pop(operands[0], None)
-        elif arch == "arm64" and insn.mnemonic == "ldr" and len(operands) >= 2:
-            base = operands[1].strip("[]! ")
-            slot = registers.get(base)
-            registers.pop(operands[0], None)
-            if slot is not None:
-                slot += _immediate(insn.operands.split("[", 1)[-1])
-                if slot in table.got:
-                    registers[operands[0]] = -slot  # negative marks a GOT slot
-        if not _is_call(arch, insn):
-            if arch == "arm64" and operands and _REGISTER.match(operands[0] or ""):
-                if insn.mnemonic not in {"adrp", "add", "ldr"}:
-                    registers.pop(operands[0], None)
-            out.append(None)
-            continue
-        if direct := _ADDRESS.match(insn.operands):
-            address = int(direct.group(1), 16)
-            # Ignore nearest-symbol offsets, including Mach-O's bogus setenv+VA.
-            label = _TARGET_SYMBOL.search(insn.operands)
+    def callee(self, arch: str, insns: list[Insn], i: int, start: int) -> str | None:
+        call = insns[i]
+        if not _is_call(arch, call):
+            return None
+        if direct := _ADDRESS.match(call.operands):
+            address = int(direct[1], 16)
+            label = _TARGET_SYMBOL.search(call.operands)
             fallback = _plain_symbol(label[1]) if label else f"<{address:#x}>"
-            out.append(table.symbols.get(address, fallback))
-        elif arch == "arm64" and operands[0] in registers:
-            value = registers[operands[0]]
-            out.append(table.got[-value] if value < 0 else table.name(value))
+            return self.symbols.get(address, fallback)
+        # Require an uninterrupted definition in this block. An earlier
+        # register value may have been overwritten or bypassed on another path.
+        if arch != "arm64" or i < start + 2:
+            return "<indirect>"
+        page, load = insns[i - 2], insns[i - 1]
+        if (
+            page.mnemonic != "adrp"
+            or call.address != load.address + 4
+            or load.address != page.address + 4
+        ):
+            return "<indirect>"
+        base = re.match(r"(x\d+),\s*(0x[\da-fA-F]+)\b", page.operands)
+        args = load.operands.partition(";")[0].strip()
+        if load.mnemonic == "add":
+            source = re.fullmatch(r"(x\d+),\s*(x\d+),\s*#(0x[\da-fA-F]+|\d+)", args)
+        elif load.mnemonic == "ldr":
+            source = re.fullmatch(
+                r"(x\d+),\s*\[(x\d+)(?:,\s*#(0x[\da-fA-F]+|\d+))?\]", args
+            )
         else:
-            out.append("<indirect>")
-    return out
+            return "<indirect>"
+        target = call.operands.partition(",")[0].strip()
+        if not base or not source or source[1] != target or source[2] != base[1]:
+            return "<indirect>"
+        address = int(base[2], 16) + int(source[3] or "0", 0)
+        if load.mnemonic == "ldr":
+            return self.got.get(address, "<indirect>")
+        return self.symbols.get(address, f"<{address:#x}>")
 
 
 def _blocks(arch: str, insns: list[Insn]) -> tuple[list[int], dict[int, set[int]]]:
@@ -393,13 +372,15 @@ def analyze_function(
     """Counts for the whole function and for each natural loop."""
     if not insns:
         return FunctionAnatomy(name, Region(0, 0), [])
-    callees = _callees(arch, insns, table or SymbolTable())
-    whole = _region(arch, insns, callees, list(range(len(insns))))
     leaders, successors = _blocks(arch, insns)
-    bounds = {
-        start: (leaders[i + 1] if i + 1 < len(leaders) else len(insns))
-        for i, start in enumerate(leaders)
-    }
+    bounds = dict(zip(leaders, [*leaders[1:], len(insns)], strict=True))
+    table = table or SymbolTable()
+    callees = [
+        table.callee(arch, insns, i, start)
+        for start, end in bounds.items()
+        for i in range(start, end)
+    ]
+    whole = _region(arch, insns, callees, list(range(len(insns))))
     loops = []
     for _header, members in _natural_loops(leaders, successors):
         indexes = sorted(i for block in members for i in range(block, bounds[block]))
