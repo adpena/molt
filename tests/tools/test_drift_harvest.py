@@ -456,3 +456,19 @@ def test_landed_lane_with_idle_edits_requires_recall(tmp_path: Path) -> None:
     assert len(issues) == 1
     for fact in ("IDLE", "96", "lane/landed", str(lane), "dirty=1", "uniq=0"):
         assert fact in issues[0]
+
+    # Temporary-directory cleanup can remove only the Git pointer. Neither
+    # admission nor the postsubmit sweep may mistake the surviving draft for
+    # a free slot, or run git status in a parent checkout.
+    (lane / ".git").unlink()
+    rows = dh.classify(24, now, root=main)
+    row = next(r for r in rows if r.branch == "lane/landed")
+    assert row.state is S.BROKEN and row.dirty is None
+    assert dh.live_worktree_count(main) == 2
+    issues = dh.gate(rows, now, max_worktrees=2, max_signal_age_hours=72)
+    assert len(issues) == 1 and "BROKEN" in issues[0] and str(lane) in issues[0]
+    rows.append(Worktree(_reg(tmp_path / "gone"), S.STALE))
+    assert dh.prune(main, rows) == (0, 0)
+    assert row.registration in dh._worktrees(main)
+    assert changed.read_text(encoding="utf-8") == "uncommitted"
+    assert dh._git(["rev-parse", "lane/landed"], main).returncode == 0

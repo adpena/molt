@@ -142,6 +142,7 @@ class WorktreeState(StrEnum):
 
     LIVE = "LIVE"  # charged at admission, drift probes still outstanding
     STALE = "STALE"  # registered, directory gone: `git worktree prune` owns it
+    BROKEN = "BROKEN"  # Git lost the registration link but files may survive
     MAIN = "MAIN"  # the main checkout
     SANDBOX = "SANDBOX"  # the landing queue's sandbox, on any volume
     SLOT = "SLOT"  # a free lane slot: a warm cache, not live work (HF-491)
@@ -218,8 +219,14 @@ def _dirty_paths(path: Path) -> tuple[Path, ...]:
         ],
         cwd=str(path),
         capture_output=True,
-        check=True,
+        check=False,
     )
+    if result.returncode:
+        # A checkout can disappear after enumeration. Abort the sweep with
+        # a path-specific diagnostic at the queue's reconciliation boundary.
+        raise RuntimeError(
+            f"git status failed in {path}: {os.fsdecode(result.stderr).strip()}"
+        )
     records = iter(result.stdout.split(b"\0"))
     paths = []
     for record in records:
@@ -299,6 +306,8 @@ def _capacity(
         return Worktree(wt, WorktreeState.STALE)
     if main:
         return Worktree(wt, WorktreeState.MAIN)
+    if wt.prunable:
+        return Worktree(wt, WorktreeState.BROKEN)
     if wt.path.name in sandboxes:
         return Worktree(wt, WorktreeState.SANDBOX)
     return Worktree(wt, WorktreeState.LIVE)
@@ -412,6 +421,12 @@ def gate(
         )
     cutoff = now - max_signal_age_hours * 3600
     for r in rows:
+        if r.state is WorktreeState.BROKEN:
+            violations.append(
+                f"BROKEN: {r.branch or r.registration.head} {r.path} "
+                f"({r.registration.prunable_reason}). Inspect surviving files before retirement."
+            )
+            continue
         if r.last is None or r.last >= cutoff:
             continue
         if r.state is WorktreeState.IDLE:
@@ -470,7 +485,12 @@ def prune(root: Path, rows: list[Worktree]) -> tuple[int, int]:
             flag = "-D" if on_main else "-d"
             if _git(["branch", flag, r.branch], cwd=root).returncode == 0:
                 deleted += 1
-    _git(["worktree", "prune"], cwd=root)
+    # Git prunes registrations globally, including the index of a surviving
+    # checkout whose .git pointer vanished. Keep those records for recovery.
+    if any(r.state is WorktreeState.STALE for r in rows) and not any(
+        r.state is WorktreeState.BROKEN for r in rows
+    ):
+        _git(["worktree", "prune"], cwd=root)
     swept = _sweep_empty_orphan_worktree_dirs(root)
     # Delete any remaining fully-merged branches (not checked out anywhere).
     merged = _git(
