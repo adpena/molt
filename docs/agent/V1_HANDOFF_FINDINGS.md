@@ -440,6 +440,12 @@ and the [generated-code quality protocol](../spec/areas/perf/0008-benchmarking.m
 SQLGlot is the first application witness. The existing rows retain their gates
 and closure evidence.
 
+At `a31e2f4c4e`, HF-908 reuses local call classifications after TIR
+decode. The [native diagnostic](../design/optimization_evidence_registry.md#native-call-attribution-control)
+checks 67 static call targets in a sampled Fibonacci specialization.
+HF-686 needs dynamic counts. HF-1336 blocked all three ETL executions
+before the workload ran. Keep both in the coverage report.
+
 The [Zerolang study](../design/optimization_evidence_registry.md#zerolang-as-an-independent-reader)
 checked three tracked Wasm modules and two synthetic ELF controls. Both
 historical linked applications exceeded the decoder budget. V1-07 still

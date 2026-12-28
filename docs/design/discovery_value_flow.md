@@ -1721,6 +1721,14 @@ already has decoded instructions, bypasses ABI contexts, contracts and
 waiver windows, and rechecks the regions on a hit. A cached oracle count
 can therefore describe prior work. Instrument actual invocations.
 
+At `a31e2f4c4e`, the native archive's versioned local summary retains
+call positions and opaque effects. The initial graph can reuse the local
+classification after revoking written rows. It resolves targets against
+current body availability, preserving deferred polls and duplicate sites.
+Restoration still decodes optimized TIR and checks positions. A summary
+present during graph construction can also come from this very build.
+Count neither case as a body left unopened.
+
 Molt can decide earlier because it produces the program. At the point the
 compiler consumes a binding, record the resolved member and the exact
 answer used, including absent members, slot or writer assumptions and

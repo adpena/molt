@@ -75,7 +75,7 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_BENCH")
 _HEADER = re.compile(r"^[0-9a-fA-F]+ <(.+)>:$")
 _INSN = re.compile(r"^\s*([0-9a-fA-F]+):\s+(\S+)\s*(.*)$")
 _ADDRESS = re.compile(r"(?<![#+\w])0x([0-9a-fA-F]+)")
-_TARGET_SYMBOL = re.compile(r"<([^>+]+)(?:\+0x[0-9a-fA-F]+)?>")
+_TARGET_SYMBOL = re.compile(r"<([^>+]+)>")
 _ARM64_BRANCHES = frozenset({"b", "br", "cbz", "cbnz", "tbz", "tbnz"})
 _ARM64_INDIRECT_CALLS = frozenset({"blr", "blraa", "blraaz", "blrab", "blrabz"})
 
@@ -249,20 +249,14 @@ def _immediate(text: str) -> int:
     return int(match.group(1), 0) if match else 0
 
 
+@dataclass
 class SymbolTable:
     """Address to symbol for direct and register-materialized call targets."""
 
-    def __init__(
-        self,
-        symbols: dict[int, str] | None = None,
-        got: dict[int, str] | None = None,
-    ) -> None:
-        self.symbols = symbols or {}
-        self.got = got or {}
+    symbols: dict[int, str] = field(default_factory=dict)
+    got: dict[int, str] = field(default_factory=dict)
 
-    def name(self, address: int | None) -> str:
-        if address is None:
-            return "<indirect>"
+    def name(self, address: int) -> str:
         return self.symbols.get(address, f"<{address:#x}>")
 
 
@@ -301,8 +295,12 @@ def _callees(arch: str, insns: list[Insn], table: SymbolTable) -> list[str | Non
                     registers.pop(operands[0], None)
             out.append(None)
             continue
-        if match := _TARGET_SYMBOL.search(insn.operands):
-            out.append(_plain_symbol(match.group(1)))
+        if direct := _ADDRESS.match(insn.operands):
+            address = int(direct.group(1), 16)
+            # Ignore nearest-symbol offsets, including Mach-O's bogus setenv+VA.
+            label = _TARGET_SYMBOL.search(insn.operands)
+            fallback = _plain_symbol(label[1]) if label else f"<{address:#x}>"
+            out.append(table.symbols.get(address, fallback))
         elif arch == "arm64" and operands[0] in registers:
             value = registers[operands[0]]
             out.append(table.got[-value] if value < 0 else table.name(value))
@@ -931,16 +929,17 @@ def _resolve_binary(target: Path, out_dir: Path | None) -> Path:
     return build_symbolized(target, root)
 
 
-def parse_nm(text: str) -> dict[int, str]:
-    """Text-section symbols by address from `nm` output."""
+def parse_nm(text: str, indirect: str = "") -> dict[int, str]:
+    """Exact text and Mach-O stub entries. GOT addresses are data."""
     symbols: dict[int, str] = {}
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[1] in {"t", "T"}:
-            try:
-                symbols.setdefault(int(parts[0], 16), _plain_symbol(parts[2]))
-            except ValueError:
-                continue
+    for row in re.finditer(r"(?m)^([0-9a-fA-F]+)[ \t]+[tT][ \t]+(\S+)$", text):
+        symbols.setdefault(int(row[1], 16), _plain_symbol(row[2]))
+    stubs = False
+    for line in indirect.splitlines():
+        if line.startswith("Indirect symbols for "):
+            stubs = line.startswith("Indirect symbols for (__TEXT,__stubs) ")
+        elif stubs and (row := re.fullmatch(r"(0x[0-9a-fA-F]+)\s+\d+\s+(\S+)", line)):
+            symbols.setdefault(int(row[1], 16), _plain_symbol(row[2]))
     return symbols
 
 
@@ -963,56 +962,46 @@ def parse_fixups(text: str, symbols: dict[int, str]) -> dict[int, str]:
     return got
 
 
-def _symbol_table(binary: Path) -> SymbolTable:
-    nm = _COMMANDS.check_output(
-        ["nm", str(binary)], text=True, encoding="utf-8", timeout=120
-    )
-    assert isinstance(nm, str)
-    symbols = parse_nm(nm)
-    got: dict[int, str] = {}
-    if Path("/usr/bin/dyld_info").is_file():
-        fixups = _COMMANDS.check_output(
-            ["/usr/bin/dyld_info", "-fixups", str(binary)],
-            text=True,
-            encoding="utf-8",
-            timeout=120,
-        )
-        assert isinstance(fixups, str)
-        got = parse_fixups(fixups, symbols)
-    return SymbolTable(symbols, got)
-
-
-def _disassemble(binary: Path, symbols: list[str]) -> str:
-    args = ["objdump", "-d", "--no-show-raw-insn"]
-    if symbols:
-        args.append("--disassemble-symbols=" + ",".join(symbols))
+def _read_tool(*args: str, timeout: int = 120, stdin: str | None = None) -> str:
     text = _COMMANDS.check_output(
-        [*args, str(binary)], text=True, encoding="utf-8", timeout=600
+        list(args), input=stdin, text=True, encoding="utf-8", timeout=timeout
     )
     assert isinstance(text, str)
     return text
 
 
+def _symbol_table(binary: Path) -> SymbolTable:
+    path = str(binary)
+    nm = _read_tool("nm", path)
+    if sys.platform != "darwin":
+        return SymbolTable(parse_nm(nm))
+    symbols = parse_nm(nm, _read_tool("objdump", "--macho", "--indirect-symbols", path))
+    dyld = "/usr/bin/dyld_info"
+    fixups = _read_tool(dyld, "-fixups", path) if Path(dyld).is_file() else ""
+    return SymbolTable(symbols, parse_fixups(fixups, symbols))
+
+
 def anatomy(binary: Path, module: str, pattern: str | None) -> list[FunctionAnatomy]:
     table = _symbol_table(binary)
     prefix_text = module_function_prefix(module)
-    names = sorted(
-        name for name in set(table.symbols.values()) if name.startswith(prefix_text)
-    )
+    names = {n for n in table.symbols.values() if n.startswith(prefix_text)}
     if pattern:
-        names = [name for name in names if re.search(pattern, name)]
+        names = set(filter(re.compile(pattern).search, names))
     if not names:
         raise SystemExit(
             f"opt_explorer: no compiled `{prefix_text}*` symbols in {binary}"
         )
     prefix = "_" if sys.platform == "darwin" else ""
-    arch, functions = parse_disassembly(
-        _disassemble(binary, [prefix + name for name in names])
+    selected = ",".join(prefix + name for name in sorted(names))
+    option = "--disassemble-symbols=" + selected
+    text = _read_tool(
+        "objdump", "-d", "--no-show-raw-insn", option, str(binary), timeout=600
     )
+    arch, functions = parse_disassembly(text)
     return [
         analyze_function(arch, name, insns, table)
         for name, insns in functions.items()
-        if name in set(names)
+        if name in names
     ]
 
 
@@ -1091,16 +1080,9 @@ def demangle(symbols: list[str]) -> dict[str, str]:
     if not unique:
         return {}
     try:
-        out = _COMMANDS.check_output(
-            ["c++filt"],
-            input="\n".join(unique) + "\n",
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-        )
+        out = _read_tool("c++filt", stdin="\n".join(unique) + "\n", timeout=60)
     except (OSError, subprocess.CalledProcessError):
         return {symbol: symbol for symbol in unique}
-    assert isinstance(out, str)
     names = out.splitlines()
     if len(names) != len(unique):
         return {symbol: symbol for symbol in unique}

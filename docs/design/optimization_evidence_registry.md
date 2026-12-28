@@ -192,6 +192,49 @@ sweep can substitute host elapsed time for zero guest microseconds and
 compares return values. Require one clock, verified placement, unchanged
 code and complete effects for Molt. Stop if relocation changed bytes.
 
+### Native call attribution control
+
+A source-checkout diagnostic on Apple ARM64 used the HF-908 candidate tree
+`77d3c3176e2a94405066b7ff330005c3d1c4726c` and the dev profile. The
+`dx_build_timer.py` native scenario built `bench_fib.py` cold, unchanged and
+with the input changed from 30 to 36. The first two images were identical.
+All three executions matched the CPython outputs (832040, 832040, 14930352).
+
+The edited Mach-O had SHA-256
+`2e573175691d82442b3e45f7fef383ccaac4448a0361cef619ba9aaa95bf911e`
+and UUID `23BA30F9-88AA-3F5A-91F5-0AB02CF244F4`. The first sample had
+no frames. A second warm sample attributed 197 of 199 self samples to
+`py.bench_fib.fib__tf_i` with the image's context suffix. Subtracting the
+slide (`0x100908000 - 0x100000000`) mapped two recursive **return PCs**
+to `0x100006b2c` and `0x100006f5c`. The preceding four-byte instructions
+both call `0x1000064e0`. Never sum inclusive counts across recursive frames.
+
+For a repeat, match UUID, architecture and digest first. Map the selected
+instruction run through the image section's address and file offset. Here
+`__text` began at VA `0x100000840`, file offset `0x840`. Pass those exact
+little-endian file bytes and the unslid start to the pinned reader.
+
+~~~sh
+node src/cli.ts disassemble --target linux-aarch64 --base 0x1000064e0 --hex "$hex" --json
+~~~
+
+On the contiguous 6004 bytes reported by LLVM, every one of the 1501
+addresses, widths and byte strings matched. All 67 direct `bl` targets
+agreed. Truncating the first recursive call to `6e fe ff` gave
+`undecodable`. This checks AArch64 decoding only. The range gives no
+authoritative Mach-O function extent, Linux ABI evidence or execution
+count for any helper.
+
+On the same build path, `bench_etl_orders.py` exposed two independent
+failures. LLVM printed `<_setenv+0x100140378>` for the call at
+`0x1000ba040`. The exact stub at `0x100140378` imports the context-qualified
+`molt_module_get_global`. The old explorer counted 151 spurious `setenv`
+sites in `parse_int`. Use the stub table and keep unmatched addresses
+unresolved. Cold, unchanged and 800 to 801 row builds all linked, then
+failed in the `dataclasses → annotationlib → ast → _ast → ast` import
+cycle (HF-1336). None reached that loop. Keep this failure in the
+application denominator and exclude it from speed rankings.
+
 ### What to carry into Molt
 
 1. **Select work before decoding.** Carry the [assumptions used for

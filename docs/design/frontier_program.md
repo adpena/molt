@@ -115,6 +115,13 @@ then use CPython 3.15 standard-library coverage as the next delivery boundary.
    generations, intact usable outputs and fresh-build equivalence after recovery.
    Bind semantic proof and measurement receipts to the producer images that ran.
 
+Use the [native call attribution control](optimization_evidence_registry.md#native-call-attribution-control)
+to check the reader before ranking runtime helpers. Reproduce the HF-1336
+import failure on the installed ETL path before using it for timing.
+For HF-908, distinguish restored call classifications from bodies never
+opened. For recovery, invalidate a prior attribution when a stub changes
+even if its calling instruction stays byte-identical.
+
 These outcomes use the existing HF-847, HF-938, HF-981, HF-982, HF-908 and V1-07
 acceptance authorities. The ledger still coordinates their existing dependencies.
 
