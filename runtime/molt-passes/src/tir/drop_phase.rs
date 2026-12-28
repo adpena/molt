@@ -446,6 +446,15 @@ impl<'a> FinalizationCache<'a> {
         self.archive_source_rows = rows;
     }
 
+    pub(super) fn local_summary(&self, id: FunctionId) -> Option<&LocalFunctionSummary> {
+        self.archive_inputs
+            .as_ref()?
+            .get(&id)?
+            .as_ref()?
+            .summary
+            .as_ref()
+    }
+
     pub(in crate::tir) fn take_local_summary(
         &mut self,
         id: FunctionId,

@@ -804,7 +804,7 @@ where
         let mut cache_prefix =
             preparation_key_prefix(options.cache_flavor, &cached_tir_custody.target_contract);
         if retain_local_inputs {
-            cache_prefix.field(b"archive-local-answer", b"summary-v1");
+            cache_prefix.field(b"archive-local-answer", b"summary-v2");
         }
         if defer_native_preparation {
             cache_prefix.field(
@@ -878,7 +878,13 @@ where
                                 let (record, offset) = payload.split_last_chunk::<8>()?;
                                 let offset = usize::try_from(u64::from_le_bytes(*offset)).ok()?;
                                 let (wire, summary) = record.split_at_checked(offset)?;
-                                (wire, Some(rmp_serde::from_slice(summary).ok()?))
+                                (
+                                    wire,
+                                    Some(
+                                        rmp_serde::from_slice::<LocalFunctionSummary>(summary)
+                                            .ok()?,
+                                    ),
+                                )
                             } else {
                                 (payload, None)
                             };
@@ -886,6 +892,12 @@ where
                                 super::serialize::deserialize_tir_function(wire, &|symbol| {
                                     symbol_ids.get(symbol).copied()
                                 })?;
+                            if summary
+                                .as_ref()
+                                .is_some_and(|facts| !facts.valid_call_positions(&body))
+                            {
+                                return None;
+                            }
                             Some((
                                 body,
                                 fired,
