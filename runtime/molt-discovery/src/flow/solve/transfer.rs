@@ -1305,10 +1305,7 @@ impl Solver<'_> {
                 match kind {
                     Kind::Module => {
                         self.demand_all(object);
-                        self.star_targets.entry(object).or_default().push(target);
-                        for (name, value) in self.cell_values(object) {
-                            self.star(value, name, target);
-                        }
+                        self.project_globals(object, target);
                     }
                     _ => {
                         let rest = self.cell(target, self.words.rest);

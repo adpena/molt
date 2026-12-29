@@ -529,7 +529,7 @@ impl Solver<'_> {
         });
         Bindings {
             modules,
-            every: self.every_writes.len(),
+            every: self.broadcasts.count,
             builtins: (self.builtins != NONE)
                 .then(|| ModuleId(rank[self.a[self.builtins as usize] as usize])),
             open_stores,
@@ -1311,6 +1311,7 @@ pub(super) mod tests {
             let (text, id) = match name {
                 "__main__" | "named_entry" => (self.0, MAIN),
                 "builtins" => ("", SourceId(1)),
+                "sys" => ("", SourceId(30)),
                 "helper" => ("import ext\n", SourceId(2)),
                 "copyreg" if usage == Use::Native => ("", SourceId(29)),
                 "visitor" => ("import ext.child\n", SourceId(26)),

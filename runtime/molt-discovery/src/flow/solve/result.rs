@@ -156,7 +156,15 @@ impl Solver<'_> {
     fn unbound(&self, object: u32, name: u32) -> bool {
         [name, self.words.rest]
             .into_iter()
-            .all(|name| (self.cells.get(&(object, name))).is_none_or(|&cell| self.nothing(cell)))
+            .all(|name| match self.cells.get(&(object, name)) {
+                Some(&cell) => self.nothing(cell),
+                None if self.kind[object as usize] == Kind::Module => self
+                    .broadcasts
+                    .sources
+                    .get(&name)
+                    .is_none_or(|&writes| !self.stored(object) && self.nothing(writes)),
+                None => true,
+            })
     }
 
     /// At settlement a spread is absent only when every alternative
@@ -561,5 +569,118 @@ fn implicit_calls_preserve_the_argument_run_but_an_open_target_prevents_refusal(
         assert!(rejects(&solver, Run::default()));
         solver.add(targets, STAR);
         assert!(!rejects(&solver, Run::default()));
+    }
+}
+
+#[cfg(test)]
+mod broadcast_tests {
+    use super::super::{SolveOptions, Solver, WorkOrder, image::tests::Program};
+    use crate::value::Scalar;
+
+    #[test]
+    fn frame_stores_follow_held_star_projections_without_leaking_private_values() {
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (hold_first, cyclic) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let mut sources = Program("");
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&[
+                    "__main__".into(),
+                    "bisect".into(),
+                    "xml".into(),
+                    "colorsys".into(),
+                ]);
+                let module = |name: &str| {
+                    solver
+                        .modules
+                        .iter()
+                        .find(|m| solver.names.text(m.name) == name)
+                        .unwrap()
+                        .object
+                };
+                let first = module("colorsys");
+                let held = module("xml");
+                let private = module("bisect");
+                let unrelated = module("__main__");
+                let name = solver.names.id("late_frame_store");
+                let all = solver.any_frame(true);
+                // The first escaped module already represents the common sink.
+                // The next escape must still project its writes to a private importer.
+                solver.hold_cells(first);
+                assert!(!solver.stored(private) && !solver.stored(unrelated));
+                let pending = solver.value();
+                solver.write(all, name, pending);
+                solver.write(all, name, pending);
+                assert_eq!(solver.broadcasts.count, 2);
+                assert_eq!(solver.broadcasts.sources.len(), 1);
+                assert!(solver.unbound(unrelated, name));
+                let unseen = solver.scalar(Scalar::Str("unseen".into()));
+                let input = solver.only(unseen);
+                solver.store(name, input);
+                solver.settle();
+                let aggregate = solver.cells[&(solver.every_globals, name)];
+                assert!(solver.sets.contains(solver.root(aggregate), unseen));
+                assert!(!solver.cells.contains_key(&(held, name)));
+                if hold_first {
+                    solver.hold_cells(held);
+                }
+                if cyclic {
+                    solver.project_globals(private, held);
+                }
+                solver.project_globals(held, private);
+                if !hold_first {
+                    solver.hold_cells(held);
+                }
+                let common = solver.scalar(Scalar::Str("broadcast".into()));
+                let secret = solver.scalar(Scalar::Str("local".into()));
+                let hidden = solver.only(secret);
+                solver.store(name, hidden);
+                solver.add(pending, common);
+                solver.settle();
+                assert!(!solver.unbound(unrelated, name));
+                assert!(!solver.cells.contains_key(&(unrelated, name)));
+                // A demand here could accidentally establish the very projection under test.
+                let receiver = solver.cells[&(private, name)];
+                assert!(solver.sets.full(solver.root(receiver)).is_open());
+                assert!(solver.sets.contains(solver.root(receiver), secret));
+                assert!(solver.sets.contains(solver.root(receiver), common));
+                let other = solver.cell(unrelated, name);
+                solver.settle();
+                assert_eq!(solver.objects(other), vec![common]);
+                let late = solver.scalar(Scalar::Str("late".into()));
+                let late_source = solver.only(late);
+                solver.write(all, name, late_source);
+                solver.settle();
+                assert!(solver.sets.contains(solver.root(other), late));
+                assert!(!solver.sets.contains(solver.root(other), secret));
+            }
+        }
+    }
+
+    #[test]
+    fn an_escaped_namespace_cannot_prove_an_unmaterialized_global_absent() {
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        solver.solve(&["__main__".into(), "bisect".into()]);
+        let all = solver.any_frame(true);
+        let module = solver
+            .modules
+            .iter()
+            .find(|m| solver.names.text(m.name) == "bisect")
+            .unwrap()
+            .object;
+        let name = solver.names.id("possible_write");
+        let pending = solver.value();
+        solver.write(all, name, pending);
+        assert!(solver.unbound(module, name));
+        solver.hold_cells(solver.every_globals);
+        // Escape opens the wildcard. The named slot must stay lazy until read.
+        let rest = solver.cells[&(module, solver.words.rest)];
+        assert!(solver.sets.full(solver.root(rest)).is_open());
+        assert!(!solver.cells.contains_key(&(module, name)));
+        assert!(!solver.unbound(module, name));
+        let cell = solver.cell(module, name);
+        assert!(solver.sets.full(solver.root(cell)).is_open());
     }
 }

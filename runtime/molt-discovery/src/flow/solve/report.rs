@@ -213,6 +213,9 @@ impl Solver<'_> {
             + self.done.capacity() * size_of::<u64>()
             + self.kind.capacity() * 19
             + self.cell_rows.capacity() * 12
+            + self.globals_named.bytes()
+            + self.star_targets.bytes()
+            + self.broadcasts.bytes()
             + self.arguments.capacity() * size_of::<Argument>()
             + (self.edge_seen.capacity() + self.cycle_tried.capacity()) * 9
             + self.called.capacity() * (size_of::<(Invocation, u32)>() + 1)

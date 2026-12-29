@@ -72,6 +72,9 @@ owns the current work and evidence.
   Extend the proof through helper calls, captures and ordered selection.
   Reject extra providers while retaining imports and other effects
   from calls whose results go unused.
+  [Indexed global writes](docs/design/discovery_value_flow.md#indexed-global-writes-hf-1445)
+  now share one source per name. Identify the joins that retain large
+  value sets on Flask before changing storage or raising budgets.
   Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)

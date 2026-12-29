@@ -34,6 +34,7 @@ enum Maker {
     Metas(u32),
     Prepared(u32),
     Written(u32),
+    GlobalWrite(u32),
 }
 
 /// The parts of the hash, and the part of each module by name.
@@ -200,6 +201,7 @@ impl Keys<'_, '_> {
             Maker::Metas(class) => mix(&(7u8, self.object(class))),
             Maker::Prepared(class) => mix(&(8u8, self.object(class))),
             Maker::Written(name) => mix(&(9u8, self.text(name))),
+            Maker::GlobalWrite(name) => mix(&(10u8, self.text(name))),
         }
     }
 
@@ -317,6 +319,12 @@ impl Solver<'_> {
             self.singles
                 .iter()
                 .map(|(&object, &value)| (value, Maker::Only(object))),
+        );
+        makers.extend(
+            self.broadcasts
+                .sources
+                .iter()
+                .map(|(&name, &value)| (value, Maker::GlobalWrite(name))),
         );
         makers.extend(
             self.local_writes

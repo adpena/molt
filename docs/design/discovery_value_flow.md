@@ -2029,6 +2029,94 @@ names. All 437 ordering controls agreed. These short measurements
 cover discovery only. They do not establish a speedup for a linked
 program or qualify the frontend switch.
 
+### Indexed global writes (HF-1445)
+
+A write to an arbitrary frame's globals can affect every module.
+A read through that frame can also see a value written privately in
+one module. Let `W[k]` join only the arbitrary writes to name `k`.
+Each module cell takes its private inputs and `W[k]`. The arbitrary
+read joins the cells. Feeding that read back into the cells would
+copy one module's private values into every other module.
+
+Allocate one source when the first writer arrives. Connect existing
+cells then and subscribe later cells as they appear. New writers add
+one input each, even when their values arrive later. Keep counting
+every store event. For a name with *w* writes and *d* distinct cell
+destinations, at most *w + d* edges connect the sources, write join
+and destinations. Enumeration and downstream propagation add their
+own edges. A wildcard still needs a cell in every module because
+sealing checks it there.
+
+Some operations observe a name without reading its cell directly.
+
+- Materialize cells in publishers such as `builtins` and `sys`, and in
+  escaped exporters with private star importers. Replay
+  earlier names when a module becomes observable.
+- Keep a held module as a witness for unseen stores. Refuse to prove
+  absence from a missing cell alone when writes can reach it.
+- Module enumeration shares a sink. Connect the write sources directly
+  in either arrival order. Creating a cell in whichever module happened
+  to enumerate first made the fingerprint depend on work order.
+
+The two reverse indexes use dense name and module IDs. A tail column
+selects a circular list of row indices. Separate successor and value
+columns preserve registration order. Only unseen writes need the
+module owner column. A cursor saves the first and last rows before a
+callback. Appends can move the columns and change the old tail link,
+but traversal stops at that tail. This removes the need to copy each
+target list. The sparse set of written names keeps an ordered index
+so new observers can replay it without scanning the entire symbol table.
+
+In an isolated solve, each of 512 names had three writes and one
+private reader across 513 modules. Half the readers subscribed before
+the writes. The third input grew later. Every reader saw all three
+values. New cells fell from 263,170 to 1,538 and edges from 1,052,687
+to 5,647. The same trace at 64 and 256 names added 194 and 770 cells
+respectively with the index. This measures the sparse case.
+
+The two full drivers each had only three events for two names.
+Comparing the two registration layouts with indexed writes held
+fixed, the columns removed over 35,000 nonempty list copies per
+functools run and over 46,000 per SQLGlot run. Full and per-module
+fingerprints and operation counts matched between layouts within
+each work order. Counts can differ between orders.
+
+Four fresh process pairs per driver compared both changes together
+against the preceding solver on the same arm64 host with `dev-fast`.
+Each work order ran twice with process order reversed. All eight
+pairs used less peak allocation. Seven finished sooner. An earlier build with a different private
+type name finished sooner in five of eight pairs.
+
+| Discovery driver | Median elapsed before and after | Maximum live allocation before and after |
+| --- | ---: | ---: |
+| functools | 3.052 to 2.966 s | 635.83 to 635.68 MiB |
+| SQLGlot | 4.634 to 4.584 s | 832.20 to 831.92 MiB |
+
+Module sets, absent names and import causes matched the predecessor.
+All 437 ordering controls agreed. Caller results still matched CPython
+in 40 of 40 cases, bindings in 96 of 112 and combined caller and
+selector probes in 24 of 80. The provider gaps remain open. These
+runs give little evidence of a general wall time improvement.
+
+A separate diagnostic on the Flask compatibility driver stopped at
+the first work boundary past 210 million offered words. It refused
+the unfinished image. The 38 stores used two write sources. Set
+storage already accounted for 2,479,294,400 bytes. Compare both
+the word indices and bits after stopping. Count each full row and
+each separately allocated pending row once. The first delivery
+already shares its full row. Of 1,981,878,816 bytes in live row
+capacity, 1,861,864,740 repeated an identical run beyond its first
+copy. Runs of at least 256 words accounted for 1,818,667,008 of
+those repeated bytes. Capacity includes unused space in each size
+class. The rest of the reported storage covers free runs, spare
+column capacity and row headers.
+
+This snapshot bounds the opportunity to share immutable runs.
+It says nothing about their lifetime or the cost of finding a
+match. Keep delivery state per value. Measure divergence after
+joins and the cost of copying a shared run on its next write.
+Only the measurement build stopped early and compared contents.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

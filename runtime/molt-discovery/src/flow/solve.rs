@@ -932,7 +932,8 @@ pub struct Solver<'a> {
     missed: Vec<([Vec<u32>; 2], Vec<sets::Chunk>)>,
     /// The values of `singles` for a class.
     single_classes: IntSet<u32>,
-    star_targets: IntMap<u32, Vec<u32>>,
+    /// Destinations of each source module in registration order.
+    star_targets: cells::Registrations,
     /// Owning module for a live display. Its allocation site already
     /// records the shape and range of the initial operands.
     displays: IntMap<u32, u32>,
@@ -975,7 +976,7 @@ pub struct Solver<'a> {
     indefinite_all: IntSet<u32>,
     classes_made: IntSet<u32>,
     /// Stores through the globals of any frame.
-    every_writes: Vec<(u32, u32)>,
+    broadcasts: cells::GlobalWrites,
     /// The slots of an object that show its annotations.
     annotation_names: [u32; 3],
     dict_name: u32,
@@ -986,7 +987,7 @@ pub struct Solver<'a> {
     every_locals: u32,
     local_targets: IntMap<u32, Vec<u32>>,
     /// The module cells of each name, by their modules.
-    globals_named: IntMap<u32, Vec<(u32, u32)>>,
+    globals_named: cells::GlobalCells,
     completion: Completion,
     local_writes: IntMap<u32, u32>,
     globals_shown: bool,
@@ -1295,7 +1296,7 @@ impl<'a> Solver<'a> {
             singles: IntMap::default(),
             missed: Vec::new(),
             single_classes: IntSet::default(),
-            star_targets: IntMap::default(),
+            star_targets: cells::Registrations::default(),
             displays: IntMap::default(),
             fields: IntMap::default(),
             forwarding: IntMap::default(),
@@ -1324,7 +1325,7 @@ impl<'a> Solver<'a> {
             identities: IntMap::default(),
             indefinite_all: IntSet::default(),
             classes_made: IntSet::default(),
-            every_writes: Vec::new(),
+            broadcasts: cells::GlobalWrites::default(),
             annotation_names,
             dict_name,
             class_name,
@@ -1333,7 +1334,7 @@ impl<'a> Solver<'a> {
             every_globals: NONE,
             every_locals: NONE,
             local_targets: IntMap::default(),
-            globals_named: IntMap::default(),
+            globals_named: cells::GlobalCells::default(),
             completion: Completion::Fresh,
             local_writes: IntMap::default(),
             globals_shown: false,

@@ -19,6 +19,9 @@ impl Solver<'_> {
         if std::mem::replace(&mut self.cells_held[object as usize], true) {
             return;
         }
+        if self.kind[object as usize] == Kind::Module {
+            self.observe_held_globals(object);
+        }
         self.demand_all(object);
         self.reorder(object);
         if object == self.every_locals {
@@ -63,11 +66,7 @@ impl Solver<'_> {
     /// Store `src` to `name` of each object that unseen code holds.
     pub(super) fn store(&mut self, name: u32, src: u32) {
         let store = self.memo(Derived::Store(name), |this, store| {
-            for (object, value) in this.globals_named.get(&name).cloned().unwrap_or_default() {
-                if this.cells_held[object as usize] {
-                    this.edge(store, value, STORE);
-                }
-            }
+            this.project_store(name, super::cells::GlobalStore::Unseen(store));
         });
         self.edge(src, store, STORE);
     }
@@ -598,13 +597,7 @@ impl Solver<'_> {
 
     pub(super) fn show_globals(&mut self, module: usize) {
         let (object, every) = (self.modules[module].object, self.every_globals);
-        self.star_targets.entry(object).or_default().push(every);
-        for (name, value) in self.cell_values(object) {
-            self.star(value, name, every);
-        }
-        for (name, src) in self.every_writes.clone() {
-            self.write(object, name, src);
-        }
+        self.project_globals(object, every);
     }
 
     pub(super) fn show_locals(&mut self, frame: u32) {
