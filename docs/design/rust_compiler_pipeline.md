@@ -872,11 +872,15 @@ standalone Rust compiler still refuses the same source. Measure both.
 * Start with the admitted `binary_image_closure.compile_modules` list.
   Account for each module exactly once in the worker records. Subtract
   the expected Python hits and misses to get the required Rust owners.
-  Check the owner list, initializer digests, per-module work and totals
-  against that partition. A missing transitive module can leave all four
-  reports consistent with each other. A Python miss can also admit Rust
-  callable bodies, so initializer rows give a lower bound on Rust work
-  in that case. With no misses the totals must agree exactly.
+  A missing transitive module can leave every frontend report consistent.
+  Even a matching total can hide an incorrect module count. Read the
+  original function records after assembly, including pruned bodies.
+  Match each Rust owner's initializer digest, body count and operation
+  count using only the headers and typed facts. Count all published
+  source functions separately. Python workers can contribute Rust
+  callables even on cache hits. A Python miss can add lowering work, so
+  initializer rows give a lower bound on Rust work in that case. With
+  no misses the lowering totals must agree exactly.
 * Check the final CLI cache result and the number of one-shot backend
   invocations. A new entry must miss and dispatch once. An exact repeat
   must hit and dispatch zero times, even under a different output name.
@@ -912,6 +916,17 @@ line 3 imports the same spelling throughout. With line 1 removed, present
 and removed again, CPython 3.15.2 printed `first`, `second`, `first`.
 The Rust image visited 9, 11 and 9 modules. It refused the anchor at
 line 3 each time and emitted no object.
+
+A smaller [solver test](../../runtime/molt-discovery/src/flow/solve/image.rs)
+uses an empty builtins module with only `globals` supplied. Both work
+orders request `first.leaf` in both versions. Only the version with the
+write reports a named `__package__` store at line 1 and requests
+`second.leaf`. The namespace remains open even without a store through
+an unknown key. Both versions report an unresolved anchor at the import
+on line 3. Compare names and source locations across edits because adding
+the store renumbers the import operation. A fresh solve after removing
+the write restored the original loaded modules and diagnostics.
+Incremental invalidation and linked execution remain unproved.
 
 One route to an unknown writer starts with an attribute request on the
 package. The loader has supplied a package name and the child can already

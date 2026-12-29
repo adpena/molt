@@ -1054,14 +1054,10 @@ mod tests {
     }
 
     #[test]
-    fn keyed_namespace_stores_keep_conditional_and_relative_imports() {
+    fn keyed_namespace_stores_keep_conditional_imports() {
         for (text, expected) in [
             (witness!("class_body_reads_stored_module_flag"), "colorsys"),
             (witness!("module_flag_read_by_key"), "colorsys"),
-            (
-                witness!("relative_import_after_package_store"),
-                "package_store_pkg.second.leaf",
-            ),
         ] {
             // The in-memory builtins source is empty. Supply the callable
             // that produces the module mapping, as the interpreter does.
@@ -1074,6 +1070,76 @@ mod tests {
                 solved.modules().any(|m| solved.name(m) == expected),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_package_store_changes_the_requested_leaf_but_does_not_close_the_namespace() {
+        use crate::flow::solve::WorkOrder;
+
+        const ENTRY: &str = "package_store_pkg.first.entry";
+        struct Package(&'static str);
+        impl Sources for Package {
+            fn load(&mut self, name: &str, usage: Use) -> Load {
+                let mut result =
+                    Program(witness!("relative_import_after_package_store")).load(name, usage);
+                if name == ENTRY
+                    && let Load::Source(entry) = &mut result
+                {
+                    entry.source =
+                        Arc::new(ProgramSource::parse(self.0, TargetMinor::Py315).unwrap());
+                }
+                result
+            }
+        }
+
+        let written = witness!("package_store_pkg/first/entry");
+        // Blank the write without moving the import. Operation numbers
+        // change across the edit, so compare names and source lines.
+        let plain = &written[written.find('\n').unwrap()..];
+        let members = [NativeMember::callable("globals")];
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (text, stored) in [(plain, false), (written, true)] {
+                let mut sources = Package(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                let asked = |name| {
+                    image
+                        .modules()
+                        .any(|m| image.name(m) == name && image.asked(m))
+                };
+                assert!(asked("package_store_pkg.first.leaf"));
+                assert_eq!(asked("package_store_pkg.second.leaf"), stored, "{order:?}");
+
+                let entry = image.modules().find(|&m| image.name(m) == ENTRY).unwrap();
+                let tree = image.source(entry).unwrap().tree();
+                let line = |site: SiteId| {
+                    assert_eq!(site.module, entry);
+                    tree.line(image.site_node(site))
+                };
+                let writers = image
+                    .stored_cells(entry)
+                    .filter(|cell| image.text(cell.name) == "__package__")
+                    .flat_map(|cell| image.writers(cell))
+                    .map(line)
+                    .collect::<Vec<_>>();
+                let expected: &[u32] = if stored { &[1] } else { &[] };
+                assert_eq!(writers, expected, "{order:?}: {text}");
+                assert!(image.wide_stores(entry).next().is_none());
+                assert!(image.unseen_writer(entry));
+                assert!(
+                    image.sites(entry).any(|(site, kind)| {
+                        kind == Reference::Import
+                            && line(site) == 3
+                            && image.unlistable().iter().any(|issue| {
+                                issue.cause == ImportCause::Anchor && issue.site == Some(site)
+                            })
+                    }),
+                    "{order:?}: {text}"
+                );
+            }
         }
     }
 

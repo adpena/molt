@@ -64,7 +64,8 @@ import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from collections import Counter
+from dataclasses import dataclass, replace
 from multiprocessing.context import BaseContext
 from pathlib import Path
 from types import SimpleNamespace
@@ -26863,6 +26864,14 @@ def test_warm_backend_proof_rejects_a_miss_or_a_hidden_recompile() -> None:
         _assert_backend_reuse({"enabled": True, "hit": True}, warm=True, dispatches=1)
 
 
+@dataclass(frozen=True)
+class _CliBuildEvidence:
+    diagnostics: Mapping[str, object]
+    initializers: dict[str, str]
+    bodies: Counter[str]
+    operations: Counter[str]
+
+
 def _cli_build_diagnostics(
     project: Path,
     entry: str,
@@ -26870,10 +26879,50 @@ def _cli_build_diagnostics(
     backend_ir_files: Sequence[Path],
     *,
     warm: bool = False,
-) -> dict[str, Any]:
+) -> _CliBuildEvidence:
+    from molt.source_callable_bodies import (
+        PublishedSourceFunction,
+        SourceInitializerFacts,
+    )
+
     before = len(backend_ir_files)
+    initializers: dict[str, str] = {}
+    bodies: Counter[str] = Counter()
+    operations: Counter[str] = Counter()
+
+    type Prepared = tuple[_PreparedBackendIR | None, cli_output.CliFailure | None]
+
+    def observe[**P](prepare: Callable[P, Prepared]) -> Callable[P, Prepared]:
+        def capture(*args: P.args, **kwargs: P.kwargs) -> Prepared:
+            result = prepare(*args, **kwargs)
+            if result[1] is not None:
+                return result
+            integration_state = kwargs["integration_state"]
+            assert isinstance(integration_state, cli_models._FrontendIntegrationState)
+            # Lowering runs inside prepare. Its original seeds include pruned
+            # bodies and Python workers' Rust callables. Read only their headers.
+            for seed in integration_state.function_digest_seeds:
+                function = seed.function
+                if not isinstance(function, PublishedSourceFunction):
+                    continue
+                module = function["module"]
+                assert isinstance(module, str)
+                bodies[module] += 1
+                operations[module] += function.facts.op_count
+                if isinstance(function.facts, SourceInitializerFacts):
+                    assert module not in initializers, (
+                        f"duplicate initializer for {module}"
+                    )
+                    initializers[module] = seed.digest.hex()
+            return result
+
+        return capture
+
     stdout = io.StringIO()
-    with contextlib.redirect_stdout(stdout):
+    with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(stdout):
+        patch.setattr(
+            BACKEND_IR, "_prepare_backend_ir", observe(BACKEND_IR._prepare_backend_ir)
+        )
         result = cli_build_command.build(
             BuildRequest(
                 file_path=str(project / entry),
@@ -26893,11 +26942,13 @@ def _cli_build_diagnostics(
     _assert_backend_reuse(
         data["cache"], warm=warm, dispatches=len(backend_ir_files) - before
     )
-    return data["compile_diagnostics"]
+    return _CliBuildEvidence(
+        data["compile_diagnostics"], initializers, bodies, operations
+    )
 
 
 def _assert_lowering_owners(
-    diagnostics: Mapping[str, Any],
+    evidence: _CliBuildEvidence,
     *,
     workers: int,
     required_rust: set[str],
@@ -26905,13 +26956,17 @@ def _assert_lowering_owners(
     hits: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, str]:
     """Account for every module once. Only Python workers observe a cache."""
+    diagnostics = evidence.diagnostics
     frontend = diagnostics["frontend_parallel"]
+    assert isinstance(frontend, dict)
     assert frontend["workers"] == workers
     assert frontend["enabled"] is (workers > 0)
 
     # Start with the admitted plan. The initializer reports and timing rows
     # can all lose the same transitive module together.
-    planned = diagnostics["binary_image_closure"]["compile_modules"]
+    closure = diagnostics["binary_image_closure"]
+    assert isinstance(closure, dict)
+    planned = closure["compile_modules"]
     modules = set(planned)
     assert len(modules) == len(planned) == diagnostics["compile_module_count"]
     assert misses.isdisjoint(hits), "a Python module cannot both hit and miss"
@@ -26934,10 +26989,16 @@ def _assert_lowering_owners(
                 f"Rust {label} differ from compile plan in {sorted(changed)[:5]}"
             )
         assert len(names) == len(rust_modules), f"duplicate Rust {label}"
+    _assert_same_fields(evidence.initializers, digests, "admitted initializer digest")
+    publication = frontend["source_body_publication"]
+    assert publication["initializer_bodies"] == len(rust_modules)
+    assert publication["source_bodies"] == evidence.bodies.total()
     for name, digest in digests.items():
         assert len(bytes.fromhex(digest)) == 32, (
             f"invalid initializer digest for {name}"
         )
+        assert counts[name]["rust_bodies"] == evidence.bodies[name], name
+        assert counts[name]["rust_ops"] == evidence.operations[name], name
         assert counts[name]["rust_modules"] == 1, name
         assert counts[name]["rust_module_initializers"] == 1, name
         assert counts[name]["rust_initializer_source_reparses"] == 0, name
@@ -26975,6 +27036,7 @@ def _assert_lowering_owners(
         assert lowering.get("python_bodies", 0) == lowering.get("python_ops", 0) == 0
     if python_modules:
         cache = diagnostics["frontend_lowering_cache"]
+        assert isinstance(cache, dict)
         assert cache["observed"] == len(python_modules)
         assert cache["hits"] == len(hits) and cache["misses"] == len(misses)
     else:
@@ -27084,29 +27146,46 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
             "shared initializer identity across entry points",
         )
         if mixed:
-            diagnostics = _cli_build_diagnostics(
+            repeated = _cli_build_diagnostics(
                 project, "second.py", "repeat.o", calls, warm=True
             )
             hits = imports | {"second"}
             repeat = _assert_lowering_owners(
-                diagnostics, workers=0, required_rust=shared, hits=hits
+                repeated, workers=0, required_rust=shared, hits=hits
             )
             _assert_same_fields(second, repeat, "repeated initializer identity")
 
             # Challenge the plan without naming any required Rust modules.
             def check_plan() -> None:
                 _assert_lowering_owners(
-                    diagnostics, workers=0, required_rust=set(), hits=hits
+                    repeated, workers=0, required_rust=set(), hits=hits
                 )
 
             check_plan()
-            frontend = diagnostics["frontend_parallel"]
+            frontend = repeated.diagnostics["frontend_parallel"]
+            assert isinstance(frontend, dict)
             totals = frontend["source_lowering"]
             for field in ("python_module_initializers", "rust_ops"):
                 totals[field] += 1
                 with pytest.raises(AssertionError, match=field):
                     check_plan()
                 totals[field] -= 1
+
+            # Even consistent summaries can misreport the admitted work.
+            work = frontend["rust_module_initializer_source_lowering"]["shared"]
+            for field in ("rust_bodies", "rust_ops"):
+                work[field] -= 1
+                totals[field] -= 1
+                with pytest.raises(AssertionError, match="shared"):
+                    check_plan()
+                work[field] += 1
+                totals[field] += 1
+            digests = frontend["rust_module_initializer_digests"]
+            original = digests["shared"]
+            digests["shared"] = bytes(32).hex()
+            with pytest.raises(AssertionError, match="digest.*shared"):
+                check_plan()
+            digests["shared"] = original
 
             rows = frontend["worker_timings"]
             cached = next(row for row in rows if row["module"] in hits)

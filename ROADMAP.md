@@ -63,10 +63,11 @@ owns the current work and evidence.
   under different work orders. Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
-  separate in qualification. Check every module against the admitted plan
-  and reject a return to Python lowering on the Rust workloads. Prioritize
-  the shared relative imports. Track package writers through native effects
-  and shared calls. Require the linked guest to follow CPython when a write
+  separate in qualification. Check owners against the admitted plan and
+  per-module work against the bodies delivered to assembly. Reject a return
+  to Python lowering on the Rust workloads. For relative imports, distinguish
+  a known package write from proof that no other writer can change the
+  target. Require the linked guest to follow CPython when a write
   to `__package__` changes the target and when that edit is reversed.
   Keep [source-located refusals](docs/design/discovery_value_flow.md#import-cause-storage-and-order)
   for unknown writers. Require zero root refusals and successful publication
