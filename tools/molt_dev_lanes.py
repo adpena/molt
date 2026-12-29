@@ -1,30 +1,9 @@
 #!/usr/bin/env python3
-"""The lane command family: the driver creates, provisions and retires lanes.
+"""Managed lane admission, provisioning and retirement.
 
-docs/design/landing_queue.md, "Orchestrator-owned lanes". A lane is the branch
-``lane/<slug>`` checked out in a slot worktree. The slots are
-``<root>/worktrees/slot-01`` to ``slot-12`` beside the main checkout
-``<root>/molt-src`` (`molt.custody_layout`; twelve is the live worktree
-limit). Each lane’s coordination record is ``logs/agents/lane-<slug>/coordination.json`` in the
-main checkout, written by `tools/agent_coordination.py`.
-
-- ``lane start`` fetches the base, prefers the caller's registered slot if
-  clean, detached and unprotected, otherwise takes the first such slot (or
-  adds the next one), switches it to the new branch, writes the record and
-  provisions every checkout input (`molt.checkout_provisioning`).
-- ``lane retire`` accepts a landed lane (`landing_representation`: every
-  commit is on main by Change-Id or patch-id), or a superseded lane: upstream
-  already holds its content (``content_superseded``). It refuses any other
-  unlanded lane and writes no bundle: only the owner drops unlanded work
-  (HF-769). It removes the clean worktree through
-  ``molt_dev_retire.cleanup_worktree``; that also retires the checkout's
-  daemons and reclaims its checkout state (HF-313). Then it deletes the remote
-  and the local branch and closes the record. It
-  refuses a dirty worktree, and it refuses to retire the checkout that runs
-  it.
-- ``lane list`` reports each lane's state.
-
-Every verdict comes from Git plumbing exit codes and object ids (hazard 5).
+A lane/<slug> branch occupies a reusable worktree slot. Git owns the
+registration and tip. The main checkout owns the coordination record.
+See docs/ops/INTEGRATION.md for the lifecycle and recovery procedure.
 """
 
 from __future__ import annotations
@@ -182,15 +161,20 @@ def _main_checkout(worktrees: list[WorktreeRegistration]) -> Path:
     return worktrees[0].path
 
 
-def _default_root(main: Path) -> Path:
-    root = family_worktrees_root(main)
-    if root is None:
+def _lane_root(main: Path, requested: str | Path | None) -> Path:
+    """A pool override may subdivide the durable family, never redirect it."""
+    family = family_worktrees_root(main)
+    selected = Path(requested).expanduser() if requested else family
+    if selected is None:
         raise DriverError(
             f"the main checkout {main} is not <root>/molt-src, so it has no "
             "declared lane root (docs/agent/ORCHESTRATION.md, Canonical paths); "
             "pass --root",
             EXIT_USAGE,
         )
+    root = selected.resolve()
+    if family is not None and not root.is_relative_to(family):
+        raise DriverError(f"lane root {root} is outside {family}", EXIT_USAGE)
     return root
 
 
@@ -1086,6 +1070,16 @@ def _record_lane(
     )
 
 
+def _adoption_holder(
+    git: molt_dev.Git, main: Path, branch: str
+) -> WorktreeRegistration:
+    holders = [row for row in _worktrees(git) if row.branch == branch]
+    if len(holders) != 1 or holders[0].locked or holders[0].prunable:
+        raise DriverError(f"{branch} needs one unlocked registered worktree")
+    _lane_root(main, holders[0].path.resolve().parent)
+    return holders[0]
+
+
 def _adopt_lane(
     git: molt_dev.Git,
     main: Path,
@@ -1093,13 +1087,11 @@ def _adopt_lane(
     owner: str,
     upstream: str,
     dispatch: dag_dispatch.Dispatch,
+    holder: WorktreeRegistration,
 ) -> None:
     """Claim existing commits under the same slug and slot locks as start."""
     branch = lane_branch(slug)
-    holders = [row for row in _worktrees(git) if row.branch == branch]
-    if len(holders) != 1 or holders[0].locked or holders[0].prunable:
-        raise DriverError(f"{branch} needs one unlocked registered worktree")
-    worktree = holders[0].path.resolve()
+    worktree = holder.path.resolve()
     if not owner.strip() or worktree == main or not worktree.is_dir():
         raise DriverError("adoption needs an owner and a separate live checkout")
     checkout = _driver().Git(worktree)
@@ -1117,7 +1109,7 @@ def _adopt_lane(
             raise DriverError(f"{branch} already has custody at {worktree}")
         if not git.is_ancestor(record["commit"], tip):
             raise DriverError(f"{branch} does not contain its recorded checkout commit")
-    if _ref_sha(git, f"refs/heads/{branch}") != tip:
+    if holder.head != tip or holder != _adoption_holder(git, main, branch):
         raise DriverError(f"{branch} moved during adoption")
     _record_lane(
         main,
@@ -1162,6 +1154,11 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     with _lane_slug_lock(repo, slug) as intent, _lane_slots_lock(repo):
         status = (_coordination_record(main, slug) or {}).get("status")
         adopt = getattr(args, "adopt", None)
+        holder = (
+            _adoption_holder(git, main, lane_branch(slug))
+            if adopt is not None
+            else None
+        )
         if (
             adopt is not None
             and args.dispatch_reason != dag_dispatch.DispatchReason.LANDING_REPAIR
@@ -1181,8 +1178,8 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
         dispatch = _admit_dispatch(
             git, _lane_claims(main, intent), upstream, args, task=lane_task(slug)
         )
-        if adopt is not None:
-            _adopt_lane(git, main, slug, adopt, upstream, dispatch)
+        if adopt is not None and holder is not None:
+            _adopt_lane(git, main, slug, adopt, upstream, dispatch, holder)
             return EXIT_OK
         assert status is not None
         agent_coordination.update_task(
@@ -1242,7 +1239,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
         )
     git = driver.Git(repo)
     main = _main_checkout(_worktrees(git))
-    root = Path(args.root).expanduser().resolve() if args.root else _default_root(main)
+    root = _lane_root(main, args.root)
     ignore_globs = tuple(driver.DEFAULT_IGNORE_GLOBS)
     # The slug's lock, from the checks through provisioning: a second start or
     # a retirement of the slug refuses, so no start's undo meets another

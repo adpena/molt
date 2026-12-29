@@ -7874,6 +7874,44 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     assert record["status"] == "landed"
 
 
+def test_lane_refuses_a_scratch_holder_before_fetch(
+    origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from tools import molt_dev_lanes as lanes
+
+    _, work = origin_and_clone
+    main = work.rename(tmp_path / "molt-src")
+    pool, scratch = tmp_path / "worktrees", tmp_path / "scratch"
+    pool.mkdir()
+    _git(main, "worktree", "add", "-b", "lane/draft", str(scratch))
+    (pool / "escape").symlink_to(scratch, target_is_directory=True)
+    for command in (
+        [
+            "start",
+            "draft2",
+            "--root",
+            str(pool / "escape"),
+            "--owner",
+            "test",
+            "--candidate-controller",
+        ],
+        ["dispatch", "draft", "--adopt", "test"],
+    ):
+        args = molt_dev.build_parser().parse_args(
+            ["lane", *command, "--repo", str(main), "--remote", "absent"]
+        )
+        with pytest.raises(lanes.DriverError, match="outside.*worktrees"):
+            args.func(args)
+    assert not _git(main, "branch", "--list", "lane/draft2").stdout
+    holder = pool / "nested" / "recovered"
+    holder.parent.mkdir()
+    _git(main, "worktree", "move", str(scratch), str(holder))
+    assert (
+        lanes._adoption_holder(molt_dev.Git(main), main, "lane/draft").path
+        == holder.resolve()
+    )
+
+
 def test_published_lane_survives_failure_reporting_progress(
     driver_origin_and_clone: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
