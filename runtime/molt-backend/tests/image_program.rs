@@ -102,6 +102,56 @@ fn startup_needs_pinned_lib_and_runtime_admission() {
 }
 
 #[test]
+fn image_admits_only_dormant_native_support() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut req = with_lib(request(&cwd, "print(42)\n"));
+    let support = cwd.join("helper.py");
+    let pin = json!({"module":"helper", "path":support, "digest":vec![1_u8;32],
+        "artifact":vec![2_u8;32], "exports":["public"]});
+    req["filesystem"]["native_source_packages"] = json!(["helper"]);
+    req["filesystem"]["native_support"] = json!([pin]);
+    req["filesystem"]["providers"] = json!([{"name":"native_ext", "kind":"native_artifact",
+        "sha256":vec![2_u8;32], "python_exports":[], "runtime_imports":[]}]);
+    let mut conflict = pin.clone();
+    conflict["digest"] = json!(vec![3_u8; 32]);
+    let mut bad = req.clone();
+    bad["filesystem"]["native_support"] = json!([pin, conflict]);
+    assert!(String::from_utf8_lossy(&refuse(&bad).stderr).contains("two manifest pins"));
+    // The unused source need not exist. Both consumers reach the ordinary
+    // runtime-entry gate without providing the native artifact.
+    for output in [
+        json!({"object":cwd.join("hello.o")}),
+        json!({"rows":cwd.join("hello.rows")}),
+    ] {
+        req["output"] = output;
+        assert_eq!(report(&req)["refusals"][0]["kind"], "runtime_entries");
+    }
+    let check = |expected: &str| {
+        let output = refuse(&req);
+        let reply = format!(
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(reply.contains(expected), "{reply}");
+    };
+    fs::write(cwd.join("app.py"), "import native_ext\n").unwrap();
+    check("image needs an admitted source or namespace for native_ext");
+    fs::write(cwd.join("app.py"), "import helper\n").unwrap();
+    check("image does not support native support source helper");
+    fs::create_dir(cwd.join("helper")).unwrap();
+    check("image does not support native support source helper");
+    fs::write(&support, "value = 1\n").unwrap();
+    req["filesystem"]["selectors"] = json!([{"kind":"file","value":"helper.py"}]);
+    let output = refuse(&req);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("image does not support native support source helper")
+    );
+}
+
+#[test]
 fn script_imports_identify_the_running_module_before_lowering() {
     for statement in ["__import__(__name__)", "import __main__", "import app"] {
         let root = tempfile::tempdir().unwrap();

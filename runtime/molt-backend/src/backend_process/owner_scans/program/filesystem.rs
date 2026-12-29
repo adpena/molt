@@ -43,6 +43,7 @@ use super::{
 /// The provider reads and byte observations that gave the settled program
 /// its imports. Keep this staged until the build-input owner admits them.
 pub(super) struct DiscoveredSources {
+    support_captures: Option<Arc<[SourceCapture]>>,
     // A graph admitted by the wire owner is valid only under its complete
     // selection policy and target. Direct discovery has no wire generation.
     request: Option<(Box<wire::ProgramFilesystemInputs>, Option<String>)>,
@@ -286,6 +287,7 @@ impl DiscoveredSources {
 
     fn validate_with(&self, lookups: Option<&ProviderLookups>) -> Result<(), String> {
         Observed {
+            support_captures: self.support_captures.as_deref().unwrap_or_default(),
             cwd: &self.cwd,
             target: self.target,
             search: &self.search,
@@ -304,6 +306,7 @@ impl DiscoveredSources {
 
 /// Shared publication fence. No copied source table or second provider authority.
 struct Observed<'a, I> {
+    support_captures: &'a [SourceCapture],
     cwd: &'a Path,
     target: TargetMinor,
     search: &'a SearchPlan,
@@ -330,8 +333,13 @@ impl<I: SourceDemand> Observed<'_, I> {
         for source in self
             .sources
             .values()
-            .map(|source| &source.capture)
-            .chain(self.refused.values().map(|provider| &provider.capture))
+            .map(|source| source.capture.as_ref())
+            .chain(
+                self.refused
+                    .values()
+                    .map(|provider| provider.capture.as_ref()),
+            )
+            .chain(self.support_captures)
         {
             if !source.is_current() {
                 return Err(format!(
@@ -895,8 +903,6 @@ pub(super) enum FixedProvider {
     NativeArtifact {
         digest: Option<[u8; 32]>,
         runtime_imports: Arc<[ModuleName]>,
-        /// The Python support sources the artifact's manifest pins.
-        support: Arc<[ModuleName]>,
     },
 }
 
@@ -917,6 +923,7 @@ struct SourceAdmissionPolicy {
     program_roots: Vec<PathBuf>,
     external_roots: Vec<PathBuf>,
     external_packages: Vec<ModuleName>,
+    native: native_support::NativeSupport,
     upstream: Option<UpstreamStdlib>,
 }
 
@@ -1057,6 +1064,7 @@ impl SourceAdmissionPolicy {
             program_roots: roots.physical_of(wire::ProgramRootKind::Program),
             external_roots: roots.physical_of(wire::ProgramRootKind::External),
             external_packages: module_names(&input.external_packages)?,
+            native: native_support::NativeSupport::from_input(input, target)?,
             upstream: input
                 .upstream_stdlib
                 .as_ref()
@@ -1548,7 +1556,6 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
             FixedProvider::NativeArtifact {
                 digest,
                 runtime_imports,
-                support,
             } => {
                 let id = match self
                     .prior
@@ -1558,7 +1565,11 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                     _ => Self::allocate_slot(&mut self.next_slot)?,
                 };
                 self.native_artifacts.insert(name.into(), (id, *digest));
-                if runtime_imports.is_empty() && support.is_empty() {
+                if runtime_imports.is_empty()
+                    && !digest
+                        .as_ref()
+                        .is_some_and(|d| self.admission.native.has_candidates(d))
+                {
                     self.closed_native_imports.insert(id);
                 }
                 SourceAdmission::Leaf(id, ProgramLeafKind::NativeArtifact)
@@ -1811,6 +1822,7 @@ impl DiscoveryStage<'_> {
         roots: &mut BTreeSet<ModuleId>,
     ) -> Result<(), String> {
         let fixed = self.fixed;
+        let native = &self.admission.native;
         while let Some((name, id)) = pending.pop_front() {
             let closed = if self.native_artifacts.contains_key(name) {
                 &mut self.closed_native_imports
@@ -1822,27 +1834,23 @@ impl DiscoveryStage<'_> {
             }
             // A native artifact's manifest, or a pinned CPython member's
             // receipt, names the modules the runtime imports for it.
-            let (runtime_imports, support): (Vec<&str>, &[ModuleName]) = match fixed.get(name) {
+            let (native_imports, upstream_imports, artifact) = match fixed.get(name) {
                 Some(FixedProvider::NativeArtifact {
                     runtime_imports,
-                    support,
-                    ..
-                }) => (
-                    runtime_imports.iter().map(ModuleName::as_str).collect(),
-                    support,
-                ),
+                    digest,
+                }) => (runtime_imports.as_ref(), &[][..], digest.as_ref()),
                 _ => {
                     let imports = self.upstream_runtime_imports(name);
                     if imports.is_empty() {
                         return Err(format!("provider {name} lost its admitted runtime imports"));
                     }
-                    (imports.to_vec(), &[])
+                    (&[][..], imports, None)
                 }
             };
             // A support source runs under its artifact's package, which
             // native code may provide: its source parents are optional.
-            for source in support.iter() {
-                let source = source.as_str();
+            for source in artifact.into_iter().flat_map(|digest| native.roots(digest)) {
+                let source = source?.as_str();
                 for parent in import_ancestors(source) {
                     if let SourceAdmission::Admitted(id) = self.resolve_provider(
                         session,
@@ -1876,7 +1884,11 @@ impl DiscoveryStage<'_> {
                     }
                 }
             }
-            for &name in &runtime_imports {
+            for name in native_imports
+                .iter()
+                .map(ModuleName::as_str)
+                .chain(upstream_imports.iter().copied())
+            {
                 for candidate in import_ancestors(name).chain(std::iter::once(name)) {
                     match self.resolve_provider(
                         session,
@@ -2736,7 +2748,6 @@ fn fixed_providers(
                 FixedProvider::NativeArtifact {
                     digest: Some(digest),
                     runtime_imports: module_names(imports)?.into(),
-                    support: Arc::from(native.roots(&digest)),
                 }
             }
             (Namespace | RefusedSource, _, _, _) => {
@@ -2766,7 +2777,6 @@ fn fixed_providers(
             FixedProvider::NativeArtifact {
                 digest: None,
                 runtime_imports: Arc::default(),
-                support: Arc::default(),
             },
         );
     }
@@ -3617,6 +3627,7 @@ where
         work.demand_solves = session.filesystem.scans.demand_solves() - before;
         session.program.work = work;
         return Ok(DiscoveredSources {
+            support_captures: stage.admission.native.captures()?,
             request: None,
             program: answer,
             sequence: sequence.finish(&mut session.filesystem.scans),
