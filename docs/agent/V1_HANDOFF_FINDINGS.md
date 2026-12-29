@@ -443,7 +443,10 @@ and closure evidence.
 At `a31e2f4c4e`, HF-908 reuses local call classifications after TIR
 decode. The [native diagnostic](../design/optimization_evidence_registry.md#native-call-attribution-control)
 checks 67 static call targets in a sampled Fibonacci specialization.
-HF-686 needs dynamic counts. HF-1336 blocked all three ETL executions
+[Linked call identity](../design/optimization_evidence_registry.md#linked-call-identity)
+now checks one snapshot across the Rust reader and LLVM. The ARM64 control
+preserves 275 static sites across nine functions. HF-686 needs dynamic
+counts. HF-1336 blocked all three ETL executions
 before the workload ran. Keep both in the coverage report.
 
 The [Zerolang study](../design/optimization_evidence_registry.md#zerolang-as-an-independent-reader)

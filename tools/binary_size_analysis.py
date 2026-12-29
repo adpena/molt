@@ -211,7 +211,9 @@ def _native_scanner(explicit: Path | None) -> tuple[Path, tuple[str, int] | None
     return selected, (content["sha256"], content["size_bytes"])
 
 
-def _native_facts_output(path: Path, scanner: Path | None) -> tuple[dict, dict]:
+def _native_facts_output(
+    path: Path, scanner: Path | None, *, call_prefix: str | None = None
+) -> tuple[dict, dict]:
     selected, expected = _native_scanner(scanner)
     with stable_executable_probe(selected, label="native facts scanner") as (
         tool,
@@ -221,7 +223,10 @@ def _native_facts_output(path: Path, scanner: Path | None) -> tuple[dict, dict]:
             raise ValueError(
                 "native facts scanner differs from its admitted compiler receipt"
             )
-        command = [str(tool), "--scan-native-artifact-facts", str(path)]
+        command = [str(tool), "--scan-native-artifact-facts"]
+        if call_prefix is not None:
+            command.extend(("--call-targets", call_prefix))
+        command.append(str(path))
         result = harness_memory_guard.guarded_completed_process(
             command,
             prefix="MOLT_BENCH",

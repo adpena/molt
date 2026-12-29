@@ -102,6 +102,36 @@ to those reads.
   owns the cache layout in the interpreter that observed the read, including
   its `sys.pycache_prefix`.
 
+### Carnage and local Rust edit feedback
+
+On 2026-12-29 we replayed Carnage's unmodified
+[gate](https://github.com/stefanpenner/carnage/blob/19b585d58047d238d7ab10b63c84f36bcf780094/crates/carnage/src/gate.rs#L220-L254)
+with Rust 1.100.0. Take first-parent diffs through `0abfa1cb87` since
+2026-12-22 00:00 UTC, with rename detection off. Pass old and new Rust
+blobs to `fingerprint_source` and `evaluate_gate`. Of 394 commits, 100
+changed Rust. The 1,363 modified pairs yielded 174 body-only, 24 test-only,
+six unchanged fingerprints and 1,159 fallbacks. Another 85 additions or
+deletions changed the file set. Only eight commits cleared that file screen
+for every Rust change, including one with no fingerprint change.
+
+Test this as interactive advice on individual saves. These are committed
+diffs, not a save trace or a timing result. Fallback can still
+[scope downstream checks](https://github.com/stefanpenner/carnage/blob/19b585d58047d238d7ab10b63c84f36bcf780094/crates/carnage/src/daemon.rs#L1123-L1164).
+[Capture](https://github.com/stefanpenner/carnage/blob/19b585d58047d238d7ab10b63c84f36bcf780094/crates/carnage/src/check.rs#L149-L177)
+changes the target directory and clears compiler wrappers. Measure that
+cost against warm managed Cargo with kache. Compare diagnostics against
+an independent Cargo check including manifest, build script, generated
+input and feature changes. A file classification cannot qualify a compiler
+product or discharge a landing obligation.
+
+Account for consumers outside Cargo. On the first call-view candidate
+based on `0abfa1cb87`, the linked Wasm size test took 170 of 172 seconds
+of importer pytest time. It imports the analyzer for its 20 MiB default,
+then builds and optimizes `hello.py`. The [size budget design](foundation/61_binary_size_and_output_optimization.md#31-fact-sizebudget-typed-table--retires-scattered-magic-constant-budgets)
+should give the budget its own input identity. Keep the linked check for
+budget and product changes. Prove that changing a diagnostic reader alone
+leaves both inputs unchanged before reusing that result.
+
 ## Design
 
 **Request identity and authority.** The native launcher's generated

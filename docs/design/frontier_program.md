@@ -127,7 +127,7 @@ failure mode.
   optimized TIR decodes, restored terminal bodies, fresh buffers forwarded
   to the archive and emission jobs separately. Require identical worker
   input on a fresh build and an edit, including under wire budget pressure.
-- **Call cost.** Check [native attribution](optimization_evidence_registry.md#native-call-attribution-control)
+- **Call cost.** Check [linked call identity](optimization_evidence_registry.md#linked-call-identity)
   with recursive samples and a branch into a register call. Count executed
   transitions per iteration independently of static sites and sample weight.
   Resolve the HF-1336 import failure before timing ETL.

@@ -46,7 +46,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-from tools import harness_memory_guard  # type: ignore  # noqa: E402
+from tools import harness_memory_guard  # noqa: E402
 
 
 Architecture = Literal["x86_64", "arm64"]
@@ -73,7 +73,7 @@ class CodegenMetrics:
     top_functions: list[FunctionInfo] = field(default_factory=list)
 
 
-_OBJECT_ARCHITECTURES: dict[str, Architecture] = {
+OBJECT_ARCHITECTURES: dict[str, Architecture] = {
     "coff-arm64": "arm64",
     "coff-x86-64": "x86_64",
     "elf64-aarch64": "arm64",
@@ -84,16 +84,16 @@ _OBJECT_ARCHITECTURES: dict[str, Architecture] = {
     "pei-aarch64-little": "arm64",
     "pei-x86-64": "x86_64",
 }
-_FORMAT = re.compile(r"^.+:\s+file format ([^\n]+)$", re.MULTILINE)
+FORMAT = re.compile(r"^.+:\s+file format ([^\n]+)$", re.MULTILINE)
 _TEXT_SIZE = re.compile(r"^\s*\d+\s+(?:\.text|__text)\s+([\da-fA-F]+)\b", re.MULTILINE)
 _SECTION_PREFIX = "Disassembly of section "
 _TEXT_SECTIONS = {".text:", "__TEXT,__text:", "__text:"}
 _INSTRUCTION = re.compile(r"^\s*[\da-fA-F]+:\s+([a-z][\w.]*)\b")
-_CALLS = {
+CALLS = {
     "x86_64": re.compile(r"(?:call|lcall)[lqw]?"),
     "arm64": re.compile(r"bl|blr|blrabz?|blraaz?"),
 }
-_BRANCHES = {
+BRANCHES = {
     "x86_64": re.compile(r"j[a-z]+|loop(?:e|ne|nz|z)?|l?ret[lqw]?"),
     "arm64": re.compile(r"b(?:c?\.[a-z]+)?|br|brabz?|braaz?|cbn?z|tbn?z|ret(?:aa|ab)?"),
 }
@@ -121,12 +121,14 @@ def _check_output_text(cmd: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def find_objdump() -> str | None:
+def find_objdump(*, llvm_only: bool = False) -> str | None:
     """Find the best available objdump. Prefer llvm-objdump."""
-    for candidate in ("llvm-objdump", "objdump"):
-        path = shutil.which(candidate)
-        if path is not None:
-            return path
+    if tool := shutil.which("llvm-objdump"):
+        return tool
+    if llvm_only and sys.platform == "darwin":
+        return shutil.which("/usr/bin/objdump")  # Apple's LLVM driver
+    if not llvm_only and (tool := shutil.which("objdump")):
+        return tool
     # On macOS with Homebrew LLVM, check the brew prefix.
     brew_llvm = shutil.which("brew")
     if brew_llvm:
@@ -144,11 +146,7 @@ def find_objdump() -> str | None:
 
 def find_nm() -> str | None:
     """Find nm (llvm-nm preferred)."""
-    for candidate in ("llvm-nm", "nm"):
-        path = shutil.which(candidate)
-        if path is not None:
-            return path
-    return None
+    return shutil.which("llvm-nm") or shutil.which("nm")
 
 
 def get_function_sizes(binary: Path, nm_tool: str) -> list[FunctionInfo]:
@@ -222,8 +220,8 @@ def get_function_sizes(binary: Path, nm_tool: str) -> list[FunctionInfo]:
 
 def text_metrics(disassembly: str) -> tuple[Architecture, int, int, int]:
     """Read one object's architecture and count instructions in its text section."""
-    formats = _FORMAT.findall(disassembly)
-    if len(formats) != 1 or (arch := _OBJECT_ARCHITECTURES.get(formats[0])) is None:
+    formats = FORMAT.findall(disassembly)
+    if len(formats) != 1 or (arch := OBJECT_ARCHITECTURES.get(formats[0])) is None:
         raise ValueError("expected one supported ARM64 or x86-64 image")
     sizes = _TEXT_SIZE.findall(disassembly)
     if len(sizes) != 1 or (text_bytes := int(sizes[0], 16)) == 0:
@@ -239,9 +237,9 @@ def text_metrics(disassembly: str) -> tuple[Architecture, int, int, int]:
             continue
         seen_instruction = True
         mnemonic = instruction[1]
-        if _CALLS[arch].fullmatch(mnemonic):
+        if CALLS[arch].fullmatch(mnemonic):
             call_count += 1
-        elif _BRANCHES[arch].fullmatch(mnemonic):
+        elif BRANCHES[arch].fullmatch(mnemonic):
             branch_count += 1
     if not seen_instruction:
         raise ValueError("objdump did not decode any instructions in the text section")
