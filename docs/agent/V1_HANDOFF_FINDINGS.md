@@ -454,9 +454,10 @@ checked three tracked Wasm modules and two synthetic ELF controls. Both
 historical linked applications exceeded the decoder budget. V1-07 still
 needs a measured installed hot site and a held-out win. HF-908 now separates
 fresh terminal buffers forwarded to the native archive from restored bodies.
-The parent can skip a second encode on a fresh result. HF-908 still needs
-[work skipped before body decoding](../design/discovery_value_flow.md#reuse-before-body-decoding)
-on edits. HF-460 retains its existing priority and scope. Challenge its
+The parent can skip a second encode on a fresh result. The v51 reader
+[refuses withdrawn callees before decoding the body](../design/discovery_value_flow.md#reuse-before-body-decoding)
+and streams accepted operations into final blocks. HF-908 remains open
+for skipping unchanged planning on real application edits. HF-460 retains its existing priority and scope. Challenge its
 context matching with unchanged object bytes under changed placement,
 callee contract and verifier version. These controls close no product row.
 
