@@ -104,7 +104,8 @@ impl Solver<'_> {
             }
             (_, C::ImportArgument { .. })
             | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
-            | (Kind::Class, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
+            | (_, C::Super { .. } | C::SuperOf { .. })
+            | (Kind::Class | Kind::Native, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
             | (Kind::Instance, C::Call { .. })
             // An open receiver covers the result, but the concrete table
             // still contributes key protocols, slice identity and writes.
@@ -112,7 +113,7 @@ impl Solver<'_> {
                 Kind::Container | Kind::Space,
                 C::Item { .. } | C::SetItem { .. } | C::DeleteItem { .. },
             )
-            | (Kind::Module, C::Attribute { .. } | C::ImportStar { .. } | C::Submodules { .. })
+            | (Kind::Module, C::ImportStar { .. } | C::Submodules { .. })
             | (
                 Kind::Bound | Kind::Function | Kind::Native | Kind::Finder,
                 C::Call { .. } | C::Bind { .. },
@@ -147,17 +148,15 @@ impl Solver<'_> {
                 );
                 Absorbed
             }
-            (
-                Kind::Native,
-                C::Attribute { .. }
-                | C::Inherit { .. }
-                | C::InheritAfter { .. }
-                | C::InheritAll { .. },
-            ) if self.a[object as usize] == self.words.object => Transfer,
             (Kind::Class, C::Attribute { name, dst, from }) => {
                 let found = self.lookup(object, name);
                 self.bind(found, name, NONE, object, dst, from);
                 Absorbed
+            }
+            // An open receiver covers the unknown result. Its concrete
+            // alternatives still bind methods and carry stored callables.
+            (_, C::Attribute { .. } | C::SetAttribute { .. } | C::DeleteAttribute { .. }) => {
+                Transfer
             }
             (Kind::Container, C::First { .. } | C::Resume { .. } | C::Keyword { .. }) => Transfer,
             (Kind::Container, C::Iterate { dst, .. }) => {
@@ -618,6 +617,12 @@ impl Solver<'_> {
             } => {
                 let types = match kind {
                     Kind::Star => {
+                        // The dynamic receiver may be unknown while super()
+                        // still names the class whose bases it searches.
+                        if above != NONE {
+                            let found = self.definitions_after(above, above, name);
+                            self.bind(found, name, STAR, above, dst, from);
+                        }
                         let operator = self.words.operator;
                         return self
                             .native(operator, NONE, Run::default(), dst, from)

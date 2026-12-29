@@ -2286,6 +2286,125 @@ mod tests {
     }
 
     #[test]
+    fn open_joins_preserve_late_receivers_and_late_readers() {
+        use crate::flow::solve::{ANY, Constraint, WorkOrder};
+
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for late_reader in [false, true] {
+                let mut sources = Program("pass");
+                let members = [descriptor("float", "real", "float")];
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let value = solver.value();
+                solver.open(value);
+                solver.settle();
+                let read = Constraint::Attribute {
+                    name: solver.names.id("real"),
+                    dst: solver.value(),
+                    from: NONE,
+                };
+                if !late_reader {
+                    solver.watch(value, read);
+                }
+                let literal = solver.scalar(Scalar::Float(0.1));
+                solver.add(value, literal);
+                solver.settle();
+                if late_reader {
+                    solver.watch(value, read);
+                    solver.settle();
+                }
+                assert!(
+                    solver
+                        .report
+                        .unmodelled
+                        .iter()
+                        .any(|&id| solver.names.text(id) == "float.real"),
+                    "{order:?}, late reader {late_reader}"
+                );
+                solver.add(value, ANY);
+                solver.add(value, solver.registry);
+                solver.settle();
+                for object in [STAR, ANY, literal, solver.registry] {
+                    assert!(solver.sets.contains(solver.root(value), object));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_calls_survive_open_values_without_turning_escape_into_a_call() {
+        use crate::flow::solve::WorkOrder;
+
+        let members = [
+            NativeMember::callable("print"),
+            NativeMember::callable("len"),
+            NativeMember::callable("list"),
+            NativeMember::callable("super"),
+            method("list", "append", "list"),
+            method("list", "clear", "list"),
+            method("set", "add", "set"),
+            descriptor("float", "real", "float"),
+        ];
+        // An opaque effect can expose the frame before the native arrives.
+        // Check invocation itself. Escaping a saved callable also reaches it.
+        for (text, name, invoked) in [
+            ("x = {1}\nx.add(2)", "set.add", true),
+            ("def f(): pass\nf.x = len\nf.x(())", "len", true),
+            ("x = []\nlen(())\nlist.append(x, 1)", "list.append", true),
+            ("x = []\nif len(()): x = {}\nx.clear()", "list.clear", true),
+            ("x = 0.1\nlen(())\nx.real", "float.real", true),
+            (
+                "class A(list):\n    def f(self): super().append(1)\nA().f()\nlen(())",
+                "list.append",
+                true,
+            ),
+            (
+                "class A(list):\n    def f(self): return super().append\nA().f()\nlen(())",
+                "list.append",
+                false,
+            ),
+            (
+                "class A:\n    def f(self): super().append(1)\nlen(())",
+                "list.append",
+                false,
+            ),
+            ("x = {1}\nf = x.add\nlen(())", "set.add", false),
+            ("def run(f): f()\nrun(print)\nlen(())", "print", true),
+            ("def run(f): f()\nlen(())\nrun(print)", "print", true),
+            ("def hold(f): pass\nhold(print)\nlen(())", "print", false),
+            (
+                "def pick(): return print\nf = len(())\nf = pick()\nf()",
+                "print",
+                true,
+            ),
+            (
+                "from _intrinsics import require_intrinsic as get\ndef fn(): pass\nlen(())\nget('molt_function_set_builtin')(fn)",
+                "molt_function_set_builtin",
+                true,
+            ),
+        ] {
+            let solve = |order| {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                assert_eq!(
+                    image.open_natives().iter().any(|n| n.as_ref() == name),
+                    invoked,
+                    "{text}, {order:?}, {:?}",
+                    image.open_natives()
+                );
+                image
+            };
+            let oldest = solve(WorkOrder::Oldest);
+            let newest = solve(WorkOrder::Newest);
+            assert_eq!(oldest.open_natives(), newest.open_natives(), "{text}");
+        }
+    }
+
+    #[test]
     fn keyed_operands_keep_their_protocols_beside_an_open_receiver() {
         use crate::flow::solve::WorkOrder;
 

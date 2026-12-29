@@ -6,40 +6,6 @@ impl Solver<'_> {
     pub(super) fn object(&mut self, kind: Kind, a: u32, b: u32) -> u32 {
         let next = self.kind.len();
         self.plain.resize(next / 64 + 1, 0);
-        self.operand.resize(next / 64 + 1, 0);
-        if matches!(
-            kind,
-            Kind::Module
-                | Kind::Function
-                | Kind::Container
-                | Kind::Finder
-                | Kind::Bound
-                | Kind::Space
-                | Kind::Instance
-                | Kind::Class
-        ) || kind == Kind::Native
-            && (a == self.words.object
-                || !matches!(self.loader(a), Loader::Unrooted)
-                // A projected constructor still calls a concrete allocator
-                // delivered through a late inheritance edge.
-                || self.parts.get(&a) == Some(&(NativeRead::Method(self.words.object), self.words.new))
-                || self.identity(a).is_some_and(|identity| {
-                    import_operand(identity)
-                        || matches!(
-                            identity,
-                            PythonIdentity::BUILTIN_GLOBALS
-                                | PythonIdentity::BUILTIN_LOCALS
-                                | PythonIdentity::BUILTIN_VARS
-                        )
-                }))
-            || kind == Kind::Constant
-                && matches!(
-                    self.scalars[a as usize],
-                    Scalar::Str(_) | Scalar::Int(PyInt::Small(_))
-                )
-        {
-            self.operand[next / 64] |= 1 << (next % 64);
-        }
         if !matches!(
             kind,
             Kind::Star | Kind::Function | Kind::Native | Kind::Instance

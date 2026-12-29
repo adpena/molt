@@ -107,28 +107,23 @@ impl Solver<'_> {
         let was_open = open(self.sets.full(value).first());
         let sinks = [self.held_values, self.allocated].map(|sink| self.root(sink));
         let [held, _] = sinks;
-        if !sinks.contains(&value) && (open(added.first().copied()) || was_open) {
-            // An open value subsumes identities for specialization. Concrete
-            // operands can still give additional import obligations. Preserve
-            // those witnesses locally while sending escape facts to one sink.
-            let absorbed = self.complete_sink();
+        // STAR prevents specialization. It does not subsume the effects
+        // of a concrete operand. Keep the same union in either arrival
+        // order and let each constraint project the facts it consumes.
+        if !sinks.contains(&value)
+            && (was_open || open(added.first().copied()))
+            && !self.complete_sink()
+        {
             if !was_open {
-                if !absorbed {
-                    let before = self.sets.full(value).to_vec();
-                    self.sets.join(held, &before);
-                }
-                self.sets.join(value, &[(0, 1)]);
+                let before = self.sets.full(value).to_vec();
+                self.sets.join(held, &before);
             }
-            if !absorbed {
-                self.sets.join(held, added);
-            }
-            self.sets.join_operands(value, added, &self.operand);
+            self.sets.join(held, added);
             if !self.sets.delta(held).is_empty() {
                 self.enqueue(held);
             }
-        } else {
-            self.sets.join(value, added);
         }
+        self.sets.join(value, added);
         if !self.sets.delta(value).is_empty() {
             self.enqueue(value);
         }

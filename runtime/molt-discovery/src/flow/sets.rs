@@ -106,13 +106,9 @@ enum Pending {
     Since(Row),
 }
 
-/// A full run filters the offered words and produces its delta. The
-/// pending run consumes that canonical delta without filtering again.
+/// A full run produces a delta. The pending run consumes it.
 enum Destination<'a> {
-    Full {
-        mask: Option<&'a [u64]>,
-        fresh: &'a mut Vec<Chunk>,
-    },
+    Full(&'a mut Vec<Chunk>),
     Pending,
 }
 
@@ -186,9 +182,9 @@ impl Sets {
     /// Fold existing words in place, recording any new bits for the
     /// subscriber history. A pending run has no history of its own.
     fn absorb(&mut self, row: Row, offered: &[Chunk], destination: Destination<'_>) -> Row {
-        let (mask, mut fresh) = match destination {
-            Destination::Full { mask, fresh } => (mask, Some(fresh)),
-            Destination::Pending => (None, None),
+        let mut fresh = match destination {
+            Destination::Full(fresh) => Some(fresh),
+            Destination::Pending => None,
         };
         let start = row.start as usize;
         let end = start + row.length as usize;
@@ -197,10 +193,6 @@ impl Sets {
         let mut at = 0;
         let mut absent = 0;
         for &(high, bits) in offered {
-            let bits = match mask {
-                None => bits,
-                Some(selector) => bits & selector[high as usize],
-            };
             if bits == 0 {
                 continue;
             }
@@ -224,7 +216,7 @@ impl Sets {
         if absent == 0 {
             return row;
         }
-        // Only unfiltered, already canonical deltas omit the output run.
+        // The pending run already receives a canonical delta.
         let added = fresh.map_or(offered, |out| out.as_slice());
         self.extend(row, added, absent)
     }
@@ -278,28 +270,11 @@ impl Sets {
 
     /// Add `added` to the set of `value`.
     pub fn join(&mut self, value: u32, added: &[Chunk]) {
-        self.union(value, added, None)
-    }
-
-    /// Keep the selector intersection sorted and merge the fresh words
-    /// into both output runs once, regardless of the input's population.
-    pub(super) fn join_operands(&mut self, value: u32, added: &[Chunk], mask: &[u64]) {
-        self.union(value, added, Some(mask))
-    }
-
-    fn union(&mut self, value: u32, added: &[Chunk], mask: Option<&[u64]>) {
         self.words_joined += added.len() as u64;
         let mut fresh = std::mem::take(&mut self.fresh);
         fresh.clear();
         let id = value as usize;
-        self.full[id] = self.absorb(
-            self.full[id],
-            added,
-            Destination::Full {
-                mask,
-                fresh: &mut fresh,
-            },
-        );
+        self.full[id] = self.absorb(self.full[id], added, Destination::Full(&mut fresh));
         if !fresh.is_empty()
             && let Pending::Since(pending) = self.delta[id]
         {
@@ -457,7 +432,7 @@ mod tests {
     // row. Interleave such gains with growth in both rows and with
     // rejected words. A map oracle has no shared pool or merge cursor.
     #[test]
-    fn masked_inserts_move_only_the_unseen_bits_across_word_gaps() {
+    fn inserts_move_only_the_unseen_bits_across_word_gaps() {
         use std::collections::BTreeMap;
         let mut sets = Sets::default();
         sets.grow(1);
@@ -466,7 +441,6 @@ mod tests {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             state.rotate_left(17)
         };
-        let mask: Vec<_> = (0..4096).map(|_| next()).collect();
         let mut full = BTreeMap::<u32, u64>::new();
         let mut pending = full.clone();
         let mut sent = Vec::new();
@@ -483,15 +457,8 @@ mod tests {
             batch.insert(4095, next());
             let additions = words(&batch);
             offered += additions.len() as u64;
-            if round % 3 == 0 {
-                sets.join(0, &additions);
-            } else {
-                sets.join_operands(0, &additions, &mask);
-            }
-            for (high, mut bits) in batch {
-                if round % 3 != 0 {
-                    bits &= mask[high as usize];
-                }
+            sets.join(0, &additions);
+            for (high, bits) in batch {
                 let fresh = bits & !full.get(&high).copied().unwrap_or(0);
                 if fresh != 0 {
                     *full.entry(high).or_default() |= fresh;
@@ -563,15 +530,14 @@ mod tests {
         let mut sets = Sets::default();
         sets.grow(1);
         sets.join(0, &[(4, 2)]);
-        let mask = [3, 0, 0, 0, 7, 1];
-        let offered = [(0, 5), (1, 8), (4, 13), (5, 1)];
-        sets.join_operands(0, &offered, &mask);
+        let offered = [(0, 1), (1, 0), (4, 5), (5, 1)];
+        sets.join(0, &offered);
         assert_eq!(sets.delta(0).to_vec(), &[(0, 1), (4, 7), (5, 1)]);
         assert!(std::ptr::eq(sets.full(0).indices, sets.delta(0).indices));
         assert!(std::ptr::eq(sets.full(0).bits, sets.delta(0).bits));
         let mut sent = Vec::new();
         sets.take_delta(0, &mut sent);
-        sets.join_operands(0, &offered, &mask);
+        sets.join(0, &offered);
         assert!(sets.delta(0).is_empty());
         sets.join(0, &[(0, 2), (2, 1), (4, 8)]);
         assert_eq!(sets.delta(0).to_vec(), &[(0, 2), (2, 1), (4, 8)]);

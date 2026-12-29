@@ -1566,12 +1566,69 @@ CPython 3.15.2 ran each program. With a declared print or len builtin,
 All 84 agreed afterward. The [solver tests](../../runtime/molt-discovery/src/flow/solve/image.rs)
 also require the expected key protocol and exclude an unrelated one.
 
-With 49 builtin callables and the SDK and pinned library roots, both
-orders agreed on the SQLGlot probe with 503 modules and 16,009 live
-bodies. On the functools probe the orders agreed on 419 modules, 12,677
-live bodies and 387,591 cause records. Only Newest reported
-`molt_function_set_builtin`. This discrepancy predates the change.
-These runs compare solver observations. They establish no linked result.
+The first repair of keyed operations still left one difference.
+With 49 builtin callables, the SDK and the pinned library roots,
+only Newest reported `molt_function_set_builtin` for functools.
+That difference led to the following investigation.
+
+### Native calls through open values (HF-1445)
+
+An unknown value rules out specialization. It cannot stand in for
+the effects of each concrete call. The old join kept all targets that
+arrived first, then filtered later arrivals by object kind and native
+identity. Reversing the work order could erase a call. For example,
+`x = {1}` followed by `x.add(2)` lost `set.add` in Oldest with just
+that method declared. A late float could also lose its descriptor in
+both orders. Equality between two answers alone missed this defect.
+
+Every join now takes the same union of sparse words. The first unknown
+alternative still exposes earlier objects to the escape sink. Each
+constraint decides which alternatives matter. Attribute lookup and
+mutation keep concrete methods and stored callables even beside an
+unknown receiver. A zero-argument `super()` can preserve its lexical
+class when the receiver is unknown. Its bases contribute possible
+methods. The open alternative stays live because a subclass can alter
+the search order. Saving a method can activate its runtime roots.
+Only a call executes its method body.
+
+On 2026-12-29 the dev-fast example compared both orders on macOS arm64.
+CPython 3.15.2 call traces confirmed that one order omitted a builtin
+that actually ran in 36 of 135 cases and a bound method in 40 of 126.
+Both groups now agree in every case. All 30 additional receiver and
+descriptor cases agree, up from 20. The original 84 keyed controls
+still agree. The [solver tests](../../runtime/molt-discovery/src/flow/solve/image.rs)
+also check presence on real calls, absence on saved methods and late
+descriptor delivery before and after reader registration.
+
+Both orders now agree on the complete image comparison for functools
+(419 modules, 12,677 live bodies, 387,591 causes) and SQLGlot
+(503 modules, 16,009 live bodies, 534,390 causes). These observations
+use the same 49 callable facts and source roots as the earlier run.
+
+The Oldest run now lists 586 unmodelled native names on each workload,
+including `molt_function_set_builtin`, up from 10 and 6 respectively.
+The module sets and cause counts stayed fixed. Both workloads report
+three additional absent names, `">>> "`, `"built-in"` and `"frozen"`.
+The number of stores that may reach every namespace rose from one
+to three. These are conservative possibilities. A guest trace is
+still needed to measure coverage and distinguish spurious demands.
+
+The more complete solve costs time and space. On the same host, two
+pairs per order alternated which binary ran first. The table gives
+the median process time and largest peak in the example's counting
+allocator across four processes per binary. The two other columns
+use a separate Oldest run with solver counters at seal.
+
+| Input | Wall seconds before / after | Peak MiB before / after | Joined words before / after | Distinct invocations before / after |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.458 / 4.473 | 587.86 / 734.14 | 16,854,226 / 19,801,157 | 248,633 / 258,850 |
+| SQLGlot | 5.246 / 5.837 | 969.83 / 974.00 | 27,780,134 / 29,177,178 | 342,113 / 354,371 |
+
+The host was shared. The word counts include repeated inputs.
+On functools the space reserved for set rows and their pool at seal
+grew by 96 MiB in Oldest. On SQLGlot it stayed fixed. Reduce retained
+capacity and repeated work while preserving the call evidence. These
+comparisons establish neither a frontend switch nor a linked guest result.
 
 ## Call operands and provider demand (HF-981, 2026-12-27)
 

@@ -867,7 +867,6 @@ pub struct Solver<'a> {
     fed: u64,
     /// A bit for each object that binds to itself.
     plain: Vec<u64>,
-    operand: Vec<u64>,
     a: Vec<u32>,
     b: Vec<u32>,
     held: Vec<bool>,
@@ -1172,7 +1171,6 @@ impl<'a> Solver<'a> {
             kind: Vec::new(),
             fed: 0,
             plain: Vec::new(),
-            operand: Vec::new(),
             a: Vec::new(),
             b: Vec::new(),
             held: Vec::new(),
