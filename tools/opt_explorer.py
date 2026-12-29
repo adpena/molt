@@ -827,7 +827,10 @@ def executed_displays(
                 tool, monitoring.events.INSTRUCTION, on_instruction
             )
             monitoring.set_events(tool, monitoring.events.INSTRUCTION)
-            with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet):
+            with (
+                open(os.devnull, "w", encoding="utf-8") as quiet,
+                contextlib.redirect_stdout(quiet),
+            ):
                 runpy.run_path(str(script), run_name="__main__")
         finally:
             sys.path, sys.argv = path, argv
