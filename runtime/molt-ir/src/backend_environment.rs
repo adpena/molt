@@ -226,6 +226,17 @@ impl BackendEnvironment {
         })
     }
 
+    /// Repeat the same standalone invocation with fresh observations. A callable
+    /// manifest can disappear or be repaired between builds. Neither a successful
+    /// admission nor a refusal may outlive the request that observed it.
+    pub fn begin_invocation(&mut self) {
+        *self = Self {
+            values: std::mem::take(&mut self.values),
+            transport: self.transport,
+            ..Self::default()
+        };
+    }
+
     /// Only service-owned settings are inherited on a request carrier.
     pub fn empty_request(&self) -> Self {
         let values = self

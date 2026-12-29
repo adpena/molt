@@ -2,7 +2,9 @@ use std::io;
 
 #[cfg(feature = "native-backend")]
 use super::model::NativeTargetOptions;
-use super::model::{BackendCommand, BackendCompileArgs, BackendTarget, FactGraphCliRequest};
+use super::model::{
+    BackendCommand, BackendCompileArgs, BackendTarget, FactGraphCliRequest, ImageInput,
+};
 
 /// Every option the backend accepts. Each may appear once, in any order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,8 +162,12 @@ impl<'a> BackendCommand<'a> {
             return Ok(Self::Features);
         }
         if supplied.has(BackendOption::Image) {
-            supplied.only(BackendOption::Image, &[])?;
-            return Ok(Self::Image);
+            supplied.only(BackendOption::Image, &[BackendOption::Stdio])?;
+            return Ok(Self::Image(if supplied.has(BackendOption::Stdio) {
+                ImageInput::Stdio
+            } else {
+                ImageInput::Once
+            }));
         }
         if supplied.has(BackendOption::Corpus) {
             supplied.only(BackendOption::Corpus, &[])?;

@@ -367,9 +367,91 @@ fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
     };
     assert_eq!(refusal(false)["refusals"], refusal(true)["refusals"]);
     fs::write(cwd.join("app.py"), "import helper\nprint(helper.x)\n").unwrap();
+    let manifest = fs::read(&symbols).unwrap();
     fs::write(&symbols, "changed").unwrap();
     assert_eq!(
         run(&req, "stale.o", Mode::Managed, false).0["refusals"][0]["kind"],
         "runtime_entries"
     );
+
+    // Use the same fixture, byte oracles and warm store across process lifetimes.
+    let mut cmd = backend_child::backend_command(backend_child::backend_executable());
+    cmd.args(["--image", "--stdio"])
+        .env("MOLT_CACHE", cwd.join("cache"))
+        .env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &symbols)
+        .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &digest);
+    check_image_session(
+        &mut cmd,
+        &req,
+        &cwd,
+        &symbols,
+        &manifest,
+        &bytes.unwrap(),
+        &edited.unwrap(),
+    );
+}
+
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+fn check_image_session(
+    cmd: &mut std::process::Command,
+    request: &Value,
+    cwd: &Path,
+    symbols: &Path,
+    manifest: &[u8],
+    original: &[u8],
+    edited: &[u8],
+) {
+    use std::io::{BufRead, BufReader, Write};
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |frame: &Value| {
+        writeln!(stdin, "{frame}").unwrap();
+        let mut answer = String::new();
+        stdout.read_line(&mut answer).unwrap();
+        serde_json::from_str::<Value>(&answer).unwrap()
+    };
+    let object = cwd.join("hello.o");
+    assert_eq!(
+        send(request)["report"]["refusals"][0]["kind"],
+        "runtime_entries"
+    );
+    assert!(!object.exists());
+    fs::write(symbols, manifest).unwrap();
+    let hit = send(request);
+    assert_eq!(hit["status"], "published", "{hit}");
+    assert_eq!(hit["report"]["codegen"]["kind"], "cached-object");
+    assert_eq!(fs::read(&object).unwrap(), edited);
+    fs::write(cwd.join("helper.py"), "x=42\n").unwrap();
+    assert_eq!(
+        send(request)["status"],
+        "failed",
+        "must not overwrite a previous output"
+    );
+    assert_eq!(fs::read(&object).unwrap(), edited);
+    fs::remove_file(&object).unwrap();
+    fs::remove_file(symbols).unwrap();
+    assert_eq!(
+        send(request)["report"]["refusals"][0]["kind"],
+        "runtime_entries"
+    );
+    assert!(!object.exists());
+    fs::write(symbols, manifest).unwrap();
+    assert_eq!(send(&json!({}))["status"], "failed");
+    assert_eq!(send(request)["status"], "published");
+    assert_eq!(fs::read(&object).unwrap(), original);
+    fs::remove_file(&object).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    // Even a syntactically complete request needs its delimiter.
+    let mut child = cmd.spawn().unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), request).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty() && !object.exists());
 }

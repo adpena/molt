@@ -7,6 +7,13 @@ use std::io;
 #[cfg(feature = "native-backend")]
 use crate::backend_process::NativeArtifactKind;
 
+/// Input lifetime for the standalone source-image compiler.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ImageInput {
+    Once,
+    Stdio,
+}
+
 /// One backend invocation. A variant or target exists only in builds that
 /// contain the code serving it, so a request this binary cannot serve fails
 /// when it is parsed, before any IR is read.
@@ -19,8 +26,8 @@ pub(crate) enum BackendCommand<'a> {
     Stdio,
     /// One typed input with independent program selectors and a shared host policy.
     Corpus,
-    /// One admitted program solved and emitted as a native object.
-    Image,
+    /// Independent source images with one process-owned compiler.
+    Image(ImageInput),
     /// `--daemon --socket PATH`: serve compile jobs on a Unix socket.
     #[cfg(molt_backend_daemon)]
     Daemon {

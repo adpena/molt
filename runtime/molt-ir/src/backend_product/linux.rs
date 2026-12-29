@@ -321,6 +321,7 @@ impl Images {
         Ok(LoadedBackendProduct {
             identity: key.finish_bytes(),
             observation: self,
+            revoked: Default::default(),
         })
     }
 }

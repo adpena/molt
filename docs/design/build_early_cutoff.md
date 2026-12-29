@@ -947,6 +947,43 @@ are excluded. Separately, twelve linked native executions matched CPython
 package shadowing, recovery and damaged store entries. General CLI builds,
 changed-image partial reuse, larger applications and Wasm remain open.
 
+### Retain the verified compiler across independent image builds (HF-908)
+
+A single `--image` request still ends at EOF and returns the original report.
+A build owner can instead start `--image --stdio` on a host that can observe
+its loaded compiler (macOS or GNU/Linux). Send one compact JSON request per
+line. The bound `MOLT_BACKEND_STDIN_REQUEST_LIMIT_BYTES` includes the newline.
+Read the flushed reply before sending another request. EOF between requests
+ends the session. A partial or oversized frame ends it with an error.
+
+The reply's `status` identifies the publication boundary. `published` carries
+the build report. `failed` carries an error and a report when available.
+`published_with_error` means the exclusive output already exists but a later
+step failed. A client that loses the reply must check output custody before
+retrying. It cannot assume that nothing was published.
+
+The process owns the verified producer, worker resources and captured settings.
+Change settings by starting a new process. Every request has its own source
+session and solver. It rechecks runtime callable inputs, including after
+a previous failure. Even a cache hit must pass the source and provider fences.
+The first observed change to the loaded compiler retires it for every reader.
+There is no second graph or history of previous applications to invalidate.
+
+On Apple arm64 at parent `bcc3c35b07`, one dev-fast compiler seeded all 77 core
+benchmark inputs in separate processes. For the 62 admitted programs, one
+warm pair per file alternated execution order. Process per request versus one
+live compiler took 56.71 → 15.46 ms median and 61.80 → 18.44 ms p90. Objects
+matched byte for byte. The other 15 had identical refusals. These are backend
+times through publication, excluding compilation of the compiler, linking
+and execution. The public CLI and Wasm still need separate qualification.
+
+Retaining a process also retains allocator capacity. In a separate sequence,
+five refused orders ETL solves followed by a small build left about 699 MiB
+resident. The macOS allocator reported only 206 KiB of live allocations in
+its default zone. A build owner can close the stream to return the process
+footprint. Measure idle and peak memory independently of response time before
+adopting a long-lived session for large graphs.
+
 ## Next
 
 1. Stage-level cutoff: the runtime and backend identity checks (13 s of a warm
