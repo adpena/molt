@@ -1855,6 +1855,37 @@ Restoration still decodes optimized TIR and checks positions. A summary
 present during graph construction can also come from this very build.
 Count neither case as a body left unopened.
 
+The [v51 function cache](../../runtime/molt-ir/src/tir/serialize.rs)
+checks the ordered callee symbols against the current document before reading
+the header, value types, operations or local call summary. A missing symbol
+refuses the entry. A match only admits decoding. Check the number of symbols
+and the sum of block lengths against the packed stream, relocate each
+operation into its final block, then verify the function and summary positions.
+Editable JSON keeps the named records. Prepared keys include the format
+version. Terminal keys include the input wire digest, and a pinned archive
+must check the embedded version even when the parent skips decoding.
+
+On 2026-12-29 an arm64 macOS `release-fast` replay used 1,169 distinct
+v50 cache bodies from the local store, with 793,962 operations including
+terminators. The v51 reader and writer preserved the canonical text for
+each body. The control was `7fa54064e4`. Each of four processes in ABBA
+order ran one warmup and five timed passes over resident bytes. Medians
+exclude build, file access, outer cache checksums and application planning.
+
+| Work per pass | v50 | v51 |
+| --- | ---: | ---: |
+| Restore and verify all bodies | 329.05 ms | 309.50 ms |
+| Refuse all 291 callers with an empty symbol table | 141.21 ms | 0.102 ms |
+| Encode all bodies | 115.84 ms | 115.93 ms |
+| Bytes requested from the allocator while restoring | 656,181,717 | 517,240,029 |
+| Bytes requested while refusing | 175,614,195 | 150,319 |
+| Encoded bytes | 53,702,306 | 53,705,736 |
+
+Allocation totals count requests including reallocations in a separate run.
+Measure peak memory independently. The refusal case forces every provider
+to disappear. Its frequency on installed edits is unknown. A successful
+restore still reads and verifies every operation.
+
 The [terminal pass](../../runtime/molt-passes/src/tir/drop_phase.rs) distinguishes
 two ways to retain a native archive body. A **restored** record replaces the
 finalized graph in the parent. A **published** record shares its immutable

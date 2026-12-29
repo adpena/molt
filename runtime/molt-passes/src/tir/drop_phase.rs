@@ -380,8 +380,11 @@ impl ArchiveTerminalBody {
         let payload = record.strip_prefix(ARCHIVE_BODY_CACHE_MAGIC)?;
         let (size, payload) = payload.split_first_chunk::<4>()?;
         let (header, wire) = payload.split_at_checked(u32::from_be_bytes(*size) as usize)?;
+        // Pinned leaves can bypass decoding entirely. Refuse a stale inner
+        // format here, while it is still a cache miss and can be recomputed.
+        let payload = wire.strip_prefix(super::serialize::TIR_FUNCTION_CACHE_MAGIC)?;
         let header: ArchiveBodyHeader<&str> = rmp_serde::from_slice(header).ok()?;
-        if header.operations == 0 || header.operations > wire.len() {
+        if header.operations == 0 || header.operations > payload.len() {
             return None;
         }
         let bind = |names: Vec<&str>| {
@@ -1799,6 +1802,23 @@ mod tests {
             &TerminalFunctionDependencies::of_body(&fresh)
         );
         assert_eq!(admitted.wire(), wire);
+
+        // A valid current outer header and digest cannot admit an older body.
+        let mut stale = Vec::from(&b"MOLT:TIRFUNC:v50\0"[..]);
+        stale.extend_from_slice(
+            wire.strip_prefix(super::super::serialize::TIR_FUNCTION_CACHE_MAGIC)
+                .unwrap(),
+        );
+        let record = CachedArtifact::from_published_payload(ArchiveTerminalBody::encode(
+            &caller,
+            true,
+            &stale,
+            &old,
+            &TerminalFunctionDependencies::of_body(&caller),
+        ));
+        assert!(
+            ArchiveTerminalBody::read(&record, TerminalWireOrigin::Restored, resolve).is_none()
+        );
     }
 
     #[test]

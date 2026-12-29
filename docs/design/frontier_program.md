@@ -124,8 +124,9 @@ failure mode.
   the callee's contract to fresh preparation and reopen it on a split-limit
   change. This case runs in the `molt-backend` binary tests. Report
   [unopened sources](discovery_value_flow.md#reuse-before-body-decoding),
-  optimized TIR decodes, restored terminal bodies, fresh buffers forwarded
-  to the archive and emission jobs separately. Require identical worker
+  missing providers refused before the function header, verified TIR
+  restores, terminal bodies retained without decoding, fresh buffers
+  forwarded to the archive and emission jobs separately. Require identical worker
   input on a fresh build and an edit, including under wire budget pressure.
 - **Call cost.** Check [linked call identity](optimization_evidence_registry.md#linked-call-identity)
   with recursive samples and a branch into a register call. Count executed

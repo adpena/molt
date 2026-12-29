@@ -872,19 +872,13 @@ where
                             // A fixed-width fired set ends every entry.
                             let (payload, fired) = payload.split_last_chunk::<8>()?;
                             let fired = PassSet::from_bits(u64::from_le_bytes(*fired))?;
-                            let (wire, summary) = if retain_local_inputs {
-                                // A fixed-width offset ends the local cache record.
-                                // Only the prefix is canonical TIR wire.
+                            let (wire, summary_bytes) = if retain_local_inputs {
+                                // Split the envelope without opening the summary. A withdrawn
+                                // callee can refuse the whole entry from its relocation prefix.
                                 let (record, offset) = payload.split_last_chunk::<8>()?;
                                 let offset = usize::try_from(u64::from_le_bytes(*offset)).ok()?;
                                 let (wire, summary) = record.split_at_checked(offset)?;
-                                (
-                                    wire,
-                                    Some(
-                                        rmp_serde::from_slice::<LocalFunctionSummary>(summary)
-                                            .ok()?,
-                                    ),
-                                )
+                                (wire, Some(summary))
                             } else {
                                 (payload, None)
                             };
@@ -892,18 +886,17 @@ where
                                 super::serialize::deserialize_tir_function(wire, &|symbol| {
                                     symbol_ids.get(symbol).copied()
                                 })?;
-                            if summary
-                                .as_ref()
-                                .is_some_and(|facts| !facts.valid_call_positions(&body))
-                            {
-                                return None;
-                            }
-                            Some((
-                                body,
-                                fired,
-                                summary
-                                    .map(|facts| LocalTirAnswer::of_wire(wire).with_summary(facts)),
-                            ))
+                            let answer = if let Some(bytes) = summary_bytes {
+                                let facts: LocalFunctionSummary =
+                                    rmp_serde::from_slice(bytes).ok()?;
+                                if !facts.valid_call_positions(&body) {
+                                    return None;
+                                }
+                                Some(LocalTirAnswer::of_wire(wire).with_summary(facts))
+                            } else {
+                                None
+                            };
+                            Some((body, fired, answer))
                         },
                         |indices, read| {
                             if indices.len() <= 1 {

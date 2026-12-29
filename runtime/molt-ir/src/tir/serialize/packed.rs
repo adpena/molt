@@ -11,20 +11,63 @@ use std::marker::PhantomData;
 
 pub(super) struct Packed<T>(pub(super) T);
 
-pub(super) fn serialize<S: Serializer>(ops: &[TirOpArtifact], s: S) -> Result<S::Ok, S::Error> {
+/// Only the relocation prefix is needed to refuse a withdrawn provider.
+/// As for per-block operations, the binary header carries just its length.
+pub(super) fn symbols<S: Serializer>(symbols: &[&str], s: S) -> Result<S::Ok, S::Error> {
     if s.is_human_readable() {
-        ops.serialize(s)
+        symbols.serialize(s)
     } else {
-        s.collect_seq(ops.iter().map(Packed))
+        symbols.len().serialize(s)
     }
 }
 
-pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<TirOpArtifact>, D::Error> {
-    if d.is_human_readable() {
-        Vec::deserialize(d)
-    } else {
-        let ops = Vec::<Packed<TirOpArtifact>>::deserialize(d)?;
-        Ok(ops.into_iter().map(|record| record.0).collect())
+/// The header is independent of field order. No operation is requested from
+/// the reader until the current document has admitted every callee.
+pub(super) struct Function<'a> {
+    pub(super) resolve: &'a dyn Fn(&str) -> Option<crate::FunctionId>,
+    pub(super) payload_bytes: usize,
+}
+
+impl<'de> Visitor<'de> for Function<'_> {
+    type Value = super::TirFunction;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a TIR header followed by packed operations")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let symbols: Vec<String> = next(&mut seq)?;
+        let callees = symbols
+            .into_iter()
+            .map(|symbol| {
+                (self.resolve)(&symbol).ok_or_else(|| A::Error::custom("unresolved callee"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let header: super::TirFunctionArtifact<usize, usize> = next(&mut seq)?;
+        if header.callee_symbols != callees.len() {
+            return Err(A::Error::custom("inconsistent TIR relocation count"));
+        }
+        // rmp-serde reports the exact remaining array length. No allocation
+        // may use an unchecked count from either the array or a block.
+        let count = header
+            .blocks
+            .iter()
+            .try_fold(0usize, |n, (_, block)| n.checked_add(block.ops))
+            .ok_or_else(|| A::Error::custom("TIR operation count overflow"))?;
+        if seq.size_hint() != Some(count) || count > self.payload_bytes {
+            return Err(A::Error::custom("inconsistent TIR operation count"));
+        }
+        header
+            .bind(callees, |len, binder| {
+                // Bound speculative reservation on truncated arrays as serde does.
+                let mut ops = Vec::with_capacity(len.min((1 << 20) / size_of::<super::TirOp>()));
+                for _ in 0..len {
+                    let Packed(record) = seq.next_element().ok()??;
+                    ops.push(binder.bind(record)?);
+                }
+                Some(ops)
+            })
+            .map_err(A::Error::custom)
     }
 }
 
@@ -70,9 +113,10 @@ impl<'de> Deserialize<'de> for Packed<TirOpArtifact> {
     }
 }
 
-macro_rules! write_record {
-    ($ty:ty; $($bit:literal => $field:ident.$absent:ident),*) => {
-        impl Serialize for Packed<&$ty> {
+// An exhaustive initializer keeps the reader and writer on one bit assignment.
+macro_rules! operation_fields {
+    ($($bit:literal => $field:ident.$absent:ident),+ $(,)?) => {
+        impl Serialize for Packed<&TirOpArtifactRef<'_>> {
             fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
                 let op = self.0;
                 let mask = 0u32 $(| (u32::from(!op.$field.$absent()) << $bit))*;
@@ -88,15 +132,6 @@ macro_rules! write_record {
                 record.end()
             }
         }
-    };
-}
-
-// A new field must be accounted for by the exhaustive initializer below.
-// The borrowed writer, owned writer and reader share all bit assignments.
-macro_rules! operation_fields {
-    ($($bit:literal => $field:ident.$absent:ident),+ $(,)?) => {
-        write_record!(TirOpArtifactRef<'_>; $($bit => $field.$absent),*);
-        write_record!(TirOpArtifact; $($bit => $field.$absent),*);
 
         impl<'de> Visitor<'de> for Operation {
             type Value = TirOpArtifact;

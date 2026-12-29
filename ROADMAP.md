@@ -79,7 +79,9 @@ owns the current work and evidence.
   unchanged return or effect summary keeps that analysis. Carry these identities
   through installed builds, worktrees and CI. Measure cold builds, representative
   leaf edits and the immediate unchanged rebuild independently of the runtime
-  performance of the resulting programs. Verify when the backend reuses an
+  performance of the resulting programs. Count [early refusals, decoded
+  bodies and unopened hits](docs/design/discovery_value_flow.md#reuse-before-body-decoding)
+  separately. Verify when the backend reuses an
   object, compare its bytes with a fresh build and require an observable edit
   to change the linked result. Track peak memory, working set and encoded
   size separately from elapsed time. See the [compiler throughput milestones](docs/design/rust_compiler_pipeline.md#throughput-milestones),
