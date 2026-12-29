@@ -1668,6 +1668,75 @@ speedup. Joined word counts, row classes and all 586 unmodelled native
 names matched the control in each order. Both full images still agree
 across orders. Native effect coverage remains open.
 
+### Allocation and delivery (HF-1445)
+
+A transfer has two obligations. Publish a concrete allocation even
+if its result is discarded. Also deliver the result to its destination.
+Before the first process escape, the allocation inventory and the set
+held by unseen code are distinct. Escape drains that inventory once.
+Later allocations go directly to the held set. Publication identifies
+which sink already accounts for the object. A queued Hold can still
+have work to do. Only delivery to its reader sets the processed bit.
+
+At the destination, opening an already open value adds nothing.
+A new concrete operand can still require a call, a store or an import.
+Resolve the representative first. The sparse union reports whether
+this offer added nothing, added members or opened the value. Its
+answer is independent of earlier facts awaiting delivery. On first
+opening, expose the whole row to an incomplete sink before promoting
+a queued copy to escape. On later growth of an open row, expose the
+incoming batch. Preserve the independent cycle check on unchanged
+edges and schedule a merged row from its reconciled history. New copy
+edges still receive the full source immediately. Delaying pending
+members there would change what an intervening lookup can see.
+
+On 2026-12-29, paired macOS arm64 measurements used the same
+`dev-fast` discovery example and complete union on both sides.
+Each pair ran the two binaries in fresh processes. Two pairs per
+order reversed which ran first. The table gives median process
+seconds across the four runs per binary. Separate counter builds
+measured calls to the sparse union.
+
+| Input | Wall seconds before / after | Oldest joins before / after | Newest joins before / after |
+| --- | ---: | ---: | ---: |
+| functools | 3.345 / 2.919 | 7,429,814 / 3,749,497 | 7,944,134 / 4,265,491 |
+| SQLGlot | 5.540 / 4.752 | 12,342,519 / 6,273,452 | 14,417,159 / 8,348,011 |
+
+All eight pairs favored the change on this shared host. Highest
+allocator peaks stayed at 660.49 and 907.23 MiB respectively.
+Attempts to enqueue fell by 41–49%. Actual queue insertions,
+promotions, cycle probes, merges and solver steps matched for
+each order. The ordered import diagnostics matched byte for byte,
+including 387,591 causes on functools and 534,390 on SQLGlot.
+Each image retained the same 586 unmodelled native names. These
+measurements cover discovery only.
+
+### Computed module names (HF-1445)
+
+Order agreement can hide a missing module. The SQLGlot 30.24.0
+pipeline on CPython 3.15.2 emitted the expected 58,110 bytes. The
+import audit events, calls to `_find_and_load` and new module keys
+all included `spark` and `spark2` under each of `sqlglot.dialects`,
+`sqlglot.generators`, `sqlglot.parsers` and `sqlglot.typing`. Both
+Rust orders omitted all eight from their 503 modules before and
+after this change. This comparison uses the discovery example with
+49 startup callable facts. It does not qualify a linked guest.
+
+A smaller program separates the import operation from its operand.
+With a source package containing `garden/birch.py`, both
+`__import__("garden.birch")` and
+`importlib.import_module("garden.birch")` reach the helper.
+Assign `key = "birch"` and use `f"garden.{key}"` instead. Both
+operations lose the helper in both orders and gain a Target cause.
+With only the builtin import declared, ten of sixteen variants
+missed a requested leaf. Each reported a source operation with
+an unresolved target. Even a literal f-string, a split and a strip
+can independently lose the result. A formatter can import a module
+and then raise. Preserve those effects while carrying exact text
+through the same value flow as other constants. Check mixed known
+and open alternatives and widen on cycles. Compare actual requested
+providers and diagnostics after changing the key and restoring it.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

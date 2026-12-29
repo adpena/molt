@@ -1,6 +1,7 @@
 //! Worklist values, copy edges, cycle contraction and watcher delivery.
 
 use super::*;
+use sets::Growth;
 
 /// Scratch for one depth-first search at a time. Values are already
 /// dense. Reusing the stack and stamping visits avoids allocating a
@@ -70,13 +71,7 @@ impl Solver<'_> {
         if *state == Pending::Escape {
             return;
         }
-        if value == self.held_values
-            || self
-                .sets
-                .delta(value)
-                .first()
-                .is_some_and(|(i, b)| i == 0 && b & 1 != 0)
-        {
+        if value == self.held_values || self.sets.delta(value).is_open() {
             *state = Pending::Escape;
             self.escapes.push_back(value);
         } else if *state == Pending::Idle {
@@ -103,49 +98,64 @@ impl Solver<'_> {
 
     pub(super) fn join(&mut self, value: u32, added: &[Chunk]) {
         let value = self.find(value);
-        let open = |first: Option<Chunk>| first.is_some_and(|row| row.0 == 0 && row.1 & 1 == 1);
-        let was_open = open(self.sets.full(value).first());
-        let sinks = [self.held_values, self.allocated].map(|sink| self.root(sink));
-        let [held, _] = sinks;
-        // STAR prevents specialization. It does not subsume the effects
-        // of a concrete operand. Keep the same union in either arrival
-        // order and let each constraint project the facts it consumes.
-        if !sinks.contains(&value)
-            && (was_open || open(added.first().copied()))
-            && !self.complete_sink()
-        {
-            if !was_open {
-                let before = self.sets.full(value).to_vec();
-                self.sets.join(held, &before);
-            }
-            self.sets.join(held, added);
-            if !self.sets.delta(held).is_empty() {
-                self.enqueue(held);
+        self.extend_value(value, added);
+    }
+
+    /// A new opening exposes everything already in the row. Later
+    /// growth only needs to expose the incoming batch. Queue the sink
+    /// first, before a pending copy can be promoted to escape.
+    fn extend_value(&mut self, value: u32, added: &[Chunk]) {
+        let growth = self.sets.join(value, added);
+        if growth == Growth::Unchanged {
+            return;
+        }
+        if !self.complete_sink() && self.sets.full(value).is_open() {
+            let held = self.root(self.held_values);
+            if value != held && value != self.root(self.allocated) {
+                let exposed = if growth == Growth::Opened {
+                    self.copied.clear();
+                    self.copied.extend(self.sets.full(value).iter());
+                    &self.copied[..]
+                } else {
+                    added
+                };
+                if self.sets.join(held, exposed) != Growth::Unchanged {
+                    self.enqueue(held);
+                }
             }
         }
-        self.sets.join(value, added);
-        if !self.sets.delta(value).is_empty() {
-            self.enqueue(value);
+        self.enqueue(value);
+    }
+
+    /// Publish even a discarded result. Return the sink that already
+    /// accounts for this object. Before the first heap walk a concrete
+    /// allocation and a transfer to unseen code are distinct obligations.
+    fn publish(&mut self, object: u32) -> Option<u32> {
+        if self.held[object as usize] {
+            // Only the Hold reader sets this bit, after delivery.
+            return Some(self.held_values);
         }
+        if object <= ANY {
+            return None;
+        }
+        let sink = if self.state_held {
+            self.held_values
+        } else {
+            self.allocated
+        };
+        self.join(sink, &[sets::singleton(object)]);
+        Some(sink)
     }
 
     pub(super) fn add(&mut self, value: u32, object: u32) -> Given {
-        // Object IDs exist for unentered definitions too. Only publication
-        // by an active transfer proves an allocation. Copies need no new
-        // fact. Even a dropped result can remain reachable on the heap.
-        let bit = [(object >> 6, 1 << (object & 63))];
-        if object > ANY && !self.held[object as usize] {
-            // Before the first heap walk, remember the allocations that
-            // existed. Afterwards an allocation escapes at its producer.
-            let sink = if self.state_held {
-                self.held_values
-            } else {
-                self.allocated
-            };
-            self.join(sink, &bit);
-        }
-        if value != self.void {
-            self.join(value, &bit);
+        let published = self.publish(object);
+        if value != self.void && published != Some(value) {
+            let dst = self.find(value);
+            // Opening is idempotent. A concrete alternative still
+            // carries its own obligations beside an open marker.
+            if object != STAR || !self.sets.full(dst).is_open() {
+                self.extend_value(dst, &[sets::singleton(object)]);
+            }
         }
         Given::to(value)
     }
@@ -316,7 +326,7 @@ impl Solver<'_> {
         // A queued catch-up can outlive a second merge of its receiver.
         let value = self.find(value);
         self.fed += members.len() as u64;
-        let open = self.sets.contains(value, STAR)
+        let open = self.sets.full(value).is_open()
             && ![self.root(self.held_values), self.root(self.allocated)].contains(&value);
         // A transfer may register another watcher and move the index.
         let (_, constraint) = self.constraints[id as usize];
@@ -405,11 +415,7 @@ impl Solver<'_> {
             self.watchers[keep as usize] = at;
         }
         let whole = self.sets.full(keep);
-        if !self.complete_sink()
-            && whole
-                .first()
-                .is_some_and(|row| row.0 == 0 && row.1 & 1 == 1)
-        {
+        if !self.complete_sink() && whole.is_open() {
             let whole = whole.to_vec();
             self.join(self.held_values, &whole);
         }

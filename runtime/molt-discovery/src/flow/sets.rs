@@ -9,6 +9,24 @@
 /// `(object >> 6, bits)`.
 pub type Chunk = (u32, u64);
 
+/// A join describes this offer, even if an older delta is still queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Growth {
+    Unchanged,
+    Members,
+    /// The first arrival of the open marker also exposes prior members.
+    Opened,
+}
+
+pub(super) const fn singleton(object: u32) -> Chunk {
+    (object >> 6, 1 << (object & 63))
+}
+
+fn opens((index, bits): Chunk) -> bool {
+    let (word, mask) = singleton(super::STAR);
+    index == word && bits & mask != 0
+}
+
 #[derive(Clone, Copy, Default)]
 struct Row {
     start: u32,
@@ -42,6 +60,10 @@ impl WordRun<'_> {
 
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
+    }
+
+    pub fn is_open(&self) -> bool {
+        !self.is_empty() && opens((self.indices[0], self.bits[0]))
     }
 
     pub fn first(&self) -> Option<Chunk> {
@@ -135,13 +157,19 @@ impl Pool {
 
     /// Merge an ordered batch into a run. Only a set with readers
     /// needs to record which bits changed for later delivery.
-    fn absorb(&mut self, row: &mut Row, offered: &[Chunk], mut fresh: Option<&mut Vec<Chunk>>) {
+    fn absorb(
+        &mut self,
+        row: &mut Row,
+        offered: &[Chunk],
+        mut fresh: Option<&mut Vec<Chunk>>,
+    ) -> Growth {
         let start = row.start as usize;
         let end = start + row.length as usize;
         let known = &self.indices[start..end];
         let data = &mut self.bits[start..end];
         let mut at = 0;
         let mut absent = 0;
+        let mut growth = Growth::Unchanged;
         for &(high, bits) in offered {
             if bits == 0 {
                 continue;
@@ -160,6 +188,15 @@ impl Pool {
                 absent += 1;
                 bits
             };
+            // The open marker is the lowest object ID. Only the first
+            // changed word can introduce it, including in an existing slot.
+            if growth == Growth::Unchanged {
+                growth = if opens((high, news)) {
+                    Growth::Opened
+                } else {
+                    Growth::Members
+                };
+            }
             if let Some(out) = &mut fresh {
                 out.push((high, news));
             }
@@ -168,6 +205,7 @@ impl Pool {
             let added = fresh.map_or(offered, |out| out.as_slice());
             *row = self.extend(*row, added, absent);
         }
+        growth
     }
 
     /// The probe has already ORed every matching word. Insert only the
@@ -276,7 +314,7 @@ impl Sets {
     }
 
     /// Add `added` to the set of `value`.
-    pub fn join(&mut self, value: u32, added: &[Chunk]) {
+    pub fn join(&mut self, value: u32, added: &[Chunk]) -> Growth {
         self.words_joined += added.len() as u64;
         let id = value as usize;
         let row = &mut self.full[id];
@@ -285,10 +323,11 @@ impl Sets {
             Pending::First => self.pool.absorb(row, added, None),
             Pending::Since(pending) => {
                 self.fresh.clear();
-                self.pool.absorb(row, added, Some(&mut self.fresh));
-                if !self.fresh.is_empty() {
+                let growth = self.pool.absorb(row, added, Some(&mut self.fresh));
+                if growth != Growth::Unchanged {
                     self.pool.absorb(pending, &self.fresh, None);
                 }
+                growth
             }
         }
     }
@@ -332,10 +371,11 @@ impl Sets {
 
     pub fn contains(&self, value: u32, object: u32) -> bool {
         let chunks = self.full(value);
+        let (word, mask) = singleton(object);
         chunks
             .indices
-            .binary_search(&(object >> 6))
-            .is_ok_and(|at| chunks.bits[at] >> (object & 63) & 1 == 1)
+            .binary_search(&word)
+            .is_ok_and(|at| chunks.bits[at] & mask != 0)
     }
 
     pub fn len(&self, value: u32) -> usize {

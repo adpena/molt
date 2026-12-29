@@ -61,7 +61,11 @@ owns the current work and evidence.
   must carry hello and the flagship workloads through whole-image binding,
   sealing and judgment. Require the same reachable modules, bodies,
   [native calls](docs/design/discovery_value_flow.md#native-calls-through-open-values-hf-1445)
-  and refusals under different work orders. Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
+  and refusals under different work orders. Compare [computed module names](docs/design/discovery_value_flow.md#computed-module-names-hf-1445)
+  with CPython requests. Both Rust orders can miss the same provider.
+  Require coverage of the eight Spark modules used by SQLGlot and
+  preserve effects when formatting a name raises.
+  Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
   separate in qualification. Check owners against the admitted plan and

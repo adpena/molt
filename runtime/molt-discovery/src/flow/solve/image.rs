@@ -949,6 +949,95 @@ mod tests {
     const MAIN: SourceId = SourceId(0);
 
     #[test]
+    fn opening_promotes_the_copy_and_exposes_the_whole_row_once() {
+        use crate::flow::solve::{ANY, Pending, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            solver.settle();
+            let value = solver.value();
+            let held = solver.held_values;
+            let near = solver.scalar(Scalar::Str("near".into()));
+            // Reserving object IDs is not evidence of publication.
+            for _ in 0..u64::BITS {
+                solver.object(Kind::Container, solver.words.list, NONE);
+            }
+            let far = solver.scalar(Scalar::Str("far".into()));
+            assert_ne!(near >> 6, far >> 6);
+            solver.add(value, near);
+            solver.add(value, far);
+            assert!(solver.queued[value as usize] == Pending::Copy);
+            solver.open(value);
+            let offered = solver.sets.words_joined;
+            solver.open(value);
+            assert_eq!(solver.sets.words_joined, offered);
+            solver.add(value, ANY);
+            assert_eq!(solver.escapes, [held, value]);
+            assert!(solver.queued[value as usize] == Pending::Escape);
+            for object in [STAR, ANY, near, far] {
+                assert!(solver.sets.contains(held, object));
+                assert!(!solver.held[object as usize]);
+            }
+            solver.settle();
+            assert!(solver.escapes.is_empty() && solver.queue.is_empty());
+            assert!(!solver.held[(near + 1) as usize]);
+            for object in [STAR, ANY, near, far] {
+                assert!(solver.held[object as usize]);
+                assert!(solver.sets.contains(value, object));
+            }
+        }
+    }
+
+    #[test]
+    fn a_known_result_still_publishes_allocations_and_native_operands() {
+        use crate::flow::solve::{ANY, Pass, WorkOrder};
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("");
+            let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            let held = solver.held_values;
+            let allocations = solver.allocated;
+            let early = solver.scalar(Scalar::Str("early".into()));
+            let discarded = solver.scalar(Scalar::Str("discarded".into()));
+            solver.give(early);
+            solver.give(early);
+            assert!(solver.sets.contains(allocations, early));
+            assert!(solver.sets.contains(held, early));
+            assert!(!solver.held[early as usize]);
+            solver.add(solver.void, discarded);
+            assert!(solver.sets.contains(allocations, discarded));
+            assert!(!solver.sets.contains(held, discarded));
+            let dst = solver.value();
+            solver.open(dst);
+            solver.settle();
+            let offered = solver.sets.words_joined;
+            solver.give(early);
+            assert_eq!(solver.sets.words_joined, offered);
+            assert!(solver.held[early as usize] && solver.sets.delta(held).is_empty());
+            let first = solver.names.id("first");
+            let second = solver.names.id("second");
+            let empty = solver.pass(&[]);
+            solver.apply_native_effect(first, NONE, empty, dst, NONE);
+            assert!(solver.sets.is_empty(allocations));
+            assert!(solver.sets.contains(held, discarded));
+            let receiver = solver.scalar(Scalar::Str("receiver".into()));
+            let later = solver.scalar(Scalar::Str("later".into()));
+            solver.add(solver.void, later);
+            let argument = solver.value();
+            let args = solver.pass(&[(Pass::Positional, argument)]);
+            solver.apply_native_effect(second, receiver, args, dst, NONE);
+            assert!(!solver.sets.contains(held, ANY));
+            solver.add(argument, ANY);
+            solver.settle();
+            for name in [first, second] {
+                assert!(solver.report.unmodelled.contains(&name));
+            }
+            for object in [early, discarded, later, STAR, receiver, ANY] {
+                assert!(solver.held[object as usize]);
+            }
+        }
+    }
+
+    #[test]
     fn cycle_candidates_are_rechecked_when_a_late_value_closes_the_path() {
         use crate::flow::solve::{ANY, COPY, WorkOrder};
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
