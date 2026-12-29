@@ -228,9 +228,9 @@ impl Solver<'_> {
                 fragments,
                 conversion,
                 dst,
-                from,
+                usage,
             } => self
-                .format_field(object, fragments, conversion, from, dst)
+                .format_field(object, fragments, conversion, usage, dst)
                 .unwrap_or_else(|| self.add(dst, ANY))
                 .into(),
             Constraint::Member {
@@ -1733,7 +1733,7 @@ impl Solver<'_> {
         &mut self,
         object: u32,
         conversion: ConversionFlag,
-        from: u32,
+        usage: FormatUse,
     ) -> bool {
         let owner = self.native_type(object);
         let converted = match conversion {
@@ -1751,6 +1751,12 @@ impl Solver<'_> {
                 continue;
             }
             if let Some(&read) = self.natives.get(&(ty, name)) {
+                // The original body owns protocol execution. Callers
+                // require the same decision on whether the value is exact.
+                let FormatUse::Body(from) = usage else {
+                    pure &= matches!(read, NativeRead::Method(_));
+                    continue;
+                };
                 let native = self.member_name(read, name);
                 match read {
                     NativeRead::Method(_) => self.reach(native),
@@ -1783,7 +1789,7 @@ impl Solver<'_> {
                         fragments: None,
                         conversion: ConversionFlag::None,
                         dst: self.void,
-                        from,
+                        usage: FormatUse::Body(from),
                     },
                 );
             }
@@ -1801,7 +1807,7 @@ impl Solver<'_> {
         object: u32,
         fragments: Option<spellings::Affixes>,
         conversion: ConversionFlag,
-        from: u32,
+        usage: FormatUse,
         dst: u32,
     ) -> Option<Given> {
         use crate::facts::text::formatted_text;
@@ -1816,10 +1822,12 @@ impl Solver<'_> {
             ),
             _ => false,
         }) else {
-            self.format_effects(object, conversion, from, dst);
+            if let FormatUse::Body(from) = usage {
+                self.format_effects(object, conversion, from, dst);
+            }
             return None;
         };
-        if !self.scalar_format_protocol(object, conversion, from) {
+        if !self.scalar_format_protocol(object, conversion, usage) {
             return None;
         }
         let identity = affixes.is_empty(self);

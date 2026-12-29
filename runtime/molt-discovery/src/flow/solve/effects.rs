@@ -3,7 +3,7 @@
 //! nor repeat a transfer for every value of every requester.
 use super::image::{ImportCause, NameId};
 use super::{CALL, STAR};
-use super::{COPY, Constraint, Kind, NONE, Op, Run, Solver};
+use super::{COPY, Constraint, FormatUse, IntMap, Kind, NONE, Op, Run, Solver};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum NativeEffects {
@@ -62,22 +62,62 @@ impl Causes {
     }
 }
 
-/// One row per computation, with a one-based link to its first reader.
+/// Most computations have just one reader. Keep it beside the cause
+/// masks and only allocate links when the list grows beyond one.
+#[derive(Clone, Copy, Default)]
+enum Readers {
+    #[default]
+    Empty,
+    One(Reader),
+    Many(u32),
+}
+
+impl Readers {
+    /// A one-based link preserves zero as the end of the list.
+    fn prepend(links: &mut Vec<(Reader, u32)>, reader: Reader, next: u32) -> u32 {
+        links.push((reader, next));
+        u32::try_from(links.len()).expect("effect link index overflow")
+    }
+
+    /// Repeated dispatches often make the same request consecutively.
+    /// Other repeats are harmless because joins queue only new causes.
+    fn subscribe(&mut self, reader: Reader, links: &mut Vec<(Reader, u32)>) -> bool {
+        let next = match *self {
+            Self::Empty => {
+                *self = Self::One(reader);
+                return true;
+            }
+            Self::One(old) if old == reader => return false,
+            Self::One(old) => Self::prepend(links, old, 0),
+            Self::Many(first) if links[(first - 1) as usize].0 == reader => return false,
+            Self::Many(first) => first,
+        };
+        *self = Self::Many(Self::prepend(links, reader, next));
+        true
+    }
+}
+
 /// An effect propagates at most once per bit, even through a cycle.
 #[derive(Default)]
 struct Notice {
     known: Causes,
     pending: Causes,
-    first: u32,
+    readers: Readers,
+}
+
+#[derive(Default)]
+struct Notices {
+    watch: Vec<Notice>,
+    dispatch: Vec<Notice>,
+    // Only a sparse subset of solver values own shared computations.
+    shared: IntMap<u32, Notice>,
 }
 
 #[derive(Default)]
 pub(super) struct Effects {
     source: Vec<Vec<Causes>>,
     environment: Causes,
-    watch: Vec<Notice>,
-    shared: Vec<Notice>,
-    dispatch: Vec<Notice>,
+    notices: Notices,
     links: Vec<(Reader, u32)>,
     pending: Vec<Work>,
 }
@@ -90,15 +130,17 @@ fn slot<T: Default>(column: &mut Vec<T>, id: u32) -> &mut T {
     &mut column[at]
 }
 
-impl Effects {
-    fn notice(&mut self, origin: Origin) -> &mut Notice {
+impl Notices {
+    fn get(&mut self, origin: Origin) -> &mut Notice {
         match origin {
             Origin::Watch(id) => slot(&mut self.watch, id),
-            Origin::Shared(id) => slot(&mut self.shared, id),
+            Origin::Shared(id) => self.shared.entry(id).or_default(),
             Origin::Dispatch(id) => slot(&mut self.dispatch, id),
         }
     }
+}
 
+impl Effects {
     fn raise(&mut self, reader: Reader, cause: ImportCause) {
         self.join(reader, Causes::of(cause));
     }
@@ -117,7 +159,7 @@ impl Effects {
             }
             Reader::Environment => self.environment.0 |= causes.0,
             Reader::Computation(origin) => {
-                let row = self.notice(origin);
+                let row = self.notices.get(origin);
                 let delta = causes.0 & !row.known.0;
                 if delta == 0 {
                     return;
@@ -136,32 +178,31 @@ impl Effects {
         if reader == Reader::Computation(on) {
             return;
         }
-        let notice = self.notice(on);
-        let (first, known) = (notice.first, notice.known);
-        // Repeated dispatches often make the same request consecutively.
-        // Other repeats are harmless: join queues only a new cause.
-        if first != 0 && self.links[(first - 1) as usize].0 == reader {
-            return;
-        }
-        self.links.push((reader, first));
-        self.notice(on).first =
-            u32::try_from(self.links.len()).expect("effect link index overflow");
-        if known.0 != 0 {
+        let notice = self.notices.get(on);
+        if notice.readers.subscribe(reader, &mut self.links) && notice.known.0 != 0 {
+            let known = notice.known;
             self.join(reader, known);
         }
     }
+
     fn next_hold(&mut self) -> Option<(u32, u32)> {
         while let Some(work) = self.pending.pop() {
             match work {
                 Work::Hold(module, at) => return Some((module, at)),
                 Work::Propagate(origin) => {
-                    let notice = self.notice(origin);
+                    let notice = self.notices.get(origin);
                     let causes = std::mem::take(&mut notice.pending);
-                    let mut link = notice.first;
-                    while link != 0 {
-                        let (reader, next) = self.links[(link - 1) as usize];
-                        self.join(reader, causes);
-                        link = next;
+                    let readers = notice.readers;
+                    match readers {
+                        Readers::Empty => {}
+                        Readers::One(reader) => self.join(reader, causes),
+                        Readers::Many(mut link) => {
+                            while link != 0 {
+                                let (reader, next) = self.links[(link - 1) as usize];
+                                self.join(reader, causes);
+                                link = next;
+                            }
+                        }
                     }
                 }
             }
@@ -301,6 +342,16 @@ impl Solver<'_> {
     // An open value can stand for any callable, including a native with
     // no summary. No set of signatures observed so far bounds its effects.
     pub(super) fn transfer(&mut self, constraint: Constraint, object: u32) {
+        // The original field is the unique requester of protocol effects.
+        if matches!(
+            constraint,
+            Constraint::Format {
+                usage: FormatUse::Projection,
+                ..
+            }
+        ) {
+            return;
+        }
         match self.kind[object as usize] {
             Kind::Star => match constraint {
                 // The sink only retains values. It executes no operation on STAR.
@@ -471,6 +522,36 @@ impl Solver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_sparse_computation_promotes_once_and_preserves_reader_order() {
+        let mut effects = Effects::default();
+        let on = Origin::Shared(65535);
+        let computation = Reader::Computation(on);
+        effects.subscribe(on, computation);
+        for id in 0..3 {
+            let reader = Reader::Source(0, id);
+            effects.subscribe(on, reader);
+            effects.subscribe(on, reader);
+            assert_eq!(effects.links.len(), [0, 2, 3][id as usize]);
+        }
+        assert_eq!(effects.notices.shared.len(), 1);
+        // Propagation visits the newest reader first. The work stack
+        // reverses that order a second time when yielding the holds.
+        effects.raise(computation, ImportCause::Target);
+        for id in 0..3 {
+            assert_eq!(effects.next_hold(), Some((0, id)));
+        }
+        effects.raise(computation, ImportCause::Export);
+        assert_eq!(effects.next_hold(), None);
+        let expected = (0..3).flat_map(|id| {
+            [ImportCause::Export, ImportCause::Target].map(|cause| (Some((0, id)), cause))
+        });
+        assert_eq!(
+            effects.sites().collect::<Vec<_>>(),
+            expected.collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn a_late_reader_in_a_cycle_gets_each_cause_and_holds_operands_once() {
         use ImportCause::{Anchor, Export, Native, Open, Target};

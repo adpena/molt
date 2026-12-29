@@ -66,10 +66,12 @@ owns the current work and evidence.
   The isolated one-field import reaches all eight Spark providers.
   Require the unchanged SQLGlot driver to reach them through splitting,
   unpacking and stripping. [Demand for formatted strings](docs/design/discovery_value_flow.md#demand-for-formatted-strings-hf-1445)
-  now controls when the solver assembles exact names. Preserve which
-  caller supplied each argument through the return. Reject an extra
-  provider reached only through an unused result. Keep effects of that
-  call, including any imports it executes.
+  now controls when the solver assembles exact names.
+  [Caller-specific results](docs/design/discovery_value_flow.md#caller-specific-results-hf-1445)
+  preserve the selected provider through copies and one-field formats.
+  Extend the proof through helper calls, captures and ordered selection.
+  Reject extra providers while retaining imports and other effects
+  from calls whose results go unused.
   Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)

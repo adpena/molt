@@ -12,12 +12,14 @@ mod lookup;
 mod regions;
 mod report;
 mod result;
+mod returns;
 mod spellings;
 mod transfer;
 mod unseen;
 mod values;
+pub use super::extent::ResultKind;
 use image::ImportCause;
-pub use result::{Bottom, ResultKind};
+pub use result::Bottom;
 use result::{Flow, Given, Raise};
 pub mod image;
 
@@ -282,12 +284,18 @@ enum ScalarOrigin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FormatUse {
+    Body(u32),
+    Projection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Constraint {
     Format {
         fragments: Option<spellings::Affixes>,
         conversion: ConversionFlag,
         dst: u32,
-        from: u32,
+        usage: FormatUse,
     },
     Member {
         target: u32,
@@ -590,6 +598,12 @@ struct Lazy {
 /// The values that one constraint derives, by what they stand for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Derived {
+    /// Stores through exposed names, independent of call argument binding.
+    FrameStores(u32),
+    /// Caller-specific parameter or field result and its destination.
+    Returned(u32, u32),
+    /// Input of a pointwise field after any intervening frame stores.
+    ReturnOperand(u32, u32),
     /// The objects that a function is bound to. It has one `self` for all.
     Receivers(u32),
     /// What seen code stores to a name of an object that unseen code holds.

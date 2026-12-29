@@ -135,6 +135,7 @@ impl Solver<'_> {
         }
         self.functions[function as usize..].sort_by_key(|row| row.local);
         self.classes[class as usize..].sort_by_key(|row| row.local);
+        self.return_stores(value, &extent);
         for &(first, second) in &extent.cycles {
             self.merge(value + first, value + second);
         }
@@ -211,6 +212,19 @@ impl Solver<'_> {
         id
     }
 
+    pub(super) fn affixes(
+        &self,
+        module: u32,
+        fragments: Option<[u32; 2]>,
+    ) -> Option<spellings::Affixes> {
+        let constants = &self.modules[module as usize].constants;
+        let index = |fragment: u32| self.a[constants[fragment as usize] as usize];
+        fragments.map(|[prefix, suffix]| spellings::Affixes {
+            prefix: index(prefix),
+            suffix: index(suffix),
+        })
+    }
+
     pub(super) fn activate(&mut self, region: u32) {
         let id = self.region_module[region as usize];
         let module = &self.modules[id as usize];
@@ -258,18 +272,13 @@ impl Solver<'_> {
                     conversion,
                     dst,
                 } => {
-                    let constants = &self.modules[id as usize].constants;
-                    let index = |fragment: u32| self.a[constants[fragment as usize] as usize];
                     self.watch(
                         v + src,
                         Constraint::Format {
-                            fragments: fragments.map(|[prefix, suffix]| spellings::Affixes {
-                                prefix: index(prefix),
-                                suffix: index(suffix),
-                            }),
+                            fragments: self.affixes(id, fragments),
                             conversion,
                             dst: v + dst,
-                            from,
+                            usage: FormatUse::Body(from),
                         },
                     );
                 }

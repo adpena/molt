@@ -212,7 +212,7 @@ impl Solver<'_> {
 
     pub(super) fn write(&mut self, object: u32, name: u32, src: u32) {
         let cell = self.cell(object, name);
-        self.edge(src, cell, STORE);
+        self.edge(src, self.store_target(cell), STORE);
         let owner = if self.kind[object as usize] == Kind::Space {
             self.a[object as usize]
         } else {
@@ -230,7 +230,7 @@ impl Solver<'_> {
                     self.local_targets.get(&name).cloned().unwrap_or_default()
                 };
                 for location in targets {
-                    self.edge(writes, location, STORE);
+                    self.edge(writes, self.store_target(location), STORE);
                 }
                 writes
             };

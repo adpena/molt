@@ -1921,13 +1921,113 @@ matched the exact provider set, 40 admitted extras and 24 missed
 providers. This is a comparison of fresh discovery images against
 CPython imports, independent of the timing runs.
 
-`Solver::invoke` shares the formal values and the ordinary return
-value of each function. Test a typed relation from formals to results
-at each call before expanding the set of text transformations. Check
-both results when both are read. Preserve imports inside an unused
-call, including effects visible through callbacks. The original
-SQLGlot driver still omits all eight Spark providers. The selector,
-shared results, native effects and linked execution remain open.
+These measurements preceded the change below. They exposed a loss
+of caller identity even when the result was a plain string.
+
+### Caller-specific results (HF-1445)
+
+Suppose `route(name)` returns `name`. Two calls supply different
+providers. Only the second result reaches an import. Routing the
+union of both arguments to both callers admits an extra provider
+and its child. Deleting the first call would lose imports it performs.
+
+For a copy or a fixed one-field format, the transfer on a set of
+alternatives is pointwise. If `F(S) = {f(x) | x in S}`, then
+`F(A union B) = F(A) union F(B)`. The shared body can see the union
+while each result receives its own image. This only factors the
+value transfer. The body owns evaluation and effects, including
+protocol calls on open inputs. Replaying those effects at each
+consumer would put diagnostics at the wrong site.
+
+At extent completion, index producers by value using the same
+operation results that identify unresolved outputs at settlement.
+Walk backward from the return within its region, with the region's
+operation count as the bound. Retain a run of operation indices only
+when it leads through unique copies or formats to one formal owned
+by that function. Ambiguous frame names, multiple writes, joins,
+cycles, captures, calls and generators keep the shared result.
+
+One binding decision feeds both the body and the projected value.
+Key the projection by location and destination. The destination
+can receive several callees and must never feed their parameters.
+An uncertain argument leaves the default possible. Prove a
+required argument missing at the individual call, including implicit
+receivers and expansions. A store through the frame joins the path
+at the written location. A later alias cannot rewrite an earlier one.
+
+#### What the comparison establishes
+
+Fresh CPython 3.15.2 imports give the expected provider and child
+sets. Each count includes both solver work orders.
+
+| Comparison | Exact before | Exact after | Remaining mismatch |
+| --- | ---: | ---: | --- |
+| Call results | 8 / 40 | 40 / 40 | None observed |
+| Arguments and frame writes | 8 / 112 | 96 / 112 | 16 extra from overwritten and nonlocal bindings |
+| Selection | 16 / 80 | 24 / 80 | 32 extra from relays, captures and both unpacking forms, 24 missing from split, strip and the combined selector |
+
+The controls include reading both results and importing during a
+call whose result is discarded. Provider equality alone leaves
+24 unresolved target observations in the binding comparison.
+The full SQLGlot driver still admits 503 modules and omits all eight
+Spark providers. The isolated one-field driver admits 511. Trace the
+ordered relation between a selected element and its input before
+extending the set of transformations.
+
+#### Storage and work
+
+The function record grew from 104 to 112 bytes on arm64. Of 12,265
+functions on functools, 186 have a plan using 188 operation indices
+in total. SQLGlot has 264 plans and 266 indices for 15,513 functions.
+The two solves create 234 and 400 projected values respectively.
+Neither driver exercised a projected formatting operand. The small
+comparisons supply that coverage.
+
+Read arguments from their existing run with a separate implicit
+receiver. Copy one operand before a mutation can move the backing
+array. Compared with materializing each nonempty argument vector on
+the same call trace, this avoids 540,168 to 540,169 temporary vectors
+on functools and 688,897 to 688,900 on SQLGlot. At 12 bytes per row
+that saves about 7.71 and 9.91 MB of cumulative payload copies.
+These counts measure neither simultaneous memory nor cache misses.
+
+A census with the newest work first found a single reader on 834,963 of 843,624
+watchers for functools and 1,278,448 of 1,291,611 for SQLGlot.
+Store that reader inline with the known and pending cause masks.
+A second distinct reader moves both into the flat link arena in
+subscription order. Work still visits the newest reader first.
+A late subscriber receives known causes immediately. Each cause
+enters a computation at most once, including in cycles. Use dense
+indices for watchers and dispatches. Only 71,155 of 717,795 and
+125,289 of 1,043,421 possible shared value rows were active, so
+shared computations use an integer map with no traversal order.
+
+With the newest work first, the number of 16-byte links is exactly
+the incidence count less the singleton count. On functools it fell
+from 1,823,848 to 714,354 and on SQLGlot from 2,805,517 to 1,138,064.
+Each notice grew from 8 to 16 bytes. The shared maps had capacity
+for 114,688 and 229,376 entries. The change to reader storage alone
+preserved the whole-image and per-module fingerprints, operation
+counts and all 232 comparison outcomes.
+
+The intermediate implementation with a separate link for every
+reader raised peak allocation on functools in both orders. After
+changing reader storage, both wall time and peak fell in all eight
+paired comparisons against the predecessor with demand-driven
+strings. Each driver used four pairs of fresh processes, reversing
+execution order within each work order, on the same shared arm64
+host with the `dev-fast` build of `value_flow`. Fingerprints ran
+separately.
+
+| Driver | Median elapsed before and after | Maximum live allocation before and after |
+| --- | ---: | ---: |
+| functools | 2.940 to 2.865 s | 654.48 to 635.83 MiB |
+| SQLGlot | 4.885 to 4.596 s | 899.39 to 832.20 MiB |
+
+The full drivers kept their module sets, import causes and unresolved
+names. All 437 ordering controls agreed. These short measurements
+cover discovery only. They do not establish a speedup for a linked
+program or qualify the frontend switch.
 
 ## Call operands and provider demand (HF-981, 2026-12-27)
 

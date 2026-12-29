@@ -937,7 +937,7 @@ pub struct Row {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use super::*;
@@ -951,7 +951,7 @@ mod tests {
     /// builtins, so without this empty source each read is open.
     ///
     /// The search admits `ext` only when the entry module imports it.
-    struct Program<'a>(&'a str);
+    pub(crate) struct Program<'a>(pub(crate) &'a str);
 
     const MAIN: SourceId = SourceId(0);
 
@@ -3177,6 +3177,167 @@ mod tests {
     }
 
     #[test]
+    fn return_paths_keep_frame_writes_and_format_effects_at_their_source() {
+        use crate::flow::solve::WorkOrder;
+        let members = [
+            NativeMember::callable("__import__"),
+            NativeMember::callable("locals"),
+        ];
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (text, targets) in [
+                (
+                    "def pick(name):\n    alias=name\n    locals()['alias']='visitor'\n    return alias\n__import__(pick('helper'))",
+                    &["helper", "visitor"][..],
+                ),
+                (
+                    "def pick(name):\n    alias=name\n    locals()['alias']='visitor'\n    __import__(name)\n    return alias\npick('helper')",
+                    &["helper"],
+                ),
+                (
+                    "def pick(name):\n    return f'{name}'\na=pick('helper')\npick(__loader__)\n__import__(a)",
+                    &["helper"],
+                ),
+                (
+                    "class Alert:\n    def __format__(self,s):\n        __import__('visitor')\n        return 'unused'\ndef pick(name): return f'{name}'\na=pick('helper')\npick(Alert())\n__import__(a)",
+                    &["helper", "visitor"],
+                ),
+            ] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let image = solver.seal().unwrap();
+                let mut found: Vec<_> = image
+                    .modules()
+                    .map(|m| image.name(m))
+                    .filter(|name| matches!(*name, "helper" | "visitor"))
+                    .collect();
+                found.sort_unstable();
+                assert_eq!(found, targets, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_original_field_requests_formatting_effects() {
+        use crate::flow::solve::{Constraint, FormatUse, STAR, WorkOrder};
+        use ruff_python_ast::ConversionFlag;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program("x=1\ny=2\n");
+            let mut s = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+            s.solve(&["__main__".into()]);
+            let module = s
+                .modules
+                .iter()
+                .position(|m| s.names.text(m.name) == "__main__")
+                .unwrap() as u32;
+            let operand = s.value();
+            let frame = s.modules[module as usize].frame;
+            for (at, usage) in [(0, FormatUse::Projection), (1, FormatUse::Body(frame))] {
+                let dst = s.value();
+                s.now = s.modules[module as usize].region;
+                s.statement(module, at, |solver| {
+                    solver.watch(
+                        operand,
+                        Constraint::Format {
+                            fragments: None,
+                            conversion: ConversionFlag::None,
+                            dst,
+                            usage,
+                        },
+                    );
+                });
+                s.now = NONE;
+            }
+            s.add(operand, STAR);
+            s.settle();
+            assert!(
+                s.effects
+                    .sites()
+                    .any(|(site, cause)| site == Some((module, 1)) && cause == ImportCause::Open)
+            );
+            assert!(!s.effects.sites().any(|(site, _)| site == Some((module, 0))));
+        }
+    }
+
+    #[test]
+    fn missing_arguments_are_proved_per_call_in_both_images() {
+        use crate::flow::solve::WorkOrder;
+        let program = "def pick(name): return name\npick('visitor')\ntry: pick()\nexcept TypeError: pass\nclass Pick:\n    def __call__(self,name): return name\np=Pick()\n__import__(p('helper'))\ntry: missing=p()\nexcept TypeError: pass";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for providers in [false, true] {
+                let mut sources = Program(program);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(solver.report.raising > 0);
+                if providers {
+                    let image = solver.seal_providers(ImportSites::All).unwrap();
+                    assert!(image.modules().any(|m| image.name(m) == "helper"));
+                } else {
+                    let image = solver.seal().unwrap();
+                    assert!(image.modules().any(|m| image.name(m) == "helper"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_selected_result_reaches_the_caller_and_both_bodies_run() {
+        use crate::flow::solve::WorkOrder;
+        for (text, expected) in [
+            (
+                "def pick(name, audit):\n    __import__(audit)\n    alias=name\n    return alias\na=pick('helper','pkg')\npick('visitor','ns.child')\n__import__(a)",
+                &["helper", "ns.child", "pkg"][..],
+            ),
+            (
+                "def pick(name='visitor'): return name\npick()\n__import__(pick(name='helper'))",
+                &["helper"],
+            ),
+            (
+                "def pick(*, name='helper'): return name\npick(name='visitor')\n__import__(pick())",
+                &["helper"],
+            ),
+            (
+                "def pick(name): return f'{name!s}'\nb=pick('visitor')\na=pick('helper')\n__import__(a)",
+                &["helper"],
+            ),
+            (
+                "def pick(name): return name\n__import__(pick('helper'))\n__import__(pick('visitor'))",
+                &["helper", "visitor"],
+            ),
+            (
+                "def pick(name): return name\npick('helper')\nempty=()\nkwargs={}\ntry: pick()\nexcept TypeError: pass\ntry: pick(*empty)\nexcept TypeError: pass\ntry: pick(**kwargs)\nexcept TypeError: pass",
+                &[],
+            ),
+            // A nonlocal can change during reentry, even with one syntactic store.
+            (
+                "def factory():\n    saved: str\n    def pick(name, again):\n        nonlocal saved\n        saved=name\n        if again: pick('visitor',False)\n        return saved\n    return pick\n__import__(factory()('helper',True))",
+                &["helper", "visitor"],
+            ),
+        ] {
+            let mut hashes = Vec::new();
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                hashes.push(solver.fingerprint());
+                let image = solver.seal().unwrap();
+                let mut actual: Vec<_> = image
+                    .modules()
+                    .map(|m| image.name(m))
+                    .filter(|name| matches!(*name, "helper" | "visitor" | "pkg" | "ns.child"))
+                    .collect();
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "{order:?} {text}");
+            }
+            assert_eq!(hashes[0].unkeyed, 0, "{text}");
+            assert_eq!(hashes[0], hashes[1], "{text}");
+        }
+    }
+
+    #[test]
     fn a_changed_spelling_changes_the_fingerprint_even_without_a_reader() {
         use crate::flow::solve::WorkOrder;
         let run = |prefix, order| {
@@ -3295,7 +3456,7 @@ mod tests {
                     fragments: Some(fragments),
                     conversion: ConversionFlag::None,
                     dst: field,
-                    from: NONE,
+                    usage: crate::flow::solve::FormatUse::Body(NONE),
                 },
             );
             let read = |dst| Constraint::Find {

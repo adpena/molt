@@ -297,6 +297,9 @@ pub struct Function {
     /// `(parameter value, default value)`, copied by the definition.
     pub defaults: Vec<(u32, u32)>,
     pub result: u32,
+    /// Proven pointwise operations from a parameter to this result.
+    /// An empty run uses the shared body result.
+    pub(super) return_path: Run,
     /// The object a call returns when the body suspends.
     pub generator: u32,
     pub region: u32,
@@ -348,10 +351,209 @@ pub struct Extent {
     pub elements: Vec<u32>,
     pub sites: Vec<Site>,
     pub functions: Vec<Function>,
+    /// Indices in ops, in evaluation order. Each run belongs to one function.
+    pub(super) return_ops: Vec<u32>,
     pub classes: Vec<Class>,
     pub constants: Vec<Scalar>,
     /// Values that one copy cycle of one region joins.
     pub cycles: Vec<(u32, u32)>,
+}
+
+// One temporary dense column for the module. A second producer, even
+// in a dormant region, makes the value shared. No proof depends on
+// which call or frame first becomes visible to the solver.
+#[derive(Clone, Copy)]
+enum Producer {
+    Unwritten,
+    Parameter,
+    Operation(u32),
+    Shared,
+}
+
+impl Producer {
+    fn record(&mut self, producer: Self) {
+        *self = match self {
+            Self::Unwritten => producer,
+            _ => Self::Shared,
+        };
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResultKind {
+    Object,
+    Constant,
+    Format,
+    Any,
+    Open,
+    Copy,
+    Global,
+    ClassName,
+    Attribute,
+    Item,
+    Contents,
+    Iterate,
+    Slot,
+    Call,
+    Import,
+    ImportFrom,
+    Binary,
+    Await,
+    Unmodelled,
+    Caught,
+}
+
+/// Operands that must have a value before a result is required.
+pub(super) enum Inputs {
+    None,
+    One(u32),
+    Pair(u32, u32),
+    Call(u32, Run),
+    Arguments(Run),
+}
+
+impl Op {
+    /// One producer description for return paths and final result checks.
+    pub(super) fn result(self) -> Option<(ResultKind, u32, Inputs)> {
+        use ResultKind as K;
+        Some(match self {
+            Op::Object { dst, .. } => (K::Object, dst, Inputs::None),
+            Op::Constant { dst, .. } => (K::Constant, dst, Inputs::None),
+            Op::Format { src, dst, .. } => (K::Format, dst, Inputs::One(src)),
+            Op::Any { dst } => (K::Any, dst, Inputs::None),
+            Op::Open { dst } => (K::Open, dst, Inputs::None),
+            Op::Caught { dst } => (K::Caught, dst, Inputs::None),
+            Op::Copy { src, dst } => (K::Copy, dst, Inputs::One(src)),
+            Op::Global { dst, .. } => (K::Global, dst, Inputs::None),
+            Op::ClassName { dst, .. } => (K::ClassName, dst, Inputs::None),
+            Op::Attribute { object, dst, .. } => (K::Attribute, dst, Inputs::One(object)),
+            Op::Item { object, key, dst } => (K::Item, dst, Inputs::Pair(object, key)),
+            Op::Contents { src, dst } => (K::Contents, dst, Inputs::One(src)),
+            Op::Iterate { src, dst } => (K::Iterate, dst, Inputs::One(src)),
+            Op::Slot {
+                object,
+                arguments,
+                dst,
+                ..
+            } => (K::Slot, dst, Inputs::Call(object, arguments)),
+            Op::Call {
+                callee,
+                arguments,
+                dst,
+            } => (K::Call, dst, Inputs::Call(callee, arguments)),
+            Op::Import { dst, .. } => (K::Import, dst, Inputs::None),
+            Op::ImportFrom { dst, .. } => (K::ImportFrom, dst, Inputs::None),
+            Op::Binary {
+                left, right, dst, ..
+            } => (K::Binary, dst, Inputs::Pair(left, right)),
+            Op::Await { src, dst } => (K::Await, dst, Inputs::One(src)),
+            Op::Unmodelled { arguments, dst } => (K::Unmodelled, dst, Inputs::Arguments(arguments)),
+            Op::SetGlobal { .. }
+            | Op::SetClassName { .. }
+            | Op::SetAttribute { .. }
+            | Op::DeleteAttribute { .. }
+            | Op::SetItem { .. }
+            | Op::DeleteItem { .. }
+            | Op::ImportLazy { .. }
+            | Op::ImportStar { .. }
+            | Op::Test { .. }
+            | Op::Raise { .. } => return None,
+        })
+    }
+
+    /// Only these transfers distribute over a union of argument values.
+    pub(super) fn pointwise_input(self) -> Option<u32> {
+        match self {
+            Self::Copy { src, .. } | Self::Format { src, .. } => Some(src),
+            _ => None,
+        }
+    }
+}
+
+impl Extent {
+    fn plan_returns(
+        &mut self,
+        scopes: &ScopeTree,
+        locals: impl Iterator<Item = (ScopeId, u32, u32)>,
+    ) {
+        if self.functions.is_empty() {
+            return;
+        }
+        let mut producers = vec![Producer::Unwritten; self.values as usize];
+        let mut owners = vec![None; self.values as usize];
+        for (owner, _, slot) in locals {
+            owners[slot as usize] = Some(owner);
+        }
+        // A frame dictionary can merge same-named locations. A write
+        // through either spelling must remain visible through both.
+        for frame in &self.frames {
+            for pair in frame.locals.windows(2) {
+                if pair[0].0 == pair[1].0 {
+                    for &(_, slot) in pair {
+                        producers[slot as usize] = Producer::Shared;
+                    }
+                }
+            }
+        }
+        for f in &self.functions {
+            for &(_, slot) in &f.parameters {
+                producers[slot as usize].record(Producer::Parameter);
+            }
+            for slot in [f.star.0, f.mapping.0] {
+                if slot != NONE {
+                    producers[slot as usize] = Producer::Shared;
+                }
+            }
+        }
+        for (at, &op) in self.ops.iter().enumerate() {
+            if let Some((_, dst, _)) = op.result() {
+                producers[dst as usize].record(Producer::Operation(at as u32));
+            }
+        }
+        for f in &mut self.functions {
+            if f.generator != NONE {
+                continue;
+            }
+            let Some(scope) = scopes.scope_of(f.node) else {
+                continue;
+            };
+            let region = f.region as usize;
+            let ops = self.regions[region]..self.regions[region + 1];
+            let start = self.return_ops.len();
+            let mut value = f.result;
+            // A simple path visits at most the operations in its
+            // region. A longer walk has entered a copy cycle.
+            for _ in ops.clone() {
+                let Producer::Operation(at) = producers[value as usize] else {
+                    break;
+                };
+                if !ops.contains(&at) {
+                    break;
+                }
+                let Some(src) = self.ops[at as usize].pointwise_input() else {
+                    break;
+                };
+                if owners[src as usize].is_some_and(|id| id != scope) {
+                    break;
+                }
+                self.return_ops.push(at);
+                if matches!(producers[src as usize], Producer::Parameter) {
+                    if f.parameters.iter().any(|&(_, p)| p == src) {
+                        self.return_ops[start..].reverse();
+                        f.return_path = Run {
+                            start: start as u32,
+                            length: (self.return_ops.len() - start) as u32,
+                        };
+                    }
+                    break;
+                }
+                value = src;
+            }
+            if f.return_path.length == 0 {
+                self.return_ops.truncate(start);
+            }
+        }
+    }
 }
 
 impl Extent {
@@ -477,6 +679,8 @@ impl<'a> Builder<'a> {
         self.out.op_frames = self.ops.iter().map(|row| row.1).collect();
         self.out.op_nodes = self.ops.iter().map(|row| row.2).collect();
         self.out.ops = self.ops.into_iter().map(|row| row.3).collect();
+        self.out
+            .plan_returns(self.scopes, self.locals.values().copied());
         self.out
     }
 
@@ -1490,6 +1694,7 @@ impl<'a> Builder<'a> {
             mapping,
             defaults,
             result,
+            return_path: Run::default(),
             generator,
             region,
             annotations,

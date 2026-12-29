@@ -194,6 +194,14 @@ impl Solver<'_> {
         self.report.cost = self.cost();
         self.report.bytes = set_bytes
             + self.cycle_search.bytes()
+            + self
+                .modules
+                .iter()
+                .map(|m| {
+                    m.extent.return_ops.capacity() * size_of::<u32>()
+                        + m.extent.functions.capacity() * size_of::<Run>()
+                })
+                .sum::<usize>()
             + self.spellings.capacity() * (size_of::<(u32, spellings::Row)>() + 1)
             + self.fields.capacity() * (size_of::<(u32, FieldDemand)>() + 1)
             + self.forwarding.capacity() * (size_of::<(u32, u32)>() + 1)
