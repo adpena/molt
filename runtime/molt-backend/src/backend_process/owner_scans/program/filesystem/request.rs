@@ -113,13 +113,7 @@ impl OwnerSession {
             (root, None) => SdkSources::Checkout(root),
             (None, Some(_)) => return Err("stdlib member inventory requires a stdlib root".into()),
         };
-        let runtime_imports = input
-            .providers
-            .iter()
-            .flat_map(|row| row.runtime_imports.iter().map(String::as_str))
-            .collect();
-        let native = native_support::NativeSupport::from_input(input, &runtime_imports, target)?;
-        let fixed = fixed_providers(&input.providers, &native)?;
+        let fixed = fixed_providers(&input.providers, &admission.native)?;
         if input
             .selectors
             .first()
@@ -245,6 +239,8 @@ impl OwnerSession {
         }
         let mut undiagnosed = Vec::new();
         let base = self.filesystem.admitted.clone();
+        let image = matches!(consumer, Consume::Image(_));
+        let native = &admission.native;
         let revision = FilesystemRevisionRequest {
             operation: request.operation,
             cwd: &cwd,
@@ -270,10 +266,13 @@ impl OwnerSession {
         };
         let source_policy =
             |name: &str, path: &Path, _: bool| -> Result<Option<SourceBinding>, String> {
+                if image {
+                    native.require_image_source(name)?;
+                }
                 let (support_roots, pinned) = match native.binding(name, path)? {
                     native_support::NativeBinding::Ordinary => (Vec::new(), None),
-                    native_support::NativeBinding::Support(source) => {
-                        (source.roots().to_vec(), Some(source.digest()))
+                    native_support::NativeBinding::Support { digest, roots } => {
+                        (roots.to_vec(), Some(digest))
                     }
                     native_support::NativeBinding::Excluded => return Ok(None),
                 };

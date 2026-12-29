@@ -1279,6 +1279,155 @@ mod tests {
 
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     #[test]
+    fn native_support_fences_planning_inputs_across_artifacts_and_revisions() {
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        fs::create_dir(cwd.join("bridge")).unwrap();
+        fs::write(cwd.join("app.py"), "import native_ext\n").unwrap();
+        fs::write(cwd.join("other.py"), "print(42)\n").unwrap();
+        let a = "from .b import dep\ndef public(): return dep()\n";
+        let b = "def dep(): return 42\ndef other(): return 17\n";
+        let plan_only = cwd.join("bridge/a.py");
+        fs::write(cwd.join("bridge/b.py"), b).unwrap();
+        let mut req = files(&cwd, 11, serde_json::json!([]));
+        // No source for A yet. Only B's artifact is reached. Its only
+        // required definition comes from a read in A, owned by another.
+        // An unused declaration must survive both a stale and a missing file.
+        for index in [0, 5, 8] {
+            req.filesystem.selectors[index].value = "other.py".into();
+        }
+        req.filesystem.native_source_packages = vec!["bridge".into()];
+        for (id, name, module, text, exports) in [
+            (1, "native_ext", "b", b, vec![]),
+            (2, "native_aux", "a", a, vec!["public".into()]),
+        ] {
+            req.filesystem.providers.push(wire::ProgramFixedProvider {
+                name: name.into(),
+                kind: wire::ProgramProviderKind::NativeArtifact,
+                sha256: Some(vec![id; 32]),
+                python_exports: vec![],
+                runtime_imports: vec![],
+            });
+            req.filesystem
+                .native_support
+                .push(wire::ProgramNativeSupport {
+                    module: format!("bridge.{module}"),
+                    path: cwd
+                        .join(format!("bridge/{module}.py"))
+                        .to_str()
+                        .unwrap()
+                        .into(),
+                    artifact: vec![id; 32],
+                    digest: Sha256::digest(text).to_vec(),
+                    exports,
+                });
+        }
+        let mut edited = req.filesystem.clone();
+        visit(
+            req,
+            &BackendEnvironment::default(),
+            |index| {
+                if index == 9 {
+                    fs::remove_file(&plan_only).unwrap();
+                }
+            },
+            |index, _, row| {
+                let diagnostics = row.diagnostics.as_slice();
+                match index {
+                    0 | 5 | 8 => {
+                        assert!(diagnostics.is_empty());
+                        assert_eq!(row.modules.len(), 1);
+                    }
+                    1 | 3 | 6 | 9 => {
+                        assert!(
+                            matches!(diagnostics, [Diagnostic::Admission(message)]
+                            if message.contains(if index == 9 { "source changed during build" }
+                                else { "native support source bridge.a" })),
+                            "{index}: {}",
+                            serde_json::to_string(diagnostics).unwrap()
+                        );
+                        assert!(row.modules.is_empty());
+                        fs::write(&plan_only, a).unwrap();
+                    }
+                    _ => {
+                        assert!(
+                            diagnostics.is_empty(),
+                            "{}",
+                            serde_json::to_string(diagnostics).unwrap()
+                        );
+                        assert_eq!(row.modules.len(), 2);
+                        let support = row.modules.iter().find(|m| m.name == "bridge.b").unwrap();
+                        let names: Vec<_> =
+                            support.functions.iter().map(|f| f.name.as_str()).collect();
+                        assert_eq!(names.len(), 2, "{names:?}");
+                        assert!(names.iter().any(|name| name.ends_with(".dep")), "{names:?}");
+                        assert!(
+                            !names.iter().any(|name| name.ends_with(".other")),
+                            "{names:?}"
+                        );
+                        if matches!(index, 2 | 4) {
+                            fs::write(&plan_only, "def public(): return 0\n").unwrap();
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        // All physical files stay current. Only the other artifact's
+        // callable declaration changes. Its last read of B must disappear.
+        edited.selectors = vec![edited.selectors.swap_remove(1)];
+        let mut session = OwnerSession::default();
+        let target = TargetMinor::from_minor(15).unwrap();
+        for (op, (text, export, expected)) in [
+            (a, Some("public"), Ok(true)),
+            (a, None, Ok(false)),
+            (a, Some("unknown"), Err("does not bind")),
+            (a, Some("public"), Ok(true)),
+            (
+                "def ):",
+                Some("public"),
+                Err("native support source bridge.a"),
+            ),
+            (a, Some("public"), Ok(true)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if fs::read(&plan_only).unwrap() != text.as_bytes() {
+                fs::write(&plan_only, text).unwrap();
+            }
+            let pin = &mut edited.native_support[1];
+            pin.digest = Sha256::digest(text).to_vec();
+            pin.exports = export.into_iter().map(str::to_owned).collect();
+            let revision = wire::ProgramRevisionRequest {
+                operation: op as u64 + 1,
+                revision: 1,
+                previous: None,
+                target_minor: 15,
+                target_sys_platform: None,
+                filesystem: Some(edited),
+                initializers: None,
+                callables: None,
+                application_entries: None,
+            };
+            match (session.fragments(&revision, target), expected) {
+                (Ok(Admission::Held(plan)), Ok(required)) => {
+                    assert_eq!(plan.contains("bridge.b"), required);
+                    session.publish_program_output(|| Ok(())).unwrap();
+                }
+                (Err(error), Err(reason)) => assert!(error.contains(reason), "{error}"),
+                _ => panic!("unexpected admission for operation {op}"),
+            }
+            edited = revision.filesystem.unwrap();
+        }
+    }
+
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    #[test]
     fn imports_survive_only_consecutive_admitted_imports() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();

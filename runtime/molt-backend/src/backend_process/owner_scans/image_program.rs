@@ -832,12 +832,9 @@ pub(crate) fn run_image(resources: &BackendResources) -> io::Result<()> {
             "image startup requires the pinned upstream CPython Lib",
         ));
     }
-    if request.filesystem.spawn_root.is_some()
-        || !request.filesystem.machinery_roots.is_empty()
-        || !request.filesystem.native_support.is_empty()
-    {
+    if request.filesystem.spawn_root.is_some() || !request.filesystem.machinery_roots.is_empty() {
         return Err(invalid(
-            "image does not support spawn, import machinery or native support roots",
+            "image does not support spawn or import machinery roots",
         ));
     }
     let target = Target {

@@ -135,6 +135,7 @@ where
     fn unchanged(&self) -> Result<(), String> {
         let stage = &self.stage;
         Observed {
+            support_captures: &[],
             cwd: &self.cwd,
             target: self.target,
             search: self.plan,
@@ -157,6 +158,7 @@ where
 {
     fn select(&mut self, name: &str) -> Result<Load, DiscoveryError> {
         let stage = &mut self.stage;
+        stage.admission.native.require_image_source(name)?;
         // File selectors and package entry points have already been
         // resolved. Never search again by the display name of that entry.
         // The solver records its own edges. Do not build the provider
