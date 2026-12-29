@@ -1052,42 +1052,42 @@ where
                         "optimized TIR must preserve the authored function return ABI"
                     );
                     let name = &func_ir.name;
-                    let mut bytes =
-                        super::serialize::serialize_tir_function(&output.tir_func, &table)
-                            .unwrap_or_else(|error| {
-                                panic!(
-                                    "cached TIR serialization failed for '{}': {error}",
-                                    output.tir_func.name
-                                )
-                            });
-                    let local_answer = summary.map(|summary| {
-                        let answer = LocalTirAnswer::of_wire(&bytes);
-                        let offset = bytes.len() as u64;
-                        rmp_serde::encode::write_named(&mut bytes, &summary)
-                            .expect("local TIR summary serialization");
-                        bytes.extend_from_slice(&offset.to_le_bytes());
-                        answer.with_summary(summary)
-                    });
-                    bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
-                    if let Some(Err(error)) = tir_cache
-                        .as_mut()
-                        .map(|cache| cache.put(&output.content_hash, &bytes))
-                    {
-                        match error {
-                            CompilationCacheWriteError::Integrity(error) => {
-                                panic!(
-                                    "persistent TIR cache rejected artifact for '{}': {error}",
-                                    name
-                                )
-                            }
-                            CompilationCacheWriteError::Unavailable(error) => {
-                                eprintln!(
-                                    "MOLT_CACHE: TIR cache unavailable for '{}': {error}",
-                                    name
-                                );
+                    let local_answer = tir_cache.as_mut().and_then(|cache| {
+                        let mut bytes =
+                            super::serialize::serialize_tir_function(&output.tir_func, &table)
+                                .unwrap_or_else(|error| {
+                                    panic!(
+                                        "cached TIR serialization failed for '{}': {error}",
+                                        output.tir_func.name
+                                    )
+                                });
+                        let local_answer = summary.map(|summary| {
+                            let answer = LocalTirAnswer::of_wire(&bytes);
+                            let offset = bytes.len() as u64;
+                            rmp_serde::encode::write_named(&mut bytes, &summary)
+                                .expect("local TIR summary serialization");
+                            bytes.extend_from_slice(&offset.to_le_bytes());
+                            answer.with_summary(summary)
+                        });
+                        bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
+                        if let Err(error) = cache.put_owned(&output.content_hash, bytes) {
+                            match error {
+                                CompilationCacheWriteError::Integrity(error) => {
+                                    panic!(
+                                        "persistent TIR cache rejected artifact for '{}': {error}",
+                                        name
+                                    )
+                                }
+                                CompilationCacheWriteError::Unavailable(error) => {
+                                    eprintln!(
+                                        "MOLT_CACHE: TIR cache unavailable for '{}': {error}",
+                                        name
+                                    );
+                                }
                             }
                         }
-                    }
+                        local_answer
+                    });
                     cached_tir_custody.insert(
                         output.id,
                         output.tir_func,
@@ -1846,7 +1846,11 @@ mod tests {
             );
             assert!(run.cached_tir.archive_local_inputs.is_none());
             let table = molt_ir::FunctionTable::of(source);
-            let reused = typed.archive_bodies.len();
+            let origins = typed
+                .archive_bodies
+                .values()
+                .map(ArchiveTerminalBody::origin)
+                .collect::<Vec<_>>();
             let bodies = typed
                 .functions
                 .into_iter()
@@ -1862,19 +1866,23 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert!(typed.archive_bodies.is_empty());
-            (run.uncached_count, reused, bodies)
+            (run.uncached_count, origins, bodies)
         };
-        let (cold_misses, cold_reused, cold) = finish(&source, true);
+        use super::super::drop_phase::TerminalWireOrigin::{Published, Restored};
+        let (cold_misses, cold_origins, cold) = finish(&source, true);
         assert_eq!(cold_misses, 2);
-        assert_eq!(cold_reused, 0);
-        assert_eq!(finish(&source, true), (0, 2, cold.clone()));
+        assert_eq!(cold_origins, [Published, Published]);
+        assert_eq!(
+            finish(&source, true),
+            (0, vec![Restored, Restored], cold.clone())
+        );
         source[0].ops[0].value = Some(43);
-        let (edit_misses, edit_reused, edit) = finish(&source, true);
+        let (edit_misses, edit_origins, edit) = finish(&source, true);
         assert_eq!(edit_misses, 1);
-        assert_eq!(edit_reused, 1);
+        assert_eq!(edit_origins, [Published, Restored]);
         assert_ne!(edit[0], cold[0]);
         assert_eq!(edit[1], cold[1]);
-        assert_eq!(finish(&source, false), (2, 0, edit));
+        assert_eq!(finish(&source, false), (2, vec![], edit));
         let _ = std::fs::remove_dir_all(root);
     }
 

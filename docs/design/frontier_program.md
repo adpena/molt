@@ -64,9 +64,10 @@ control for an optimization opportunity. It leaves the compiler and benchmark
 unchanged.
 
 Start with the existing SSA split-field deforestation, call binding, and
-runtime effect and release-observer facts. The current field-bounds sequence
-scans the same split three times to publish start, end and ASCII status. Test
-one checked scan feeding a bounded parse and reduction region. Preserve live
+runtime effect and release-observer facts. The [span producer](../../runtime/molt-runtime/src/object/ops_string_split.rs)
+already returns start, end and character count together. Each field search
+starts at the beginning. Check which searches reach the hot loop before
+sharing a scan across increasing indices. Preserve live
 inputs, exception order, callbacks, and observable releases. Use the existing
 runtime call census in an instrumented build and measure uninstrumented native
 and linked Wasm products separately. Keep the pinned CPython result and an
@@ -123,7 +124,9 @@ failure mode.
   the callee's contract to fresh preparation and reopen it on a split-limit
   change. This case runs in the `molt-backend` binary tests. Report
   [unopened sources](discovery_value_flow.md#reuse-before-body-decoding),
-  optimized TIR decodes and emission jobs separately.
+  optimized TIR decodes, restored terminal bodies, fresh buffers forwarded
+  to the archive and emission jobs separately. Require identical worker
+  input on a fresh build and an edit, including under wire budget pressure.
 - **Call cost.** Check [native attribution](optimization_evidence_registry.md#native-call-attribution-control)
   with recursive samples and a branch into a register call. Count executed
   transitions per iteration independently of static sites and sample weight.
