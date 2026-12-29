@@ -256,7 +256,7 @@ class _ModuleGraphMetadata:
     module_is_package_by_module: Mapping[str, bool]
     module_execution_kind_by_module: Mapping[str, ModuleExecutionKind]
     module_source_role_by_module: Mapping[str, ModuleSourceRole]
-    frontend_module_costs: Mapping[str, float] | None
+    frontend_module_costs: Mapping[str, float]
 
 
 @dataclass(frozen=True)

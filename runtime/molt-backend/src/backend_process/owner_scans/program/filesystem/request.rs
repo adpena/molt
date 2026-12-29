@@ -12,6 +12,42 @@ enum Consume<'a, T> {
     Image(Box<Binding<'a, T>>),
 }
 
+impl DiscoveredSources {
+    /// Check the job domain before either consumer can hold this revision.
+    /// Refused imports remain visible to the guest, but cannot enable support
+    /// code or supply an entry. Reuse preserves this immutable membership.
+    fn validate_job_domain(&self) -> Result<(), String> {
+        let plan = self.lowering.as_ref().ok_or("missing lowering plan")?;
+        let mut ids = BTreeSet::new();
+        for (name, source) in &self.sources {
+            if name != source.input.name() || !ids.insert(source.input.id) {
+                return Err(format!("inconsistent admitted source {name}"));
+            }
+        }
+        for entry in &self.entry_names {
+            if !self
+                .sources
+                .get(entry)
+                .is_some_and(|source| plan.dependencies.contains_key(&source.input.id))
+            {
+                return Err(format!("entry {entry} has no module row"));
+            }
+        }
+        if !plan.dependencies.keys().all(|id| ids.contains(id)) {
+            return Err("lowering plan names an unadmitted module".into());
+        }
+        if !self
+            .support_roots
+            .values()
+            .flatten()
+            .all(|id| ids.contains(id))
+        {
+            return Err("support root without an admitted source".into());
+        }
+        Ok(())
+    }
+}
+
 impl OwnerSession {
     pub(in crate::backend_process::owner_scans) fn with_image_sources<T>(
         &mut self,
@@ -198,7 +234,6 @@ impl OwnerSession {
                     import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
                     rejected_entry: None,
                     undiagnosed: Vec::new(),
-                    support: Vec::new(),
                 },
             )));
         }
@@ -317,6 +352,7 @@ impl OwnerSession {
             Consume::Graph(consume) => {
                 self.with_revision(revision, source_policy, diagnose, |sources, entries| {
                     let mut sources = settle(sources, entries)?;
+                    sources.validate_job_domain()?;
                     sources.request =
                         Some((Box::new(input.clone()), request.target_sys_platform.clone()));
                     let lookups = sources.validated_lookups()?;
@@ -399,7 +435,6 @@ impl OwnerSession {
                     import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
                     rejected_entry,
                     undiagnosed,
-                    support: Vec::new(),
                 },
                 None,
             )

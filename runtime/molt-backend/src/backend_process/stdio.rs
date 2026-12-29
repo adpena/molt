@@ -606,16 +606,23 @@ mod tests {
         );
         let plan = result.lowering.unwrap();
         let application = plan.modules.iter().find(|row| row.name == "app").unwrap();
-        assert!(application.dependencies.iter().any(|name| name == "helper"));
+        let requests = |name: &str| {
+            plan.requests
+                .iter()
+                .any(|&slot| plan.closure_names[slot as usize] == name)
+        };
+        let reaches = |name: &str| {
+            plan.closures[application.closure as usize]
+                .modules
+                .iter()
+                .any(|&slot| plan.closure_names[slot as usize] == name)
+        };
+        assert!(requests("helper") && reaches("helper"));
         assert!(has(&graph, "vendor"));
         assert!(!has(&graph, "unused"));
         assert!(!has(&graph, "only_for_lowering"));
-        assert!(
-            application
-                .dependencies
-                .iter()
-                .any(|name| name == "only_for_lowering")
-        );
+        assert!(requests("only_for_lowering") && reaches("only_for_lowering"));
+        assert!(!requests("unused"));
 
         // A modified source path cannot change this operation's held input.
         // The initializer request carries a source identity, with no bytes or path.

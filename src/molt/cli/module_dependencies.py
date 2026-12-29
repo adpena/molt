@@ -48,16 +48,3 @@ def _module_dependencies_from_imports(
                 ) and stdlib_candidate != module_name:
                     deps.add(stdlib_candidate)
     return deps
-
-
-def _reverse_module_dependencies(
-    module_deps: dict[str, set[str]],
-    module_names: Collection[str],
-) -> dict[str, set[str]]:
-    dependents: dict[str, set[str]] = {name: set() for name in module_names}
-    for name, deps in module_deps.items():
-        if name not in dependents:
-            dependents[name] = set()
-        for dep in deps:
-            dependents.setdefault(dep, set()).add(name)
-    return dependents

@@ -11430,25 +11430,6 @@ def test_frontend_lowering_cache_summary_attests_hits_and_relowered_work() -> No
     }
 
 
-def test_reverse_module_dependencies_maps_dependents_once() -> None:
-    module_deps = {
-        "main": {"alpha", "beta"},
-        "alpha": {"leaf"},
-        "beta": set(),
-        "leaf": set(),
-    }
-
-    reverse = cli_module_dependencies._reverse_module_dependencies(
-        module_deps,
-        {"main", "alpha", "beta", "leaf"},
-    )
-
-    assert reverse["leaf"] == {"alpha"}
-    assert reverse["alpha"] == {"main"}
-    assert reverse["beta"] == {"main"}
-    assert reverse["main"] == set()
-
-
 def test_module_dependencies_from_imports_resolves_direct_graph_edges() -> None:
     module_graph = {
         "main": Path("/tmp/main.py"),
@@ -13663,8 +13644,7 @@ def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b"],
         module_source_role_by_module=dict.fromkeys(["a", "b"], "user"),
-        module_sources={"a": "x=1\n", "b": "y=2\n"},
-        module_deps={"a": set(), "b": set()},
+        module_costs=dict.fromkeys("ab", 4.0),
         max_workers=8,
         min_modules=3,
         min_predicted_cost=1.0,
@@ -13676,8 +13656,7 @@ def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "c"],
         module_source_role_by_module=dict.fromkeys(["a", "b", "c"], "user"),
-        module_sources={"a": "x=1\n", "b": "y=2\n", "c": "z=3\n"},
-        module_deps={"a": set(), "b": set(), "c": set()},
+        module_costs=dict.fromkeys("abc", 4.0),
         max_workers=8,
         min_modules=2,
         min_predicted_cost=100_000.0,
@@ -13691,13 +13670,7 @@ def test_choose_frontend_parallel_layer_workers_scales_workers_by_cost() -> None
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "c", "d"],
         module_source_role_by_module=dict.fromkeys(["a", "b", "c", "d"], "user"),
-        module_sources={
-            "a": "x" * 40_000,
-            "b": "y" * 40_000,
-            "c": "z" * 40_000,
-            "d": "w" * 40_000,
-        },
-        module_deps={"a": {"x"}, "b": {"x"}, "c": {"x"}, "d": {"x"}},
+        module_costs=dict.fromkeys("abcd", 40512.0),
         max_workers=6,
         min_modules=2,
         min_predicted_cost=1.0,
@@ -13707,15 +13680,35 @@ def test_choose_frontend_parallel_layer_workers_scales_workers_by_cost() -> None
     assert int(decision["workers"]) == 4
 
 
-def test_build_frontend_module_costs_precomputes_source_and_dep_costs() -> None:
-    costs = cli_module_graph._build_frontend_module_costs(
-        {"a", "b"},
-        module_sources={"a": "x" * 10, "b": ""},
-        module_deps={"a": {"root"}, "b": set()},
+def test_serial_schedule_costs_only_source_jobs() -> None:
+    details: list[dict[str, object]] = []
+    serial = cli_frontend_parallel
+    serial._append_frontend_serial_disabled_layer_detail(
+        details,
+        module_order=["bad", "valid"],
+        serial_layer_state=serial._fresh_frontend_parallel_layer_state(),
+        syntax_error_modules={
+            "bad": cli_models.ModuleSyntaxErrorInfo(
+                "SyntaxError", ("invalid syntax",), ()
+            )
+        },
+        frontend_module_costs={"valid": 19.0},
+        module_source_role_by_module={"bad": "stdlib", "valid": "user"},
+        frontend_parallel_config=serial._resolve_frontend_parallel_config(
+            module_count=1
+        ),
+        serial_layer_started_ns=0,
     )
-
-    assert costs["a"] == 10.0 + 512.0
-    assert costs["b"] == 1.0
+    assert details[0]["module_count"] == 2
+    assert details[0]["candidate_count"] == 1
+    assert details[0]["predicted_cost_total"] == 19.0
+    assert details[0]["stdlib_candidates"] == 0
+    with pytest.raises(KeyError, match="missing"):
+        serial._frontend_layer_static_metrics(
+            ["missing"],
+            frontend_module_costs={},
+            module_source_role_by_module={"missing": "user"},
+        )
 
 
 def test_upstream_library_sources_own_their_bodies(tmp_path: Path) -> None:
@@ -13732,6 +13725,9 @@ def test_upstream_library_sources_own_their_bodies(tmp_path: Path) -> None:
             "molt.gpu.tensor": provider_root.parent / "gpu" / "tensor.py",
             "signal": tmp_path / "app" / "signal.py",
         },
+        frontend_module_costs=dict.fromkeys(
+            ("warnings", "traceback", "_weakref", "molt.gpu.tensor", "signal"), 1.0
+        ),
         entry_module="app",
         entry_execution_kind="script",
         namespace_portions_by_module={},
@@ -13755,8 +13751,7 @@ def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> No
         entry_module="app_entry",
         entry_execution_kind="script",
         namespace_portions_by_module={"ns": (str(tmp_path / "ns"),)},
-        module_sources={"app_entry": "print('ok')\n", "pkg": ""},
-        module_deps={"app_entry": {"pkg"}, "pkg": set()},
+        frontend_module_costs={"app_entry": 524.0, "pkg": 1.0},
         stdlib_root=cli_module_resolution._stdlib_root_path(),
     )
 
@@ -13772,7 +13767,6 @@ def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> No
         "app_entry": "user",
         "pkg": "user",
     }
-    assert metadata.frontend_module_costs is not None
     assert metadata.frontend_module_costs["app_entry"] == 12.0 + 512.0
 
 
@@ -13781,6 +13775,7 @@ def test_module_lowering_metadata_view_reuses_precomputed_maps(tmp_path: Path) -
     module_path.write_text("VALUE = 1\n", encoding="utf-8")
     metadata = cli_module_graph._build_module_graph_metadata(
         {"pkg": module_path},
+        frontend_module_costs={"pkg": 1.0},
         entry_module="pkg",
         entry_execution_kind="module",
         namespace_portions_by_module={},
@@ -13805,6 +13800,7 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
     module_path.write_text("import alpha\n", encoding="utf-8")
     metadata = cli_module_graph._build_module_graph_metadata(
         {"main": module_path, "alpha": tmp_path / "alpha.py"},
+        frontend_module_costs={"main": 1.0, "alpha": 1.0},
         entry_module="main",
         entry_execution_kind="script",
         namespace_portions_by_module={},
@@ -13829,21 +13825,11 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
     assert set(execution_view.scoped_known_classes) == {ClassId("main", "MainClass")}
 
 
-def test_choose_frontend_parallel_layer_workers_uses_precomputed_costs_and_flags(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        cli_frontend_parallel,
-        "_predict_frontend_module_cost",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("unexpected live cost recompute")
-        ),
-    )
-
+def test_choose_frontend_parallel_layer_workers_uses_precomputed_costs_and_flags() -> (
+    None
+):
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "warnings"],
-        module_sources={},
-        module_deps={},
         module_costs={"a": 40000.0, "b": 40000.0, "warnings": 40000.0},
         module_source_role_by_module={"a": "user", "b": "user", "warnings": "stdlib"},
         max_workers=8,
@@ -14914,7 +14900,7 @@ def test_prepare_backend_setup_materializes_backend_before_cache_key(
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15028,7 +15014,7 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_hit(
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15160,7 +15146,7 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_miss
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15288,7 +15274,7 @@ def test_prepare_backend_setup_uses_runtime_callable_digest_instead_of_native_as
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15423,7 +15409,7 @@ def test_prepare_backend_setup_stages_runtime_callables_for_object_emit_without_
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -18387,7 +18373,7 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -18430,7 +18416,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
             module_functions={},
             native_callable_exports={},
             native_python_exports=(),
-            module_deps={},
             source_modules=(),
             module_chunk_max_ops=0,
             known_modules_sorted=(),
@@ -18439,7 +18424,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
             module_graph_metadata=empty_module_graph_metadata,
             module_chunking=False,
             scoped_lowering_inputs=None,
-            frontend_module_costs={},
             known_classes={},
             frontend_phase_timeout=None,
             target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
@@ -25631,7 +25615,7 @@ def test_cache_variant_differs_when_stdlib_split_toggles(tmp_path: Path) -> None
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -25713,7 +25697,7 @@ def test_prepare_backend_cache_setup_routes_stdlib_object_to_explicit_cache_dir(
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -25790,7 +25774,7 @@ def test_prepare_backend_cache_setup_routes_no_cache_stdlib_object_to_explicit_c
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},

@@ -28,7 +28,6 @@ _FRONTEND_PARALLEL_NAMES = (
     "_initialize_frontend_parallel_details",
     "_known_classes_snapshot_copy",
     "_note_frontend_parallel_layer_failure",
-    "_predict_frontend_module_cost",
     "_record_parallel_cached_module_result",
     "_record_parallel_layer_module_timing",
     "_record_parallel_worker_result",

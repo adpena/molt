@@ -100,7 +100,6 @@ class _FrontendLayerExecutionContext:
     module_functions: ModuleFunctionIndex
     native_callable_exports: Mapping[str, Mapping[str, Any]]
     native_python_exports: Collection[str]
-    module_deps: dict[str, set[str]]
     source_modules: Collection[str]
     module_chunk_max_ops: int
     known_modules_sorted: tuple[str, ...]
@@ -109,7 +108,6 @@ class _FrontendLayerExecutionContext:
     module_graph_metadata: "_ModuleGraphMetadata"
     module_chunking: bool
     scoped_lowering_inputs: "_ScopedLoweringInputs | None"
-    frontend_module_costs: Mapping[str, float]
     known_classes: Mapping[ClassId, ClassModel]
     target_python: TargetPythonVersion
     target_sys_platform: str | None
@@ -153,7 +151,6 @@ def _prepare_frontend_execution(
     module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]],
     native_python_exports: Collection[str] = (),
-    module_deps: dict[str, set[str]],
     module_chunk_max_ops: int,
     known_modules_sorted: tuple[str, ...],
     stdlib_allowlist_sorted: tuple[str, ...],
@@ -161,7 +158,6 @@ def _prepare_frontend_execution(
     module_graph_metadata: _ModuleGraphMetadata,
     module_chunking: bool,
     scoped_lowering_inputs: _ScopedLoweringInputs,
-    frontend_module_costs: Mapping[str, float],
     known_classes: dict[ClassId, ClassModel],
     frontend_phase_timeout: float | None,
     record_frontend_timing: Callable[..., None],
@@ -193,7 +189,6 @@ def _prepare_frontend_execution(
         module_functions=module_functions,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
-        module_deps=module_deps,
         source_modules=source_modules,
         module_chunk_max_ops=module_chunk_max_ops,
         known_modules_sorted=known_modules_sorted,
@@ -202,7 +197,6 @@ def _prepare_frontend_execution(
         module_graph_metadata=module_graph_metadata,
         module_chunking=module_chunking,
         scoped_lowering_inputs=scoped_lowering_inputs,
-        frontend_module_costs=frontend_module_costs,
         known_classes=known_classes,
         target_python=target_python,
         target_sys_platform=target_sys_platform,
@@ -421,7 +415,8 @@ def _run_frontend_serial_disabled_layers(
         frontend_parallel_layers,
         module_order=module_order,
         serial_layer_state=serial_layer_state,
-        frontend_module_costs=execution_context.frontend_module_costs,
+        syntax_error_modules=execution_context.syntax_error_modules,
+        frontend_module_costs=execution_context.module_graph_metadata.frontend_module_costs,
         module_source_role_by_module=(
             execution_context.module_graph_metadata.module_source_role_by_module
         ),
@@ -863,10 +858,7 @@ def _run_frontend_layer(
             module for module in layer if module not in runtime_hooks.rust_owned_modules
         ),
         syntax_error_modules=execution_context.syntax_error_modules,
-        module_source_catalog=execution_context.module_source_catalog,
-        module_graph=execution_context.module_graph,
-        module_deps=execution_context.module_deps,
-        frontend_module_costs=execution_context.frontend_module_costs,
+        frontend_module_costs=execution_context.module_graph_metadata.frontend_module_costs,
         module_source_role_by_module=(
             execution_context.module_graph_metadata.module_source_role_by_module
         ),

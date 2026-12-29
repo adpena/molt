@@ -180,6 +180,7 @@ def test_module_registry_origins_are_the_reported_paths(
     metadata = module_graph._build_module_graph_metadata(
         {name: graph[name] for name in order},
         stdlib_root=first / "src" / "molt" / "stdlib",
+        frontend_module_costs=dict.fromkeys(order, 1.0),
         entry_module="app",
         entry_execution_kind="script",
         namespace_portions_by_module={},

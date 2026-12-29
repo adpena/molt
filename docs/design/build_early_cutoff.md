@@ -1016,6 +1016,37 @@ Peak resident memory rose from 935 to 1,126 MiB over the old
 early return. This buys diagnostic coverage. The public CLI switch still
 requires resolved imports, judged TIR and successful publication.
 
+### The Rust schedule owns reachability and work estimates (HF-982)
+
+Protocol 66 stops sending named direct edges to the CLI. The lowering
+schedule already groups import cycles and shares their transitive premises.
+The compiler marks each seeded component with one bit per entry or support
+role, then reads its existing closure once for all those roles. Roots win
+over closure membership within the same role. A module can be a root for
+one role and a dependency of another. Independent modules in a wave stay
+separate. The direct request union includes support roots and non-job
+providers before the native catalog checks custody. Entry execution alone
+does not request an import.
+
+The scheduler receives one estimate per admitted source from the raw
+capture size and direct provider count. A refused source has a runtime
+stub, a checksum and a singleton premise, with no scheduling cost. Missing
+jobs fail admission. Build recording and publication still check the source
+generation independently. The CLI no longer builds either direction of
+the direct graph or predicts costs. Transitive premises remain necessary
+for scoped cache keys and downstream optimization. The image compiler
+continues to use held inputs without this wire projection.
+
+In an arm64 macOS dev-fast comparison against `18fba784ae2d`, the orders
+ETL revision scheduled 388 sources and had 2,438 direct edges. Its JSON
+response fell from 5,816,360 to 5,789,411 bytes excluding the newline.
+An independent traversal of the previous edges reproduced the three
+roles and 387 requests. The raw byte lengths and direct counts reproduced
+all costs. Four requests with a cycle, independent imports, overlapping
+roots and an entry change also matched, including a small response that
+grew by 14 bytes. These measurements establish the transfer of graph work.
+End-to-end build time and the public CLI switch remain open.
+
 ## Next
 
 1. Stage-level cutoff: the runtime and backend identity checks (13 s of a warm
