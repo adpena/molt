@@ -34,7 +34,7 @@ use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
 use molt_discovery::flow::solve::{Access, Load, NativeMember, SolveOptions, Solver, Sources, Use};
 use molt_ir::FunctionIR;
-use molt_ir::addressed_program::{encode_complete_lease, resolve_compiler_document};
+use molt_ir::addressed_program::{resolve_compiler_document, write_complete_lease};
 use molt_ir::code_slots::{CodeSlotBindings, ProgramSlotKind};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::registry_catalog::{
@@ -767,9 +767,7 @@ fn publish(
             let mut staged = stage(path)?;
             let staged = match output {
                 ImageDestination::Rows(_) => {
-                    staged
-                        .write_all(&encode_complete_lease(&document).map_err(io::Error::other)?)?;
-                    staged.flush()?;
+                    write_complete_lease(&document, &mut staged)?;
                     report.write_us = micros(started.elapsed());
                     report.memory.push(memory("write"));
                     staged.into_temp_path()
