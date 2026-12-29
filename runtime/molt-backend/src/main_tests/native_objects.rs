@@ -52,7 +52,8 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
     };
     let (cold, cold_bytes) = run(source.clone(), "cold.a", &directory, "program");
     assert_eq!(
-        cold.batch_count, 2,
+        cold.codegen.batches(),
+        2,
         "source units apply even below the old single-batch limit"
     );
     let (warm, warm_bytes) = run(source.clone(), "warm.a", &directory, "changed-stdlib");
@@ -113,7 +114,8 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
         "program",
     );
     assert_eq!(
-        metadata.batch_count, 1,
+        metadata.codegen.batches(),
+        1,
         "metadata-only archives retain one owner object"
     );
     let archive = object::read::archive::ArchiveFile::parse(metadata_bytes.as_slice()).unwrap();
@@ -214,6 +216,8 @@ fn standalone_object_reuse_keeps_admission_relocations_and_late_facts() {
     assert!(matches!(cold.codegen, CodegenOrigin::InProcess { .. }));
     let (warm, second) = compile("warm.o", program(), 0, 0, None).unwrap();
     assert!(matches!(warm.codegen, CodegenOrigin::CachedObject { .. }));
+    assert!(cold.standalone_key.is_some());
+    assert_eq!(cold.standalone_key, warm.standalone_key);
     assert_eq!(cold.output, warm.output);
     assert_eq!(cold.late_tir, warm.late_tir);
     assert_eq!(first, second);
@@ -229,6 +233,7 @@ fn standalone_object_reuse_keeps_admission_relocations_and_late_facts() {
     assert!(matches!(forced.codegen, CodegenOrigin::InProcess { .. }));
     assert_eq!(fresh, first);
     assert_eq!(forced.late_tir, cold.late_tir);
+    assert!(forced.standalone_key.is_none());
     let mut timed = settings.clone();
     timed["MOLT_BACKEND_TIMING"] = "1".into();
     let (observed, _) = emit(&timed, "timed.o", program(), 0, 0, None).unwrap();
@@ -329,13 +334,18 @@ fn native_archive_honors_batch_budget_while_object_is_one_relocatable() {
         if kind == NativeArtifactKind::Object {
             use object::Object;
             assert_eq!(
-                result.batch_count, 1,
+                result.codegen.batches(),
+                1,
                 "explicit object output cannot cross object modules"
             );
             let object = object::File::parse(bytes.as_slice()).expect("actual relocatable object");
             assert_eq!(object.kind(), object::ObjectKind::Relocatable);
         } else {
-            assert_eq!(result.batch_count, 2, "archive output obeys the op budget");
+            assert_eq!(
+                result.codegen.batches(),
+                2,
+                "archive output obeys the op budget"
+            );
             let archive = object::read::archive::ArchiveFile::parse(bytes.as_slice())
                 .expect("actual archive");
             assert_eq!(archive.members().count(), 2);

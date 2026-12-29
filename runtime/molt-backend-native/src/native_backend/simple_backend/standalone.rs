@@ -3,8 +3,9 @@
 
 use super::backend_selection::NativeCodegenBackend;
 use super::{CompileOutput, NativeProgramScope, SimpleBackend, SimpleIR};
-use molt_ir::backend_environment::BackendEnv;
-use molt_ir::content_digest::CompilationCacheKey;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use molt_ir::backend_product::BackendProductContext;
+use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::ir::ResolvedFunctionIrContract;
 use molt_ir::runtime_callable_symbols::RuntimeCallableSymbols;
 use molt_tir::tir::cache::{CompilationCache, CompilationCacheWriteError};
@@ -13,13 +14,16 @@ use std::io;
 
 struct ApplicationObject {
     store: CompilationCache,
-    key: String,
+    key: [u8; 32],
 }
 
 impl SimpleBackend {
     /// The standalone application owner supplies the complete program. The
     /// caller still validates sources and publishes to its own destination.
-    pub fn compile_standalone(self, mut ir: SimpleIR) -> io::Result<CompileOutput> {
+    pub fn compile_standalone(
+        self,
+        mut ir: SimpleIR,
+    ) -> io::Result<(CompileOutput, Option<[u8; 32]>)> {
         let backend = self.selected_object_backend();
         self.resolve_and_admit(&mut ir).map_err(io::Error::other)?;
         let symbols = RuntimeCallableSymbols::try_capture(&self.environment)
@@ -33,17 +37,18 @@ impl SimpleBackend {
             None
         };
         if let Some(entry) = &mut action
-            && let Some(hit) = entry.restore()?
+            && let Some(hit) = Self::restore_standalone(&mut entry.store, &entry.key)?
         {
-            return Ok(hit);
+            return Ok((hit, Some(entry.key)));
         }
         let mut output = self
             .compile_selected(ir, backend)
             .map_err(io::Error::other)?;
-        if let Some(entry) = action {
-            entry.publish(&mut output)?;
-        }
-        Ok(output)
+        let persisted = match action {
+            Some(entry) => entry.publish(&mut output)?,
+            None => None,
+        };
+        Ok((output, persisted))
     }
 
     fn application_object(
@@ -51,6 +56,9 @@ impl SimpleBackend {
         ir: &SimpleIR,
         backend: NativeCodegenBackend,
     ) -> io::Result<Option<ApplicationObject>> {
+        let (Some(slots), Some(registry)) = (&self.code_slots, &self.module_registry) else {
+            return Ok(None);
+        };
         if backend != NativeCodegenBackend::Cranelift
             || self.program_scope != NativeProgramScope::WholeProgram
             || self.require_fresh_emission
@@ -61,32 +69,17 @@ impl SimpleBackend {
             || self.module_context.is_some()
             || !self.external_function_names.is_empty()
             || !matches!(self.tir_cache, TirCacheLocation::ProcessRoot)
-            || super::compile_driver::backend_timing_enabled(&self.environment)
-            || self.environment.compilation_diagnostics_requested()
-            || self.environment.is_set(BackendEnv::MOLT_STDLIB_OBJ)
-            || !self.environment.is_set(BackendEnv::MOLT_CACHE)
         {
             return Ok(None);
         }
-        let (Some(slots), Some(registry)) = (&self.code_slots, &self.module_registry) else {
-            return Ok(None);
-        };
-        let Some(product) = self
-            .product
-            .loaded()
-            .map_err(|e| io::Error::other(e.to_string()))?
+        let Some((store, mut key)) = Self::standalone_action(
+            &self.environment,
+            &self.product,
+            b"molt-whole-cranelift-object-v1",
+        )?
         else {
             return Ok(None);
         };
-        let Some(store) =
-            CompilationCache::open_backend_namespace(&self.environment, &self.product)
-        else {
-            return Ok(None);
-        };
-        let mut key = CompilationCacheKey::new(b"molt-whole-cranelift-object-v1");
-        key.precomputed_digest_field(b"producer", product.identity());
-        // Request identity binds the admitted callable SHA and semantic settings.
-        key.precomputed_digest_field(b"request", self.environment.semantic_identity().as_bytes());
         key.digest_field(b"application", |mut out| {
             rmp_serde::encode::write_named(
                 &mut out,
@@ -103,14 +96,79 @@ impl SimpleBackend {
         }
         Ok(Some(ApplicationObject {
             store,
-            key: key.finish_hex(),
+            key: key.finish_bytes(),
         }))
     }
-}
 
-impl ApplicationObject {
-    fn restore(&mut self) -> io::Result<Option<CompileOutput>> {
-        let Some(bytes) = self.store.get(&self.key) else {
+    fn standalone_action(
+        environment: &BackendEnvironment,
+        context: &BackendProductContext,
+        domain: &[u8],
+    ) -> io::Result<Option<(CompilationCache, CompilationCacheKey)>> {
+        if super::compile_driver::backend_timing_enabled(environment)
+            || environment.compilation_diagnostics_requested()
+            || environment.is_set(BackendEnv::MOLT_STDLIB_OBJ)
+            || !environment.is_set(BackendEnv::MOLT_CACHE)
+        {
+            return Ok(None);
+        }
+        let Some(product) = context
+            .loaded()
+            .map_err(|e| io::Error::other(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let Some(store) = CompilationCache::open_backend_namespace(environment, context) else {
+            return Ok(None);
+        };
+        let mut key = CompilationCacheKey::new(domain);
+        key.precomputed_digest_field(b"producer", product.identity());
+        // Request identity binds the admitted callable SHA and semantic settings.
+        key.precomputed_digest_field(b"request", environment.semantic_identity().as_bytes());
+
+        Ok(Some((store, key)))
+    }
+
+    /// Probe before lowering without instantiating a compiler. The request
+    /// binds all raw native settings, even invalid ones. Only successful
+    /// whole-program Cranelift emission supplies a record. For a host object
+    /// the loaded product fixes the triple and defaults. Native tuning adds
+    /// Cranelift's detected CPU features, the only machine-dependent input.
+    pub fn image_action(
+        environment: &BackendEnvironment,
+        context: &BackendProductContext,
+    ) -> io::Result<Option<(CompilationCache, CompilationCacheKey)>> {
+        let Ok(portable) = crate::try_native_codegen_portable(environment) else {
+            return Ok(None);
+        };
+        let Some((store, mut key)) =
+            Self::standalone_action(environment, context, b"molt-sealed-image-object-v1")?
+        else {
+            return Ok(None);
+        };
+        if !portable {
+            use cranelift_codegen::settings;
+            let Ok(builder) = cranelift_native::builder() else {
+                return Ok(None);
+            };
+            let Ok(host) = builder.finish(settings::Flags::new(settings::builder())) else {
+                return Ok(None);
+            };
+            for flag in host.isa_flags() {
+                key.field(flag.name.as_bytes(), flag.value_string().as_bytes());
+            }
+        }
+        Ok(Some((store, key)))
+    }
+
+    /// The caller supplies a complete application key obtained after admission.
+    /// An evicted object leaves no authority to emit from the image record.
+    pub fn restore_standalone(
+        store: &mut CompilationCache,
+        address: &[u8; 32],
+    ) -> io::Result<Option<CompileOutput>> {
+        let key = bytes_to_lower_hex(address);
+        let Some(bytes) = store.get(&key) else {
             return Ok(None);
         };
         let Some((object, footer)) = bytes.split_last_chunk::<{ LateTirFacts::ENCODED_LEN }>()
@@ -122,23 +180,27 @@ impl ApplicationObject {
         };
         Ok(Some(CompileOutput {
             bytes: object.to_vec(),
-            reused_object_key: Some(self.key.clone()),
+            reused_object_key: Some(key),
             late_tir: Some(facts),
         }))
     }
+}
 
-    fn publish(mut self, output: &mut CompileOutput) -> io::Result<()> {
+impl ApplicationObject {
+    fn publish(mut self, output: &mut CompileOutput) -> io::Result<Option<[u8; 32]>> {
         let facts = output.late_tir.expect("standalone objects carry late TIR");
         let size = output.bytes.len();
         output.bytes.extend_from_slice(&facts.to_bytes());
-        let result = self.store.put(&self.key, &output.bytes);
+        let result = self
+            .store
+            .put(&bytes_to_lower_hex(&self.key), &output.bytes);
         output.bytes.truncate(size);
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(Some(self.key)),
             Err(CompilationCacheWriteError::Integrity(problem)) => Err(io::Error::other(problem)),
             Err(CompilationCacheWriteError::Unavailable(problem)) => {
                 eprintln!("MOLT_CACHE: standalone object cache unavailable: {problem}");
-                Ok(())
+                Ok(None)
             }
         }
     }

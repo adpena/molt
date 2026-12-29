@@ -897,6 +897,56 @@ runtime-source checks among 5,175 file checks and hashed 436,399 bytes in 44
 checks. The final reader avoids following each non-link again during listings
 and reuses its path buffer when walking a lookup's components.
 
+## Sealed native image reuse (HF-908)
+
+The Rust `--image` object path can now stop at the current provider image.
+Resolve and seal on every invocation. The plan that supplies the lowerer also
+supplies the key, including capture digests, module roles and paths, absent
+and excluded names, entry, store and target version. External text decoders
+without a bound capture, incomplete plans, relative stores and incompatible
+emission modes take the ordinary path. This assumes lowering consumes only
+the selected providers. If a solver answer influences a body, bind that
+answer before admitting reuse.
+
+The speculative lookup never constructs a compiler. The semantic request
+binds raw native settings. Only a successful standalone build can record an
+answer for them. For native tuning, the key also binds Cranelift's detected
+host features. Invalid codegen settings must leave earlier source refusals
+intact. A valid program still reaches ordinary codegen validation on a miss.
+
+The existing [standalone object](discovery_value_flow.md#standalone-object-reuse-hf-908)
+producer owns both compiler identity and object validity. A small record in
+the same bounded store points to its object and carries four reporting counts.
+Eviction of either entry requires ordinary work. A hit avoids lowering, program
+assembly and the function walk. Both paths validate runtime inputs, stage
+output, recheck the search and publish exclusively. Only successful publication
+can create the record. The [independent reader](optimization_evidence_registry.md#zerolang-as-an-independent-reader)
+still consumes actual addressed bodies. A native hit cannot answer a request
+for those bodies. This implementation uses Molt's own types and store.
+
+On Apple arm64, 40 interleaved warm pairs against `5cb6e5c54f` had a pooled
+median of 118.02 → 69.63 ms and p90 of 127.35 → 73.96 ms from backend
+process start to exit while other tests ran. Each program
+had one priming run, one warmup and eight measured runs per arm with separate
+managed stores. Both arms hit the object cache. Every object matched byte for
+byte. Median peak RSS fell from 35,640 to 23,200 KiB. The new
+restore phase includes checking
+the loaded compiler and reading the object, about 41 ms on these inputs.
+
+| Program | Median ms before → after | p90 ms before → after |
+| --- | ---: | ---: |
+| hello | 116.19 → 69.09 | 117.76 → 73.39 |
+| imported function | 117.23 → 69.39 | 120.13 → 72.39 |
+| loop | 117.45 → 69.19 | 121.37 → 73.16 |
+| bench_fib | 119.07 → 68.46 | 124.93 → 77.25 |
+| import chain | 126.71 → 72.64 | 134.37 → 74.06 |
+
+These are small dev-fast backend runs. Compiler build, link and guest time
+are excluded. Separately, twelve linked native executions matched CPython
+3.15.2 on status, stdout and stderr, including provider replacement, removal,
+package shadowing, recovery and damaged store entries. General CLI builds,
+changed-image partial reuse, larger applications and Wasm remain open.
+
 ## Next
 
 1. Stage-level cutoff: the runtime and backend identity checks (13 s of a warm

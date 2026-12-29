@@ -365,10 +365,10 @@ struct LeaseWire<R, P> {
 }
 
 #[derive(Serialize)]
-struct LeaseWireRef<'a> {
+struct LeaseWireRef<'a, Bodies, Digests> {
     code_slots: &'a CodeSlotBindings,
-    function_bodies: Vec<WireBytesRef<'a>>,
-    function_digests: WireBytesRef<'a>,
+    function_bodies: Bodies,
+    function_digests: Digests,
     module_registry: &'a Option<ModuleRegistryIR>,
     profile: &'a Option<PgoProfileIR>,
 }
@@ -1107,42 +1107,110 @@ impl AddressedProgram {
     }
 }
 
-/// Encode `document` as a lease that ships every body. Rust producers and test
-/// fixtures use it; the CLI's `molt.cli.backend_ir_transport` writes the same
-/// map. Each body is its named-field MessagePack encoding.
-pub fn encode_complete_lease(document: &BackendIrDocument) -> Result<Vec<u8>, String> {
-    encode_lease(document, |_| true)
+/// Write a complete image to a staging sink. The caller can publish only
+/// after the final buffered write succeeds.
+pub fn write_complete_lease(
+    document: &BackendIrDocument,
+    writer: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    use std::io::{BufWriter, Write};
+    let mut output = BufWriter::new(writer);
+    write_lease(document, None, &mut output).map_err(std::io::Error::other)?;
+    output.flush()
 }
 
-/// Encode `document` as a lease that ships the bodies at the positions `ship`
-/// selects, and lists every function's digest in program order.
+/// Encode a complete lease for a consumer that needs the bytes in memory.
+pub fn encode_complete_lease(document: &BackendIrDocument) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    write_lease(document, None, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// A partial lease still names every function in program order. MessagePack
+/// needs the shipped count up front, so record each selection exactly once.
 pub fn encode_lease(
     document: &BackendIrDocument,
     ship: impl Fn(usize) -> bool,
 ) -> Result<Vec<u8>, String> {
-    let functions = &document.ir.functions;
-    let mut digests = Vec::with_capacity(functions.len() * DIGEST_BYTES);
-    let mut bodies = Vec::new();
-    for (position, function) in functions.iter().enumerate() {
-        let symbolic = symbolic_lease_body(functions, function)?;
-        let digest = if ship(position) {
-            let bytes =
-                rmp_serde::to_vec_named(symbolic.as_ref()).map_err(|error| error.to_string())?;
-            let digest = FunctionDigest::of_body(&bytes);
-            bodies.push(bytes);
-            digest
-        } else {
-            FunctionDigest::of_function(symbolic.as_ref())?
-        };
-        digests.extend_from_slice(digest.as_bytes());
+    let selected: Vec<_> = (0..document.ir.functions.len()).map(ship).collect();
+    let mut bytes = Vec::new();
+    write_lease(document, Some(&selected), &mut bytes)?;
+    Ok(bytes)
+}
+
+// In LeaseWireRef the bodies precede the digests. Finish the digest list
+// from the very bytes we ship, without retaining or re-encoding each body.
+#[derive(Default)]
+struct LeaseDigests(std::cell::OnceCell<Vec<u8>>);
+
+impl Serialize for LeaseDigests {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let bytes = self.0.get().ok_or_else(|| {
+            serde::ser::Error::custom("lease digests requested before bodies completed")
+        })?;
+        serializer.serialize_bytes(bytes)
     }
-    rmp_serde::to_vec_named(&LeaseWireRef {
-        code_slots: &document.code_slots,
-        function_bodies: bodies.iter().map(|body| WireBytesRef(body)).collect(),
-        function_digests: WireBytesRef(&digests),
-        module_registry: &document.module_registry,
-        profile: &document.ir.profile,
-    })
+}
+
+struct LeaseBodies<'a> {
+    functions: &'a [FunctionIR],
+    selected: Option<&'a [bool]>,
+    digests: &'a LeaseDigests,
+}
+
+impl Serialize for LeaseBodies<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error as _, SerializeSeq as _};
+
+        let count = self.selected.map_or(self.functions.len(), |mask| {
+            mask.iter().filter(|&&ship| ship).count()
+        });
+        let mut bodies = serializer.serialize_seq(Some(count))?;
+        let mut digests = Vec::with_capacity(self.functions.len() * DIGEST_BYTES);
+        let mut bytes = Vec::new();
+        for (position, function) in self.functions.iter().enumerate() {
+            let symbolic =
+                symbolic_lease_body(self.functions, function).map_err(S::Error::custom)?;
+            let digest = if self.selected.is_none_or(|mask| mask[position]) {
+                bytes.clear();
+                rmp_serde::encode::write_named(&mut bytes, symbolic.as_ref())
+                    .map_err(S::Error::custom)?;
+                bodies.serialize_element(&WireBytesRef(&bytes))?;
+                FunctionDigest::of_body(&bytes)
+            } else {
+                FunctionDigest::of_function(symbolic.as_ref()).map_err(S::Error::custom)?
+            };
+            digests.extend_from_slice(digest.as_bytes());
+        }
+        let result = bodies.end()?;
+        self.digests
+            .0
+            .set(digests)
+            .map_err(|_| S::Error::custom("duplicate lease bodies"))?;
+        Ok(result)
+    }
+}
+
+fn write_lease(
+    document: &BackendIrDocument,
+    selected: Option<&[bool]>,
+    mut writer: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let digests = LeaseDigests::default();
+    rmp_serde::encode::write_named(
+        &mut writer,
+        &LeaseWireRef {
+            code_slots: &document.code_slots,
+            function_bodies: LeaseBodies {
+                functions: &document.ir.functions,
+                selected,
+                digests: &digests,
+            },
+            function_digests: &digests,
+            module_registry: &document.module_registry,
+            profile: &document.ir.profile,
+        },
+    )
     .map_err(|error| error.to_string())
 }
 

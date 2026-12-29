@@ -48,18 +48,25 @@ fn with_lib(mut request: Value) -> Value {
     request
 }
 
-fn refuse(request: &Value) -> Output {
-    let mut child = backend_child::backend_command(backend_child::backend_executable())
+fn invoke(cmd: &mut std::process::Command, request: &Value) -> Output {
+    let mut child = cmd
         .arg("--image")
-        .env_remove("MOLT_RUNTIME_CALLABLE_SYMBOLS")
-        .env_remove("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
-    let output = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn refuse(request: &Value) -> Output {
+    let output = invoke(
+        backend_child::backend_command(backend_child::backend_executable())
+            .env_remove("MOLT_RUNTIME_CALLABLE_SYMBOLS")
+            .env_remove("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256"),
+        request,
+    );
     assert!(!output.status.success());
     let output_path = request["output"]
         .as_object()
@@ -256,4 +263,113 @@ fn external_import_requires_the_same_admission_in_either_order() {
             admitted["refusals"]
         );
     }
+}
+
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+#[test]
+fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
+    #[path = "support/calling_program.rs"]
+    mod calling_program;
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let req = with_lib(request(&cwd, "import helper\nprint(helper.x)\n"));
+    let helper = cwd.join("helper.py");
+    fs::write(&helper, "x=42\n").unwrap();
+    let symbols = cwd.join("symbols");
+    let digest = calling_program::write_symbols(
+        &symbols,
+        &RuntimeFn::ALL
+            .iter()
+            .filter(|&&f| f != RuntimeFn::RaiseRecursionError)
+            .map(|f| f.symbol())
+            .collect::<Vec<_>>(),
+    );
+    enum Mode {
+        Managed,
+        NoCapacity,
+        Fresh,
+    }
+    let run = |request: &Value, name: &str, mode: Mode, ok: bool| {
+        let mut request = request.clone();
+        let path = cwd.join(name);
+        request["output"]["object"] = json!(path);
+        let mut cmd = backend_child::backend_command(backend_child::backend_executable());
+        if !matches!(mode, Mode::Fresh) {
+            cmd.env("MOLT_CACHE", cwd.join("cache"));
+        }
+        if matches!(mode, Mode::NoCapacity) {
+            cmd.env("MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES", "0");
+        }
+        let result = invoke(
+            cmd.env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &symbols)
+                .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &digest),
+            &request,
+        );
+        assert_eq!(
+            result.status.success(),
+            ok,
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(path.exists(), ok);
+        let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+        (row, fs::read(path).ok())
+    };
+    let (_, uncached) = run(&req, "full.o", Mode::NoCapacity, true);
+    let (cold, bytes) = run(&req, "cold.o", Mode::Managed, true);
+    assert_eq!(uncached, bytes);
+    let (warm, reused) = run(&req, "warm.o", Mode::Managed, true);
+    assert_eq!(bytes, reused);
+    assert_eq!(cold["codegen"]["kind"], "in-process");
+    assert_eq!(warm["codegen"]["kind"], "cached-object");
+    assert!(
+        warm["memory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["stage"] == "restore")
+    );
+    for field in ["functions", "registry_rows", "code_slots", "operations"] {
+        assert_eq!(cold[field], warm[field]);
+    }
+    let mut invalid = req.clone();
+    invalid["store"] = json!("relative");
+    assert_eq!(
+        run(&invalid, "bad.o", Mode::Managed, false).0["refusals"][0]["kind"],
+        "program"
+    );
+    fs::write(&helper, "x=47\n").unwrap();
+    let (_, edited) = run(&req, "edited.o", Mode::Managed, true);
+    assert_ne!(bytes, edited);
+    let (_, forced) = run(&req, "forced.o", Mode::Fresh, true);
+    assert_eq!(edited, forced);
+    // A cache probe runs before user-facing lowering diagnostics. It must
+    // never select or configure a backend that the program cannot reach.
+    fs::write(cwd.join("app.py"), "yield 3\n").unwrap();
+    let refusal = |cached: bool| {
+        let mut cmd = backend_child::backend_command(backend_child::backend_executable());
+        if cached {
+            cmd.env("MOLT_CACHE", cwd.join("cache"));
+        }
+        let result = invoke(
+            cmd.env("MOLT_RUNTIME_CALLABLE_SYMBOLS", &symbols)
+                .env("MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256", &digest)
+                .env("MOLT_BACKEND_OPT_LEVEL", "invalid"),
+            &req,
+        );
+        assert!(!result.status.success());
+        assert!(!cwd.join("hello.o").exists());
+        let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(row["refusals"][0]["kind"], "lowering");
+        row
+    };
+    assert_eq!(refusal(false)["refusals"], refusal(true)["refusals"]);
+    fs::write(cwd.join("app.py"), "import helper\nprint(helper.x)\n").unwrap();
+    fs::write(&symbols, "changed").unwrap();
+    assert_eq!(
+        run(&req, "stale.o", Mode::Managed, false).0["refusals"][0]["kind"],
+        "runtime_entries"
+    );
 }

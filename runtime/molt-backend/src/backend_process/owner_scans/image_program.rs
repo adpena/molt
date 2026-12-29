@@ -9,10 +9,13 @@
 //! The image decides which modules exist and nothing else: no answer of
 //! [`Image::read`] reaches a body yet.
 //!
-//! `--image` runs the sequence for one program: admit, bind, seal, lower,
-//! program, publish. Each stage takes the values of the stage before it, and
-//! they end with it. The judge is a reader in another process. A request that
-//! names a file for it gets the addressed rows of the same program there.
+//! Each request admits, binds and seals one program. An exact input hit
+//! recovers the previously admitted native object before body generation.
+//! Otherwise the plan supplies every module to lowering and assembly.
+//! The judge always receives the complete addressed rows. Both destinations
+//! use the same final provider fence and exclusive publication.
+
+mod reuse;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -34,7 +37,7 @@ use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::flow::solve::image::{Image, ImportCause, ImportSites, ProvidersOnly};
 use molt_discovery::flow::solve::{Access, Load, NativeMember, SolveOptions, Solver, Sources, Use};
 use molt_ir::FunctionIR;
-use molt_ir::addressed_program::{encode_complete_lease, resolve_compiler_document};
+use molt_ir::addressed_program::{resolve_compiler_document, write_complete_lease};
 use molt_ir::code_slots::{CodeSlotBindings, ProgramSlotKind};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::registry_catalog::{
@@ -59,7 +62,7 @@ use tempfile::NamedTempFile;
 const MAIN: &str = "__main__";
 
 /// How the program starts its first module.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize)]
 enum Start {
     /// A file: its body runs as `__main__` with no spec.
     Script,
@@ -192,12 +195,19 @@ fn text(path: &Path) -> Result<String, Refusal> {
 }
 
 /// One module of the image, as its row names it.
+#[derive(Serialize)]
 struct Unit<'a> {
     /// The name of the row. The first module of a program is `__main__`.
     name: &'a str,
     /// The name under which the search found the source.
     found: &'a str,
+    /// The byte capture and binding roots identify this parse. Externally
+    /// decoded text is ineligible for reuse.
+    #[serde(skip)]
     source: &'a ProgramSource,
+    capture: Option<&'a [u8; 32]>,
+    support_roots: &'a [String],
+    stdlib: bool,
     filename: &'a str,
     is_package: bool,
     /// How the program starts this module, when it is the first one.
@@ -213,6 +223,7 @@ fn lower(unit: &Unit<'_>, target: &Target<'_>) -> Result<(String, Vec<FunctionIR
         filename,
         is_package,
         start,
+        ..
     } = *unit;
     let (symbol, prefix) = symbols(name);
     let reserved =
@@ -376,96 +387,137 @@ struct Lowered {
     system: Option<String>,
 }
 
-/// Lower the initializer of each module. `entry` is the name that the search
-/// gave the first module.
-fn lower_modules(
-    image: Image<ProvidersOnly>,
-    search: &dyn ImageSearch,
-    entry: &str,
+/// The admission and lowering decisions share the ordered inputs. A
+/// refusal has its own place, so it cannot suppress a later diagnostic.
+#[derive(Serialize)]
+enum Module<'a> {
+    Source(Unit<'a>),
+    Namespace {
+        name: &'a str,
+        portions: Vec<String>,
+    },
+}
+
+struct Plan<'a> {
+    modules: Vec<(&'a str, Result<Module<'a>, Refusal>)>,
+    absent: &'a [Box<str>],
+    excluded: &'a [Box<str>],
+    invalid: &'a [Box<str>],
+    entry: &'a str,
+}
+
+fn plan<'a>(
+    image: &'a Image<ProvidersOnly>,
+    search: &'a dyn ImageSearch,
+    entry: &'a str,
     start: Start,
-    target: &Target<'_>,
-) -> Result<Lowered, Vec<Refusal>> {
+) -> Plan<'a> {
+    let modules = image
+        .modules()
+        .map(|module| {
+            let name = image.name(module);
+            let start = (name == MAIN).then_some(start);
+            let found = if start.is_some() { entry } else { name };
+            // Importing the script under its search name initializes it twice.
+            let input = if start.is_none() && name == entry {
+                Err(Refusal::EntryImported(name.to_owned()))
+            } else {
+                match (search.provider(found), image.source(module)) {
+                    (
+                        Some(ImageProvider::Source {
+                            id,
+                            name: provided,
+                            filename,
+                            is_package,
+                            stdlib,
+                            capture,
+                            support_roots,
+                        }),
+                        Some(source),
+                    ) if image.source_id(module) == Some(id) && provided == found => filename
+                        .to_str()
+                        .ok_or_else(|| Refusal::Path(filename.display().to_string()))
+                        .map(|filename| {
+                            Module::Source(Unit {
+                                name,
+                                found,
+                                source,
+                                filename,
+                                is_package,
+                                stdlib,
+                                start,
+                                capture,
+                                support_roots,
+                            })
+                        }),
+                    (Some(ImageProvider::Namespace(portions)), None) => portions
+                        .iter()
+                        .map(|portion| text(portion))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(|portions| Module::Namespace { name, portions }),
+                    _ => Err(Refusal::Provider(found.to_owned())),
+                }
+            };
+            (name, input)
+        })
+        .collect();
+    Plan {
+        modules,
+        absent: image.absent(),
+        excluded: image.excluded(),
+        invalid: image.invalid(),
+        entry,
+    }
+}
+
+fn lower_modules(plan: Plan<'_>, target: &Target<'_>) -> Result<Lowered, Vec<Refusal>> {
     let mut refusals = Vec::new();
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(plan.modules.len());
     let mut bodies = Vec::new();
     let mut constants = Vec::new();
     // The entries use the values below this one.
     let mut next_constant = 10;
     let mut entry_symbol = None;
-    // The first module already has its refusal.
     let mut entry_refused = false;
     let mut system = None;
-    for invalid in image.invalid() {
+    for invalid in plan.invalid {
         // The image registry has no row that can replay a syntax diagnostic.
         refusals.push(Refusal::Provider(invalid.to_string()));
     }
-    for module in image.modules() {
-        let source = image.source(module);
-        let name = image.name(module);
-        let start = (name == MAIN).then_some(start);
-        let found = if start.is_some() { entry } else { name };
-        // Importing the script under its search name is a second
-        // initialization. A reference to __main__ is not.
-        if start.is_none() && name == entry {
-            refusals.push(Refusal::EntryImported(name.to_owned()));
-            continue;
-        }
-        let row = match (search.provider(found), source) {
-            (
-                Some(ImageProvider::Source {
-                    id,
-                    name: provided,
-                    filename,
-                    is_package,
-                    stdlib,
-                }),
-                Some(source),
-            ) if image.source_id(module) == Some(id) && provided == found => text(filename)
-                .and_then(|filename| {
-                    let unit = Unit {
-                        name,
-                        found,
-                        source,
-                        filename: &filename,
-                        is_package,
-                        start,
-                    };
-                    let (symbol, functions) = lower(&unit, target)?;
-                    emit_tuple_constants(source, name, &mut next_constant, &mut constants);
-                    bodies.extend(functions);
-                    let mut flags = RegistryFlag::HasBody.mask() | RegistryFlag::HasLocation.mask();
-                    if is_package {
-                        flags |= RegistryFlag::Package.mask();
-                    }
-                    if stdlib {
-                        flags |= RegistryFlag::StdlibProvider.mask();
-                    }
-                    Ok(Row {
-                        name: name.to_owned(),
-                        init_symbol: Some(symbol),
-                        flags,
-                        kind: RegistryKind::Source,
-                        origin: filename,
-                        portions: Vec::new(),
-                    })
-                }),
-            (Some(ImageProvider::Namespace(portions)), None) => portions
-                .iter()
-                .map(|portion| text(portion))
-                .collect::<Result<Vec<_>, _>>()
-                .map(|portions| Row {
+    for (name, input) in plan.modules {
+        let row = input.and_then(|module| match module {
+            Module::Source(unit) => {
+                let (symbol, functions) = lower(&unit, target)?;
+                emit_tuple_constants(unit.source, name, &mut next_constant, &mut constants);
+                bodies.extend(functions);
+                let mut flags = RegistryFlag::HasBody.mask() | RegistryFlag::HasLocation.mask();
+                if unit.is_package {
+                    flags |= RegistryFlag::Package.mask();
+                }
+                if unit.stdlib {
+                    flags |= RegistryFlag::StdlibProvider.mask();
+                }
+                Ok(Row {
                     name: name.to_owned(),
-                    init_symbol: None,
-                    flags: RegistryFlag::Package.mask(),
-                    kind: RegistryKind::NamespaceParent,
-                    origin: String::new(),
-                    portions,
-                }),
-            _ => Err(Refusal::Provider(found.to_owned())),
-        };
+                    init_symbol: Some(symbol),
+                    flags,
+                    kind: RegistryKind::Source,
+                    origin: unit.filename.to_owned(),
+                    portions: Vec::new(),
+                })
+            }
+            Module::Namespace { portions, .. } => Ok(Row {
+                name: name.to_owned(),
+                init_symbol: None,
+                flags: RegistryFlag::Package.mask(),
+                kind: RegistryKind::NamespaceParent,
+                origin: String::new(),
+                portions,
+            }),
+        });
         match row {
             Ok(row) => {
-                if start.is_some() {
+                if name == MAIN {
                     entry_symbol.clone_from(&row.init_symbol);
                 }
                 if name == RuntimeRoot::Sys.name() {
@@ -474,13 +526,13 @@ fn lower_modules(
                 rows.push(row);
             }
             Err(refusal) => {
-                entry_refused |= start.is_some();
+                entry_refused |= name == MAIN;
                 refusals.push(refusal);
             }
         }
     }
     if entry_symbol.is_none() && !entry_refused {
-        refusals.push(Refusal::Entry(entry.to_owned()));
+        refusals.push(Refusal::Entry(plan.entry.to_owned()));
     }
     if !refusals.is_empty() {
         return Err(refusals);
@@ -586,10 +638,12 @@ struct Report {
     absent: usize,
     excluded: usize,
     invalid: usize,
-    functions: usize,
-    operations: usize,
-    code_slots: usize,
-    registry_rows: usize,
+    #[serde(flatten)]
+    shape: reuse::Shape,
+    /// Projection of the solved graph, including required import checks.
+    plan_us: u64,
+    /// Eligibility, product and input validation, and both cache reads.
+    restore_us: u64,
     open_natives: Vec<Box<str>>,
     /// The search of the roots, before the solve.
     admit_us: u64,
@@ -636,6 +690,13 @@ struct ImportSite {
 }
 
 impl Report {
+    fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
+        self.refusals = refusals;
+        io::Error::other(format!(
+            "{} refusals gave no image program",
+            self.refusals.len()
+        ))
+    }
     fn record_imports(&mut self, image: &Image<ProvidersOnly>) -> Vec<Refusal> {
         let mut refusals = Vec::new();
         self.open_import_sites = image.import_count(ImportCause::Open);
@@ -718,100 +779,147 @@ fn stage(path: &Path) -> io::Result<NamedTempFile> {
     NamedTempFile::new_in(directory)
 }
 
-/// The lowered modules to one object, or the refusals in the report.
-fn publish(
-    lowered: Result<Lowered, Vec<Refusal>>,
-    search: &dyn ImageSearch,
+/// Preparation either keeps the original admitted object or owns the
+/// complete new document until its single destination consumes it.
+enum Prepared {
+    Restored(molt_backend::CompileOutput),
+    Object(BackendIrDocument, Option<Box<reuse::Action>>),
+    Rows(BackendIrDocument),
+}
+
+fn prepare(
+    plan: Plan<'_>,
     output: &ImageDestination,
     target: &Target<'_>,
     report: &mut Report,
     resources: &BackendResources,
-) -> io::Result<()> {
+) -> io::Result<Prepared> {
+    // Ask the runtime even on a hit. Diagnose a lowering refusal before
+    // any associated runtime error, as for an uncached image.
+    let started = Instant::now();
+    let entries = RuntimeCallableSymbols::try_capture(&resources.environment)
+        .map_err(|error| error.to_string())
+        .and_then(|symbols| {
+            symbols
+                .admitted()
+                .filter(|set| !set.is_empty())
+                .map(|set| set.len())
+                .ok_or_else(|| "missing or empty admitted runtime callable symbols".to_owned())
+        });
+    report.entries_us = micros(started.elapsed());
+
+    let mut action = None;
+    if let (ImageDestination::Object(_), Ok(count)) = (output, &entries) {
+        let started = Instant::now();
+        action = reuse::Action::open(&plan, target, resources)?;
+        let hit = action
+            .as_mut()
+            .map(reuse::Action::restore)
+            .transpose()?
+            .flatten();
+        report.restore_us = micros(started.elapsed());
+        if let Some((object, shape)) = hit {
+            report.shape = shape;
+            report.runtime_entries = *count;
+            report.memory.push(memory("restore"));
+            return Ok(Prepared::Restored(object));
+        }
+    }
+    let started = Instant::now();
+    let lowered = lower_modules(plan, target);
+    report.lower_us = micros(started.elapsed());
+    report.memory.push(memory("lower"));
     let started = Instant::now();
     let program = lowered.and_then(|lowered| {
-        report.registry_rows = lowered.rows.len();
+        report.shape.registry_rows = lowered.rows.len();
         program(lowered, target).map_err(|refusal| vec![refusal])
     });
     report.program_us = micros(started.elapsed());
     report.memory.push(memory("program"));
-    match program {
-        Ok(document) => {
-            let started = Instant::now();
-            let symbols =
-                RuntimeCallableSymbols::try_capture(&resources.environment).map_err(|error| {
-                    report
-                        .refusals
-                        .push(Refusal::RuntimeEntries(error.to_string()));
-                    io::Error::other("runtime callable admission failed")
-                })?;
-            let Some(entries) = symbols.admitted().filter(|set| !set.is_empty()) else {
-                report.refusals.push(Refusal::RuntimeEntries(
-                    "missing or empty admitted runtime callable symbols".into(),
-                ));
-                return Err(io::Error::other("runtime callable admission failed"));
-            };
-            report.runtime_entries = entries.len();
-            report.entries_us = micros(started.elapsed());
-            let started = Instant::now();
-            report.functions = document.ir.functions.len();
-            report.operations = (document.ir.functions.iter())
-                .map(|function| function.ops.len())
-                .sum();
-            report.code_slots = document.code_slots.len();
-            report.open_us = micros(started.elapsed());
-            report.memory.push(memory("open"));
-            let started = Instant::now();
-            let path = match output {
-                ImageDestination::Object(path) | ImageDestination::Rows(path) => path,
-            };
-            let mut staged = stage(path)?;
-            let staged = match output {
-                ImageDestination::Rows(_) => {
-                    staged
-                        .write_all(&encode_complete_lease(&document).map_err(io::Error::other)?)?;
-                    staged.flush()?;
-                    report.write_us = micros(started.elapsed());
-                    report.memory.push(memory("write"));
-                    staged.into_temp_path()
-                }
-                ImageDestination::Object(_) => {
-                    let staged = staged.into_temp_path();
-                    let artifact = emit_backend_target(
-                        BackendTargetEmitRequest {
-                            document,
-                            output_path: Some(
-                                staged
-                                    .to_str()
-                                    .ok_or_else(|| io::Error::other("invalid staging path"))?,
-                            ),
-                            target: BackendTarget::Native(NativeTargetOptions {
-                                target_triple: None,
-                                output_kind: crate::backend_process::NativeArtifactKind::Object,
-                            }),
-                        },
-                        resources,
-                    )?;
-                    report.codegen = Some(artifact.codegen);
-                    staged
-                }
-            };
-            if let Err(cause) = search.unchanged() {
-                report.refusals.push(Refusal::Changed(cause));
-                return Err(io::Error::other("1 refusal gave no object"));
-            }
+    let document = program.map_err(|refusals| report.reject(refusals))?;
+    let started = Instant::now();
+    report.shape.functions = document.ir.functions.len();
+    report.shape.operations = document
+        .ir
+        .functions
+        .iter()
+        .map(|function| function.ops.len())
+        .sum();
+    report.shape.code_slots = document.code_slots.len();
+    report.open_us = micros(started.elapsed());
+    report.memory.push(memory("open"));
+
+    report.runtime_entries = entries.map_err(|error| {
+        report.refusals.push(Refusal::RuntimeEntries(error));
+        io::Error::other("runtime callable admission failed")
+    })?;
+    Ok(match output {
+        ImageDestination::Object(_) => Prepared::Object(document, action.map(Box::new)),
+        ImageDestination::Rows(_) => Prepared::Rows(document),
+    })
+}
+
+fn publish(
+    prepared: Prepared,
+    search: &dyn ImageSearch,
+    path: &Path,
+    report: &mut Report,
+    resources: &BackendResources,
+) -> io::Result<()> {
+    let started = Instant::now();
+    let mut staged = stage(path)?;
+    let mut pending = None;
+    let staged = match prepared {
+        Prepared::Restored(object) => {
+            let staged = staged.into_temp_path();
+            let artifact = crate::backend_process::origin::EmittedArtifact::write_object(
+                &staged, object, None,
+            )?;
+            report.codegen = Some(artifact.codegen);
             staged
-                .persist_noclobber(path)
-                .map_err(|error| error.error)?;
-            report.publish_us = micros(started.elapsed());
-            report.memory.push(memory("publish"));
-            Ok(())
         }
-        Err(refusals) => {
-            let failure = format!("{} refusals gave no image program", refusals.len());
-            report.refusals = refusals;
-            Err(io::Error::other(failure))
+        Prepared::Rows(document) => {
+            write_complete_lease(&document, &mut staged)?;
+            report.write_us = micros(started.elapsed());
+            report.memory.push(memory("write"));
+            staged.into_temp_path()
         }
+        Prepared::Object(document, action) => {
+            let staged = staged.into_temp_path();
+            let artifact = emit_backend_target(
+                BackendTargetEmitRequest {
+                    document,
+                    output_path: Some(
+                        staged
+                            .to_str()
+                            .ok_or_else(|| io::Error::other("invalid staging path"))?,
+                    ),
+                    target: BackendTarget::Native(NativeTargetOptions {
+                        target_triple: None,
+                        output_kind: crate::backend_process::NativeArtifactKind::Object,
+                    }),
+                },
+                resources,
+            )?;
+
+            report.codegen = Some(artifact.codegen);
+            pending = action.zip(artifact.standalone_key);
+            staged
+        }
+    };
+    if let Err(cause) = search.unchanged() {
+        report.refusals.push(Refusal::Changed(cause));
+        return Err(io::Error::other("1 refusal gave no object"));
     }
+    staged
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    if let Some((action, key)) = pending {
+        action.remember(key, report.shape)?;
+    }
+    report.publish_us = micros(started.elapsed());
+    report.memory.push(memory("publish"));
+    Ok(())
 }
 
 /// Admit, bind, seal and lower one program and publish its object.
@@ -902,35 +1010,36 @@ pub(crate) fn run_image(resources: &BackendResources) -> io::Result<()> {
             report.seal_us = micros(started.elapsed());
             report.memory.push(memory("seal"));
             let started = Instant::now();
-            let lowered = image.map_err(|refusal| vec![refusal]).and_then(|image| {
-                report.modules = image.modules().count();
-                report.absent = image.absent().len();
-                report.excluded = image.excluded().len();
-                report.invalid = image.invalid().len();
-                report.open_natives = image.open_natives().to_vec();
-                let mut refusals = report.record_imports(&image);
-                // A namespace suffices as a package prefix, but cannot
-                // initialize a mandatory runtime provider.
-                for name in startup.providers.iter().chain(&roots) {
-                    if !matches!(search.provider(name), Some(ImageProvider::Source { .. })) {
-                        refusals.push(Refusal::Provider((*name).to_owned()));
-                    }
+            let image = match image {
+                Ok(image) => image,
+                Err(refusal) => return Ok(Err(report.reject(vec![refusal]))),
+            };
+            report.modules = image.modules().count();
+            report.absent = image.absent().len();
+            report.excluded = image.excluded().len();
+            report.invalid = image.invalid().len();
+            report.open_natives = image.open_natives().to_vec();
+            let mut refusals = report.record_imports(&image);
+            // A namespace suffices as a package prefix, but cannot
+            // initialize a mandatory runtime provider.
+            for name in startup.providers.iter().chain(&roots) {
+                if !matches!(search.provider(name), Some(ImageProvider::Source { .. })) {
+                    refusals.push(Refusal::Provider((*name).to_owned()));
                 }
-                if !refusals.is_empty() {
-                    return Err(refusals);
-                }
-                lower_modules(image, search, entry, start, &target)
-            });
-            report.lower_us = micros(started.elapsed());
-            report.memory.push(memory("lower"));
-            Ok(publish(
-                lowered,
-                &*search,
-                &request.output,
-                &target,
-                &mut report,
-                resources,
-            ))
+            }
+            if !refusals.is_empty() {
+                report.plan_us = micros(started.elapsed());
+                return Ok(Err(report.reject(refusals)));
+            }
+            let inputs = plan(&image, &*search, entry, start);
+            report.plan_us = micros(started.elapsed());
+            let prepared = prepare(inputs, &request.output, &target, &mut report, resources);
+            drop(image);
+            let path = match &request.output {
+                ImageDestination::Object(path) | ImageDestination::Rows(path) => path,
+            };
+            Ok(prepared
+                .and_then(|product| publish(product, &*search, path, &mut report, resources)))
         })
         .map_err(io::Error::other)?;
     drop(session);

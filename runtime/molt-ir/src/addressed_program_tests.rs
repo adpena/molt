@@ -163,7 +163,12 @@ fn hex_digest_lists_round_trip_and_refuse_malformed_text() {
 #[test]
 fn a_complete_lease_reproduces_the_program_in_order() {
     let source = three_functions();
-    let lease = encode_complete_lease(&source).unwrap();
+    let mut lease = Vec::new();
+    write_complete_lease(&source, &mut lease).unwrap();
+    // The buffer can accept all bytes and fail only on the final flush.
+    let mut short = vec![0; lease.len() - 1];
+    assert!(write_complete_lease(&source, &mut short.as_mut_slice()).is_err());
+    assert_eq!(short, lease[..short.len()]);
     let program = decode(&lease).unwrap();
     assert_eq!(
         program.digests(),
@@ -362,7 +367,22 @@ fn mixed_program_refuses_distinct_bodies_claiming_the_same_symbol() {
 #[test]
 fn a_partial_lease_names_exactly_the_positions_it_cannot_fill() {
     let source = three_functions();
-    let lease = encode_lease(&source, |position| position == 1).unwrap();
+    let next = std::cell::Cell::new(0);
+    let lease = encode_lease(&source, |position| {
+        assert_eq!(position, next.replace(position + 1));
+        position == 1
+    })
+    .unwrap();
+    assert_eq!(next.get(), source.ir.functions.len());
+    let missing = encode_lease(&source, |_| false).unwrap();
+    let missing = decode(&missing).unwrap();
+    assert_eq!(missing.digests(), lease_function_digests(&source).unwrap());
+    assert!(
+        missing
+            .digests()
+            .iter()
+            .all(|digest| !missing.ships(digest))
+    );
     let program = decode(&lease).unwrap();
     let digests = program.digests().to_vec();
     assert!(!program.ships(&digests[0]) && program.ships(&digests[1]));

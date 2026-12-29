@@ -28,15 +28,6 @@ pub(crate) struct NativeApplicationArtifactOptions<'a> {
     pub(crate) source_facts: Option<Vec<molt_backend::NativeSourceFunction>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NativeApplicationArtifactResult {
-    pub(crate) function_count: usize,
-    pub(crate) batch_count: usize,
-    pub(crate) output: crate::backend_process::input::ContentIdentity,
-    pub(crate) codegen: crate::backend_process::origin::CodegenOrigin,
-    pub(crate) late_tir: molt_backend::tir::pipeline_cache::LateTirFacts,
-}
-
 /// Source stdlib constituents keep their independent content keys. Application
 /// objects carry the terminal graph the parent partitioned for this target.
 #[derive(serde::Serialize)]
