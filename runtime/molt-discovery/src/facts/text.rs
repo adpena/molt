@@ -3,6 +3,8 @@
 //! The byte kernels are the ones the runtime runs, so a folded text equals the
 //! text the program builds.
 
+use std::borrow::Cow;
+
 use molt_obj_model::byte_replace::{count_replaced, replace_bytes};
 use molt_obj_model::unicode::UnicodeData;
 use ruff_python_ast::ConversionFlag;
@@ -42,6 +44,61 @@ pub type Pay<'p> = &'p mut dyn FnMut(usize) -> bool;
 /// Admit a text of `bytes` bytes: under the limit of a fact, and paid for.
 fn admit(bytes: usize, pay: Pay) -> Option<()> {
     (bytes as u64 <= BINARY_FOLD_MAX_SEQUENCE_LENGTH && pay(bytes)).then_some(())
+}
+
+/// Exact conversion without a format specifier. A borrowed result is the
+/// input string itself, including its provenance in the value-flow solver.
+pub(crate) fn formatted_text<'a>(
+    value: &'a Scalar,
+    conversion: ConversionFlag,
+    pay: Pay,
+) -> Option<Cow<'a, PythonString>> {
+    let text = match (value, conversion) {
+        (Scalar::Str(text), ConversionFlag::None | ConversionFlag::Str) => {
+            return Some(Cow::Borrowed(text));
+        }
+        // Printability outside ASCII depends on the target Unicode tables.
+        // This operation has no target, so it must not guess those escapes.
+        (Scalar::Str(text), ConversionFlag::Repr) => {
+            let bytes = text.as_surrogatepass_bytes();
+            admit(bytes.len(), pay)?;
+            if !bytes.is_ascii() {
+                return None;
+            }
+            text.repr()
+        }
+        (_, ConversionFlag::Ascii) => return None,
+        (Scalar::Int(value), _) => {
+            let bits = value.bit_length();
+            if bits > BINARY_FOLD_MAX_INTEGER_BITS {
+                return None;
+            }
+            admit(bits as usize / 3 + 2, pay)?;
+            value.to_big().to_string()
+        }
+        (Scalar::Bool(true), _) => "True".into(),
+        (Scalar::Bool(false), _) => "False".into(),
+        (Scalar::None, _) => "None".into(),
+        _ => return None,
+    };
+    (text.len() as u64 <= BINARY_FOLD_MAX_SEQUENCE_LENGTH).then(|| Cow::Owned(text.into()))
+}
+
+/// Check all lengths before allocating. Preserve Python code points, including
+/// lone surrogates, across fragment boundaries.
+pub(crate) fn joined_text<'a>(
+    parts: impl Iterator<Item = Option<&'a PythonString>> + Clone,
+    pay: Pay,
+) -> Option<PythonString> {
+    let bytes = parts.clone().try_fold(0usize, |sum, part| {
+        sum.checked_add(part?.as_surrogatepass_bytes().len())
+    })?;
+    admit(bytes, pay)?;
+    let mut joined = Vec::with_capacity(bytes);
+    for part in parts {
+        joined.extend_from_slice(part?.as_surrogatepass_bytes());
+    }
+    PythonString::from_utf8_surrogatepass(&joined).ok()
 }
 
 impl Results {
@@ -160,42 +217,16 @@ impl Results {
         conversion: ConversionFlag,
         pay: Pay,
     ) -> Option<ResultId> {
-        let text = match (&self.get(value).value.as_ref()?.0, conversion) {
-            (Scalar::Str(_), ConversionFlag::None | ConversionFlag::Str) => return Some(value),
-            // A repr has at most four bytes for each byte of its text.
-            (Scalar::Str(text), ConversionFlag::Repr) => {
-                admit(text.as_surrogatepass_bytes().len(), pay)?;
-                text.repr()
-            }
-            (_, ConversionFlag::Ascii) => return None,
-            (Scalar::Int(value), _) => {
-                let bits = value.bit_length();
-                if bits > BINARY_FOLD_MAX_INTEGER_BITS {
-                    return None;
-                }
-                admit(bits as usize / 3 + 2, pay)?;
-                value.to_big().to_string()
-            }
-            (Scalar::Bool(true), _) => "True".into(),
-            (Scalar::Bool(false), _) => "False".into(),
-            (Scalar::None, _) => "None".into(),
-            _ => return None,
-        };
-        self.text_result(text.as_bytes())
+        match formatted_text(&self.get(value).value.as_ref()?.0, conversion, pay)? {
+            Cow::Borrowed(_) => Some(value),
+            Cow::Owned(text) => Some(self.scalar(Scalar::Str(text), true)),
+        }
     }
 
     /// The concatenation of an f-string's formatted parts.
     pub fn joined_strings(&mut self, parts: &[ResultId], pay: Pay) -> Option<ResultId> {
-        let mut bytes = 0;
-        for part in parts {
-            bytes += self.text_bytes(*part)?;
-        }
-        admit(bytes, pay)?;
-        let mut joined = Vec::with_capacity(bytes);
-        for part in parts {
-            joined.extend_from_slice(self.text(*part)?.as_surrogatepass_bytes());
-        }
-        self.text_result(&joined)
+        let text = joined_text(parts.iter().map(|&part| self.text(part)), pay)?;
+        Some(self.scalar(Scalar::Str(text), true))
     }
 
     /// The elements of a sequence whose length and members are known.

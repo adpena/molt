@@ -4,16 +4,29 @@ use super::*;
 
 impl Solver<'_> {
     pub(super) fn scalar(&mut self, value: Scalar) -> u32 {
+        self.constant_object(value, ScalarOrigin::Source)
+    }
+
+    pub(super) fn terminal_text(&mut self, text: PythonString) -> u32 {
+        self.constant_object(Scalar::Str(text), ScalarOrigin::Terminal)
+    }
+
+    fn constant_object(&mut self, value: Scalar, origin: ScalarOrigin) -> u32 {
         let key = Literal(value);
         if let Some(&object) = self.literals.get(&key) {
-            return object;
+            if self.b[object as usize] == origin as u32 {
+                return object;
+            }
+            // Both origins share the scalar payload. Allocate the other
+            // object only when both actually occur.
+            return self.unique(Kind::Constant, self.a[object as usize], origin as u32);
         }
         let value = key.0.clone();
         let index = self.scalars.len() as u32;
         let type_name = self.names.id(value.type_name());
         self.texts.insert(index, type_name);
         self.scalars.push(value);
-        let object = self.object(Kind::Constant, index, NONE);
+        let object = self.object(Kind::Constant, index, origin as u32);
         self.literals.insert(key, object);
         object
     }
@@ -134,7 +147,8 @@ impl Solver<'_> {
             (self.words.dunder_name, text),
             (self.words.package, package),
         ] {
-            let constant = self.scalar(Scalar::Str(text.into()));
+            // A module may itself have been found by a computed name.
+            let constant = self.terminal_text(text.into());
             let cell = self.cell(object, cell);
             self.add(cell, constant);
         }
@@ -218,6 +232,24 @@ impl Solver<'_> {
                 Op::Constant { dst, value } => {
                     let constant = self.modules[id as usize].constants[value as usize];
                     self.add(v + dst, constant);
+                }
+                Op::Format {
+                    src,
+                    fragments,
+                    conversion,
+                    dst,
+                } => {
+                    let constants = &self.modules[id as usize].constants;
+                    let index = |fragment: u32| self.a[constants[fragment as usize] as usize];
+                    self.watch(
+                        v + src,
+                        Constraint::Format {
+                            fragments: fragments.map(|pair| pair.map(index)),
+                            conversion,
+                            dst: v + dst,
+                            from,
+                        },
+                    );
                 }
                 Op::Any { dst } => {
                     self.add(v + dst, ANY);

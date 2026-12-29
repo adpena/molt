@@ -63,8 +63,10 @@ owns the current work and evidence.
   [native calls](docs/design/discovery_value_flow.md#native-calls-through-open-values-hf-1445)
   and refusals under different work orders. Compare [computed module names](docs/design/discovery_value_flow.md#computed-module-names-hf-1445)
   with CPython requests. Both Rust orders can miss the same provider.
-  Require coverage of the eight Spark modules used by SQLGlot and
-  preserve effects when formatting a name raises.
+  The isolated one-field import reaches all eight Spark providers.
+  Require the unchanged SQLGlot driver to reach them through splitting,
+  unpacking and stripping. Check formatter effects, extra absent requests
+  and the cost of carrying exact names through shared values.
   Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)

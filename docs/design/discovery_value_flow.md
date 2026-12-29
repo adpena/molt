@@ -1713,29 +1713,112 @@ measurements cover discovery only.
 
 ### Computed module names (HF-1445)
 
-Order agreement can hide a missing module. The SQLGlot 30.24.0
-pipeline on CPython 3.15.2 emitted the expected 58,110 bytes. The
-import audit events, calls to `_find_and_load` and new module keys
+Order agreement can hide a missing module. On 2026-12-29 the SQLGlot
+30.24.0 pipeline on CPython 3.15.2 emitted the expected 58,110 bytes.
+Import audit events, calls to `_find_and_load` and new module keys
 all included `spark` and `spark2` under each of `sqlglot.dialects`,
-`sqlglot.generators`, `sqlglot.parsers` and `sqlglot.typing`. Both
-Rust orders omitted all eight from their 503 modules before and
-after this change. This comparison uses the discovery example with
-49 startup callable facts. It does not qualify a linked guest.
+`sqlglot.generators`, `sqlglot.parsers` and `sqlglot.typing`. The
+first demand was for the Spark dialect. Seven ordinary imports
+followed. Both Rust work orders still admit 503 modules on the
+unchanged driver and omit those eight providers.
 
-A smaller program separates the import operation from its operand.
-With a source package containing `garden/birch.py`, both
-`__import__("garden.birch")` and
-`importlib.import_module("garden.birch")` reach the helper.
-Assign `key = "birch"` and use `f"garden.{key}"` instead. Both
-operations lose the helper in both orders and gain a Target cause.
-With only the builtin import declared, ten of sixteen variants
-missed a requested leaf. Each reported a source operation with
-an unresolved target. Even a literal f-string, a split and a strip
-can independently lose the result. A formatter can import a module
-and then raise. Preserve those effects while carrying exact text
-through the same value flow as other constants. Check mixed known
-and open alternatives and widen on cycles. Compare actual requested
-providers and diagnostics after changing the key and restoring it.
+To isolate the cause, keep the same search roots and 49 startup
+callable facts. A literal call to `importlib.import_module` for
+the dialect admits 511 modules including all eight. Assign the leaf
+to a variable and build the name with one f-string field. Before
+this change both orders admitted 419 and missed all eight. They now
+admit the same 511 as the literal control, with one additional
+unresolved target. A known alternative does not close an open site.
+
+#### One producer, many readers
+
+The extent recognizes literal fragments around one field without a
+format specification. A literal-only join supplies its own constant.
+Every field and specification still runs in source order when the
+join cannot be evaluated. Scalar conversion and concatenation share
+the existing fact rules, byte limits and Python code point handling.
+Without target Unicode tables the shared evaluator now leaves non-ASCII
+string `!r` unknown. It cannot safely guess which characters need
+escapes. A plain string identity preserves the incoming fact.
+
+A source scalar can produce a new exact string once. That string is
+terminal. Imports and other readers can still see its spelling.
+A second transformation that can change the text widens to an unknown
+constant. The same spelling can reach a join as both a literal and
+a terminal result. Keep both origins. Reconstructing an attribute
+key or module name must not renew the ability to grow text in a
+cycle. This finite rule loses some acyclic compositions too.
+
+A field publishes one group when the first exact spelling arrives.
+The group points to a private set of terminal strings keyed by the
+original field. A copy, call or type lookup moves or observes one
+group. An operation that reads the text subscribes its existing
+reader to that set. Its original receiver still decides how to
+interpret an open value. Resolve that receiver again for each
+delivery because a merge can open it after subscription. A second
+reader of the same spellings can remain closed. The final image
+and bottom checks inspect the full payload. A namespace writer
+has one key when every alternative has the same exact spelling.
+
+The formatting protocol retains registered runtime providers.
+Opaque descriptors and custom callbacks keep their effects.
+Conversion can return a string subclass with its own
+`__format__`. Its result flows to the formatting step, and an
+unsupported result still leaves the import target unresolved.
+Custom format specifications currently supply unknown arguments to
+the protocol. Multiple flowing fields have no relational result.
+
+#### Evidence and limits
+
+The discovery example ran on macOS arm64 with `dev-fast`. Sixteen
+small programs declared only the builtin importer. The count missing
+at least one CPython-requested leaf fell from ten to four in both
+orders. Addition, split, strip and the combined split and strip case
+still missed. Four controls with the startup inventory, including
+`importlib`, improved from two misses to zero. A separate sequence
+changed the key, removed its provider, restored the provider and
+restored the key. Both orders in fresh processes agreed with CPython
+on the requested or absent leaf at each step. This does not measure
+retained invalidation or execution of a linked guest.
+
+Publishing each formatted result as a separate object increased
+the SQLGlot allocation peak to 1,189 MiB. In a diagnostic comparison
+on the newest-first order, producing new strings instead of only
+passing through identity formats added 46,575 terminal objects and
+17.1 million deliveries to readers. Grouping kept the observable
+image summaries of the eager experiment, including absent names
+and cause counts. It also kept the original projection for open
+operands. Expanding all possible member names on an open receiver
+reached 5.12 GiB of process RSS in a separate experiment that we
+stopped.
+
+Each input ran in four pairs of fresh processes, twice per work
+order with the starting binary reversed. The control is the preceding
+allocation and delivery change. The table reports median wall time
+and highest allocator peak. All eight pairs were slower with the
+additional coverage. This is a correctness improvement with a measured
+discovery cost on the shared host.
+
+| Input | Seconds before / after | MiB before / after | Import causes before / after |
+| --- | ---: | ---: | ---: |
+| functools | 3.059 / 3.342 | 660.49 / 665.40 | 387,591 / 379,017 |
+| SQLGlot | 4.864 / 5.121 | 907.23 / 914.03 | 534,390 / 517,156 |
+
+The full comparisons still agree across work orders on modules,
+providers, requests, live bodies, causes, reads, writers and native
+roots. More exact strings also reach unrelated calls through shared
+values. The absent-name counts rose from 1,329 to 2,390 and from
+1,393 to 4,487 respectively. Some are message text. Measure request
+provenance and the cost of constructing unused spellings before
+increasing the precision of more producers.
+
+The next SQLGlot proof must follow the argument through splitting,
+unpacking and stripping into the dynamic import. Keep the actual
+request trace and require all eight providers on the unchanged
+driver. Seven of nine separate stress probes still miss at least one
+requested leaf, including repeated fields, mixed inputs, specifications
+and recursive formatting. An unresolved site identifies the gap.
+It does not establish provider coverage.
 
 ## Call operands and provider demand (HF-981, 2026-12-27)
 

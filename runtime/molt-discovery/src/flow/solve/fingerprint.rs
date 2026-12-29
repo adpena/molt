@@ -105,8 +105,9 @@ impl Keys<'_, '_> {
             Kind::Star | Kind::Any => 0,
             Kind::Constant => {
                 let value = &solver.scalars[a as usize];
-                mix(&(value.type_name(), Literal(value.clone())))
+                mix(&(value.type_name(), Literal(value.clone()), b))
             }
+            Kind::Text => self.value(a),
             Kind::Module => mix(&self.module(a)),
             Kind::Function | Kind::Finder => {
                 let row = &solver.functions[a as usize];
@@ -232,6 +233,8 @@ impl Keys<'_, '_> {
             D::Waiter(object) => (14, self.object(object), 0, 0),
             D::Namespace(object) => (15, self.object(object), 0, 0),
             D::Raw(object, name) => (16, self.object(object), mix(&self.text(name)), 0),
+            D::Spellings(dst) => (35, self.value(dst), 0, 0),
+            D::Converted(dst) => (34, self.value(dst), 0, 0),
             D::Element(value) => (17, self.value(value), 0, 0),
             D::Entries(value, frame) => (18, self.value(value), self.frame(frame), 0),
             D::Sliced(key, dst) => (19, self.value(key), self.value(dst), 0),
@@ -336,11 +339,14 @@ impl Solver<'_> {
             if self.sets.is_empty(root) {
                 continue;
             }
-            if let Some(
-                Maker::Derived(_) | Maker::Lookup(..) | Maker::Special(..) | Maker::Only(_),
-            ) = keys.makers.get(&value)
-            {
-                continue;
+            match keys.makers.get(&value) {
+                // A text group has a stable field identity. Include the
+                // payload too, even if all of its readers are open.
+                Some(Maker::Derived(Derived::Spellings(_))) => {}
+                Some(
+                    Maker::Derived(_) | Maker::Lookup(..) | Maker::Special(..) | Maker::Only(_),
+                ) => continue,
+                _ => {}
             }
             let key = keys.value(value);
             if key == 0 {

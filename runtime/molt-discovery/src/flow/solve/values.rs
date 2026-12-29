@@ -189,16 +189,23 @@ impl Solver<'_> {
     }
 
     pub(super) fn watch(&mut self, value: u32, constraint: Constraint) -> Given {
-        let given = Given::to(constraint.result().unwrap_or(self.void));
         let value = self.find(value);
         let (index, fresh) = self.constraints.insert_full((value, constraint));
         let id = u32::try_from(index).expect("watcher ID overflow");
         self.requester(id);
         if !fresh {
-            return given;
+            return Given::to(constraint.result().unwrap_or(self.void));
         }
         self.constraint_cause.push(self.now);
         self.done.push(0);
+        self.subscribe(value, id)
+    }
+
+    /// Connect another source of deltas to an existing reader. The reader
+    /// keeps its receiver, effect site, and history across every subscription.
+    pub(super) fn subscribe(&mut self, value: u32, id: u32) -> Given {
+        let constraint = self.constraints[id as usize].1;
+        let given = Given::to(constraint.result().unwrap_or(self.void));
         self.links.push((id, self.watchers[value as usize]));
         self.watchers[value as usize] = self.links.len() as u32 - 1;
         // The queued delta reaches the new watcher; give it the rest now.
@@ -212,11 +219,11 @@ impl Solver<'_> {
                 Constraint::First { .. } | Constraint::Resume { .. } | Constraint::Keyword { .. }
             )
         {
-            self.missed.push((value, [Vec::new(), vec![id]], seen));
+            self.missed.push(([Vec::new(), vec![id]], seen));
             return given;
         }
         sets::members(&seen, &mut members);
-        self.feed(value, id, &seen, &members);
+        self.feed(id, &seen, &members);
         given
     }
 
@@ -303,7 +310,7 @@ impl Solver<'_> {
     /// Give the edges and the constraints of one side of a merge what only
     /// the other side saw.
     pub(super) fn catch_up(&mut self) -> bool {
-        let Some((value, [edges, watchers], news)) = self.missed.pop() else {
+        let Some(([edges, watchers], news)) = self.missed.pop() else {
             return false;
         };
         for target in edges {
@@ -315,21 +322,20 @@ impl Solver<'_> {
         let mut members = Vec::new();
         sets::members(&news, &mut members);
         for constraint in watchers {
-            self.feed(value, constraint, &news, &members);
+            self.feed(constraint, &news, &members);
         }
         true
     }
 
-    /// Give `members`, which are the objects of `chunks`, to a constraint
-    /// of `value`.
-    pub(super) fn feed(&mut self, value: u32, id: u32, chunks: &[Chunk], members: &[u32]) {
-        // A queued catch-up can outlive a second merge of its receiver.
-        let value = self.find(value);
+    /// Project each delivery against the reader's current receiver. Its
+    /// spellings can arrive from a private row that stays closed even when
+    /// a merge has opened the value that the operation actually reads.
+    pub(super) fn feed(&mut self, id: u32, chunks: &[Chunk], members: &[u32]) {
+        let (receiver, constraint) = self.constraints[id as usize];
+        let value = self.find(receiver);
         self.fed += members.len() as u64;
         let open = self.sets.full(value).is_open()
             && ![self.root(self.held_values), self.root(self.allocated)].contains(&value);
-        // A transfer may register another watcher and move the index.
-        let (_, constraint) = self.constraints[id as usize];
         let bind = match constraint {
             Constraint::Bind { dst, .. } => Some(dst),
             _ => None,
@@ -390,7 +396,7 @@ impl Solver<'_> {
                 self.list(self.edges[keep as usize]).collect(),
                 self.list(self.watchers[keep as usize]).collect(),
             ];
-            self.missed.push((keep, news, of_gone));
+            self.missed.push((news, of_gone));
         }
         if !of_keep.is_empty() {
             let news = [0, 1].map(|side: usize| {
@@ -398,7 +404,7 @@ impl Solver<'_> {
                     .map(|&at| self.links[at as usize].0)
                     .collect()
             });
-            self.missed.push((keep, news, of_keep));
+            self.missed.push((news, of_keep));
         }
         let [edges, watchers] = lists;
         for at in edges {

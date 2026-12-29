@@ -65,6 +65,7 @@ impl Flow {
 pub enum ResultKind {
     Object,
     Constant,
+    Format,
     Any,
     Open,
     Copy,
@@ -122,6 +123,7 @@ impl Solver<'_> {
                     let (kind, dst, ran) = match extent.ops[at] {
                         Op::Object { dst, .. } => (K::Object, dst, true),
                         Op::Constant { dst, .. } => (K::Constant, dst, true),
+                        Op::Format { src, dst, .. } => (K::Format, dst, present(src)),
                         Op::Any { dst } => (K::Any, dst, true),
                         Op::Open { dst } => (K::Open, dst, true),
                         Op::Caught { dst } => (K::Caught, dst, true),
@@ -312,16 +314,18 @@ impl Solver<'_> {
         let package = self.cells.get(&(module.object, self.words.package));
         package.is_some_and(|&package| {
             !self.nothing(package)
-                && self.all(package, |object| match self.text_of(object) {
-                    Some(package) => package_relative_name(&package, level as usize, tail)
-                        .is_none_or(|full| raises(&full)),
-                    None => {
-                        self.kind[object as usize] == Kind::Constant
-                            && !matches!(
-                                self.scalars[self.a[object as usize] as usize],
-                                Scalar::None
-                            )
-                    }
+                && self.all(package, |object| {
+                    self.all_spellings(object, |object| match self.text_of(object) {
+                        Some(package) => package_relative_name(&package, level as usize, tail)
+                            .is_none_or(|full| raises(&full)),
+                        None => {
+                            self.kind[object as usize] == Kind::Constant
+                                && !matches!(
+                                    self.scalars[self.a[object as usize] as usize],
+                                    Scalar::None
+                                )
+                        }
+                    })
                 })
         })
     }
@@ -352,9 +356,11 @@ impl Solver<'_> {
         match self.kind[object as usize] {
             Kind::Container => self.empty(object),
             Kind::Space => self.all(key, |key| {
-                self.text_of(key).is_some_and(|text| {
-                    let name = self.names.find(&text);
-                    name.is_some_and(|name| self.unbound(self.a[object as usize], name))
+                self.all_spellings(key, |key| {
+                    self.text_of(key).is_some_and(|text| {
+                        let name = self.names.find(&text);
+                        name.is_some_and(|name| self.unbound(self.a[object as usize], name))
+                    })
                 })
             }),
             Kind::Instance => self.no_slot(object, self.words.getitem, DEPTH),

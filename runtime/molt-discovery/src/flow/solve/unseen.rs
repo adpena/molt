@@ -89,7 +89,7 @@ impl Solver<'_> {
         let kind = self.kind[object as usize];
         if !matches!(
             kind,
-            Kind::Star | Kind::Any | Kind::Constant | Kind::Instance
+            Kind::Star | Kind::Any | Kind::Constant | Kind::Text | Kind::Instance
         ) {
             let owner = self.native_type(object);
             if self.native_dispatch.publish(OriginId(owner)) {
@@ -97,7 +97,7 @@ impl Solver<'_> {
             }
         }
         match kind {
-            Kind::Star | Kind::Any | Kind::Finder | Kind::Constant => {}
+            Kind::Star | Kind::Any | Kind::Finder | Kind::Constant | Kind::Text => {}
             Kind::Module => {
                 self.annotate(object);
                 self.hold_cells(object);
@@ -364,7 +364,7 @@ impl Solver<'_> {
                 // arguments. What they reach can be in a container, so then
                 // the result of this operation can be the open one too. The
                 // container that all operations share stays closed.
-                Kind::Constant | Kind::Any => {
+                Kind::Constant | Kind::Text | Kind::Any => {
                     let made = self.unique(Kind::Container, self.words.result, native);
                     let cell = self.cell(made, self.words.rest);
                     self.add(cell, ANY);
@@ -797,7 +797,10 @@ impl Solver<'_> {
                 this.native(native, receiver, arguments, dst, from);
             } else {
                 let constant = receiver != NONE
-                    && matches!(this.kind[receiver as usize], Kind::Constant | Kind::Any);
+                    && matches!(
+                        this.kind[receiver as usize],
+                        Kind::Constant | Kind::Text | Kind::Any
+                    );
                 let receiver = if constant { ANY } else { receiver };
                 let method = this.unique(Kind::Native, native, receiver);
                 this.add(dst, method);
@@ -826,6 +829,7 @@ impl Solver<'_> {
             Kind::Super => self.words.super_,
             Kind::Any => self.words.constant,
             Kind::Container => self.a[object as usize],
+            Kind::Text => self.words.string,
             Kind::Constant => self.texts_type(self.a[object as usize]),
             Kind::Native if self.native_types.contains(&self.a[object as usize]) => {
                 self.words.type_

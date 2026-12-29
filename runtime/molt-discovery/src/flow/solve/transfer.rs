@@ -97,12 +97,9 @@ impl Solver<'_> {
         use Projection::{Absorbed, Transfer};
         let kind = self.kind[object as usize];
         match (kind, row) {
-            (Kind::Constant, r)
-                if r.links() || matches!(r, C::Level { .. } | C::Find { .. } | C::Key { .. }) =>
-            {
-                Transfer
-            }
-            (_, C::ImportArgument { .. })
+            (Kind::Constant | Kind::Text, r)
+                if r.text_use() == TextUse::Always || matches!(r, C::Level { .. }) => Transfer,
+            (_, C::Format { .. } | C::ImportArgument { .. })
             | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
             | (_, C::Super { .. } | C::SuperOf { .. })
             | (Kind::Class | Kind::Native, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
@@ -197,6 +194,12 @@ impl Solver<'_> {
                 Projection::Absorbed
             ) {
             Flow::Before
+        } else if self.kind[object as usize] == Kind::Text
+            && constraint.text_use() != TextUse::Object
+        {
+            // Register under the original requester. Existing members replay
+            // once, and later spellings reach every interested operation.
+            self.subscribe(self.b[object as usize], id).into()
         } else {
             self.transfer(constraint, object);
             self.apply_one(id, constraint, object)
@@ -219,6 +222,15 @@ impl Solver<'_> {
         let kind = self.kind[object as usize];
         let (a, b) = (self.a[object as usize], self.b[object as usize]);
         match constraint {
+            Constraint::Format {
+                fragments,
+                conversion,
+                dst,
+                from,
+            } => self
+                .format_field(object, fragments, conversion, from, dst)
+                .unwrap_or_else(|| self.add(dst, ANY))
+                .into(),
             Constraint::Member {
                 target,
                 access,
@@ -483,7 +495,7 @@ impl Solver<'_> {
                         .into()
                 }
                 // The names of a mapping, or the parts of a constant.
-                Kind::Space | Kind::Constant | Kind::Any => self.add(dst, ANY).into(),
+                Kind::Space | Kind::Constant | Kind::Text | Kind::Any => self.add(dst, ANY).into(),
                 Kind::Container => {
                     let contents = self.contents(object);
                     self.edge(contents, dst, LOAD).into()
@@ -547,7 +559,9 @@ impl Solver<'_> {
                 let flow = match operator {
                     Operator::Is { .. } => Flow::Effect,
                     // `Truth` has the rule for two constants.
-                    Operator::Compare { .. } if matches!(kind, Kind::Constant | Kind::Any) => {
+                    Operator::Compare { .. }
+                        if matches!(kind, Kind::Constant | Kind::Text | Kind::Any) =>
+                    {
                         Flow::Effect
                     }
                     Operator::Compare { forward, .. } => {
@@ -592,7 +606,7 @@ impl Solver<'_> {
                 dst,
                 from,
             } => {
-                if compare && matches!(kind, Kind::Constant | Kind::Any) {
+                if compare && matches!(kind, Kind::Constant | Kind::Text | Kind::Any) {
                     self.typed = true;
                     return Flow::Effect;
                 }
@@ -739,7 +753,7 @@ impl Solver<'_> {
                     self.add(dst, object);
                 } else if matches!(
                     kind,
-                    Kind::Constant | Kind::Module | Kind::Space | Kind::Finder
+                    Kind::Constant | Kind::Text | Kind::Module | Kind::Space | Kind::Finder
                 ) || kind == Kind::Native && self.identity(a).is_some_and(import_operand)
                     || kind == Kind::Function && self.functions[a as usize].import.is_some()
                 {
@@ -825,7 +839,7 @@ impl Solver<'_> {
                 if truth != Some(true) {
                     self.enter(other);
                 }
-                if truth.is_none() && !matches!(kind, Kind::Constant | Kind::Any) {
+                if truth.is_none() && !matches!(kind, Kind::Constant | Kind::Text | Kind::Any) {
                     let void = self.void;
                     let mut typed = true;
                     for name in [self.words.bool_, self.words.len] {
@@ -1365,7 +1379,7 @@ impl Solver<'_> {
                 Flow::Effect
             }
             Constraint::Reached { dst } => {
-                if !matches!(kind, Kind::Constant | Kind::Any) {
+                if !matches!(kind, Kind::Constant | Kind::Text | Kind::Any) {
                     let made = self.unique(Kind::Container, self.words.result, NONE);
                     let cell = self.cell(made, self.words.rest);
                     self.open(cell);
@@ -1652,7 +1666,12 @@ impl Solver<'_> {
                 let owner = if is_type { a } else { self.words.native };
                 self.member_result(owner, name, NONE, MemberUse::Read, dst, from)
             }
-            Kind::Any | Kind::Constant | Kind::Container | Kind::Space | Kind::Names => {
+            Kind::Any
+            | Kind::Constant
+            | Kind::Text
+            | Kind::Container
+            | Kind::Space
+            | Kind::Names => {
                 let owner = self.native_type(object);
                 self.member_result(owner, name, object, MemberUse::Read, dst, from)
             }
@@ -1706,9 +1725,154 @@ impl Solver<'_> {
         self.call(every, rows, dst, from)
     }
 
+    /// Exact builtin scalars with an empty spec have no Python callback.
+    /// This proof comes from the scalar, never from a missing catalog row.
+    /// Preserve registered runtime providers even if the result widens.
+    fn scalar_format_protocol(
+        &mut self,
+        object: u32,
+        conversion: ConversionFlag,
+        from: u32,
+    ) -> bool {
+        let owner = self.native_type(object);
+        let converted = match conversion {
+            ConversionFlag::None => owner,
+            _ => self.words.string,
+        };
+        let mut pure = true;
+        let repr = matches!(conversion, ConversionFlag::Repr | ConversionFlag::Ascii);
+        for (ty, name, required) in [
+            (converted, self.words.format, true),
+            (owner, self.words.str_, !repr),
+            (owner, self.words.repr, repr || owner != self.words.string),
+        ] {
+            if !required {
+                continue;
+            }
+            if let Some(&read) = self.natives.get(&(ty, name)) {
+                let native = self.member_name(read, name);
+                match read {
+                    NativeRead::Method(_) => self.reach(native),
+                    NativeRead::Descriptor(_) => {
+                        // A converted string can have a different type from
+                        // the operand. Run the descriptor with that uncertainty.
+                        let receiver = if ty == owner { object } else { ANY };
+                        self.native(native, receiver, Run::default(), self.void, from);
+                        pure = false;
+                    }
+                }
+            }
+        }
+        pure
+    }
+
+    /// A conversion may return a str subclass with its own __format__.
+    /// Follow that result, keeping the requesting field as the effect site.
+    fn format_effects(&mut self, object: u32, conversion: ConversionFlag, from: u32, field: u32) {
+        let dst = if conversion == ConversionFlag::None {
+            let spec = self.pass(&[(Pass::Positional, self.unknown)]);
+            self.slot(object, self.words.format, spec, self.void, from);
+            self.void
+        } else {
+            let (converted, new) = self.derive(Derived::Converted(field));
+            if new {
+                self.watch(
+                    converted,
+                    Constraint::Format {
+                        fragments: None,
+                        conversion: ConversionFlag::None,
+                        dst: self.void,
+                        from,
+                    },
+                );
+            }
+            converted
+        };
+        // Default formatting can delegate to str and object.__str__ to repr.
+        if matches!(conversion, ConversionFlag::None | ConversionFlag::Str) {
+            self.slot(object, self.words.str_, Run::default(), dst, from);
+        }
+        self.slot(object, self.words.repr, Run::default(), dst, from);
+    }
+
+    fn format_field(
+        &mut self,
+        object: u32,
+        fragments: Option<[u32; 2]>,
+        conversion: ConversionFlag,
+        from: u32,
+        dst: u32,
+    ) -> Option<Given> {
+        use crate::facts::text::{formatted_text, joined_text};
+        let at = object as usize;
+        let scalar = self.a[at] as usize;
+        let Some([prefix, suffix]) = fragments.filter(|_| match self.kind[at] {
+            Kind::Text => true,
+            Kind::Constant => matches!(
+                self.scalars[scalar],
+                Scalar::Str(_) | Scalar::Int(_) | Scalar::Bool(_) | Scalar::None
+            ),
+            _ => false,
+        }) else {
+            self.format_effects(object, conversion, from, dst);
+            return None;
+        };
+        if !self.scalar_format_protocol(object, conversion, from) {
+            return None;
+        }
+        let fragment = |index: u32| match &self.scalars[index as usize] {
+            Scalar::Str(text) => text,
+            _ => unreachable!("format fragments are strings"),
+        };
+        let (before, after) = (fragment(prefix), fragment(suffix));
+        let identity = before.is_empty() && after.is_empty();
+        if self.kind[at] == Kind::Text || self.b[at] == ScalarOrigin::Terminal as u32 {
+            return (identity && matches!(conversion, ConversionFlag::None | ConversionFlag::Str))
+                .then(|| self.add(dst, object));
+        }
+        let value = &self.scalars[scalar];
+        let field = formatted_text(value, conversion, &mut |_| true)?;
+        if identity {
+            return Some(match field {
+                std::borrow::Cow::Borrowed(_) => self.add(dst, object),
+                std::borrow::Cow::Owned(text) => self.group_text(dst, text),
+            });
+        }
+        let text = joined_text([before, &field, after].into_iter().map(Some), &mut |_| true)?;
+        Some(self.group_text(dst, text))
+    }
+
+    /// The field's public value carries a single string group. The private
+    /// row grows monotonically. Its members are payloads, never independent
+    /// heap allocations or inputs to a second text-producing operation.
+    fn group_text(&mut self, field: u32, text: PythonString) -> Given {
+        let terminal = self.terminal_text(text);
+        let (members, fresh) = self.derive(Derived::Spellings(field));
+        self.join(members, &[sets::singleton(terminal)]);
+        if !fresh {
+            return Given::to(field);
+        }
+        let group = self.object(Kind::Text, field, members);
+        self.add(field, group)
+    }
+
+    /// Read the final payload without installing a live subscription.
+    pub(super) fn all_spellings(&self, object: u32, mut proof: impl FnMut(u32) -> bool) -> bool {
+        if self.kind[object as usize] != Kind::Text {
+            return proof(object);
+        }
+        let mut members = Vec::new();
+        self.sets
+            .full(self.b[object as usize])
+            .members(&mut members);
+        members.into_iter().all(proof)
+    }
+
     pub(super) fn name_value(&mut self, name: u32) -> u32 {
         let text = self.names.text(name).to_owned();
-        let scalar = self.scalar(Scalar::Str(text.as_str().into()));
+        // A reflected key can be the output of a previous transformation.
+        // Passing through Names must never renew its source capability.
+        let scalar = self.terminal_text(text.into());
         self.only(scalar)
     }
 

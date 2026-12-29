@@ -327,6 +327,7 @@ impl Solver<'_> {
                 | Constraint::Resume { .. }
                 | Constraint::Iterate { .. }
                 | Constraint::Next { .. }
+                | Constraint::Format { .. }
                 | Constraint::Slot { .. }
                 | Constraint::Initializer { .. }
                 | Constraint::Call { .. }
@@ -371,6 +372,7 @@ impl Solver<'_> {
             | Kind::Names
             | Kind::Super
             | Kind::Constant
+            | Kind::Text
             | Kind::Any => (),
         }
     }
@@ -421,6 +423,7 @@ impl Solver<'_> {
             }
             Op::Test { src, .. }
             | Op::Raise { src }
+            | Op::Format { src, .. }
             | Op::Copy { src, .. }
             | Op::Contents { src, .. }
             | Op::Iterate { src, .. }

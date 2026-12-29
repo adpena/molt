@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 
-use ruff_python_ast::{CmpOp, UnaryOp};
+use crate::PythonString;
+use ruff_python_ast::{CmpOp, ConversionFlag, UnaryOp};
 
 use super::{Literal, NONE, Names};
 use crate::catalog_generated::SyntaxMember;
@@ -107,6 +108,14 @@ pub enum Op {
     Constant {
         dst: u32,
         value: u32,
+    },
+    /// Fixed prefix and suffix as local constants when the field stands
+    /// alone without a spec. Otherwise only its protocol effects are known.
+    Format {
+        src: u32,
+        fragments: Option<[u32; 2]>,
+        conversion: ConversionFlag,
+        dst: u32,
     },
     /// Some constant.
     Any {
@@ -1849,11 +1858,66 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    fn formatted(&mut self, value: u32) {
-        let unknown = self.any();
-        self.slot(value, "__format__", &[unknown]);
-        self.slot(value, "__str__", &[]);
-        self.slot(value, "__repr__", &[]);
+    fn formatted(
+        &mut self,
+        src: u32,
+        conversion: ConversionFlag,
+        fragments: Option<[u32; 2]>,
+    ) -> u32 {
+        let dst = self.value();
+        self.emit(Op::Format {
+            src,
+            fragments,
+            conversion,
+            dst,
+        });
+        dst
+    }
+
+    /// Classify before emitting effects. Several flowing fields would
+    /// require a relation between their values, not a Cartesian product.
+    fn joined_string(&mut self, parts: &[NodeId]) -> u32 {
+        let mut prefix = PythonString::new();
+        let mut suffix = PythonString::new();
+        let mut field = None;
+        for &part in parts {
+            match self.tree.node(part) {
+                Node::FormattedValue {
+                    value,
+                    conversion,
+                    format_spec: None,
+                } if field.is_none() => {
+                    field = Some((part, *value, *conversion));
+                    continue;
+                }
+                Node::Constant { value } => {
+                    if let Some(Scalar::Str(text)) = value.scalar() {
+                        let fragment = if field.is_none() {
+                            &mut prefix
+                        } else {
+                            &mut suffix
+                        };
+                        fragment.push_python_string(&text);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            for &part in parts {
+                self.expression(part);
+            }
+            return self.any();
+        }
+        let Some((part, value, conversion)) = field else {
+            return self.constant(Scalar::Str(prefix));
+        };
+        let saved = std::mem::replace(&mut self.at, part);
+        let src = self.expression(value);
+        let prefix = self.scalar(Scalar::Str(prefix));
+        let suffix = self.scalar(Scalar::Str(suffix));
+        let dst = self.formatted(src, conversion, Some([prefix, suffix]));
+        self.at = saved;
+        dst
     }
 
     fn materialize(&mut self, operand: Operand) -> u32 {
@@ -2083,19 +2147,17 @@ impl<'a> Builder<'a> {
                 self.call(callee, &rows)
             }
             Node::FormattedValue {
-                value, format_spec, ..
+                value,
+                format_spec,
+                conversion,
             } => {
                 let value = self.expression(*value);
                 if let Some(spec) = format_spec {
                     self.expression(*spec);
                 }
-                self.formatted(value);
-                self.any()
+                self.formatted(value, *conversion, None)
             }
-            Node::JoinedStr { values } => {
-                self.expressions(values.iter().copied());
-                self.any()
-            }
+            Node::JoinedStr { values } => self.joined_string(values),
             Node::Interpolation {
                 value,
                 text,
