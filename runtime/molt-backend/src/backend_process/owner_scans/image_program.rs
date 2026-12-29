@@ -55,7 +55,9 @@ use crate::backend_process::{
     BackendResources, BackendTarget, BackendTargetEmitRequest, NativeTargetOptions,
     emit_backend_target, read_bounded_request_bytes, stdin_request_limit_bytes,
 };
+use crate::backend_process::{ImageInput, protocol::read_daemon_request_bytes};
 use molt_backend::RuntimeCallableSymbols;
+use molt_ir::backend_product::LoadedBackendProduct;
 use tempfile::NamedTempFile;
 
 /// The name of the row that the application enters.
@@ -859,13 +861,17 @@ fn prepare(
     })
 }
 
+/// The destination is visible even if updating the optional object index failed.
+struct Published(io::Result<()>);
+
 fn publish(
     prepared: Prepared,
     search: &dyn ImageSearch,
     path: &Path,
     report: &mut Report,
     resources: &BackendResources,
-) -> io::Result<()> {
+    retained: Option<&LoadedBackendProduct>,
+) -> io::Result<Published> {
     let started = Instant::now();
     let mut staged = stage(path)?;
     let mut pending = None;
@@ -911,20 +917,31 @@ fn publish(
         report.refusals.push(Refusal::Changed(cause));
         return Err(io::Error::other("1 refusal gave no object"));
     }
+    if let Some(product) = retained {
+        product.verify_current().map_err(io::Error::other)?;
+    }
     staged
         .persist_noclobber(path)
         .map_err(|error| error.error)?;
-    if let Some((action, key)) = pending {
-        action.remember(key, report.shape)?;
-    }
+    let published =
+        Published(pending.map_or(Ok(()), |(action, key)| action.remember(key, report.shape)));
     report.publish_us = micros(started.elapsed());
     report.memory.push(memory("publish"));
-    Ok(())
+    Ok(published)
 }
 
-/// Admit, bind, seal and lower one program and publish its object.
-pub(crate) fn run_image(resources: &BackendResources) -> io::Result<()> {
-    let raw = read_bounded_request_bytes(io::stdin().lock(), stdin_request_limit_bytes(), "image")?;
+struct Attempt {
+    report: Report,
+    outcome: io::Result<Published>,
+}
+
+/// Each image owns its source revision and all intermediate state. Nothing
+/// from this request can answer a provider lookup in the next one.
+fn compile_image(
+    raw: Vec<u8>,
+    resources: &BackendResources,
+    retained: Option<&LoadedBackendProduct>,
+) -> io::Result<Attempt> {
     let request: Request = serde_json::from_slice(&raw)?;
     drop(raw);
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
@@ -1038,13 +1055,94 @@ pub(crate) fn run_image(resources: &BackendResources) -> io::Result<()> {
             let path = match &request.output {
                 ImageDestination::Object(path) | ImageDestination::Rows(path) => path,
             };
-            Ok(prepared
-                .and_then(|product| publish(product, &*search, path, &mut report, resources)))
+            Ok(prepared.and_then(|product| {
+                publish(product, &*search, path, &mut report, resources, retained)
+            }))
         })
         .map_err(io::Error::other)?;
-    drop(session);
-    let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &report)?;
-    writeln!(out)?;
-    outcome
+    Ok(Attempt { report, outcome })
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ImageReply {
+    Published {
+        report: Report,
+    },
+    PublishedWithError {
+        report: Report,
+        error: String,
+    },
+    Failed {
+        report: Option<Report>,
+        error: String,
+    },
+}
+
+impl From<io::Result<Attempt>> for ImageReply {
+    fn from(attempt: io::Result<Attempt>) -> Self {
+        let Attempt { report, outcome } = match attempt {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                return Self::Failed {
+                    report: None,
+                    error: error.to_string(),
+                };
+            }
+        };
+        match outcome {
+            Ok(Published(Ok(()))) => Self::Published { report },
+            Ok(Published(Err(error))) => Self::PublishedWithError {
+                report,
+                error: error.to_string(),
+            },
+            Err(error) => Self::Failed {
+                report: Some(report),
+                error: error.to_string(),
+            },
+        }
+    }
+}
+
+/// The build owner can retain one verified compiler, never an admitted
+/// application. Stream errors end the session. Ordinary refusals end one frame.
+pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> io::Result<()> {
+    let limit = stdin_request_limit_bytes();
+    let mut reader = io::stdin().lock();
+    if input == ImageInput::Once {
+        let raw = read_bounded_request_bytes(&mut reader, limit, "image")?;
+        let attempt = compile_image(raw, &resources, None)?;
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &attempt.report)?;
+        writeln!(out)?;
+        return attempt.outcome?.0;
+    }
+
+    loop {
+        let raw = read_daemon_request_bytes(&mut reader, limit)?;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        if !raw.ends_with(b"\n") {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "unterminated image request",
+            ));
+        }
+        let product = resources
+            .product
+            .loaded()
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("cannot establish image compiler identity"))?;
+
+        let reply = ImageReply::from(compile_image(raw, &resources, Some(&product)));
+        product.verify_current().map_err(io::Error::other)?;
+        std::sync::Arc::get_mut(&mut resources.environment)
+            .ok_or_else(|| io::Error::other("image environment still in use"))?
+            .begin_invocation();
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &reply)?;
+        writeln!(out)?;
+        out.flush()?;
+    }
 }
