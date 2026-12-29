@@ -17,7 +17,7 @@ def _selected(entry: Path) -> set[str]:
         _DEFAULT_TARGET_PYTHON_VERSION,
         entry,
         [("program", entry.parent), ("stdlib", _stdlib_root_path())],
-    )
+    ).filesystem
     assert graph is not None
     return set(graph.module_names)
 
@@ -41,7 +41,7 @@ def test_constructor_entries_survive_only_attributed_stores(tmp_path: Path) -> N
     )
     graph = discover_filesystem(
         _DEFAULT_TARGET_PYTHON_VERSION, entry, [("program", entry.parent)]
-    )
+    ).filesystem
     assert graph is not None
     slot = graph.entries[0].module
     assert slot is not None

@@ -8,7 +8,11 @@ from tests.application_entry_support import (
     fixture_application_entries,
 )
 
-from molt.backend_protocol_generated import LeaseJobSource, ProbeJobSource
+from molt.backend_protocol_generated import (
+    LeaseJobSource,
+    ProbeJobSource,
+    ProgramLoweringPlan,
+)
 from molt.compiler_analysis.python_function_kind import FunctionKind
 
 from tests.source_declaration_support import module_function
@@ -11427,6 +11431,54 @@ def test_frontend_lowering_cache_summary_attests_hits_and_relowered_work() -> No
             "lowering cache: 2/3 hits (hit_rate=0.667), "
             "2.000000s reused / 0.500000s re-lowered"
         ),
+    }
+
+
+@pytest.fixture
+def import_schedule(
+    tmp_path: Path, host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer
+) -> ProgramLoweringPlan:
+    """One repeated import, a transitive dependency and an independent sibling."""
+    entry = tmp_path / "main.py"
+    entry.write_bytes(b"import alpha\nimport beta\nimport alpha\n")
+    (tmp_path / "alpha.py").write_bytes(b"import leaf\n")
+    (tmp_path / "beta.py").touch()
+    (tmp_path / "leaf.py").touch()
+    plan = cli_module_graph.discover_filesystem(
+        _DEFAULT_TARGET_PYTHON_VERSION, entry, [("program", tmp_path)]
+    ).lowering
+    assert plan is not None
+    return plan
+
+
+def test_reverse_module_dependencies_maps_dependents_once(
+    import_schedule: ProgramLoweringPlan,
+) -> None:
+    # For each provider edit the consumer now observes the transitive closure.
+    plan = import_schedule
+    assert plan.dependency_edges == 3
+    dependents: dict[str, list[str]] = {name: [] for name in plan.closure_names}
+    for job in plan.modules:
+        for slot in plan.closures[job.closure].modules:
+            provider = plan.closure_names[slot]
+            if provider != job.name:
+                dependents[provider].append(job.name)
+    assert {k: sorted(v) for k, v in dependents.items()} == {
+        "alpha": ["main"],
+        "beta": ["main"],
+        "leaf": ["alpha", "main"],
+        "main": [],
+    }
+
+
+def test_build_frontend_module_costs_precomputes_source_and_dep_costs(
+    import_schedule: ProgramLoweringPlan,
+) -> None:
+    assert {job.name: job.cost for job in import_schedule.modules} == {
+        "main": 38 + 2 * 512,
+        "alpha": 12 + 512,
+        "beta": 1,
+        "leaf": 1,
     }
 
 

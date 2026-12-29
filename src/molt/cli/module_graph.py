@@ -24,7 +24,6 @@ from molt._python_release_generated import CPYTHON_C_MODULES, CPYTHON_RELEASES
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
-    ProgramFilesystemResult,
     ProgramFixedProvider,
     ProgramImportRedirects,
     ProgramImportWriter,
@@ -33,6 +32,7 @@ from molt.backend_protocol_generated import (
     ProgramNamespacePremise,
     ProgramNativeSupport,
     ProgramRefusedSource,
+    ProgramRevisionResponse,
     ProgramRoot,
     ProgramRootKind,
     ProgramRootPath,
@@ -587,7 +587,7 @@ def discover_filesystem(
     target: TargetPythonVersion,
     entry: Path | tuple[str, ...],
     roots: list[tuple[ProgramRootKind, Path]],
-) -> ProgramFilesystemResult | None:
+) -> ProgramRevisionResponse:
     """Resolve an ordered provider probe or entry with explicit search roots."""
     from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
     from molt.cli.syntax_facts import default_syntax_facts_table
@@ -634,10 +634,9 @@ def discover_filesystem(
         assessments=(),
     )
     table = default_syntax_facts_table()
-    result = table.discover_program(
+    return table.discover_program(
         target, None, request, lambda row: _assess_source(row, target)
     )
-    return result.filesystem
 
 
 def _diagnostic_authority(target_python: TargetPythonVersion) -> tuple[int, ...]:
