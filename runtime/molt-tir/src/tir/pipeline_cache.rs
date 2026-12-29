@@ -544,6 +544,21 @@ impl CompileThreadPools {
         self.pool(tir_optimization_cpu_thread_limit(environment))
     }
 
+    /// Run independent work at the admitted memory and CPU width. A
+    /// singleton never creates a pool. Preserve input order in either case.
+    pub fn map_admitted<T: Sync, O: Send>(
+        &self,
+        plan: TirOptimizationResourcePlan,
+        items: &[T],
+        work: impl Fn(&T) -> O + Sync + Send,
+    ) -> Vec<O> {
+        if plan.threads <= 1 || items.len() <= 1 {
+            return items.iter().map(work).collect();
+        }
+        self.pool(plan.threads)
+            .install(|| items.par_iter().map(work).collect())
+    }
+
     /// Map independently on the owner's compiler pool, keeping input order.
     /// A blocking item holds one slot of the current request's CPU limit.
     pub fn map<I, O>(
