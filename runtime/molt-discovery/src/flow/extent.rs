@@ -98,6 +98,57 @@ pub enum FromSource {
     Inert,
 }
 
+/// One unpack reserves its results contiguously, then the imprecise
+/// iterator output and, if starred, a distinct middle payload. Only
+/// the result run is mandatory. An empty middle is a valid list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Unpack {
+    pub outputs: Run,
+    pub star: Option<Starred>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Starred {
+    pub position: u32,
+    pub list: u32,
+}
+
+impl Unpack {
+    pub(super) fn element(self) -> u32 {
+        self.outputs.start + self.outputs.length
+    }
+
+    pub(super) fn target(self, position: u32) -> u32 {
+        if self.star.is_some_and(|s| s.position == position) {
+            self.element() + 1
+        } else {
+            self.outputs.start + position
+        }
+    }
+
+    pub(super) fn accepts(self, length: u32) -> bool {
+        match self.star {
+            Some(_) => length >= self.outputs.length - 1,
+            None => length == self.outputs.length,
+        }
+    }
+
+    /// Map an operand of an admitted sequence to the corresponding
+    /// destination. The suffix is numbered from the right.
+    pub(super) fn destination(self, index: u32, length: u32) -> u32 {
+        debug_assert!(self.accepts(length) && index < length);
+        let position = match self.star {
+            Some(star) if index >= star.position => {
+                let remaining = length - index;
+                star.position
+                    .max(self.outputs.length.saturating_sub(remaining))
+            }
+            _ => index,
+        };
+        self.target(position)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     /// A site of this source makes its object.
@@ -175,6 +226,10 @@ pub enum Op {
     Contents {
         src: u32,
         dst: u32,
+    },
+    Unpack {
+        src: u32,
+        plan: Unpack,
     },
     Iterate {
         src: u32,
@@ -393,6 +448,7 @@ pub enum ResultKind {
     Item,
     Contents,
     Iterate,
+    Unpack,
     Slot,
     Call,
     Import,
@@ -414,9 +470,10 @@ pub(super) enum Inputs {
 
 impl Op {
     /// One producer description for return paths and final result checks.
-    pub(super) fn result(self) -> Option<(ResultKind, u32, Inputs)> {
+    pub(super) fn result(self) -> Option<(ResultKind, Run, Inputs)> {
         use ResultKind as K;
-        Some(match self {
+        let (kind, dst, inputs) = match self {
+            Op::Unpack { src, plan } => return Some((K::Unpack, plan.outputs, Inputs::One(src))),
             Op::Object { dst, .. } => (K::Object, dst, Inputs::None),
             Op::Constant { dst, .. } => (K::Constant, dst, Inputs::None),
             Op::Format { src, dst, .. } => (K::Format, dst, Inputs::One(src)),
@@ -458,7 +515,15 @@ impl Op {
             | Op::ImportStar { .. }
             | Op::Test { .. }
             | Op::Raise { .. } => return None,
-        })
+        };
+        Some((
+            kind,
+            Run {
+                start: dst,
+                length: 1,
+            },
+            inputs,
+        ))
     }
 
     /// Only these transfers distribute over a union of argument values.
@@ -506,8 +571,10 @@ impl Extent {
             }
         }
         for (at, &op) in self.ops.iter().enumerate() {
-            if let Some((_, dst, _)) = op.result() {
-                producers[dst as usize].record(Producer::Operation(at as u32));
+            if let Some((_, outputs, _)) = op.result() {
+                for dst in outputs.range() {
+                    producers[dst].record(Producer::Operation(at as u32));
+                }
             }
         }
         for f in &mut self.functions {
@@ -726,6 +793,13 @@ impl<'a> Builder<'a> {
     }
 
     fn allocate_container(&mut self, kind: &str, parts: &[u32], site: fn(u32, Run) -> Site) -> u32 {
+        let object = self.container_site(kind, parts, site);
+        let dst = self.value();
+        self.emit(Op::Object { dst, object });
+        dst
+    }
+
+    fn container_site(&mut self, kind: &str, parts: &[u32], site: fn(u32, Run) -> Site) -> u32 {
         let kind = self.names.id(kind);
         // Construction stores directly into fresh storage. Key protocols
         // for sets and mappings are modeled at their own expression sites.
@@ -734,10 +808,7 @@ impl<'a> Builder<'a> {
             length: parts.len() as u32,
         };
         self.out.elements.extend_from_slice(parts);
-        let object = self.site(site(kind, initial));
-        let dst = self.value();
-        self.emit(Op::Object { dst, object });
-        dst
+        self.site(site(kind, initial))
     }
 
     fn any(&mut self) -> u32 {
@@ -936,10 +1007,34 @@ impl<'a> Builder<'a> {
                 self.assign(*value, packed);
             }
             Node::List { elts, .. } | Node::Tuple { elts, .. } => {
-                let dst = self.value();
-                self.emit(Op::Iterate { src, dst });
-                for &element in elts {
-                    self.assign(element, dst);
+                let outputs = Run {
+                    start: self.out.values,
+                    length: elts.len() as u32,
+                };
+                for _ in elts {
+                    self.value();
+                }
+                // One shared result for alternatives that require iteration.
+                self.value();
+                let star = elts
+                    .iter()
+                    .position(|&id| matches!(self.tree.node(id), Node::Starred { .. }))
+                    .map(|position| {
+                        let middle = self.value();
+                        let list = self.container_site("list", &[middle], Site::Container);
+                        Starred {
+                            position: position as u32,
+                            list,
+                        }
+                    });
+                let plan = Unpack { outputs, star };
+                self.emit(Op::Unpack { src, plan });
+                for (index, &element) in elts.iter().enumerate() {
+                    let target = match self.tree.node(element) {
+                        Node::Starred { value, .. } => *value,
+                        _ => element,
+                    };
+                    self.assign(target, outputs.start + index as u32);
                 }
             }
             other => {

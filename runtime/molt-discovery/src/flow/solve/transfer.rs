@@ -156,18 +156,15 @@ impl Solver<'_> {
                 Transfer
             }
             (Kind::Container, C::First { .. } | C::Resume { .. } | C::Keyword { .. }) => Transfer,
-            (Kind::Container, C::Iterate { dst, .. }) => {
-                // The opaque arm already covers later writes. Keep the
-                // display operands on this allocation only.
-                if let Some((module, site)) = self.display(object)
-                    && let Some(initial) = site.initial()
-                {
-                    let offset = self.modules[module].value;
-                    for i in initial.range() {
-                        let src = self.modules[module].extent.elements[i];
-                        self.edge(offset + src, dst, LOAD);
-                    }
+            (Kind::Container, C::Unpack { plan, from }) => {
+                if !self.unpack_tuple(object, plan, from, true) {
+                    self.project_initial(object, plan.element());
+                    self.publish_middle(plan, from);
                 }
+                Absorbed
+            }
+            (Kind::Container, C::Iterate { dst, .. }) => {
+                self.project_initial(object, dst);
                 Absorbed
             }
             (Kind::Container, C::Contents { dst } | C::ExportSequence { dst }) => {
@@ -176,6 +173,89 @@ impl Solver<'_> {
                 Absorbed
             }
             _ => Absorbed,
+        }
+    }
+
+    /// The open arm accounts for unknown writes. Keep the initial
+    /// operands of this allocation separate from unrelated held cells.
+    fn project_initial(&mut self, object: u32, dst: u32) {
+        if let Some((module, site)) = self.display(object)
+            && let Some(initial) = site.initial()
+        {
+            let offset = self.modules[module].value;
+            for i in initial.range() {
+                let src = self.modules[module].extent.elements[i];
+                self.edge(offset + src, dst, LOAD);
+            }
+        }
+    }
+
+    /// A tuple display has immutable slots. Validate the complete
+    /// alternative before exposing any of them, including an empty pack.
+    fn unpack_tuple(
+        &mut self,
+        object: u32,
+        plan: extent::Unpack,
+        from: u32,
+        projected: bool,
+    ) -> bool {
+        let Some((module, Site::Tuple(_, initial))) = self.display(object) else {
+            return false;
+        };
+        if !projected {
+            self.contents(object);
+        }
+        if plan.accepts(initial.length) {
+            let base = self.modules[module].value;
+            for (position, i) in initial.range().enumerate() {
+                let src = base + self.modules[module].extent.elements[i];
+                self.edge(src, plan.destination(position as u32, initial.length), LOAD);
+            }
+            self.publish_middle(plan, from);
+        }
+        true
+    }
+
+    /// Keep the list's initial operand visible to projected reads.
+    fn publish_middle(&mut self, plan: extent::Unpack, from: u32) {
+        let Some(star) = plan.star else {
+            return;
+        };
+        if self
+            .displays
+            .insert(star.list, self.frame_module[from as usize])
+            .is_none()
+        {
+            let elements = self.cell(star.list, self.words.rest);
+            self.edge(plan.target(star.position), elements, STORE);
+            self.make(star.list, from);
+            self.add(plan.outputs.start + star.position, star.list);
+        }
+    }
+
+    fn iterate(&mut self, object: u32, dst: u32, from: u32) -> Flow {
+        match self.kind[object as usize] {
+            Kind::Star => {
+                let operator = self.words.operator;
+                self.native(operator, NONE, Run::default(), dst, from)
+                    .into()
+            }
+            // The names of a mapping, or the parts of a constant.
+            Kind::Space | Kind::Constant | Kind::Text | Kind::Any => self.add(dst, ANY).into(),
+            Kind::Container => {
+                let contents = self.contents(object);
+                self.edge(contents, dst, LOAD).into()
+            }
+            _ => {
+                let iterator = self.memo(Derived::Iterator(object), |this, iterator| {
+                    this.slot(object, this.words.iter, Run::default(), iterator, NONE);
+                });
+                self.watch(iterator, Constraint::Next { dst, from });
+                let unknown = self.unknown;
+                let rows = self.pass(&[(Pass::Positional, unknown)]);
+                let slot = self.slot(object, self.words.getitem, rows, dst, from);
+                slot.0.into()
+            }
         }
     }
 
@@ -490,29 +570,16 @@ impl Solver<'_> {
                     }
                 }
             }
-            Constraint::Iterate { dst, from } => match kind {
-                Kind::Star => {
-                    let operator = self.words.operator;
-                    self.native(operator, NONE, Run::default(), dst, from)
-                        .into()
+            Constraint::Unpack { plan, from } => {
+                if kind == Kind::Container && self.unpack_tuple(object, plan, from, false) {
+                    Flow::Effect
+                } else {
+                    let flow = self.iterate(object, plan.element(), from);
+                    self.publish_middle(plan, from);
+                    flow
                 }
-                // The names of a mapping, or the parts of a constant.
-                Kind::Space | Kind::Constant | Kind::Text | Kind::Any => self.add(dst, ANY).into(),
-                Kind::Container => {
-                    let contents = self.contents(object);
-                    self.edge(contents, dst, LOAD).into()
-                }
-                _ => {
-                    let iterator = self.memo(Derived::Iterator(object), |this, iterator| {
-                        this.slot(object, this.words.iter, Run::default(), iterator, NONE);
-                    });
-                    self.watch(iterator, Constraint::Next { dst, from });
-                    let unknown = self.unknown;
-                    let rows = self.pass(&[(Pass::Positional, unknown)]);
-                    let slot = self.slot(object, self.words.getitem, rows, dst, from);
-                    slot.0.into()
-                }
-            },
+            }
+            Constraint::Iterate { dst, from } => self.iterate(object, dst, from),
             Constraint::Next { dst, from } => match kind {
                 Kind::Container => {
                     let contents = self.contents(object);

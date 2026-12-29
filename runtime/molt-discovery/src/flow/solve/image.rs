@@ -1312,6 +1312,7 @@ pub(super) mod tests {
                 "__main__" | "named_entry" => (self.0, MAIN),
                 "builtins" => ("", SourceId(1)),
                 "sys" => ("", SourceId(30)),
+                "pair" => ("data = ('visitor', 'bisect', 'helper')", SourceId(31)),
                 "helper" => ("import ext\n", SourceId(2)),
                 "copyreg" if usage == Use::Native => ("", SourceId(29)),
                 "visitor" => ("import ext.child\n", SourceId(26)),
@@ -3258,6 +3259,188 @@ pub(super) mod tests {
                     .any(|(site, cause)| site == Some((module, 1)) && cause == ImportCause::Open)
             );
             assert!(!s.effects.sites().any(|(site, _)| site == Some((module, 0))));
+        }
+    }
+
+    #[test]
+    fn unpacking_preserves_order_arity_and_effects_in_both_images() {
+        use crate::flow::solve::WorkOrder;
+
+        fn check<F>(image: Image<F>, expected: &[&str], unresolved: &[u32], text: &str) {
+            let mut actual: Vec<_> = image
+                .modules()
+                .map(|m| image.name(m))
+                .filter(|name| matches!(*name, "helper" | "visitor" | "bisect"))
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{text}");
+            let lines: Vec<_> = image
+                .unlistable()
+                .iter()
+                .filter(|issue| issue.cause == ImportCause::Target)
+                .map(|issue| {
+                    let site = issue.site.unwrap();
+                    image
+                        .source(site.module)
+                        .unwrap()
+                        .tree()
+                        .source_key(image.site_node(site))
+                        .line
+                })
+                .collect();
+            assert_eq!(lines, unresolved, "{text}");
+        }
+
+        for (text, expected, unresolved) in [
+            (
+                "row=('helper','visitor')\nalias=row\n[first,last]=alias\n__import__(first)",
+                &["helper"][..],
+                &[][..],
+            ),
+            (
+                "x,(y,z)=('visitor',('visitor','helper'))\n__import__(z)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "from pair import data\nfirst,*unused,last=data\n__import__(last)",
+                &["helper"],
+                &[3],
+            ),
+            (
+                "start,*middle,end=('visitor','helper','bisect','visitor')\nfor name in middle: __import__(name)",
+                &["bisect", "helper"],
+                &[],
+            ),
+            (
+                "a,*middle,z=('helper','visitor')\nfor name in middle: __import__(name)\n__import__(a)",
+                &["helper"],
+                &[],
+            ),
+            ("*items,=()\nfor name in items: __import__(name)", &[], &[]),
+            (
+                "row=('helper','visitor')\nif False: row=('visitor',)\nx,y=row\n__import__(x)",
+                &["helper"],
+                &[],
+            ),
+            (
+                "def get():\n    __import__('bisect')\n    return 'visitor','helper'\nx,y=get()\n__import__(y)",
+                &["bisect", "helper"],
+                &[],
+            ),
+            (
+                "class Probe:\n    def __iter__(self):\n        __import__('helper')\n        raise ValueError\ntry: a,b=Probe()\nexcept: __import__('visitor')",
+                &["helper", "visitor"],
+                &[],
+            ),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                for providers in [false, true] {
+                    let mut sources = Program(text);
+                    let mut solver =
+                        Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                    solver.solve(&["__main__".into()]);
+                    if providers {
+                        check(
+                            solver.seal_providers(ImportSites::All).unwrap(),
+                            expected,
+                            unresolved,
+                            text,
+                        );
+                    } else {
+                        check(solver.seal().unwrap(), expected, unresolved, text);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_raising_tuple_operand_leaves_the_handler_reachable() {
+        use crate::flow::solve::WorkOrder;
+        for expression in ["missing", "fail()"] {
+            let text = format!(
+                "def fail(): raise ValueError\ntry:\n    x,y=({expression},'helper')\nexcept:\n    __import__('visitor')"
+            );
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                assert!(solver.report.raising > 0);
+                let image = solver.seal().unwrap();
+                assert!(image.modules().any(|m| image.name(m) == "visitor"));
+            }
+        }
+    }
+
+    #[test]
+    fn failed_unpacking_does_not_assign_even_an_empty_middle() {
+        use crate::flow::solve::WorkOrder;
+        for (text, raises) in [
+            ("()=()", false),
+            ("()=('extra',)", true),
+            ("x,y=('a','b','c')", true),
+            ("x,*mid,y=('a',)", true),
+            ("x,*mid,y=('a','b')", false),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let module = solver
+                    .modules
+                    .iter()
+                    .find(|m| solver.names.text(m.name) == "__main__")
+                    .unwrap();
+                let outputs = module
+                    .extent
+                    .ops
+                    .iter()
+                    .find_map(|op| match op {
+                        Op::Unpack { plan, .. } => Some(plan.outputs),
+                        _ => None,
+                    })
+                    .unwrap();
+                for i in outputs.range() {
+                    assert_eq!(
+                        solver.sets.is_empty(solver.root(module.value + i as u32)),
+                        raises,
+                        "{text}"
+                    );
+                }
+                assert_eq!(solver.report.raising, usize::from(raises), "{text}");
+                solver.seal().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn mutable_aliases_keep_the_unresolved_import_site() {
+        use crate::flow::solve::WorkOrder;
+        let text = "values=['bisect','visitor']\nalias=values\nalias[0]='helper'\na,b=values\n__import__(a)";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(text);
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal().unwrap();
+            let lines: Vec<_> = image
+                .unlistable()
+                .iter()
+                .filter(|issue| issue.cause == ImportCause::Target)
+                .map(|issue| {
+                    let site = issue.site.unwrap();
+                    image
+                        .source(site.module)
+                        .unwrap()
+                        .tree()
+                        .source_key(image.site_node(site))
+                        .line
+                })
+                .collect();
+            assert_eq!(lines, [5]);
         }
     }
 

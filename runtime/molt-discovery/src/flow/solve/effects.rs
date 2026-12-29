@@ -376,6 +376,7 @@ impl Solver<'_> {
                 | Constraint::Keyword { .. }
                 | Constraint::First { .. }
                 | Constraint::Resume { .. }
+                | Constraint::Unpack { .. }
                 | Constraint::Iterate { .. }
                 | Constraint::Next { .. }
                 | Constraint::Format { .. }
@@ -481,6 +482,13 @@ impl Solver<'_> {
             | Op::Await { src, .. }
             | Op::SetGlobal { src, .. } => {
                 keep(src);
+                None
+            }
+            Op::Unpack { src, plan } => {
+                keep(src);
+                if let Some(star) = plan.star {
+                    keep(plan.outputs.start + star.position);
+                }
                 None
             }
             Op::SetClassName { class, src, .. } => {

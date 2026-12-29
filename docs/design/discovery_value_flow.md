@@ -2117,6 +2117,84 @@ match. Keep delivery state per value. Measure divergence after
 joins and the cost of copying a shared run on its next write.
 Only the measurement build stopped early and compared contents.
 
+### Ordered tuple assignment (HF-1445)
+
+If two sequences differ only in order, their element unions are
+equal. No selector can recover a position from that union. Keep the
+existing tuple operands and project each alternative before joining
+results. Only an unspread, immutable `Site::Tuple` proves all positions.
+An initial list display does not prove its contents at assignment.
+
+Before the change, functools reached 2,206 unpack operations with
+5,456 positions. SQLGlot reached 2,495 with 6,060 positions. Only
+208 and 251 had exclusively exact tuples. However, 732 and 796
+included at least one such alternative. Rejecting every mixed input
+would discard those known positions. The census counted 1,993 and
+2,238 open inputs. It did not establish how often a possible item
+store succeeds or which escaped lists actually change.
+
+Use one watcher per unpack. Reserve a contiguous run of target
+values, a separate iterator result for imprecise alternatives and
+an optional payload for the starred list. No position needs a
+separate watcher or its own vector. The producer and missing-result
+checks share the output run. The iterator result and middle payload
+can be empty. Neither is a required output.
+
+For *p* leading and *q* trailing targets, an unstarred pattern
+requires the exact arity. With a star, require at least *p + q*
+operands. Deliver indices below *p* directly, indices from *p* up to
+but excluding *n − q* to the middle, and the rest by distance from
+the end. Use the source module's value base and the target module's
+allocation site. Publish the list only after accepting an alternative.
+A valid empty middle supplies a list. An impossible arity supplies
+no assignments. A zero-target pattern still tests arity.
+
+Keep the initial middle payload available through the list display
+when a reader also sees unknown input. Other alternatives use the
+existing iteration protocol and its effects. At settlement, check
+missing positions together. A tuple can already have an allocation
+when one of its operands raised. Check readiness before requiring
+its assignment results. The original operand retains its diagnostic.
+Both a missing name and a raising call exposed a secondary refusal
+before this check. The handlers now remain reachable in both orders.
+
+The combined selection controls improved from 24 to 32 exact
+provider sets in 80 CPython comparisons. All eight new matches
+come from ordinary tuple unpacking. On a separate matrix, 136 of
+144 comparisons matched, up from 24. The 40 caller results and
+96 of 112 binding matches held. Exact and starred tuples, nested
+assignment, wrong lengths, empty middles and iterator effects have
+direct and provider-only image tests.
+
+The eight mutable-alias comparisons still produce extra providers
+and an unresolved import target. Four also miss the stored provider
+when the oldest work runs first. The newest work finds it. Joining
+the complete mutable cell on every projected iteration exceeded the
+50-second functools limit. Routing writes to open readers through
+a separate per-object value recovered the provider but added 3,016
+absent names on SQLGlot compared with the prior solver. Neither
+experiment established an accurate mutable sequence model. Track
+which writes reach a particular sequence and position before using
+a list as evidence of order.
+
+Four fresh process pairs per driver compared the two solvers on
+the same shared arm64 host using the `dev-fast` discovery example.
+Both work orders reversed which process went first. Loaded modules
+and import cause counts agreed with the preceding solver. The absent
+sets shrank by 109 and 113 names respectively. Full and per-module
+fingerprints matched between orders for the revised solver.
+
+| Driver | Median elapsed before and after | Maximum live allocation before and after |
+| --- | ---: | ---: |
+| functools | 3.349 to 3.637 s | 635.68 to 644.14 MiB |
+| SQLGlot | 6.358 to 5.828 s | 831.92 to 832.33 MiB |
+
+The revised solver finished sooner in three of four pairs for each
+driver. The elapsed medians moved in opposite directions and all
+eight pairs used more peak allocation. This change buys precision.
+The operation, constraint and site widths stayed at 28, 32 and 16
+bytes. The extra local values still require storage.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

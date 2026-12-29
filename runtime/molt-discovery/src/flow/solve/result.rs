@@ -108,7 +108,7 @@ impl Solver<'_> {
                     continue;
                 }
                 for at in bounds[0] as usize..bounds[1] as usize {
-                    let Some((kind, dst, inputs)) = extent.ops[at].result() else {
+                    let Some((kind, outputs, inputs)) = extent.ops[at].result() else {
                         continue;
                     };
                     let ran = match inputs {
@@ -118,12 +118,24 @@ impl Solver<'_> {
                         Inputs::Call(callee, arguments) => present(callee) && ready(arguments),
                         Inputs::Arguments(arguments) => ready(arguments),
                     };
-                    if !ran || present(dst) {
+                    if !ran {
+                        continue;
+                    }
+                    // An empty target pattern still checks arity. Count
+                    // a failed operation once, regardless of its width.
+                    if outputs.length != 0 && outputs.range().all(|i| present(i as u32)) {
+                        continue;
+                    }
+                    // An allocated tuple can be waiting on a producer
+                    // that raised. Diagnose that producer at its own site.
+                    if let Op::Unpack { src, .. } = extent.ops[at]
+                        && self.all(module.value + src, |object| self.incomplete_tuple(object))
+                    {
                         continue;
                     }
                     if self.raises(module, extent.ops[at]) {
                         raising += 1;
-                    } else {
+                    } else if outputs.length != 0 {
                         bottom.push(Bottom {
                             source: *source,
                             node: extent.op_nodes[at],
@@ -138,6 +150,16 @@ impl Solver<'_> {
     }
 
     // ---- the proofs ---------------------------------------------------------
+
+    fn incomplete_tuple(&self, object: u32) -> bool {
+        let Some((module, Site::Tuple(_, initial))) = self.display(object) else {
+            return false;
+        };
+        let row = &self.modules[module];
+        initial
+            .range()
+            .any(|i| self.nothing(row.value + row.extent.elements[i]))
+    }
 
     fn nothing(&self, value: u32) -> bool {
         self.sets.is_empty(self.root(value))
@@ -263,6 +285,14 @@ impl Solver<'_> {
             Op::Item { object, key, .. } => {
                 self.all(v + object, |object| self.no_item(object, v + key))
             }
+            Op::Unpack { src, plan } => self.all(v + src, |object| match self.display(object) {
+                Some((_, Site::Tuple(_, initial))) => {
+                    self.incomplete_tuple(object) || !plan.accepts(initial.length)
+                }
+                _ => {
+                    plan.outputs.length > u32::from(plan.star.is_some()) && self.no_element(object)
+                }
+            }),
             Op::Contents { src, .. } | Op::Iterate { src, .. } => {
                 self.all(v + src, |object| self.no_element(object))
             }

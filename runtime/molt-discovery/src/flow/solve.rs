@@ -352,6 +352,10 @@ enum Constraint {
         dst: u32,
         pack: u32,
     },
+    Unpack {
+        plan: extent::Unpack,
+        from: u32,
+    },
     Iterate {
         dst: u32,
         from: u32,
@@ -1102,6 +1106,7 @@ impl Constraint {
             C::Reflected { compare, dst, .. } => (!compare).then_some(dst),
             // `Item` gives the contents; this adds the container.
             C::Slice { .. }
+            | C::Unpack { .. }
             | C::Truth { .. }
             | C::FromList { .. }
             | C::ExportSequence { .. }
@@ -1167,6 +1172,7 @@ impl Constraint {
             | C::Keyword { .. }
             | C::First { .. }
             | C::Resume { .. }
+            | C::Unpack { .. }
             | C::Iterate { .. }
             | C::Next { .. }
             | C::Slot { .. }

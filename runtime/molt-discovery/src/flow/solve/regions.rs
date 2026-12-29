@@ -380,6 +380,18 @@ impl Solver<'_> {
                 Op::Contents { src, dst } => {
                     self.watch(v + src, Constraint::Contents { dst: v + dst });
                 }
+                Op::Unpack { src, mut plan } => {
+                    plan.outputs.start += v;
+                    if let Some(star) = &mut plan.star {
+                        star.list += o;
+                    }
+                    // Imprecise alternatives execute the iterator protocol
+                    // once. No precise position is an input to this join.
+                    for i in 0..plan.outputs.length {
+                        self.edge(plan.element(), plan.target(i), LOAD);
+                    }
+                    self.watch(v + src, Constraint::Unpack { plan, from });
+                }
                 Op::Iterate { src, dst } => {
                     self.watch(v + src, Constraint::Iterate { dst: v + dst, from });
                 }

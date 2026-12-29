@@ -69,7 +69,10 @@ owns the current work and evidence.
   now controls when the solver assembles exact names.
   [Caller-specific results](docs/design/discovery_value_flow.md#caller-specific-results-hf-1445)
   preserve the selected provider through copies and one-field formats.
-  Extend the proof through helper calls, captures and ordered selection.
+  [Ordered tuple assignment](docs/design/discovery_value_flow.md#ordered-tuple-assignment-hf-1445)
+  now preserves immutable positions and starred middles. Prove which
+  writes reach mutable sequences and resolve the order-dependent miss
+  on aliased lists. Extend caller results through helpers and captures.
   Reject extra providers while retaining imports and other effects
   from calls whose results go unused.
   [Indexed global writes](docs/design/discovery_value_flow.md#indexed-global-writes-hf-1445)
