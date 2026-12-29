@@ -82,7 +82,8 @@ owns the current work and evidence.
   object, compare its bytes with a fresh build and require an observable edit
   to change the linked result. Track peak memory, working set and encoded
   size separately from elapsed time. See the [compiler throughput milestones](docs/design/rust_compiler_pipeline.md#throughput-milestones),
-  [build early cutoff](docs/design/build_early_cutoff.md) and
+  [build early cutoff](docs/design/build_early_cutoff.md),
+  [Rust edit feedback experiment](docs/design/build_early_cutoff.md#carnage-and-local-rust-edit-feedback) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Qualify [disposable builders](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11).**
   Compare restored, warm and cold runs for heavy compiler builds and a full

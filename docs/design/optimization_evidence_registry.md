@@ -240,6 +240,35 @@ failed in the `dataclasses → annotationlib → ast → _ast → ast` import
 cycle (HF-1336). None reached that loop. Keep this failure in the
 application denominator and exclude it from speed rankings.
 
+### Linked call identity
+
+The [optional Rust call view](../../runtime/molt-backend/src/native_artifact_facts/calls.rs)
+reads one thin linked Mach-O or ELF image with the existing object reader.
+The scanner and LLVM inspect one private snapshot. A changed source or
+snapshot invalidates the result. Exact entry addresses, Mach-O stubs and
+supported chained fixups replace three text joins. Conflicting names and
+unproved register targets stay unresolved. A printed label supplies no
+identity. Only a sized symbol with complete contiguous decoding gives a
+symbol extent. Observed ranges can include alignment.
+
+On ARM64 macOS, compare the analyzer at `0abfa1cb87` and the new reader on
+one symbolized dev build of `bench_fib.py` (SHA-256
+`24493c313a8d4a6ece7687b369e6c2934ada280d247f2810d62ef38b69e37479`).
+Both found 275 static calls across nine functions, including 67 calls
+in the integer specialization and two recursive sites there. LLVM with
+`--disassemble-zeroes` exposed 14 previously omitted zero words, bringing
+the observed count to 5,916. Five alternating warm pairs, with the scanner
+explicitly selected, gave median anatomy times of 164 and 114 ms. This
+excludes building, process startup of the Python driver and guest execution.
+
+For the same decoded functions, graph and loop analysis alone fell from
+11.15 to 4.01 ms. A 2,048-block forward chain fell from 53.74 to 0.93 ms
+and a cycle from 53.37 to 3.24 ms (seven alternating pairs, identical loop
+sets). Forward edges alone need no dominator tree. Peak Python allocations
+for the chain fell from 270.2 to 0.40 MB in separate tracemalloc runs.
+The full command needs temporary storage for the snapshot and selected
+disassembly. HF-686 still needs executed transitions per source site.
+
 ### What to carry into Molt
 
 1. **Select work before decoding.** Carry the [assumptions used for
