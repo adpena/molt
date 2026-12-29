@@ -1630,6 +1630,44 @@ grew by 96 MiB in Oldest. On SQLGlot it stayed fixed. Reduce retained
 capacity and repeated work while preserving the call evidence. These
 comparisons establish neither a frontend switch nor a linked guest result.
 
+### Space for the complete union (HF-1445)
+
+The pool for functools in Oldest grew past 8,388,608 slots by 69,892.
+Doubling both columns left 95 MiB of spare capacity. This was separate
+from the 2,973,481 free slots available for reuse by row size. Keep the
+row classes and their free lists. Grow the index and bit columns together
+by half, or to the required end for a larger batch. Apply the same rule
+to the full and pending row tables. The smaller actual capacity governs
+growth. Both allocations must fit the row address space and the byte
+limit of the wider column.
+
+Before the first delivery the full run is the delta. Insert directly
+from the ordered input, skipping zero words in both directions. After
+delivery, record only new bits in borrowed scratch space. A word can
+gain bits without opening a gap. A duplicate leaves any pending delivery
+intact. Of 7,429,814 joins on functools in Oldest, 1,649,080 preceded
+first delivery and 5,928,625 added nothing. These groups can overlap.
+
+The paired measurement used the complete union on both sides and the
+`dev-fast` discovery example. Two pairs per order reversed which
+executable ran first. The first two measures show median
+process time and highest allocator peak across both orders. The last
+two show the capacities of the four columns at seal in separate runs,
+excluding scratch and free lists. All sizes are MiB.
+
+| Input | Wall seconds before / after | Peak before / after | Oldest at seal | Newest at seal |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.229 / 3.207 | 734.14 / 660.49 | 215.82 / 151.62 | 119.82 / 106.00 |
+| SQLGlot | 5.455 / 5.308 | 974.00 / 907.23 | 228.63 / 161.86 | 228.63 / 161.86 |
+
+The pool grew eight more times above 4,096 slots on every comparison.
+Peak allocation fell in all four cases. Timing was mixed on the shared
+host. Oldest functools rose from 3.177 to 3.198 seconds and one Newest
+SQLGlot control took 7.778 seconds. These samples establish no general
+speedup. Joined word counts, row classes and all 586 unmodelled native
+names matched the control in each order. Both full images still agree
+across orders. Native effect coverage remains open.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

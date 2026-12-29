@@ -61,10 +61,27 @@ impl WordRun<'_> {
     }
 }
 
+/// The word columns and the value tables each share an address space.
+/// Grow both partners by half to bound slack while keeping amortized
+/// constant insertion. Only speculative growth may stop at the limit.
+fn reserve_columns<A, B>(left: &mut Vec<A>, right: &mut Vec<B>, end: usize) {
+    debug_assert_eq!(left.len(), right.len());
+    let available = left.capacity().min(right.capacity());
+    let width = size_of::<A>().max(size_of::<B>()).max(1);
+    let limit = (u32::MAX as usize).min(isize::MAX as usize / width);
+    assert!(end <= limit, "set columns exceed the row address space");
+    if end > available {
+        let target = available.saturating_add(available / 2).clamp(end, limit);
+        left.reserve_exact(target - left.len());
+        right.reserve_exact(target - right.len());
+    }
+}
+
 #[derive(Default)]
 struct Pool {
     indices: Vec<u32>,
     bits: Vec<u64>,
+    free: [Vec<u32>; 32],
 }
 
 impl Pool {
@@ -80,77 +97,15 @@ impl Pool {
     fn append(&mut self, capacity: usize) -> u32 {
         let start = self.indices.len();
         let end = start.checked_add(capacity).expect("set pool size overflow");
-        let start = u32::try_from(start).expect("set pool index overflow");
-        u32::try_from(end).expect("set pool exceeds the row address space");
+        reserve_columns(&mut self.indices, &mut self.bits, end);
         self.indices.resize(end, 0);
         self.bits.resize(end, 0);
-        start
+        start as u32
     }
 
     fn relocate(&mut self, from: std::ops::Range<usize>, to: usize) {
         self.indices.copy_within(from.clone(), to);
         self.bits.copy_within(from, to);
-    }
-
-    fn bytes(&self) -> usize {
-        self.indices.capacity() * size_of::<u32>() + self.bits.capacity() * size_of::<u64>()
-    }
-}
-
-/// Before the first dequeue, all known facts are pending. A subsequent
-/// arrival must never be visible through a row the solver is visiting.
-#[derive(Clone, Copy, Default)]
-enum Pending {
-    #[default]
-    First,
-    Since(Row),
-}
-
-/// A full run produces a delta. The pending run consumes it.
-enum Destination<'a> {
-    Full(&'a mut Vec<Chunk>),
-    Pending,
-}
-
-#[derive(Default)]
-pub struct Sets {
-    pool: Pool,
-    free: [Vec<u32>; 32],
-    full: Vec<Row>,
-    /// The members of `full` that no edge and no constraint has seen.
-    delta: Vec<Pending>,
-    fresh: Vec<Chunk>,
-    pub words_joined: u64,
-}
-
-impl Sets {
-    /// Give each value below `length` an empty set.
-    pub fn grow(&mut self, length: usize) {
-        self.full.resize(length, Row::default());
-        self.delta.resize(length, Pending::First);
-    }
-
-    pub fn full(&self, value: u32) -> WordRun<'_> {
-        self.pool.run(self.full[value as usize])
-    }
-
-    pub fn delta(&self, value: u32) -> WordRun<'_> {
-        match self.delta[value as usize] {
-            Pending::First => self.full(value),
-            Pending::Since(row) => self.pool.run(row),
-        }
-    }
-
-    fn reset_pending(&mut self, value: u32, next: Pending) {
-        if let Pending::Since(row) = std::mem::replace(&mut self.delta[value as usize], next) {
-            self.release(row);
-        }
-    }
-
-    fn clear(&mut self, value: u32) {
-        let row = std::mem::take(&mut self.full[value as usize]);
-        self.release(row);
-        self.reset_pending(value, Pending::First);
     }
 
     fn release(&mut self, row: Row) {
@@ -171,25 +126,20 @@ impl Sets {
             .trailing_zeros();
         let start = self.free[class as usize]
             .pop()
-            .unwrap_or_else(|| self.pool.append(1 << class));
+            .unwrap_or_else(|| self.append(1 << class));
         let old = row.start as usize;
-        self.pool
-            .relocate(old..old + row.length as usize, start as usize);
+        self.relocate(old..old + row.length as usize, start as usize);
         self.release(*row);
         row.start = start;
     }
 
-    /// Fold existing words in place, recording any new bits for the
-    /// subscriber history. A pending run has no history of its own.
-    fn absorb(&mut self, row: Row, offered: &[Chunk], destination: Destination<'_>) -> Row {
-        let mut fresh = match destination {
-            Destination::Full(fresh) => Some(fresh),
-            Destination::Pending => None,
-        };
+    /// Merge an ordered batch into a run. Only a set with readers
+    /// needs to record which bits changed for later delivery.
+    fn absorb(&mut self, row: &mut Row, offered: &[Chunk], mut fresh: Option<&mut Vec<Chunk>>) {
         let start = row.start as usize;
         let end = start + row.length as usize;
-        let known = &self.pool.indices[start..end];
-        let data = &mut self.pool.bits[start..end];
+        let known = &self.indices[start..end];
+        let data = &mut self.bits[start..end];
         let mut at = 0;
         let mut absent = 0;
         for &(high, bits) in offered {
@@ -201,24 +151,23 @@ impl Sets {
                 let old = &mut data[at];
                 at += 1;
                 let news = bits & !*old;
+                if news == 0 {
+                    continue;
+                }
                 *old |= bits;
                 news
             } else {
                 absent += 1;
                 bits
             };
-            if news != 0
-                && let Some(out) = &mut fresh
-            {
+            if let Some(out) = &mut fresh {
                 out.push((high, news));
             }
         }
-        if absent == 0 {
-            return row;
+        if absent != 0 {
+            let added = fresh.map_or(offered, |out| out.as_slice());
+            *row = self.extend(*row, added, absent);
         }
-        // The pending run already receives a canonical delta.
-        let added = fresh.map_or(offered, |out| out.as_slice());
-        self.extend(row, added, absent)
     }
 
     /// The probe has already ORed every matching word. Insert only the
@@ -228,36 +177,94 @@ impl Sets {
         self.reserve(&mut row, length + holes);
         row.length = u32::try_from(length + holes).expect("set row length overflow");
         let start = row.start as usize;
+        // Before first delivery we insert directly from the offered
+        // batch. Zero words occupy no slot, just as in the probe.
+        let additions = added.iter().copied().filter(|&(_, bits)| bits != 0);
         if length == 0 {
-            for (index, &(high, bits)) in added.iter().enumerate() {
-                self.pool.indices[start + index] = high;
-                self.pool.bits[start + index] = bits;
+            for (index, (high, bits)) in additions.enumerate() {
+                self.indices[start + index] = high;
+                self.bits[start + index] = bits;
             }
             return row;
         }
         let (mut from, mut end) = (length, length);
-        for &(high, bits) in added.iter().rev() {
-            while from > 0 && self.pool.indices[start + from - 1] > high {
+        for (high, bits) in additions.rev() {
+            while from > 0 && self.indices[start + from - 1] > high {
                 from -= 1;
             }
-            if from > 0 && self.pool.indices[start + from - 1] == high {
+            if from > 0 && self.indices[start + from - 1] == high {
                 from -= 1;
                 continue;
             }
             if from < end {
-                self.pool
-                    .relocate(start + from..start + end, start + from + holes);
+                self.relocate(start + from..start + end, start + from + holes);
             }
             end = from;
             holes -= 1;
-            self.pool.indices[start + from + holes] = high;
-            self.pool.bits[start + from + holes] = bits;
+            self.indices[start + from + holes] = high;
+            self.bits[start + from + holes] = bits;
             if holes == 0 {
                 break;
             }
         }
         debug_assert_eq!(holes, 0);
         row
+    }
+
+    fn bytes(&self) -> usize {
+        self.indices.capacity() * size_of::<u32>() + self.bits.capacity() * size_of::<u64>()
+    }
+}
+
+/// Before the first dequeue, all known facts are pending. A subsequent
+/// arrival must never be visible through a row the solver is visiting.
+#[derive(Clone, Copy, Default)]
+enum Pending {
+    #[default]
+    First,
+    Since(Row),
+}
+
+#[derive(Default)]
+pub struct Sets {
+    pool: Pool,
+    full: Vec<Row>,
+    /// The members of `full` that no edge and no constraint has seen.
+    delta: Vec<Pending>,
+    fresh: Vec<Chunk>,
+    pub words_joined: u64,
+}
+
+impl Sets {
+    /// Add empty sets up to `length`. Live runs own their pool ranges.
+    pub fn grow(&mut self, length: usize) {
+        assert!(length >= self.full.len(), "cannot shrink the set table");
+        reserve_columns(&mut self.full, &mut self.delta, length);
+        self.full.resize(length, Row::default());
+        self.delta.resize(length, Pending::First);
+    }
+
+    pub fn full(&self, value: u32) -> WordRun<'_> {
+        self.pool.run(self.full[value as usize])
+    }
+
+    pub fn delta(&self, value: u32) -> WordRun<'_> {
+        match self.delta[value as usize] {
+            Pending::First => self.full(value),
+            Pending::Since(row) => self.pool.run(row),
+        }
+    }
+
+    fn reset_pending(&mut self, value: u32, next: Pending) {
+        if let Pending::Since(row) = std::mem::replace(&mut self.delta[value as usize], next) {
+            self.pool.release(row);
+        }
+    }
+
+    fn clear(&mut self, value: u32) {
+        let row = std::mem::take(&mut self.full[value as usize]);
+        self.pool.release(row);
+        self.reset_pending(value, Pending::First);
     }
 
     /// Move out the pending allocation inventory at the first heap escape.
@@ -271,16 +278,19 @@ impl Sets {
     /// Add `added` to the set of `value`.
     pub fn join(&mut self, value: u32, added: &[Chunk]) {
         self.words_joined += added.len() as u64;
-        let mut fresh = std::mem::take(&mut self.fresh);
-        fresh.clear();
         let id = value as usize;
-        self.full[id] = self.absorb(self.full[id], added, Destination::Full(&mut fresh));
-        if !fresh.is_empty()
-            && let Pending::Since(pending) = self.delta[id]
-        {
-            self.delta[id] = Pending::Since(self.absorb(pending, &fresh, Destination::Pending));
+        let row = &mut self.full[id];
+        match &mut self.delta[id] {
+            // The full row itself is the first delivery.
+            Pending::First => self.pool.absorb(row, added, None),
+            Pending::Since(pending) => {
+                self.fresh.clear();
+                self.pool.absorb(row, added, Some(&mut self.fresh));
+                if !self.fresh.is_empty() {
+                    self.pool.absorb(pending, &self.fresh, None);
+                }
+            }
         }
-        self.fresh = fresh;
     }
 
     /// Move the unseen part of the set of `value` to `out`.
@@ -315,7 +325,7 @@ impl Sets {
         subtract(self.delta(keep).iter(), theirs.iter().copied(), &mut rest);
         subtract(rest.iter().copied(), ours.iter().copied(), &mut news);
         self.clear(gone);
-        let pending = self.extend(Row::default(), &news, news.len());
+        let pending = self.pool.extend(Row::default(), &news, news.len());
         self.reset_pending(keep, Pending::Since(pending));
         (of_gone, of_keep)
     }
@@ -417,6 +427,83 @@ mod tests {
     }
 
     #[test]
+    fn first_delivery_skips_empty_words_even_in_a_reused_run() {
+        let mut sets = Sets::default();
+        sets.grow(2);
+        sets.join(0, &[(1, 1)]);
+        sets.join(1, &[(8, 4)]);
+        sets.drain(0);
+        sets.join(0, &[(0, 0), (3, 1), (5, 0)]);
+        assert_eq!(sets.full(0).to_vec(), [(3, 1)]);
+        assert_eq!(sets.full(1).to_vec(), [(8, 4)]);
+        sets.join(0, &[(0, 1), (2, 0), (3, 2), (4, 0), (6, 4), (7, 0)]);
+        assert_eq!(sets.fresh.capacity(), 0);
+        let mut sent = Vec::new();
+        sets.take_delta(0, &mut sent);
+        assert_eq!(sent, [(0, 1), (3, 3), (6, 4)]);
+        sets.join(0, &[(3, 7)]);
+        sets.join(0, &[(3, 7)]);
+        sets.take_delta(0, &mut sent);
+        assert_eq!(sent, [(3, 4)]);
+        sets.join(0, &[(3, 7)]);
+        assert!(sets.delta(0).is_empty());
+        assert_eq!(sets.full(1).to_vec(), [(8, 4)]);
+    }
+
+    #[test]
+    fn pool_growth_preserves_both_columns_with_unequal_capacity() {
+        let mut pool = Pool::default();
+        pool.indices.reserve_exact(16);
+        assert_eq!(pool.append(1), 0);
+        pool.indices[0] = 17;
+        pool.bits[0] = 31;
+        pool.bits.reserve_exact(32);
+        assert_eq!(pool.append(16), 1);
+        assert_eq!(pool.indices.len(), 17);
+        assert_eq!(pool.bits.len(), 17);
+        assert_eq!((pool.indices[0], pool.bits[0]), (17, 31));
+    }
+
+    #[test]
+    #[should_panic(expected = "set columns exceed the row address space")]
+    fn impossible_pool_size_fails_before_allocating_either_column() {
+        Pool::default().append(usize::MAX);
+    }
+
+    #[test]
+    fn growing_tables_preserves_delivered_and_undelivered_rows() {
+        let mut sets = Sets::default();
+        sets.grow(2);
+        sets.join(0, &[(1, 2)]);
+        sets.join(1, &[(3, 4)]);
+        let mut sent = Vec::new();
+        sets.take_delta(1, &mut sent);
+        sets.join(1, &[(3, 5)]);
+        let length = sets.full.capacity().max(sets.delta.capacity()) + 1;
+        sets.grow(length);
+        assert_eq!(sets.full(0).to_vec(), [(1, 2)]);
+        assert_eq!(sets.delta(0), sets.full(0));
+        assert_eq!(sets.full(1).to_vec(), [(3, 5)]);
+        assert_eq!(sets.delta(1).to_vec(), [(3, 1)]);
+        assert!(sets.full(2).is_empty() && sets.delta(2).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "set columns exceed the row address space")]
+    fn impossible_value_count_fails_before_allocating_either_table() {
+        Sets::default().grow(usize::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot shrink the set table")]
+    fn shrinking_would_abandon_live_pool_ranges() {
+        let mut sets = Sets::default();
+        sets.grow(2);
+        sets.join(1, &[(3, 4)]);
+        sets.grow(1);
+    }
+
+    #[test]
     fn equality_compares_all_indices_and_all_bits() {
         let mut sets = Sets::default();
         sets.grow(4);
@@ -515,7 +602,7 @@ mod tests {
             assert_eq!(sets.drain(0), chunks(left | right | more_left | more_right));
         }
         let mut released = Vec::new();
-        for (class, starts) in sets.free.iter().enumerate() {
+        for (class, starts) in sets.pool.free.iter().enumerate() {
             for &start in starts {
                 released.extend(start..start + (1 << class));
             }
