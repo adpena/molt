@@ -1773,6 +1773,23 @@ Restoration still decodes optimized TIR and checks positions. A summary
 present during graph construction can also come from this very build.
 Count neither case as a body left unopened.
 
+The [terminal pass](../../runtime/molt-passes/src/tir/drop_phase.rs) distinguishes
+two ways to retain a native archive body. A **restored** record replaces the
+finalized graph in the parent. A **published** record shares its immutable
+buffer with the archive while the new graph is still available. Publication
+saves the parent's second encoding and dependency walk. It cannot claim a
+cache hit. Both use the current symbol table, frozen linkage and observed call
+ABIs. Keep private clone references, dump requests and refused records on the
+materialized path. The worker still decodes and verifies the object input.
+
+Charge both kinds to the existing wire budget by allocated capacity. A later
+restore that fits can displace fresh buffers while their graphs are live.
+A restore too large to fit even then leaves those buffers alone. A memory-only
+write cannot supply a publication. The [archive edit regression](../../runtime/molt-backend-native/src/native_backend/simple_backend/terminal_partition.rs)
+checks cold, warm, edited and unbound inputs against the worker bytes. Use
+the parent timing line to count each origin separately. Keep installed
+application latency and peak memory as independent acceptance criteria.
+
 The addressed native archive reader can also leave an oversized source
 closed when the original body was indivisible under the current operation
 limit and entry role. Check that proof before rebinding the role. A split
