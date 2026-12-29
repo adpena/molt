@@ -92,7 +92,7 @@ impl Solver<'_> {
     /// its effects. Preserve concrete operands that can still resolve an
     /// import. An unknown receiver must not be connected to every escaped
     /// instance sharing its method. The receiver parameter remains open.
-    fn project_operand(&mut self, id: u32, object: u32, row: Constraint) -> Projection {
+    fn project_operand(&mut self, object: u32, row: Constraint) -> Projection {
         use Constraint as C;
         use Projection::{Absorbed, Transfer};
         let kind = self.kind[object as usize];
@@ -106,7 +106,12 @@ impl Solver<'_> {
             | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
             | (Kind::Class, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
             | (Kind::Instance, C::Call { .. })
-            | (Kind::Space, C::Item { .. } | C::SetItem { .. })
+            // An open receiver covers the result, but the concrete table
+            // still contributes key protocols, slice identity and writes.
+            | (
+                Kind::Container | Kind::Space,
+                C::Item { .. } | C::SetItem { .. } | C::DeleteItem { .. },
+            )
             | (Kind::Module, C::Attribute { .. } | C::ImportStar { .. } | C::Submodules { .. })
             | (
                 Kind::Bound | Kind::Function | Kind::Native | Kind::Finder,
@@ -169,16 +174,9 @@ impl Solver<'_> {
                 }
                 Absorbed
             }
-            (
-                Kind::Container,
-                C::Item { dst, .. } | C::Contents { dst } | C::ExportSequence { dst },
-            ) => {
+            (Kind::Container, C::Contents { dst } | C::ExportSequence { dst }) => {
                 let cell = self.cell(object, self.words.rest);
                 self.edge(cell, dst, LOAD);
-                Absorbed
-            }
-            (Kind::Container, C::SetItem { src, key, .. }) => {
-                self.store_item(id, object, key, src);
                 Absorbed
             }
             _ => Absorbed,
@@ -196,7 +194,7 @@ impl Solver<'_> {
         let origin = self.origin.replace(effects::Origin::Watch(id));
         let flow = if projected
             && matches!(
-                self.project_operand(id, object, constraint),
+                self.project_operand(object, constraint),
                 Projection::Absorbed
             ) {
             Flow::Before
@@ -251,9 +249,13 @@ impl Solver<'_> {
             }
             Constraint::Item { key, dst, from } => match kind {
                 Kind::Container => {
-                    let sliced = self.derive(Derived::Sliced(key, dst)).0;
-                    self.add(sliced, object);
-                    self.watch(key, Constraint::Slice { sliced, dst });
+                    // Only sequence subscriptions can return a slice of
+                    // the receiver. A mapping with a slice key returns a value.
+                    if a == self.words.list || a == self.words.tuple || a == self.words.result {
+                        let sliced = self.derive(Derived::Sliced(key, dst)).0;
+                        self.add(sliced, object);
+                        self.watch(key, Constraint::Slice { sliced, dst });
+                    }
                     self.keyed(key, object, from);
                     let contents = self.contents(object);
                     self.edge(contents, dst, LOAD).into()

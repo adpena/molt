@@ -1548,6 +1548,31 @@ in every pair, from a median 24.59 to 17.60 ms. The measurements support
 a smaller working set and faster full-trace sealing. Overall compile
 speed remains unproven.
 
+### Keyed operations on an open receiver (HF-1445)
+
+An unknown receiver can supply an unknown result. A concrete table
+that reaches the same operation still contributes its key protocols.
+Use the ordinary rules for item reads, stores and deletes on containers
+and namespaces in either arrival order. Keep the original store watcher
+so a later named expansion can recover the field. A slice can select a
+sequence result from a list, tuple or an abstract native result that
+could be a sequence. A dictionary can use a slice as a key. The lookup
+returns an entry without making the dictionary itself a possible slice.
+
+On 2026-12-29 the dev-fast discovery example on macOS arm64 compared
+both work orders on 84 small programs and provider configurations.
+CPython 3.15.2 ran each program. With a declared print or len builtin,
+18 comparisons lost a native operation in one order before the change.
+All 84 agreed afterward. The [solver tests](../../runtime/molt-discovery/src/flow/solve/image.rs)
+also require the expected key protocol and exclude an unrelated one.
+
+With 49 builtin callables and the SDK and pinned library roots, both
+orders agreed on the SQLGlot probe with 503 modules and 16,009 live
+bodies. On the functools probe the orders agreed on 419 modules, 12,677
+live bodies and 387,591 cause records. Only Newest reported
+`molt_function_set_builtin`. This discrepancy predates the change.
+These runs compare solver observations. They establish no linked result.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

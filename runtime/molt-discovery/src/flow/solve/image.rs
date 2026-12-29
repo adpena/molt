@@ -2286,6 +2286,88 @@ mod tests {
     }
 
     #[test]
+    fn keyed_operands_keep_their_protocols_beside_an_open_receiver() {
+        use crate::flow::solve::WorkOrder;
+
+        let members = [
+            NativeMember::callable("print"),
+            NativeMember::callable("globals"),
+            method("str", "__hash__", "str"),
+            method("int", "__index__", "int"),
+        ];
+        // An opaque call can expose the module namespace before or after
+        // the concrete receiver reaches its reader. The key still runs.
+        for (text, slot) in [
+            ("x = {}\nx['y'] = 0\nprint()", Some("str.__hash__")),
+            ("x = [0]\nprint()\nx[0] = 1", Some("int.__index__")),
+            ("x = [0]\nprint()\ny = x[0]", Some("int.__index__")),
+            ("x = [0]\nprint()\ndel x[0]", Some("int.__index__")),
+            ("x = globals()\nprint()\ndel x['x']", Some("str.__hash__")),
+            ("x = {}\nprint()", None),
+        ] {
+            let solve = |order| {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &members, SolveOptions { order, limit: None });
+                solver.observe_natives();
+                let report = solver.run("__main__");
+                assert!(!report.unfinished);
+                let natives = &report.natives;
+                for name in ["str.__hash__", "int.__index__"] {
+                    assert_eq!(
+                        natives.iter().any(|n| n == name),
+                        slot == Some(name),
+                        "{text}, {order:?}, {name}, {natives:?}"
+                    );
+                }
+                (report.natives, report.open_natives)
+            };
+            assert_eq!(solve(WorkOrder::Oldest), solve(WorkOrder::Newest), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_slice_key_selects_a_mapping_value_without_returning_the_mapping() {
+        use crate::flow::solve::{Constraint, WorkOrder};
+
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for open in [false, true] {
+                let mut sources = Program("pass");
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let slice = solver.object(Kind::Container, solver.words.slice, NONE);
+                let key = solver.only(slice);
+                let mapping = solver.object(Kind::Container, solver.words.dict, NONE);
+                let sequence = solver.object(Kind::Container, solver.words.list, NONE);
+                let item = solver.object(Kind::Container, solver.words.tuple, NONE);
+                let entries = solver.cell(mapping, solver.words.rest);
+                solver.add(entries, item);
+                let receiver = solver.value();
+                if open {
+                    solver.open(receiver);
+                }
+                solver.add(receiver, sequence);
+                solver.add(receiver, mapping);
+                let dst = solver.value();
+                solver.watch(
+                    receiver,
+                    Constraint::Item {
+                        key,
+                        dst,
+                        from: NONE,
+                    },
+                );
+                solver.settle();
+                let result = solver.root(dst);
+                assert!(solver.sets.contains(result, item));
+                assert!(solver.sets.contains(result, sequence));
+                assert!(!solver.sets.contains(result, mapping));
+            }
+        }
+    }
+
+    #[test]
     fn a_held_native_slot_is_observed_once_in_either_arrival_order() {
         use crate::flow::extent::Run;
         let members = [
