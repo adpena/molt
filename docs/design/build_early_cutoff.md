@@ -984,6 +984,38 @@ its default zone. A build owner can close the stream to return the process
 footprint. Measure idle and peak memory independently of response time before
 adopting a long-lived session for large graphs.
 
+### Sealed source work before the switch (HF-938)
+
+An image request stops at a failed seal or a changed provider. After a
+successful seal, an unresolved import can prevent publication while each
+held source still has a well-defined lowering. This relies on the current
+by-name global reads, frame-observing imports and empty fixed layouts. A
+specialization that consumes a solver fact must establish that dependency
+before lowering the affected body.
+
+The plan keeps source units in provider order, apart from namespace
+portions and refusals. A clean object hit skips the entire source pass.
+On a miss the compiler pool uses the existing CPU and memory budget.
+Workers lower independent sources. One ordered fold assigns tuple
+temporaries and appends functions. The first failure discards the provisional
+assembly. Subsequent workers can check the full remaining range, dropping
+successful bodies immediately. An unwind during source work becomes a
+module-attributed `internal_fault` on unwind-enabled builds. A blocked plan
+cannot restore an object or publish rows. `source_attempts` counts actual
+source visits, including failures. Namespaces count only toward `modules`.
+
+On Apple arm64 with the dev-fast compiler at parent `902829aca8`, the
+previous ETL and SQLGlot requests stopped at 648 and 675 import refusals.
+Replaying those inputs reached 419 and 503 sources with the same ordered
+refusals and no additional lowering errors. Serial lowering took 2.64 and
+4.06 seconds. The bounded pool with a CPU limit of eight took 1.46 and
+2.19 seconds. These are single observations. The four-request stream,
+including two failures before sealing, took 10.88 seconds with the old
+early return, 17.11 with serial checks and 14.46 with the bounded pool.
+Peak resident memory rose from 935 to 1,126 MiB over the old
+early return. This buys diagnostic coverage. The public CLI switch still
+requires resolved imports, judged TIR and successful publication.
+
 ## Next
 
 1. Stage-level cutoff: the runtime and backend identity checks (13 s of a warm

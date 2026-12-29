@@ -1,6 +1,6 @@
 //! An image record identifies an existing standalone object. Neither a
 //! digest by itself nor a missing object grants permission to emit bytes.
-use super::{Module, Plan, Target};
+use super::{Plan, Target};
 use crate::backend_process::BackendResources;
 use molt_backend::tir::cache::{CompilationCache, CompilationCacheWriteError};
 use molt_backend::{CompileOutput, SimpleBackend};
@@ -45,18 +45,13 @@ impl Action {
             version_serial,
         } = target;
         if !Path::new(store).is_absolute()
-            || !plan.invalid.is_empty()
+            || !plan.refusals.is_empty()
             || resources.emission_scope.wire().is_some()
             || !resources
                 .environment
                 .is_set(molt_ir::backend_environment::BackendEnv::MOLT_CACHE)
-            || plan.modules.iter().any(|(_, module)| match module {
-                Err(_) => true,
-                // An external decoder can supply a different text for
-                // the same bytes. It has no retained binding here.
-                Ok(Module::Source(unit)) => unit.capture.is_none(),
-                Ok(Module::Namespace { .. }) => false,
-            })
+            // An external decoder can change text for identical captured bytes.
+            || plan.sources.iter().any(|source| source.capture.is_none())
         {
             return Ok(None);
         }
@@ -86,7 +81,8 @@ impl Action {
                     plan.entry,
                     plan.absent,
                     plan.excluded,
-                    &plan.modules,
+                    &plan.sources,
+                    &plan.namespaces,
                 ),
             )
             .map_err(|e| e.to_string())

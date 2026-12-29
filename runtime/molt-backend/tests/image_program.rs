@@ -178,12 +178,23 @@ fn script_imports_identify_the_running_module_before_lowering() {
 fn computed_import_requires_a_source_located_target() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
-    let mut input = with_lib(request(&cwd, "__import__(__file__)\n"));
+    // A required target in one source must not hide an independent
+    // module-scope yield. Both errors belong to this single invocation.
+    fs::write(cwd.join("helper.py"), "x = 1\nyield x\n").unwrap();
+    let mut input = with_lib(request(&cwd, "__import__(__file__)\nimport helper\n"));
     let summary = report(&input);
     assert!(summary.get("unlistable").is_none());
     input["trace_imports"] = json!(true);
+    input["output"] = json!({"rows": cwd.join("refused.rows")});
     let reply = report(&input);
     assert_eq!(summary["refusals"], reply["refusals"]);
+    let refusals = reply["refusals"].as_array().unwrap();
+    assert_eq!(refusals.len(), 2, "{refusals:?}");
+    assert_eq!(refusals[1]["kind"], "lowering");
+    assert_eq!(refusals[1]["detail"]["module"], "helper");
+    assert_eq!(refusals[1]["detail"]["sites"][0]["site"]["line"], 2);
+    assert_eq!(reply["source_attempts"], 5);
+    assert_eq!(reply["registry_rows"], 0);
     for (cause, key) in [
         ("native", "native_import_sites"),
         ("open", "open_import_sites"),
@@ -295,6 +306,15 @@ fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
         let path = cwd.join(name);
         request["output"]["object"] = json!(path);
         let mut cmd = backend_child::backend_command(backend_child::backend_executable());
+        // Compare the ordered parallel fold against the serial owner.
+        cmd.env(
+            "RAYON_NUM_THREADS",
+            if matches!(mode, Mode::Managed) {
+                "2"
+            } else {
+                "1"
+            },
+        );
         if !matches!(mode, Mode::Fresh) {
             cmd.env("MOLT_CACHE", cwd.join("cache"));
         }
@@ -324,6 +344,8 @@ fn sealed_object_needs_the_exact_provider_and_an_admissible_request() {
     assert_eq!(bytes, reused);
     assert_eq!(cold["codegen"]["kind"], "in-process");
     assert_eq!(warm["codegen"]["kind"], "cached-object");
+    assert_eq!(cold["source_attempts"], 5);
+    assert_eq!(warm["source_attempts"], 0);
     assert!(
         warm["memory"]
             .as_array()
@@ -422,6 +444,23 @@ fn check_image_session(
     );
     assert!(!object.exists());
     fs::write(symbols, manifest).unwrap();
+    fs::write(cwd.join("helper.py"), "__import__(__file__)\n").unwrap();
+    let blocked = send(request);
+    assert_eq!(blocked["status"], "failed");
+    let report = &blocked["report"];
+    assert_eq!(report["refusals"][0]["kind"], "unlistable_import");
+    assert_eq!(report["source_attempts"], 5);
+    for field in [
+        "entries_us",
+        "restore_us",
+        "program_us",
+        "runtime_entries",
+        "registry_rows",
+    ] {
+        assert_eq!(report[field], 0, "{field}: {report}");
+    }
+    assert!(!object.exists());
+    fs::write(cwd.join("helper.py"), "x=47\n").unwrap();
     let hit = send(request);
     assert_eq!(hit["status"], "published", "{hit}");
     assert_eq!(hit["report"]["codegen"]["kind"], "cached-object");
