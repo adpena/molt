@@ -199,7 +199,9 @@ impl Solver<'_> {
         {
             // Register under the original requester. Existing members replay
             // once, and later spellings reach every interested operation.
-            self.subscribe(self.b[object as usize], id).into()
+            let members = self.b[object as usize];
+            self.materialize_text(members);
+            self.subscribe(members, id).into()
         } else {
             self.transfer(constraint, object);
             self.apply_one(id, constraint, object)
@@ -827,7 +829,7 @@ impl Solver<'_> {
             }
             Constraint::Test { then, other, from } => {
                 let truth = match kind {
-                    Kind::Constant => Some(self.scalars[a as usize].truth()),
+                    Kind::Constant => Some(self.literal(a).truth()),
                     Kind::Module | Kind::Function | Kind::Bound | Kind::Native | Kind::Finder => {
                         Some(true)
                     }
@@ -1167,11 +1169,12 @@ impl Solver<'_> {
                 dst,
                 from,
             } => {
-                let level = match (kind, self.scalars.get(a as usize)) {
-                    (Kind::Constant, Some(Scalar::Int(PyInt::Small(level)))) => {
-                        u32::try_from(*level).ok()
-                    }
-                    _ => None,
+                let level = if kind == Kind::Constant
+                    && let Scalar::Int(PyInt::Small(level)) = self.literal(a)
+                {
+                    u32::try_from(*level).ok()
+                } else {
+                    None
                 };
                 let Some(level) = level else {
                     return self.unknown_import(dst, from, NONE).into();
@@ -1292,9 +1295,7 @@ impl Solver<'_> {
                     .into()
                 }
                 // With `None` the import machinery asks `__spec__`.
-                None if kind == Kind::Constant
-                    && !matches!(self.scalars[a as usize], Scalar::None) =>
-                {
+                None if kind == Kind::Constant && !matches!(self.literal(a), Scalar::None) => {
                     Flow::Raises(Raise::NoText)
                 }
                 None => self.unknown_import(dst, from, at).into(),
@@ -1370,7 +1371,7 @@ impl Solver<'_> {
                 // Without globals, or with `None`, the code has the caller's.
                 let absent = match kind {
                     Kind::Star | Kind::Any => true,
-                    Kind::Constant => matches!(self.scalars[a as usize], Scalar::None),
+                    Kind::Constant => matches!(self.literal(a), Scalar::None),
                     _ => false,
                 };
                 if absent {
@@ -1400,7 +1401,7 @@ impl Solver<'_> {
         if self.kind[object as usize] != Kind::Constant {
             return None;
         }
-        match &self.scalars[self.a[object as usize] as usize] {
+        match self.literal(self.a[object as usize]) {
             Scalar::Str(text) => text.as_utf8().map(str::to_owned),
             _ => None,
         }
@@ -1515,7 +1516,7 @@ impl Solver<'_> {
 
     /// `is` for two constants, if it is known.
     fn identical(&self, left: u32, right: u32) -> Option<bool> {
-        let scalar = |object: u32| &self.scalars[self.a[object as usize] as usize];
+        let scalar = |object: u32| self.literal(self.a[object as usize]);
         let (left, right) = (scalar(left), scalar(right));
         if !left.same_literal(right) {
             return Some(false);
@@ -1526,7 +1527,7 @@ impl Solver<'_> {
     /// The result of a comparison of two constants, if it is known.
     fn ordered(&self, order: CompareOrder, left: u32, right: u32) -> Option<bool> {
         use std::cmp::Ordering;
-        let scalar = |object: u32| &self.scalars[self.a[object as usize] as usize];
+        let scalar = |object: u32| self.literal(self.a[object as usize]);
         let (left, right) = (scalar(left), scalar(right));
         let compared = || left.py_cmp(right);
         match order {
@@ -1798,18 +1799,19 @@ impl Solver<'_> {
     fn format_field(
         &mut self,
         object: u32,
-        fragments: Option<[u32; 2]>,
+        fragments: Option<spellings::Affixes>,
         conversion: ConversionFlag,
         from: u32,
         dst: u32,
     ) -> Option<Given> {
-        use crate::facts::text::{formatted_text, joined_text};
+        use crate::facts::text::formatted_text;
+        use std::borrow::Cow;
         let at = object as usize;
-        let scalar = self.a[at] as usize;
-        let Some([prefix, suffix]) = fragments.filter(|_| match self.kind[at] {
+        let scalar = self.a[at];
+        let Some(affixes) = fragments.filter(|_| match self.kind[at] {
             Kind::Text => true,
             Kind::Constant => matches!(
-                self.scalars[scalar],
+                self.literal(scalar),
                 Scalar::Str(_) | Scalar::Int(_) | Scalar::Bool(_) | Scalar::None
             ),
             _ => false,
@@ -1820,52 +1822,23 @@ impl Solver<'_> {
         if !self.scalar_format_protocol(object, conversion, from) {
             return None;
         }
-        let fragment = |index: u32| match &self.scalars[index as usize] {
-            Scalar::Str(text) => text,
-            _ => unreachable!("format fragments are strings"),
-        };
-        let (before, after) = (fragment(prefix), fragment(suffix));
-        let identity = before.is_empty() && after.is_empty();
+        let identity = affixes.is_empty(self);
         if self.kind[at] == Kind::Text || self.b[at] == ScalarOrigin::Terminal as u32 {
             return (identity && matches!(conversion, ConversionFlag::None | ConversionFlag::Str))
                 .then(|| self.add(dst, object));
         }
-        let value = &self.scalars[scalar];
-        let field = formatted_text(value, conversion, &mut |_| true)?;
-        if identity {
-            return Some(match field {
-                std::borrow::Cow::Borrowed(_) => self.add(dst, object),
-                std::borrow::Cow::Owned(text) => self.group_text(dst, text),
-            });
+        let part = formatted_text(self.literal(scalar), conversion, &mut |_| true)?;
+        if identity && matches!(part, Cow::Borrowed(_)) {
+            return Some(self.add(dst, object));
         }
-        let text = joined_text([before, &field, after].into_iter().map(Some), &mut |_| true)?;
-        Some(self.group_text(dst, text))
-    }
-
-    /// The field's public value carries a single string group. The private
-    /// row grows monotonically. Its members are payloads, never independent
-    /// heap allocations or inputs to a second text-producing operation.
-    fn group_text(&mut self, field: u32, text: PythonString) -> Given {
-        let terminal = self.terminal_text(text);
-        let (members, fresh) = self.derive(Derived::Spellings(field));
-        self.join(members, &[sets::singleton(terminal)]);
-        if !fresh {
-            return Given::to(field);
+        if !affixes.admits(self, &part) {
+            return None;
         }
-        let group = self.object(Kind::Text, field, members);
-        self.add(field, group)
-    }
-
-    /// Read the final payload without installing a live subscription.
-    pub(super) fn all_spellings(&self, object: u32, mut proof: impl FnMut(u32) -> bool) -> bool {
-        if self.kind[object as usize] != Kind::Text {
-            return proof(object);
-        }
-        let mut members = Vec::new();
-        self.sets
-            .full(self.b[object as usize])
-            .members(&mut members);
-        members.into_iter().all(proof)
+        let fragment = match part {
+            Cow::Borrowed(_) => self.first_constant(scalar),
+            Cow::Owned(text) => self.intern(Scalar::Str(text), ScalarOrigin::Terminal),
+        };
+        Some(self.group_text(dst, affixes, fragment))
     }
 
     pub(super) fn name_value(&mut self, name: u32) -> u32 {

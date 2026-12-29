@@ -1820,6 +1820,115 @@ requested leaf, including repeated fields, mixed inputs, specifications
 and recursive formatting. An unresolved site identifies the gap.
 It does not establish provider coverage.
 
+### Demand for formatted strings (HF-1445)
+
+On 2026-12-29 we measured which operations actually requested the
+spellings of grouped fields. The private sets had the following sizes
+at `d38c2420cecd`. Both orders gave the same counts. A group without
+a live subscriber can still be inspected by a final read or a fingerprint.
+
+| Input | Groups with a live subscriber | Groups without one | Members without a live subscriber | Bytes of those members |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 9 | 241 | 41,101 | 2,425,779 |
+| SQLGlot | 13 | 592 | 47,631 | 2,713,568 |
+
+Each member counts once per group. The bytes sum the lengths of its
+possible outputs, including any shared strings. They measure how much
+text a producer would construct, independent of allocator reuse.
+
+#### Admit before publishing, assemble on demand
+
+Conversion effects, unknown alternatives and the limit on the
+surrogatepass length are decided at the field. A reader cannot change
+admission. Each field has fixed literal ends, so equal middle strings
+give equal spellings and distinct middle strings stay distinct.
+The private set can therefore hold the exact converted fragments.
+One indexed literal table gives the scalar and its first constant
+object. Even if the same text can be a source and a terminal, only
+one object represents its bytes inside that set. Public values still
+keep the two origins separate.
+
+The first live spelling reader turns the private set into terminal
+constants. The queue already distinguishes observations delivered
+from those pending. Keep the same position and relabel the two sets
+separately. Otherwise a late reader could miss a key when its receiver
+opens before the next delivery. A subsequent reader uses the same
+terminal set. A read-only query can inspect a spelling without
+subscribing or changing that history. Final key checks, bottom proofs
+and the fingerprint see the same strings in either representation.
+
+The discovery example used fresh `dev-fast` processes on the shared
+macOS arm64 host with the same roots and startup inventory. Four pairs
+per workload covered both orders and reversed which executable ran
+first. Times are medians and memory is the maximum counted allocation
+peak. The candidate was faster and used less peak memory in all
+eight pairs. SQLGlot controls ranged from 4.689 to 8.010 seconds.
+The time differences need confirmation on a quiet host.
+
+| Input | Seconds before / after | MiB before / after | Modules | Absent names |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.608 / 3.512 | 665.40 / 654.48 | 419 | 2,390 |
+| SQLGlot | 5.508 / 5.238 | 914.03 / 899.39 | 503 | 4,487 |
+
+In a separate diagnostic build the before and after fixed-point
+fingerprints matched, including every module part, in both orders.
+There were no unkeyed rows. The live group counts, member counts,
+delivery counts and steps matched for each order. The solver had
+73,579 objects instead of 110,636 on functools. SQLGlot fell from
+137,593 to 94,469 in oldest-first order and 94,470 in newest-first
+order. The one-object difference is in terminal constants. Both
+orders interned 47,417 literals. These counts describe physical work.
+The number of words joined rose by up to 0.14% on functools and fell
+by up to 0.78% on SQLGlot. Fingerprints were off in all timing runs.
+All 437 ordering controls still agreed.
+
+#### Which caller asked for the name?
+
+Three import receivers in `sysconfig`, `unittest.loader` and `doctest`
+subscribed to groups on both workloads. On SQLGlot each saw 2,460
+terminal object identities across thirteen groups. Of the 3,094
+additional absent names from the previous experiment, 2,205 reached
+the source loader and 1,888 also matched a grouped spelling at those
+receivers. On functools those counts were 702 and 628 of 1,061.
+A single loader call may consult several files or none. A name match
+alone cannot identify the caller that caused a lookup.
+
+A separate experiment has two providers, each with a distinct imported
+child. Two calls return names and only one result goes to an import.
+With distinct callees the selected provider and child match CPython
+3.15.2. When the calls share a callee, the image also admits the other
+provider and child. This happens with plain names and with formatting
+inside, before and after the shared function. Swapping the arguments,
+reversing the calls and changing work order preserve the discrepancy.
+The grouped and deferred solvers each fail exact set equality on 32
+of the 40 observations. Extra modules in an image do not establish
+that the guest executes them.
+
+A second comparison varies the head and trailing setting independently,
+with two choices each and two work orders per case. A single function
+receiving both arguments and returning the first is precise. Importing
+both results of a shared helper is also precise. Returning through a
+second helper, capturing a parameter in a closure and using a shared
+function that imports during evaluation each admit the unrelated
+provider and child. In the last case both calls' own imports are
+required, even when only one return is used.
+
+Ordinary and starred unpacking also admit the setting as a provider
+when the input sequence is already explicit. Splitting, stripping and
+the combined selector instead miss the requested provider and child
+and leave an unresolved target. Across these 80 observations, 16
+matched the exact provider set, 40 admitted extras and 24 missed
+providers. This is a comparison of fresh discovery images against
+CPython imports, independent of the timing runs.
+
+`Solver::invoke` shares the formal values and the ordinary return
+value of each function. Test a typed relation from formals to results
+at each call before expanding the set of text transformations. Check
+both results when both are read. Preserve imports inside an unused
+call, including effects visible through callbacks. The original
+SQLGlot driver still omits all eight Spark providers. The selector,
+shared results, native effects and linked execution remain open.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence

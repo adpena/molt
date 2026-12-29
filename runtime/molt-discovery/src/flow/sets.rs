@@ -313,6 +313,16 @@ impl Sets {
         entries
     }
 
+    /// Take a private row apart before changing its representation.
+    /// Keep delivered members separate from the next queued delivery.
+    pub(super) fn drain_partition(&mut self, value: u32) -> (Vec<Chunk>, Vec<Chunk>) {
+        let mut seen = Vec::new();
+        self.seen(value, &mut seen);
+        let queued = self.delta(value).to_vec();
+        self.clear(value);
+        (seen, queued)
+    }
+
     /// Add `added` to the set of `value`.
     pub fn join(&mut self, value: u32, added: &[Chunk]) -> Growth {
         self.words_joined += added.len() as u64;

@@ -315,16 +315,19 @@ impl Solver<'_> {
         package.is_some_and(|&package| {
             !self.nothing(package)
                 && self.all(package, |object| {
-                    self.all_spellings(object, |object| match self.text_of(object) {
-                        Some(package) => package_relative_name(&package, level as usize, tail)
-                            .is_none_or(|full| raises(&full)),
-                        None => {
-                            self.kind[object as usize] == Kind::Constant
-                                && !matches!(
-                                    self.scalars[self.a[object as usize] as usize],
-                                    Scalar::None
-                                )
-                        }
+                    if self.kind[object as usize] == Kind::Constant
+                        && !matches!(
+                            self.literal(self.a[object as usize]),
+                            Scalar::Str(_) | Scalar::None
+                        )
+                    {
+                        return true;
+                    }
+                    self.all_text(object, |text| {
+                        text.as_utf8().is_none_or(|package| {
+                            package_relative_name(package, level as usize, tail)
+                                .is_none_or(|full| raises(&full))
+                        })
                     })
                 })
         })
@@ -356,11 +359,10 @@ impl Solver<'_> {
         match self.kind[object as usize] {
             Kind::Container => self.empty(object),
             Kind::Space => self.all(key, |key| {
-                self.all_spellings(key, |key| {
-                    self.text_of(key).is_some_and(|text| {
-                        let name = self.names.find(&text);
-                        name.is_some_and(|name| self.unbound(self.a[object as usize], name))
-                    })
+                self.all_text(key, |text| {
+                    text.as_utf8()
+                        .and_then(|text| self.names.find(text))
+                        .is_some_and(|name| self.unbound(self.a[object as usize], name))
                 })
             }),
             Kind::Instance => self.no_slot(object, self.words.getitem, DEPTH),

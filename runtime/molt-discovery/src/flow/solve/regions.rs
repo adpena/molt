@@ -11,24 +11,43 @@ impl Solver<'_> {
         self.constant_object(Scalar::Str(text), ScalarOrigin::Terminal)
     }
 
-    fn constant_object(&mut self, value: Scalar, origin: ScalarOrigin) -> u32 {
-        let key = Literal(value);
-        if let Some(&object) = self.literals.get(&key) {
-            if self.b[object as usize] == origin as u32 {
-                return object;
-            }
-            // Both origins share the scalar payload. Allocate the other
-            // object only when both actually occur.
-            return self.unique(Kind::Constant, self.a[object as usize], origin as u32);
-        }
-        let value = key.0.clone();
-        let index = self.scalars.len() as u32;
-        let type_name = self.names.id(value.type_name());
+    pub(super) fn literal(&self, index: u32) -> &Scalar {
+        let (Literal(value), _) = self
+            .literals
+            .get_index(index as usize)
+            .expect("scalar index");
+        value
+    }
+
+    pub(super) fn first_constant(&self, index: u32) -> u32 {
+        *self
+            .literals
+            .get_index(index as usize)
+            .expect("scalar index")
+            .1
+    }
+
+    /// A scalar has one dictionary entry. Its first object can represent
+    /// the bytes privately even when public values need both origins.
+    pub(super) fn intern(&mut self, value: Scalar, origin: ScalarOrigin) -> u32 {
+        use indexmap::map::Entry;
+        let entry = match self.literals.entry(Literal(value)) {
+            Entry::Occupied(entry) => return *entry.get(),
+            Entry::Vacant(entry) => entry,
+        };
+        let index = entry.index() as u32;
+        let type_name = self.names.id(entry.key().0.type_name());
         self.texts.insert(index, type_name);
-        self.scalars.push(value);
-        let object = self.object(Kind::Constant, index, origin as u32);
-        self.literals.insert(key, object);
-        object
+        entry.insert(self.kind.len() as u32);
+        self.object(Kind::Constant, index, origin as u32)
+    }
+
+    fn constant_object(&mut self, value: Scalar, origin: ScalarOrigin) -> u32 {
+        let object = self.intern(value, origin);
+        if self.b[object as usize] == origin as u32 {
+            return object;
+        }
+        self.unique(Kind::Constant, self.a[object as usize], origin as u32)
     }
 
     pub(super) fn enter(&mut self, region: u32) {
@@ -244,7 +263,10 @@ impl Solver<'_> {
                     self.watch(
                         v + src,
                         Constraint::Format {
-                            fragments: fragments.map(|pair| pair.map(index)),
+                            fragments: fragments.map(|[prefix, suffix]| spellings::Affixes {
+                                prefix: index(prefix),
+                                suffix: index(suffix),
+                            }),
                             conversion,
                             dst: v + dst,
                             from,

@@ -12,6 +12,7 @@ mod lookup;
 mod regions;
 mod report;
 mod result;
+mod spellings;
 mod transfer;
 mod unseen;
 mod values;
@@ -215,7 +216,7 @@ enum Kind {
     /// `a`: the scalar. Column b holds its ScalarOrigin.
     Constant,
     /// A nonempty set of terminal strings. Column a is the producing
-    /// field and b its private value of concrete spellings.
+    /// field and b its private spelling row.
     Text,
     /// `a`: the module.
     Module,
@@ -283,7 +284,7 @@ enum ScalarOrigin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Constraint {
     Format {
-        fragments: Option<[u32; 2]>,
+        fragments: Option<spellings::Affixes>,
         conversion: ConversionFlag,
         dst: u32,
         from: u32,
@@ -612,7 +613,7 @@ enum Derived {
     Namespace(u32),
     /// What the types of an object define for a name, not bound.
     Raw(u32, u32),
-    /// Only exact string payloads of a field, separate from its public value.
+    /// One private spelling row per field, separate from its public value.
     Spellings(u32),
     /// The conversion result of one replacement field, before formatting.
     Converted(u32),
@@ -938,8 +939,10 @@ pub struct Solver<'a> {
 
     // Program.
     arguments: Vec<Argument>,
-    scalars: Vec<Scalar>,
-    literals: std::collections::HashMap<Literal, u32>,
+    /// One append-only dictionary. Its index is the scalar ID and its
+    /// value is the first constant object, of either origin.
+    literals: indexmap::IndexMap<Literal, u32>,
+    spellings: IntMap<u32, spellings::Row>,
     texts: IntMap<u32, u32>,
     modules: Vec<Module>,
     /// Inventory for reports, reach and unique installation, never admission.
@@ -1291,8 +1294,8 @@ impl<'a> Solver<'a> {
             lazies: IntMap::default(),
             names_read: IntSet::default(),
             arguments: Vec::new(),
-            scalars: Vec::new(),
-            literals: std::collections::HashMap::new(),
+            literals: indexmap::IndexMap::new(),
+            spellings: IntMap::default(),
             texts: IntMap::default(),
             modules: Vec::new(),
             by_name: IntMap::default(),

@@ -16,8 +16,9 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use super::{Derived, IntMap, Kind, NONE, Pass, STAR, Solver};
+use super::{Derived, IntMap, Kind, NONE, Pass, STAR, ScalarOrigin, Solver};
 use crate::flow::Literal;
+use crate::value::Scalar;
 
 /// What made a value that is no value of a source.
 #[derive(Clone, Copy)]
@@ -54,6 +55,11 @@ fn mix(value: &impl Hash) -> u64 {
     let mut state = DefaultHasher::new();
     value.hash(&mut state);
     state.finish()
+}
+
+fn constant(value: Scalar, origin: u32) -> u64 {
+    let rest = mix(&(value.type_name(), Literal(value), origin));
+    mix(&(Kind::Constant as u8, rest))
 }
 
 struct Keys<'s, 'a> {
@@ -104,8 +110,9 @@ impl Keys<'_, '_> {
         let rest = match kind {
             Kind::Star | Kind::Any => 0,
             Kind::Constant => {
-                let value = &solver.scalars[a as usize];
-                mix(&(value.type_name(), Literal(value.clone()), b))
+                let key = constant(solver.literal(a).clone(), b);
+                self.objects[object as usize] = Some(key);
+                return key;
             }
             Kind::Text => self.value(a),
             Kind::Module => mix(&self.module(a)),
@@ -342,7 +349,23 @@ impl Solver<'_> {
             match keys.makers.get(&value) {
                 // A text group has a stable field identity. Include the
                 // payload too, even if all of its readers are open.
-                Some(Maker::Derived(Derived::Spellings(_))) => {}
+                Some(Maker::Derived(Derived::Spellings(_))) => {
+                    let key = keys.value(value);
+                    if key == 0 {
+                        unkeyed += 1;
+                        continue;
+                    }
+                    let mut sum = 0u64;
+                    self.spelling_set(value, |text| {
+                        sum = sum.wrapping_add(constant(
+                            Scalar::Str(text.clone()),
+                            ScalarOrigin::Terminal as u32,
+                        ));
+                        true
+                    });
+                    of_state = of_state.wrapping_add(mix(&(key, sum)));
+                    continue;
+                }
                 Some(
                     Maker::Derived(_) | Maker::Lookup(..) | Maker::Special(..) | Maker::Only(_),
                 ) => continue,

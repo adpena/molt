@@ -23,6 +23,7 @@ use crate::closed_world::program::ProgramSource;
 use crate::flow::extent::Op;
 use crate::flow::{IntSet, NONE, Names, STAR};
 use crate::tree::NodeId;
+#[cfg(test)]
 use crate::value::Scalar;
 
 /// A module of the image: its place among the module names in sorted order.
@@ -540,19 +541,17 @@ impl Solver<'_> {
     /// A store is narrow when all payloads share one exact string.
     /// A group and a literal with different origins can have the same key.
     fn store_name(&self, members: &[u32]) -> Option<u32> {
-        let mut scalar = None;
+        let mut name = None;
         for &member in members {
-            if !self.all_spellings(member, |object| {
-                let at = object as usize;
-                self.kind[at] == Kind::Constant && *scalar.get_or_insert(self.a[at]) == self.a[at]
+            if !self.all_text(member, |text| {
+                text.as_utf8()
+                    .and_then(|text| self.names.find(text))
+                    .is_some_and(|key| *name.get_or_insert(key) == key)
             }) {
                 return None;
             }
         }
-        let Scalar::Str(text) = &self.scalars[scalar? as usize] else {
-            return None;
-        };
-        self.names.find(text.as_utf8()?)
+        name
     }
 
     /// The answer for a set of objects.
@@ -3185,7 +3184,10 @@ mod tests {
             let mut sources = Program(&text);
             let mut solver = Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
             solver.solve(&["__main__".into()]);
+            let joined = crate::flow::Literal(Scalar::Str(format!("{prefix}.leaf").into()));
+            assert!(!solver.literals.contains_key(&joined));
             let hash = solver.fingerprint();
+            assert!(!solver.literals.contains_key(&joined));
             assert_eq!(hash.unkeyed, 0);
             solver.seal().unwrap();
             hash
@@ -3193,6 +3195,84 @@ mod tests {
         let first = run("first", WorkOrder::Oldest);
         assert_ne!(first, run("other", WorkOrder::Oldest));
         assert_eq!(first, run("first", WorkOrder::Newest));
+    }
+
+    #[test]
+    fn first_spelling_reader_preserves_seen_and_queued_conversions() {
+        use crate::flow::solve::{Constraint, MemberAccess, ScalarOrigin, WorkOrder};
+        use crate::value::PyInt;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            for (first, duplicate) in [
+                ("1", Scalar::Str("1".into())),
+                ("'1'", Scalar::Int(PyInt::Small(1))),
+            ] {
+                let text = format!("key = {first}\nname = f'p{{key}}'");
+                let mut sources = Program(&text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let group = solver
+                    .kind
+                    .iter()
+                    .position(|&kind| kind == Kind::Text)
+                    .unwrap();
+                let field = solver.a[group];
+                let row = solver.b[group];
+                let format = solver
+                    .constraints
+                    .iter()
+                    .find_map(|&(_, op)| {
+                        matches!(op, Constraint::Format { dst, .. } if dst == field).then_some(op)
+                    })
+                    .unwrap();
+                // A later conversion gives the same bytes from another type.
+                // The next distinct spelling has not been delivered yet.
+                let other = solver.scalar(duplicate);
+                let late = solver.scalar(Scalar::Str("2".into()));
+                let other = solver.only(other);
+                let late = solver.only(late);
+                solver.settle();
+                solver.watch(other, format);
+                assert_eq!(solver.sets.len(row), 1);
+                assert!(solver.sets.delta(row).is_empty());
+                solver.watch(late, format);
+                assert_eq!(solver.sets.len(row), 2);
+                let before = solver.fingerprint();
+                let [target, dst] = std::array::from_fn(|_| solver.value());
+                solver.watch(
+                    field,
+                    Constraint::Member {
+                        target,
+                        access: MemberAccess::Read(dst),
+                        from: NONE,
+                    },
+                );
+                let observed = |solver: &Solver<'_>, text: &str| {
+                    solver.names.find(text).is_some_and(|name| {
+                        solver.constraints.contains(&(
+                            target,
+                            Constraint::Attribute {
+                                name,
+                                dst,
+                                from: NONE,
+                            },
+                        ))
+                    })
+                };
+                assert!(observed(&solver, "p1"));
+                assert!(!observed(&solver, "p2"));
+                let mut queued = Vec::new();
+                solver.sets.delta(row).members(&mut queued);
+                assert_eq!(queued.len(), 1);
+                assert_eq!(solver.text_of(queued[0]).as_deref(), Some("p2"));
+                assert_eq!(solver.b[queued[0] as usize], ScalarOrigin::Terminal as u32);
+                assert_eq!(before, solver.fingerprint());
+                solver.open(field);
+                solver.settle();
+                assert!(observed(&solver, "p1"));
+                assert!(!observed(&solver, "p2"));
+            }
+        }
     }
 
     #[test]
@@ -3205,7 +3285,10 @@ mod tests {
             let [input, field, early, last, left, right] = std::array::from_fn(|_| solver.value());
             let prefix = solver.scalar(Scalar::Str("p".into()));
             let empty = solver.scalar(Scalar::Str("".into()));
-            let fragments = [prefix, empty].map(|x| solver.a[x as usize]);
+            let fragments = crate::flow::solve::spellings::Affixes {
+                prefix: solver.a[prefix as usize],
+                suffix: solver.a[empty as usize],
+            };
             solver.watch(
                 input,
                 Constraint::Format {
@@ -3404,12 +3487,8 @@ mod tests {
             solver.observe_natives();
             let report = solver.run("__main__");
             assert!(report.natives.is_empty());
-            assert!(
-                solver
-                    .scalars
-                    .iter()
-                    .any(|v| matches!(v,Scalar::Str(t) if t=="helper"))
-            );
+            let group = solver.kind.iter().position(|&k| k == Kind::Text).unwrap() as u32;
+            assert!(solver.all_text(group, |text| text == "helper"));
             solver.seal().unwrap();
             for (slot, opaque) in [
                 (method("str", "__format__", "str"), false),

@@ -84,16 +84,25 @@ pub(crate) fn formatted_text<'a>(
     (text.len() as u64 <= BINARY_FOLD_MAX_SEQUENCE_LENGTH).then(|| Cow::Owned(text.into()))
 }
 
+/// Admission is independent of when a consumer needs the joined bytes.
+pub(crate) fn joined_size<'a>(
+    mut parts: impl Iterator<Item = Option<&'a PythonString>>,
+    pay: Pay,
+) -> Option<usize> {
+    let bytes = parts.try_fold(0usize, |sum, part| {
+        sum.checked_add(part?.as_surrogatepass_bytes().len())
+    })?;
+    admit(bytes, pay)?;
+    Some(bytes)
+}
+
 /// Check all lengths before allocating. Preserve Python code points, including
 /// lone surrogates, across fragment boundaries.
 pub(crate) fn joined_text<'a>(
     parts: impl Iterator<Item = Option<&'a PythonString>> + Clone,
     pay: Pay,
 ) -> Option<PythonString> {
-    let bytes = parts.clone().try_fold(0usize, |sum, part| {
-        sum.checked_add(part?.as_surrogatepass_bytes().len())
-    })?;
-    admit(bytes, pay)?;
+    let bytes = joined_size(parts.clone(), pay)?;
     let mut joined = Vec::with_capacity(bytes);
     for part in parts {
         joined.extend_from_slice(part?.as_surrogatepass_bytes());

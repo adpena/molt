@@ -65,8 +65,11 @@ owns the current work and evidence.
   with CPython requests. Both Rust orders can miss the same provider.
   The isolated one-field import reaches all eight Spark providers.
   Require the unchanged SQLGlot driver to reach them through splitting,
-  unpacking and stripping. Check formatter effects, extra absent requests
-  and the cost of carrying exact names through shared values.
+  unpacking and stripping. [Demand for formatted strings](docs/design/discovery_value_flow.md#demand-for-formatted-strings-hf-1445)
+  now controls when the solver assembles exact names. Preserve which
+  caller supplied each argument through the return. Reject an extra
+  provider reached only through an unused result. Keep effects of that
+  call, including any imports it executes.
   Check [direct and retained binding](docs/design/discovery_value_flow.md#binding-a-complete-image-in-place)
   against the same facts after a provider changes, disappears or returns.
   Keep [Rust initializer ownership and whole-image admission](docs/design/rust_compiler_pipeline.md#rust-initializer-ownership-and-image-admission-hf-981-hf-1487-2026-12-27)
