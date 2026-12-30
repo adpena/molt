@@ -15193,6 +15193,18 @@ name = "template_iterator_next"
 path = "crate::builtins::types::template::template_iterator_next"
 
 [[runtime_callable]]
+name = "tokenizer_new"
+path = "crate::builtins::functions::tokenizer_new"
+
+[[runtime_callable]]
+name = "tokenizer_iter"
+path = "crate::builtins::functions::tokenizer_iter"
+
+[[runtime_callable]]
+name = "tokenizer_next"
+path = "crate::builtins::functions::tokenizer_next"
+
+[[runtime_callable]]
 name = "interpolation_new"
 path = "crate::builtins::types::template::interpolation_new"
 

@@ -11098,8 +11098,8 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_tokenize_scan",
-        arity: 1,
+        symbol: "molt_tokenize_iter_type",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -26720,9 +26720,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_token_payload__molt_context_afedb655e4762d16",
         },
-        "molt_tokenize_scan" => RuntimeExecutionAbi {
+        "molt_tokenize_iter_type" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_tokenize_scan__molt_context_afedb655e4762d16",
+            physical_symbol: "molt_tokenize_iter_type__molt_context_afedb655e4762d16",
         },
         "molt_trace_set_line" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

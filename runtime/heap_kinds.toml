@@ -1371,3 +1371,11 @@ family = "types"
 resource_slot0 = "none"
 class_fields = true
 object_new = false
+
+[[object_shape]]
+name = "TYPES_TOKENIZER_ITERATOR"
+id = 133
+family = "types"
+resource_slot0 = "none"
+class_fields = false
+object_new = false

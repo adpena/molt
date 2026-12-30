@@ -135,6 +135,7 @@ define_types_runtime_state! {
     template_class,
     interpolation_class,
     template_iterator_class,
+    tokenizer_iterator_class,
     ast_base,
     ast_load,
     ast_node_types,

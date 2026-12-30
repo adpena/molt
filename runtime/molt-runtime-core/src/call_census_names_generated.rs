@@ -743,7 +743,7 @@ pub static CALL_CENSUS_NAMES: [&str; CALL_CENSUS_SLOTS] = [
     "molt_eval_builtin",
     "molt_exec_builtin",
     "molt_token_payload",
-    "molt_tokenize_scan",
+    "molt_tokenize_iter_type",
     "molt_linecache_detect_encoding",
     "molt_enum_init_member",
     "molt_logging_filter_check",
@@ -4211,7 +4211,7 @@ pub mod id {
     pub const molt_eval_builtin: usize = 736;
     pub const molt_exec_builtin: usize = 737;
     pub const molt_token_payload: usize = 738;
-    pub const molt_tokenize_scan: usize = 739;
+    pub const molt_tokenize_iter_type: usize = 739;
     pub const molt_linecache_detect_encoding: usize = 740;
     pub const molt_enum_init_member: usize = 741;
     pub const molt_logging_filter_check: usize = 742;

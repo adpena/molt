@@ -4,7 +4,7 @@
 pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
         "molt_token_payload" => Some(crate::molt_token_payload as *const ()),
-        "molt_tokenize_scan" => Some(crate::molt_tokenize_scan as *const ()),
+        "molt_tokenize_iter_type" => Some(crate::molt_tokenize_iter_type as *const ()),
         _ => None,
     }
 }

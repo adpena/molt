@@ -246,6 +246,9 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::frames::locals_proxy::molt_frame_locals_proxy_values;
     pub(crate) use crate::builtins::functions::molt_code_replace;
     pub(crate) use crate::builtins::functions::native_callable::molt_native_callable_reduce;
+    pub(crate) use crate::builtins::functions::tokenizer_iter;
+    pub(crate) use crate::builtins::functions::tokenizer_new;
+    pub(crate) use crate::builtins::functions::tokenizer_next;
     pub(crate) use crate::builtins::functools::molt_functools_cmp_key_func;
     pub(crate) use crate::builtins::functools::molt_functools_cmpkey_eq;
     pub(crate) use crate::builtins::functools::molt_functools_cmpkey_ge;
@@ -4544,7 +4547,7 @@ macro_rules! attached_word_targets {
         #[cfg(feature = "stdlib_tk")]
         TkWidgetBindCallbackUnregister(a0, a1, a2, a3, a4) -> u64 = "molt_tk_widget_bind_callback_unregister__molt_context_afedb655e4762d16",
         TokenPayload() -> u64 = "molt_token_payload__molt_context_afedb655e4762d16",
-        TokenizeScan(a0) -> u64 = "molt_tokenize_scan__molt_context_afedb655e4762d16",
+        TokenizeIterType() -> u64 = "molt_tokenize_iter_type__molt_context_afedb655e4762d16",
         TraceSetLine(a0) -> u64 = "molt_trace_set_line__molt_context_afedb655e4762d16",
         TracebackExceptionChainPayload(a0, a1) -> u64 = "molt_traceback_exception_chain_payload__molt_context_afedb655e4762d16",
         TracebackExceptionSuppressContext(a0) -> u64 = "molt_traceback_exception_suppress_context__molt_context_afedb655e4762d16",

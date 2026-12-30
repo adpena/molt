@@ -7,13 +7,15 @@ pub unsafe extern "C" fn molt_token_payload(__context: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_token_payload_attached_body(_py)
 }
-#[unsafe(export_name = "molt_tokenize_scan__molt_context_afedb655e4762d16")]
+#[unsafe(export_name = "molt_tokenize_iter_type__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_tokenize_scan(__context: u64, source_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_tokenize_scan);
+pub unsafe extern "C" fn molt_tokenize_iter_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_tokenize_iter_type,
+    );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_tokenize_scan_attached_body(_py, source_bits)
+    molt_tokenize_iter_type_attached_body(_py)
 }
 #[unsafe(export_name = "molt_linecache_detect_encoding__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]

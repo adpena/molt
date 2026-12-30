@@ -1143,6 +1143,38 @@ pub(crate) fn emit_warning_object(
     )
 }
 
+/// Emit a warning about a line of the source text `filename`
+/// (`PyErr_WarnExplicitObject` without a module and without a registry). The
+/// module of the warning is the file name without `.py`.
+pub(crate) fn emit_source_warning(
+    py: &PyToken<'_>,
+    category: BuiltinExc,
+    message: &str,
+    filename: &str,
+    lineno: i64,
+) -> bool {
+    let values = || {
+        Some((
+            exception_class(py, category)?,
+            owned_str(py, message)?,
+            owned_str(py, filename)?,
+            owned_str(py, filename.strip_suffix(".py").unwrap_or(filename))?,
+        ))
+    };
+    let Some((category, message, filename, module)) = values() else {
+        return false;
+    };
+    warn_explicit(
+        py,
+        category,
+        message.bits(),
+        filename.bits(),
+        lineno,
+        module.bits(),
+        MoltObject::none().bits(),
+    )
+}
+
 /// The `_warnings.warn` statement of a pinned module whose function has a
 /// native body. No Python frame of that module exists, so the site states what
 /// the frame would give.

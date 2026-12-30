@@ -1736,6 +1736,9 @@ pub(crate) unsafe fn types_visit_owned_edges(
         crate::object::ObjectShapeId::TypesFrameLocalsProxy => unsafe {
             crate::builtins::frames::frame_locals_proxy_visit(ptr, visit);
         },
+        crate::object::ObjectShapeId::TypesTokenizerIterator => unsafe {
+            crate::builtins::functions::tokenizer_visit(ptr, visit);
+        },
         _ => unreachable!("non-types object shape"),
     }
 }
@@ -1764,6 +1767,9 @@ pub(crate) unsafe fn types_detach_owned_edges(
         },
         crate::object::ObjectShapeId::TypesFrameLocalsProxy => unsafe {
             crate::builtins::frames::frame_locals_proxy_detach(ptr, detach);
+        },
+        crate::object::ObjectShapeId::TypesTokenizerIterator => unsafe {
+            crate::builtins::functions::tokenizer_detach(ptr, detach);
         },
         _ => unreachable!("non-types object shape"),
     }
