@@ -120,7 +120,7 @@ pub enum Line<'a> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Token<'a> {
+pub struct Lexeme<'a> {
     pub kind: Kind,
     pub text: &'a str,
     pub start: (i64, i64),
@@ -130,7 +130,7 @@ pub struct Token<'a> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Item<'a> {
-    Token(Token<'a>),
+    Token(Lexeme<'a>),
     /// The iterator is past its end marker.
     End,
     /// The end marker of an input without a line, when no extra token is
@@ -247,7 +247,7 @@ pub struct Lexer {
     done: bool,
     last_line: i64,
     /// The bytes minus the characters of the current line up to the last token.
-    wide: usize,
+    wide: i64,
 }
 
 fn characters(text: &[u8]) -> usize {
@@ -353,9 +353,9 @@ impl Lexer {
             if from >= base {
                 if fresh {
                     let before = characters(&self.buffer[base..from]);
-                    self.wide = from - base - before;
+                    self.wide = (from - base - before) as i64;
                 }
-                start.1 = (from - base - self.wide) as i64;
+                start.1 = (from - base) as i64 - self.wide;
             }
             if to >= self.line_start {
                 let begin = if start.0 == end.0 {
@@ -364,7 +364,7 @@ impl Lexer {
                     self.line_start
                 };
                 let width = characters(&self.buffer[begin..to]);
-                self.wide += to - begin - width;
+                self.wide += (to - begin - width) as i64;
                 end.1 = width as i64 + if start.0 == end.0 { start.1 } else { 0 };
             }
         }
@@ -389,7 +389,7 @@ impl Lexer {
             }
         }
         self.done = kind == Kind::Endmarker;
-        Ok(Item::Token(Token {
+        Ok(Item::Token(Lexeme {
             kind,
             text: std::str::from_utf8(text).unwrap_or_default(),
             start,
