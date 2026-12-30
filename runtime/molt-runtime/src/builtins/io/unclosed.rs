@@ -7,7 +7,7 @@
 //! warns about its descriptor. No answer fails: an error of a program is dropped,
 //! as in CPython.
 use super::*;
-use crate::builtins::exceptions::{run_unraisable_with_policy, unraisable_context_repr};
+use crate::builtins::exceptions::run_unraisable_with_policy;
 use crate::object::StreamLifecycle;
 use crate::{BuiltinExc, NameId};
 use molt_runtime_core::OwnedRuntimeValue;
@@ -20,6 +20,23 @@ pub(super) fn ask(py: &PyToken<'_>, stream: u64, source: u64) {
     if exception_pending(py) {
         clear_exception(py);
     }
+}
+
+/// How the unraisable hook names a `file` that ended: the object of the report,
+/// or its text from 3.14. A `repr` that fails leaves neither.
+pub(super) fn finalizing(py: &PyToken<'_>, file: u64) -> (u64, Option<String>) {
+    if !crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
+        return (file, None);
+    }
+    let text = buffered::owned(py, crate::molt_repr_from_obj_attached_body(py, file));
+    let message = if exception_pending(py) {
+        clear_exception(py);
+        None
+    } else {
+        string_obj_to_owned(obj_from_bits(text.bits()))
+            .map(|file| format!("Exception ignored while finalizing file {file}"))
+    };
+    (MoltObject::none().bits(), message)
 }
 
 /// The body of `_dealloc_warn` of the binary stream at `pointer`. The caller
@@ -61,12 +78,7 @@ unsafe fn warn_descriptor(py: &PyToken<'_>, pointer: *mut u8, source: u64) {
                 file
             };
             let _ = owner.set(buffered::owned(py, file));
-            if !crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-                return (file, None);
-            }
-            let file = unraisable_context_repr(py, file);
-            let message = format!("Exception ignored while finalizing file {file}");
-            (MoltObject::none().bits(), Some(message))
+            finalizing(py, file)
         },
         || {
             let mut message = b"unclosed file ".to_vec();

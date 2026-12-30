@@ -63,7 +63,8 @@ pub(crate) extern "C" fn io_base_finalize(__context: u64, object: u64) -> u64 {
     crate::with_attached_entry_nopanic!(__attached_py, py, {
         // The generic finalizer owns once-only execution and resurrection.
         // This also preserves incoming errors on an explicit __del__ call.
-        crate::builtins::exceptions::run_unraisable(py, object, None, || {
+        let policy = || super::unclosed::finalizing(py, object);
+        crate::builtins::exceptions::run_unraisable_with_policy(py, policy, || {
             let _exception_scope = crate::builtins::exceptions::ExceptionStackScope::push(py);
             let Some(name) = crate::NameId::Closed.owned_bits(py) else {
                 clear_exception(py);
@@ -101,7 +102,9 @@ pub(crate) extern "C" fn io_base_finalize(__context: u64, object: u64) -> u64 {
             clear_exception(py);
             let result = io_call_noargs(py, object, crate::NameId::Close);
             dec_ref_bits(py, result);
+            // From 3.13 `iobase_finalize` reports the error in every mode.
             if exception_pending(py)
+                && !crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
                 && crate::object::ops_sys::env_flag_bool("PYTHONDEVMODE").unwrap_or(0) == 0
             {
                 clear_exception(py);
