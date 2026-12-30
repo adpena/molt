@@ -14825,11 +14825,17 @@ def test_aged_development_work_never_runs_between_two_gates_of_a_try(
     second = SelectedGate(("cargo", "test"), ("cargo",))
     children: list[subprocess.Popen[str]] = []
     ran: list[str] = []
-    wall, aged = time.time_ns, 0
+    aged = 0
     monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
     monkeypatch.setattr(host_capacity, "host_work_dir", lambda _repo: state)
     monkeypatch.setattr(host_capacity, "_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(time, "time_ns", lambda: wall() + aged)
+    install_module_view(
+        monkeypatch,
+        "time",
+        time,
+        host_capacity,
+        time_ns=lambda: time.time_ns() + aged,
+    )
 
     def run(
         command: str | Sequence[str], *_args: object, **_kwargs: object
