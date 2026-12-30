@@ -27,6 +27,7 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from types import TracebackType
 from typing import Literal, Sequence, TypeVar
 
+from molt._wasm_abi_generated import GENERATED_OBJECT_ABI_SYMBOL_PREFIX
 from molt.cli.atomic_io import _atomic_write_json
 from molt.cli.command_runtime import _run_completed_command
 from molt.default_paths import (
@@ -1707,6 +1708,42 @@ def _native_archive_global_symbol_sets(
         identity=identity,
     )
     return facts.symbol_sets()
+
+
+_GENERATED_OBJECT_ABI_SYMBOL = re.compile(
+    re.escape(GENERATED_OBJECT_ABI_SYMBOL_PREFIX) + r"[0-9a-f]{16}_[a-z_]+"
+)
+
+
+def generated_object_abi_mismatch(
+    linker_output: str, runtime: Path, *, target_triple: str | None
+) -> str | None:
+    """Name both sides of a link that the generated-object ABI refused.
+
+    A linker names only the witness it misses, which is the one the compiled
+    code imports. The runtime's own symbols name the one it provides.
+    """
+    needed = set(_GENERATED_OBJECT_ABI_SYMBOL.findall(linker_output))
+    if not needed:
+        return None
+    try:
+        facts = _read_native_global_symbol_facts(runtime, target_triple=target_triple)
+    except OSError as error:
+        provided = f"unreadable symbols ({error})"
+    else:
+        names = {
+            name
+            for name in facts.defined
+            if _GENERATED_OBJECT_ABI_SYMBOL.fullmatch(name)
+        }
+        needed -= names
+        if not needed:
+            return None
+        provided = ", ".join(sorted(names)) or "no such symbol"
+    return (
+        "Generated-object ABI mismatch: the compiled code needs "
+        f"{', '.join(sorted(needed))}; the runtime {runtime} provides {provided}"
+    )
 
 
 def _native_symbol_action_identity(

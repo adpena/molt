@@ -27,6 +27,7 @@ from molt.cli.app_export_contract import (
     load_app_export_contract,
 )
 from molt._wasm_abi_generated import compiled_execution_symbol
+from molt.cli.native_symbol_inspection import generated_object_abi_mismatch
 from molt.cli.source_extension_link_requirements import (
     SourceExtensionLinkRequirements,
     render_source_extension_link_arguments,
@@ -314,6 +315,11 @@ def link_standard_object(
     phase_timings_ms["wasm_link_wasm_ld"] = (time.perf_counter() - started) * 1000.0
     if result.returncode != 0:
         sys.stderr.write(result.stderr)
+        mismatch = generated_object_abi_mismatch(
+            result.stderr, runtime, target_triple=native_link_requirements.target_triple
+        )
+        if mismatch is not None:
+            print(mismatch, file=sys.stderr)
         print("wasm-ld failed to link the standard object", file=sys.stderr)
         staged.unlink(missing_ok=True)
         return 1
