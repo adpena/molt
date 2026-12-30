@@ -2214,11 +2214,12 @@ def _render_method_arguments() -> str:
     """The argument count of each builtin method that a C parser checks."""
     from tools.cpython_census.call_conventions import (
         CallConvention,
+        CallShape,
         load_method_shapes,
     )
     from tools.gen_runtime_names import load_names
 
-    def count(shape) -> str | None:
+    def count(shape: CallShape | None) -> str | None:
         match shape and shape.convention:
             case CallConvention.NO_ARGUMENTS:
                 return "NoArguments"
