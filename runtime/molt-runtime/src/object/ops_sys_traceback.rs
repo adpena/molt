@@ -2,8 +2,7 @@ use super::*;
 use crate::BuiltinExc;
 use crate::TypeNameForm;
 use crate::builtins::exceptions::{
-    ExceptionFieldSlot, ExceptionStorage, ExceptionValue, exception_class, exception_field,
-    exception_is_instance,
+    ExceptionFieldSlot, ExceptionStorage, ExceptionValue, exception_field, exception_is_instance,
 };
 use crate::builtins::type_names::object_type_name;
 use crate::object::ops_format::{format_obj_str_bytes, string_obj_bytes};
@@ -1090,73 +1089,43 @@ pub(crate) fn name_error_hint(
 /// NameError gains CPython's hint; `format_exception_only` passes None.
 pub(crate) fn traceback_format_exception_only_line(
     py: &PyToken<'_>,
-    exc_type_bits: u64,
     value_bits: u64,
     hint: Option<HintFrame>,
 ) -> Vec<u8> {
     let value = obj_from_bits(value_bits);
-    let class_bits = if !obj_from_bits(exc_type_bits).is_none() {
-        exc_type_bits
-    } else if !value.is_none() {
-        type_of_bits(py, value_bits)
-    } else {
-        0
+    let mut line = match ExceptionStorage::for_exception(py, value_bits) {
+        Some(storage) => storage.class_name().into_bytes(),
+        // CPython prints "NoneType: None" when there is no exception.
+        None => crate::builtins::classes::class_short_name(type_of_bits(py, value_bits)),
     };
-    let mut line = if let Some(storage) = ExceptionStorage::for_exception(py, value_bits) {
-        storage.class_name().into_bytes()
-    } else {
-        obj_from_bits(class_bits)
-            .as_ptr()
-            .filter(|class| unsafe { object_type_id(*class) } == TYPE_ID_TYPE)
-            .and_then(|class| string_obj_bytes(obj_from_bits(unsafe { class_name_bits(class) })))
-            .unwrap_or_else(|| b"Exception".to_vec())
-    };
-    if !value.is_none() {
-        // The text always exists: a `__str__` that raises anything gives
-        // CPython's placeholder, and the rest of the report is still made.
-        let mut message = Vec::new();
-        crate::builtins::exceptions::with_saved_raised_exception(py, || {
-            message = if let Some(ptr) = value.as_ptr()
-                && exception_is_instance(py, value_bits)
-            {
-                crate::builtins::exceptions::format_exception_message_bytes(py, ptr)
-            } else {
-                format_obj_str_bytes(py, value)
-            };
-            if exception_pending(py) {
-                clear_exception(py);
-                message = b"<exception str() failed>".to_vec();
-            }
-            true
-        });
-        if !message.is_empty() {
-            line.extend_from_slice(b": ");
-            line.extend_from_slice(&message);
-        }
-        if let Some(frame) = hint
-            && let Some(hint) = name_error_hint(py, value_bits, frame)
+    // The text always exists: a `__str__` that raises anything gives
+    // CPython's placeholder, and the rest of the report is still made.
+    let mut message = Vec::new();
+    crate::builtins::exceptions::with_saved_raised_exception(py, || {
+        message = if let Some(ptr) = value.as_ptr()
+            && exception_is_instance(py, value_bits)
         {
-            line.extend_from_slice(format!(". Did you mean: '{hint}'?").as_bytes());
+            crate::builtins::exceptions::format_exception_message_bytes(py, ptr)
+        } else {
+            format_obj_str_bytes(py, value)
+        };
+        if exception_pending(py) {
+            clear_exception(py);
+            message = b"<exception str() failed>".to_vec();
         }
+        true
+    });
+    if !message.is_empty() {
+        line.extend_from_slice(b": ");
+        line.extend_from_slice(&message);
+    }
+    if let Some(frame) = hint
+        && let Some(hint) = name_error_hint(py, value_bits, frame)
+    {
+        line.extend_from_slice(format!(". Did you mean: '{hint}'?").as_bytes());
     }
     line.push(b'\n');
     line
-}
-
-pub(crate) fn traceback_exception_type<'a, 'py>(
-    py: &'a PyToken<'py>,
-    value_bits: u64,
-) -> Option<ExceptionValue<'a, 'py>> {
-    if exception_is_instance(py, value_bits) {
-        exception_class(py, value_bits)
-    } else {
-        let bits = if obj_from_bits(value_bits).is_none() {
-            MoltObject::none().bits()
-        } else {
-            type_of_bits(py, value_bits)
-        };
-        Some(ExceptionValue::pin(py, bits))
-    }
 }
 
 pub(crate) fn traceback_exception_trace<'a, 'py>(
@@ -1236,7 +1205,6 @@ pub(crate) fn traceback_exception_chain<'a, 'py>(
 
 pub(crate) fn traceback_append_exception_single_lines(
     _py: &PyToken<'_>,
-    exc_type_bits: u64,
     value_bits: u64,
     tb_bits: u64,
     limit: Option<usize>,
@@ -1258,7 +1226,6 @@ pub(crate) fn traceback_append_exception_single_lines(
     }
     out.push(traceback_format_exception_only_line(
         _py,
-        exc_type_bits,
         value_bits,
         (!obj_from_bits(tb_bits).is_none()).then_some(HintFrame::Traceback(tb_bits)),
     ));
@@ -1327,10 +1294,8 @@ pub(crate) fn print_c_traceback(py: &PyToken<'_>, traceback: u64, file: u64) -> 
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn traceback_append_exception_chain_lines(
     _py: &PyToken<'_>,
-    exc_type_bits: u64,
     value_bits: u64,
     tb_bits: u64,
     limit: Option<usize>,
@@ -1341,14 +1306,7 @@ pub(crate) fn traceback_append_exception_chain_lines(
         return;
     }
     if !exception_is_instance(_py, value_bits) || !chain {
-        traceback_append_exception_single_lines(
-            _py,
-            exc_type_bits,
-            value_bits,
-            tb_bits,
-            limit,
-            out,
-        );
+        traceback_append_exception_single_lines(_py, value_bits, tb_bits, limit, out);
         return;
     }
     let Some(entries) = traceback_exception_chain(_py, value_bits) else {
@@ -1365,30 +1323,13 @@ pub(crate) fn traceback_append_exception_chain_lines(
             );
         }
         if index == 0 {
-            traceback_append_exception_single_lines(
-                _py,
-                exc_type_bits,
-                value_bits,
-                tb_bits,
-                limit,
-                out,
-            );
+            traceback_append_exception_single_lines(_py, value_bits, tb_bits, limit, out);
         } else {
             let value = entries[index].value.bits();
-            let Some(class) = traceback_exception_type(_py, value) else {
-                return;
-            };
             let Some(traceback) = traceback_exception_trace(_py, value) else {
                 return;
             };
-            traceback_append_exception_single_lines(
-                _py,
-                class.bits(),
-                value,
-                traceback.bits(),
-                limit,
-                out,
-            );
+            traceback_append_exception_single_lines(_py, value, traceback.bits(), limit, out);
         }
         if exception_pending(_py) {
             return;

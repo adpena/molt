@@ -228,14 +228,13 @@ fn call_stream(
 /// `PyErr_DisplayException`. It reads no `sys` hook, so a program that rebinds
 /// or deletes `sys.__excepthook__` does not change it.
 fn display_exception(py: &PyToken<'_>, exc_bits: u64) {
-    let none = MoltObject::none().bits();
-    display(py, none, exc_bits, none);
+    display(py, exc_bits, MoltObject::none().bits());
 }
 
 /// `PyErr_Display`: write the traceback to the current `sys.stderr`. None
 /// silences it. An absent stream, or one that refuses the text, leaves a dump on
 /// descriptor 2. CPython 3.13 and later have two printers, so they try twice.
-fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
+fn display(py: &PyToken<'_>, value_bits: u64, tb_bits: u64) {
     let Some(stream_bits) = sys_attr(py, crate::NameId::Stderr) else {
         dump_lost_stderr(py, value_bits);
         return;
@@ -243,22 +242,30 @@ fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
     if obj_from_bits(stream_bits).is_none() {
         return;
     }
-    let lines = crate::object::ops_sys::traceback_exception_lines(
-        py, type_bits, value_bits, tb_bits, None, true,
-    );
-    clear_exception(py);
-    // Only the stream decides whether stderr is lost. A report that the runtime
-    // cannot make, as when memory ends, still names the type.
-    let text = lines.map_or_else(
-        || {
-            let class = object_type_name(py, TypeNameForm::FullName, value_bits);
-            format!("{class}: <exception str() failed>\n").into_bytes()
-        },
-        |lines| lines.concat(),
-    );
+    // From 3.13 the first printer is Python code, which also accepts None.
+    let two_printers = crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
+    let text = if exception_is_instance(py, value_bits)
+        || (two_printers && obj_from_bits(value_bits).is_none())
+    {
+        let lines =
+            crate::object::ops_sys::traceback_exception_lines(py, value_bits, tb_bits, None, true);
+        clear_exception(py);
+        // Only the stream decides whether stderr is lost. A report that the
+        // runtime cannot make, as when memory ends, still names the type.
+        lines.map_or_else(
+            || {
+                let class = object_type_name(py, TypeNameForm::FullName, value_bits);
+                format!("{class}: <exception str() failed>\n").into_bytes()
+            },
+            |lines| lines.concat(),
+        )
+    } else {
+        let class = class_type_name(py, TypeNameForm::TpName, type_of_bits(py, value_bits));
+        format!("TypeError: print_exception(): Exception expected for value, {class} found\n")
+            .into_bytes()
+    };
     let written = write_stream(py, stream_bits, &text)
-        || (crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
-            && write_stream(py, stream_bits, &text));
+        || (two_printers && write_stream(py, stream_bits, &text));
     if !written {
         dump_lost_stderr(py, value_bits);
     }
@@ -269,12 +276,12 @@ fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
 /// `sys.excepthook` and `sys.__excepthook__`.
 pub(crate) fn molt_exception_display_attached_body(
     _py: &crate::PyToken<'_>,
-    exc_type: u64,
+    _exc_type: u64,
     value: u64,
     traceback: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        display(_py, exc_type, value, traceback);
+        display(_py, value, traceback);
         MoltObject::none().bits()
     })
 }
