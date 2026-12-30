@@ -194,6 +194,7 @@ def test_native_link_consumer_rejects_codegen_generation_replacement(
         phase_starts={},
         link_timeout=None,
         warnings=[],
+        source_digests=bytes(20),
     )
     assert prepared is None and failure == 2
     assert binary.read_bytes() == b"previously-published"
@@ -212,7 +213,7 @@ def test_native_stub_reuse_preserves_exact_generated_bytes(
     policy = CapabilityManifest().resolve()
     expected = link_pipeline._render_native_main_stub(
         resolved_capability_policy=policy,
-        compiled_source_paths=(),
+        source_digests=bytes(20),
         runtime_module_roots=(),
     ).encode("utf-8")
     assert b"int main(" in expected
@@ -244,6 +245,7 @@ def test_native_stub_reuse_preserves_exact_generated_bytes(
             phase_starts={},
             link_timeout=None,
             warnings=[],
+            source_digests=bytes(20),
         )
         assert prepared is None and failure == 2
 
@@ -660,6 +662,7 @@ def test_native_consumer_reuses_published_bytes_and_relinks_tampering(
             phase_starts=phases,
             link_timeout=None,
             warnings=[],
+            source_digests=bytes(20),
         )
         assert failure is None and result is not None
         assert "link" in phases
@@ -900,6 +903,7 @@ def test_admission_link_capture_checks_actual_buffers_before_publication(
         warnings=[],
         capture_link_inputs=True,
         emission_origin=None if mutation == "missing_origin" else origin,
+        source_digests=bytes(20),
     )
     assert len(calls) == (0 if mutation == "missing_origin" else 1)
     assert not binary.exists()

@@ -740,6 +740,7 @@ def test_prepare_native_link_preserves_codegen_runtime_for_stdlib_profile(
         phase_starts={},
         link_timeout=None,
         warnings=[],
+        source_digests=bytes(20),
     )
 
     expected = cli_runtime_paths._runtime_lib_path(

@@ -76,12 +76,12 @@ def test_each_tier_runs_one_build_artifact() -> None:
     ],
 )
 def test_jit_launch_environment_is_the_aot_stub_environment(policy) -> None:
-    sources = ("/src/app.py", "/src/lib.py")
+    digests = bytes(range(52))
     plan = NativeLaunchPlan.for_program(
-        resolved_capability_policy=policy, compiled_source_paths=sources
+        resolved_capability_policy=policy, source_digests=digests
     )
     stub = _render_native_main_stub(
-        resolved_capability_policy=policy, compiled_source_paths=sources
+        resolved_capability_policy=policy, source_digests=digests
     )
     # The stub installs each literal key/value pair with setenv on POSIX.
     installed = dict(re.findall(r'setenv\("([^"]+)", "([^"]*)", 1\)', stub))
@@ -90,7 +90,7 @@ def test_jit_launch_environment_is_the_aot_stub_environment(policy) -> None:
     assert plan.image_header_payload() == {
         "environment": dict(plan.environment),
         "runtime_module_roots": [],
-        "compiled_source_paths": list(sources),
+        "source_digests": digests.hex(),
     }
 
 
@@ -99,6 +99,7 @@ def test_launch_plan_resolves_runtime_module_roots_once(tmp_path: Path) -> None:
     plan = NativeLaunchPlan.for_program(
         resolved_capability_policy=CapabilityManifest().resolve(),
         runtime_module_roots=(root, root),
+        source_digests=bytes(20),
     )
     assert plan.runtime_module_roots == (str(root.resolve()),)
 
@@ -299,7 +300,7 @@ _HEADER = {
     "launch": {
         "environment": {"MOLT_EXECUTION_TARGET": "native"},
         "runtime_module_roots": [],
-        "compiled_source_paths": ["/src/app.py"],
+        "source_digests": bytes(20).hex(),
     },
 }
 

@@ -214,6 +214,7 @@ def test_prepare_native_link_keeps_current_keyed_stdlib_when_runtime_is_newer(
         stdlib_obj_path=stdlib_obj,
         stdlib_object_cache_key=cache_key,
         stdlib_object_manifest=stdlib_manifest,
+        source_digests=bytes(20),
     )
 
     assert error is None
@@ -296,6 +297,7 @@ def test_prepare_native_link_uses_owned_same_root_stdlib_input(
         stdlib_obj_path=stdlib_obj,
         stdlib_object_cache_key="stdlib-key",
         stdlib_object_manifest=stdlib_manifest,
+        source_digests=bytes(20),
     )
 
     assert error is None

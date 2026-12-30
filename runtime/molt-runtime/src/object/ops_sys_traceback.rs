@@ -1114,6 +1114,178 @@ mod traceback_format_tests {
     }
 }
 
+#[cfg(test)]
+mod printed_source_tests {
+    use super::{PrintedSources, SourceRead, print_c_traceback, read_source};
+    use crate::builtins::module_table::tests::{
+        TEST_SOURCE, install_test_registry, test_source_path,
+    };
+    use crate::test_support::RuntimeTestTransaction;
+
+    /// The program file of the test registry, until the drop.
+    struct SourceFile;
+
+    impl SourceFile {
+        fn with(text: &[u8]) -> Self {
+            std::fs::write(test_source_path(), text).unwrap();
+            Self
+        }
+    }
+
+    impl Drop for SourceFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(test_source_path());
+        }
+    }
+
+    #[test]
+    fn a_line_without_the_grant_needs_the_bytes_of_the_build() {
+        let path = test_source_path();
+        RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+            install_test_registry();
+            assert!(matches!(read_source(py, path), SourceRead::Absent));
+            {
+                let _same = SourceFile::with(TEST_SOURCE);
+                let mut sources = PrintedSources::default();
+                assert_eq!(sources.line(py, path.as_bytes(), 2), b"    fail()\n");
+                assert_eq!(sources.notice(py), None);
+            }
+            let _changed = SourceFile::with(b"def f():\n    changed()\n");
+            let mut sources = PrintedSources::default();
+            assert_eq!(sources.line(py, path.as_bytes(), 2), b"");
+            assert_eq!(
+                sources.notice(py),
+                Some(format!(
+                    "molt: {path} is not the file that this program was built from\n"
+                ))
+            );
+            assert_eq!(sources.notice(py), None);
+            // A file that the build did not compile is not even opened.
+            assert!(matches!(
+                read_source(py, &format!("{path}.other")),
+                SourceRead::NotAllowed
+            ));
+        });
+        RuntimeTestTransaction::with_explicit_capabilities("fs.read", |py| {
+            install_test_registry();
+            let _changed = SourceFile::with(b"def f():\n    changed()\n");
+            let mut sources = PrintedSources::default();
+            assert_eq!(sources.line(py, path.as_bytes(), 2), b"    changed()\n");
+            assert!(sources.notice(py).is_some());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_a_regular_file_ends_the_read_at_once() {
+        use std::time::Duration;
+        let directory = std::env::temp_dir();
+        let fifo = directory.join(format!("molt-test-fifo-{}", std::process::id()));
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let answers = [&fifo, &directory].map(|path| {
+            let path = path.to_str().unwrap().to_string();
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || send.send(super::read_host_source(&path)));
+            receive.recv_timeout(Duration::from_secs(10))
+        });
+        std::fs::remove_file(&fifo).unwrap();
+        for answer in answers {
+            assert!(matches!(answer, Ok(Err(SourceRead::NotRegular))));
+        }
+    }
+
+    #[test]
+    fn one_of_many_threads_gives_the_notice() {
+        let state = crate::builtins::exceptions::ExceptionsRuntimeState::new();
+        let start = std::sync::Barrier::new(8);
+        let claims = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        state.claim_source_notice()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|claimed| *claimed)
+                .count()
+        });
+        assert_eq!(claims, 1);
+    }
+
+    #[test]
+    fn the_c_printer_shows_the_line_of_now_and_leaves_the_notice() {
+        use crate::MoltObject;
+        use crate::builtins::exceptions::ExceptionValue;
+        use crate::builtins::frames;
+        use crate::builtins::io::{StreamClass, call_stream_class};
+        let path = test_source_path();
+        RuntimeTestTransaction::with_explicit_capabilities("fs.read", |py| {
+            install_test_registry();
+            let _changed = SourceFile::with(b"def f():\n    changed()\n");
+            let own = |ptr: *mut u8| {
+                assert!(!ptr.is_null());
+                ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits())
+            };
+            let filename = own(crate::alloc_string(py, path.as_bytes()));
+            let name = own(crate::alloc_string(py, b"f"));
+            let table = own(crate::alloc_bytes(py, b"\xe8\x00"));
+            let empty = own(crate::alloc_tuple(py, &[]));
+            let code = own(crate::alloc_code_obj(
+                py,
+                crate::object::layout::CodeScopeKind::Function,
+                filename.bits(),
+                name.bits(),
+                2,
+                table.bits(),
+                empty.bits(),
+                empty.bits(),
+                0,
+                0,
+                0,
+            ));
+            let globals = own(crate::alloc_dict_with_pairs(py, &[]));
+            let builtins = own(crate::alloc_dict_with_pairs(py, &[]));
+            assert!(frames::frame_stack_enter(
+                py,
+                frames::OwnedFrameNamespace::adopt(
+                    py,
+                    [globals.into_bits(), builtins.into_bits(), code.into_bits()]
+                ),
+                frames::FramePlan::default()
+            ));
+            frames::frame_stack_top_entry()
+                .unwrap()
+                .bindings
+                .set_location(frames::locations::LocationId::from_word(0));
+            let payload = frames::frame_stack_trace_payload_bits(py).unwrap();
+            frames::frame_stack_pop(py);
+            let payload = ExceptionValue::adopt(py, payload);
+            let traceback = ExceptionValue::adopt(
+                py,
+                frames::traceback_payload_to_traceback_bits(py, payload.bits()).unwrap(),
+            );
+            let file = ExceptionValue::adopt(py, call_stream_class(py, StreamClass::StringIO, &[]));
+            assert_eq!(print_c_traceback(py, traceback.bits(), file.bits()), Ok(()));
+            let text = ExceptionValue::adopt(
+                py,
+                crate::builtins::io::molt_file_getvalue_attached_body(py, file.bits()),
+            );
+            assert_eq!(
+                crate::string_obj_to_owned(crate::obj_from_bits(text.bits())).unwrap(),
+                format!(
+                    "Traceback (most recent call last):\n  File \"{path}\", line 2, in f\n    changed()\n"
+                )
+            );
+            assert!(crate::runtime_state(py).exceptions.claim_source_notice());
+        });
+    }
+}
+
 /// Where a NameError hint reads the raising frame's namespaces.
 #[derive(Clone, Copy)]
 pub(crate) enum HintFrame {
