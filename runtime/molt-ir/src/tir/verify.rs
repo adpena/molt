@@ -107,7 +107,7 @@ pub fn verify_function(func: &TirFunction) -> Result<(), Vec<VerifyError>> {
 // ---------------------------------------------------------------------------
 
 fn verify_entry_block(func: &TirFunction, errors: &mut Vec<VerifyError>) {
-    if !func.blocks.contains_key(&func.entry_block) {
+    if !func.contains_block(func.entry_block) {
         errors.push(VerifyError::func(format!(
             "entry block ^{} does not exist in blocks map",
             func.entry_block
@@ -151,12 +151,18 @@ fn verify_entry_block(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 fn verify_no_duplicate_values(func: &TirFunction, errors: &mut Vec<VerifyError>) {
     let mut defined: HashSet<ValueId> = HashSet::default();
 
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
+        if block.id != bid {
+            errors.push(VerifyError::block(
+                bid,
+                format!("block key and payload id {} disagree", block.id),
+            ));
+        }
         // Block arguments count as definitions.
         for arg in &block.args {
             if !defined.insert(arg.id) {
                 errors.push(VerifyError::block(
-                    *bid,
+                    bid,
                     format!("duplicate definition of {}", arg.id),
                 ));
             }
@@ -166,7 +172,7 @@ fn verify_no_duplicate_values(func: &TirFunction, errors: &mut Vec<VerifyError>)
             for result in &op.results {
                 if !defined.insert(*result) {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         format!("duplicate definition of {}", result),
                     ));
@@ -185,12 +191,12 @@ fn verify_no_duplicate_values(func: &TirFunction, errors: &mut Vec<VerifyError>)
 pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
     let identity_places: HashSet<_> = func.activation_places().collect();
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         if !identity_places.is_empty() {
             block.terminator.for_each_value(|value| {
                 if identity_places.contains(&value) {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         "activation storage used as a terminator value",
                     ));
                 }
@@ -201,7 +207,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             // has completed, and so every body at code generation, has none.
             if func.drop_placement.is_placed() && op.is_custody_end() {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "a drop-complete body carries a custody end",
                 ));
@@ -209,7 +215,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             }
             if op.name_id().is_some() && !super::ops::operation_carries_name(op.opcode, op.origin) {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "this opcode cannot carry a name",
                 ));
@@ -219,7 +225,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 .python_signature()
                 .is_some_and(|sig| !sig.is_well_formed())
             {
-                errors.push(VerifyError::op(*bid, op_index, "invalid Python signature"));
+                errors.push(VerifyError::op(bid, op_index, "invalid Python signature"));
             }
             if let Some(names) = op.keyword_names() {
                 if !names.is_well_formed()
@@ -232,19 +238,19 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                         .contains(&crate::ParameterCustody::Borrowed)
                 {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_index,
                         "invalid keyword call operands",
                     ));
                 }
             } else if op.origin == Some(crate::OpKind::CallKeywords) {
-                errors.push(VerifyError::op(*bid, op_index, "keyword call has no names"));
+                errors.push(VerifyError::op(bid, op_index, "keyword call has no names"));
             }
             if op.has_checked_invocation_binding()
                 && super::call_targets::bound_invocation(&block.ops[..op_index], op).is_none()
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "checked invocation must observe its compiled call's physical result",
                 ));
@@ -257,7 +263,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                     .is_some_and(|id| identity_places.contains(id))
             }) {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "spliced frame identity must borrow its activation's stack place",
                 ));
@@ -271,7 +277,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                     .any(|(index, value)| Some(index) != borrow && identity_places.contains(value))
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "activation storage used as an object operand",
                 ));
@@ -282,13 +288,13 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             if let Some(method) = &facts.exact_method
                 && let Err(error) = method.validate_tir(op, func.names())
             {
-                errors.push(VerifyError::op(*bid, op_index, error));
+                errors.push(VerifyError::op(bid, op_index, error));
                 continue;
             }
             if let Some(owners) = &facts.super_owners
                 && let Err(error) = owners.validate_tir(op, func.names())
             {
-                errors.push(VerifyError::op(*bid, op_index, error));
+                errors.push(VerifyError::op(bid, op_index, error));
                 continue;
             }
             let original_kind = op.origin;
@@ -315,13 +321,13 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 if let Err(error) =
                     crate::ir_schema::validate_op_shape(kind, Some(op.operands.len()), value)
                 {
-                    errors.push(VerifyError::op(*bid, op_index, error.to_string()));
+                    errors.push(VerifyError::op(bid, op_index, error.to_string()));
                     continue;
                 }
                 // Malformed wire shapes own diagnostic precedence; do not
                 // diagnose the payload of a carrier already rejected above.
                 if let Err(error) = crate::ir_schema::validate_program_slot_symbol(kind, symbol) {
-                    errors.push(VerifyError::op(*bid, op_index, error.to_string()));
+                    errors.push(VerifyError::op(bid, op_index, error.to_string()));
                     continue;
                 }
             }
@@ -339,7 +345,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 )
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "stable_instance_class must be carried by an allocation",
                 ));
@@ -352,7 +358,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 )
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "release_plan requires an allocation",
                 ));
@@ -362,7 +368,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 && original_kind.or(kind) != Some(crate::OpKind::ClassSetDefinition)
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "exact_field_slots requires a class definition stamp",
                 ));
@@ -380,13 +386,13 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                         class_definition,
                         init_once_cell,
                     ) {
-                        errors.push(VerifyError::op(*bid, op_index, error.to_string()));
+                        errors.push(VerifyError::op(bid, op_index, error.to_string()));
                         continue;
                     }
                 }
                 None if class_definition.is_some() => {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_index,
                         format!(
                             "{:?} forbids `class_definition`; it has no wire class identity",
@@ -398,11 +404,11 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 None => {}
             }
             if let Err(error) = crate::literal_payload::validate_tir_literal(op) {
-                errors.push(VerifyError::op(*bid, op_index, error));
+                errors.push(VerifyError::op(bid, op_index, error));
             }
             if !opcode_accepts_operand_count(op.opcode, op.operands.len()) {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     format!(
                         "{:?} has invalid operand count {}",
@@ -419,7 +425,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 && !opcode_accepts_result_count(op.opcode, op.results.len())
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     format!(
                         "{:?} op has {} results but expected {}",
@@ -433,7 +439,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 && !matches!(op.payload, OpPayload::Star(shape) if shape.after(op.results.len()).is_some())
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     "unpack_star requires a star that fits its results",
                 ));
@@ -448,7 +454,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
 }
 
 fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (op_idx, op) in block.ops.iter().enumerate() {
             if !op.argument_custody.is_empty()
                 && let Err(error) = crate::ir_schema::validate_custody_projection(
@@ -457,14 +463,14 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     "TIR argument custody",
                 )
             {
-                errors.push(VerifyError::op(*bid, op_idx, error));
+                errors.push(VerifyError::op(bid, op_idx, error));
                 continue;
             }
             if let Some(index) = op.simple_ir_var().and_then(|var| var.operand_index())
                 && index >= op.operands.len()
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     "SimpleIR variable operand index is out of bounds",
                 ));
@@ -480,21 +486,21 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     .is_some())
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     "invalid runtime candidate on owned positional call",
                 ));
             }
             match (op.opcode, op.runtime) {
                 (OpCode::CallRuntime, None) => errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     "CallRuntime requires its typed runtime entry",
                 )),
                 (OpCode::CallRuntime, Some(runtime)) => {
                     if !runtime.is_word_signature() {
                         errors.push(VerifyError::op(
-                            *bid,
+                            bid,
                             op_idx,
                             format!(
                                 "CallRuntime of {} needs an all-word signature",
@@ -512,7 +518,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         || (op.results.len() != results && !discarded_raw)
                     {
                         errors.push(VerifyError::op(
-                            *bid,
+                            bid,
                             op_idx,
                             format!(
                                 "CallRuntime of {} takes {} operands and makes {} results, not {} and {}",
@@ -527,7 +533,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 }
                 (_, Some(runtime)) if !admits_runtime_target(op, runtime) => {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         format!(
                             "{:?} carries runtime entry {} but names no such call target",
@@ -547,7 +553,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     && op.function_reference_role() == crate::FunctionReferenceRole::None
                 {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         format!(
                             "{:?} carries a callee but references no function",
@@ -557,13 +563,13 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 }
             } else if op.opcode == OpCode::StringLiteralCellReady {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     "StringLiteralCellReady requires a typed function provider",
                 ));
             } else if op.function_reference_role() == crate::FunctionReferenceRole::Required {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     format!("{:?} requires its admitted callee", op.opcode),
                 ));
@@ -572,13 +578,13 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 && op.payload.literal_bytes_value().is_none()
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     "StringLiteralCellReady requires the source literal bytes",
                 ));
             }
             for message in op.exception_edge_diagnostics().into_iter().flatten() {
-                errors.push(VerifyError::op(*bid, op_idx, message));
+                errors.push(VerifyError::op(bid, op_idx, message));
             }
             // Each payload variant belongs to its opcodes alone.
             let payload_admitted = match op.payload {
@@ -637,7 +643,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             };
             if !payload_admitted {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     format!(
                         "{:?} op carries a payload it does not take: {:?}",
@@ -654,7 +660,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     || (frame_admission.callable_admitted && op.opcode != OpCode::FrameEntryAdmits))
             {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     "invalid typed frame admission",
                 ));
@@ -669,7 +675,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     // callable operand. Native direct symbols may have no
                     // operands, and builtins retain their own dispatch form.
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         format!("{:?} op has no callee for its call target role", op.opcode),
                     ));
@@ -678,7 +684,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     if op.name_id().is_none() && op.callee.is_none() && op.operands.is_empty() =>
                 {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         "CallMethod op has no method (attr or operand)",
                     ));
@@ -687,7 +693,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     if op.name(func.names()).is_none_or(str::is_empty) =>
                 {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         format!("{:?} op has no attribute name", op.opcode),
                     ));
@@ -696,12 +702,12 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             }
             if op.is_async_work_poll() && !op.can_carry_async_work_poll() {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_idx,
                     format!("{:?} op cannot carry the async_work_poll marker", op.opcode),
                 ));
             }
-            verify_native_callable(*bid, op_idx, op, func.names(), errors);
+            verify_native_callable(bid, op_idx, op, func.names(), errors);
         }
     }
 }
@@ -890,12 +896,12 @@ fn verify_native_callable(
 // ---------------------------------------------------------------------------
 
 fn verify_terminators(func: &TirFunction, errors: &mut Vec<VerifyError>) {
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         match &block.terminator {
             Terminator::Branch { target, .. } => {
-                if !func.blocks.contains_key(target) {
+                if !func.contains_block(*target) {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!("branch target ^{} does not exist", target),
                     ));
                 }
@@ -905,31 +911,31 @@ fn verify_terminators(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 else_block,
                 ..
             } => {
-                if !func.blocks.contains_key(then_block) {
+                if !func.contains_block(*then_block) {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!("cond_branch then_block ^{} does not exist", then_block),
                     ));
                 }
-                if !func.blocks.contains_key(else_block) {
+                if !func.contains_block(*else_block) {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!("cond_branch else_block ^{} does not exist", else_block),
                     ));
                 }
             }
             Terminator::Switch { cases, default, .. }
             | Terminator::StateDispatch { cases, default, .. } => {
-                if !func.blocks.contains_key(default) {
+                if !func.contains_block(*default) {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!("switch default block ^{} does not exist", default),
                     ));
                 }
                 for (case_val, target, _) in cases {
-                    if !func.blocks.contains_key(target) {
+                    if !func.contains_block(*target) {
                         errors.push(VerifyError::block(
-                            *bid,
+                            bid,
                             format!("switch case {} target ^{} does not exist", case_val, target),
                         ));
                     }
@@ -938,13 +944,13 @@ fn verify_terminators(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             Terminator::Return { values } => {
                 if !func.return_abi.returns_value() && !values.is_empty() {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         "value return through a void function ABI",
                     ));
                 }
                 if values.len() > 1 {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!(
                             "Python function return carries at most one object, found {} values",
                             values.len()
@@ -1001,9 +1007,8 @@ fn verify_loaded_method_pairs(
     // Structural checks visit dead blocks, but their retained instructions
     // cannot observe a sentinel or add an executable pair binding.
     let executable = || {
-        func.blocks
-            .iter()
-            .filter(|(bid, _)| dom.is_reachable(**bid))
+        func.block_entries()
+            .filter(|(bid, _)| dom.is_reachable(*bid))
     };
     // Each method load's results; the second words may hold the sentinel.
     let mut loads: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
@@ -1015,9 +1020,9 @@ fn verify_loaded_method_pairs(
             if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None
                 && let [callable, self_or_null] = op.results[..]
             {
-                loads.insert(callable, (*bid, op_idx));
-                loads.insert(self_or_null, (*bid, op_idx));
-                reaching.insert(self_or_null, BTreeSet::from([(*bid, op_idx)]));
+                loads.insert(callable, (bid, op_idx));
+                loads.insert(self_or_null, (bid, op_idx));
+                reaching.insert(self_or_null, BTreeSet::from([(bid, op_idx)]));
             }
         }
     }
@@ -1049,7 +1054,7 @@ fn verify_loaded_method_pairs(
     loop {
         let mut changed = false;
         for (target, edges) in &incoming {
-            let Some(block) = func.blocks.get(target) else {
+            let Some(block) = func.get_block(*target) else {
                 continue;
             };
             for args in edges {
@@ -1076,7 +1081,7 @@ fn verify_loaded_method_pairs(
         if block == func.entry_block {
             return None;
         }
-        func.blocks[&block]
+        func.block(block)
             .args
             .iter()
             .position(|arg| arg.id == value)
@@ -1090,7 +1095,7 @@ fn verify_loaded_method_pairs(
     let rule = |(callable, self_or_null): (ValueId, ValueId)| -> PairRule {
         if let (Some(left), Some(right)) = (loads.get(&callable), loads.get(&self_or_null))
             && left == right
-            && func.blocks[&left.0].ops[left.1].results[..] == [callable, self_or_null]
+            && func.block(left.0).ops[left.1].results[..] == [callable, self_or_null]
         {
             return PairRule::Valid;
         }
@@ -1128,7 +1133,7 @@ fn verify_loaded_method_pairs(
                 }
                 (MethodPairUse::SelfWord, [_, self_or_null, ..]) => {
                     if let Some((block, j)) = argument_position(*self_or_null) {
-                        for (i, arg) in func.blocks[&block].args.iter().enumerate() {
+                        for (i, arg) in func.block(block).args.iter().enumerate() {
                             if i != j {
                                 candidates.push((arg.id, *self_or_null));
                             }
@@ -1196,7 +1201,7 @@ fn verify_loaded_method_pairs(
     let may_be_null = |value: &ValueId| {
         reaching.get(value).is_some_and(|loads| {
             loads.iter().any(|&(block, i)| {
-                let load = &func.blocks[&block].ops[i];
+                let load = &func.block(block).ops[i];
                 !(matches!(load.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
                     && load.proven_target())
             })
@@ -1214,7 +1219,7 @@ fn verify_loaded_method_pairs(
                     Some(value) if loaded(&value) => {
                         let paired = loads.contains_key(&value)
                             || argument_position(value).is_some_and(|(block, j)| {
-                                func.blocks[&block]
+                                func.block(block)
                                     .args
                                     .iter()
                                     .enumerate()
@@ -1225,14 +1230,14 @@ fn verify_loaded_method_pairs(
                             });
                         if !paired {
                             errors.push(VerifyError::op(
-                                *bid,
+                                bid,
                                 op_idx,
                                 "CallargsPushMethodReceiver operand 1 is not the self_or_null of one method load on every path",
                             ));
                         }
                     }
                     _ => errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         "CallargsPushMethodReceiver operand 1 must be a method load's self_or_null",
                     )),
@@ -1246,7 +1251,7 @@ fn verify_loaded_method_pairs(
                                 let (leaf_callable, leaf_self) =
                                     broken_leaf((callable, self_or_null));
                                 errors.push(VerifyError::op(
-                                *bid,
+                                bid,
                                 op_idx,
                                 format!(
                                     "CallLoadedMethod operands 0 and 1 must be the callable and \
@@ -1257,7 +1262,7 @@ fn verify_loaded_method_pairs(
                             }
                         }
                         _ => errors.push(VerifyError::op(
-                            *bid,
+                            bid,
                             op_idx,
                             "CallLoadedMethod operand 1 must be a method load's self_or_null",
                         )),
@@ -1273,7 +1278,7 @@ fn verify_loaded_method_pairs(
             for operand in observed {
                 if may_be_null(&operand) {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_idx,
                         format!("{:?} observes self_or_null {operand}", op.opcode),
                     ));
@@ -1284,7 +1289,7 @@ fn verify_loaded_method_pairs(
             && may_be_null(&value)
         {
             errors.push(VerifyError::block(
-                *bid,
+                bid,
                 format!("terminator branches on self_or_null {value}"),
             ));
         }
@@ -1292,7 +1297,7 @@ fn verify_loaded_method_pairs(
             for value in values {
                 if may_be_null(value) {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!("return observes self_or_null {value}"),
                     ));
                 }
@@ -1320,10 +1325,10 @@ fn block_terminator_condition(terminator: &Terminator) -> Option<ValueId> {
 // ---------------------------------------------------------------------------
 
 fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
-    let arg_count = |bid: &BlockId| -> Option<usize> { func.blocks.get(bid).map(|b| b.args.len()) };
+    let arg_count = |bid: &BlockId| -> Option<usize> { func.get_block(*bid).map(|b| b.args.len()) };
     let exception_targets = dominators::exception_label_to_block(func);
 
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (op_index, op) in block.ops.iter().enumerate() {
             if !dominators::is_exception_transfer_edge(op.opcode) {
                 continue;
@@ -1331,7 +1336,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             let Some(label) = op.exception_label() else {
                 if dominators::exception_edge_binds_handler_arguments(op.opcode) {
                     errors.push(VerifyError::op(
-                        *bid,
+                        bid,
                         op_index,
                         format!("{:?} requires a typed exception target label", op.opcode),
                     ));
@@ -1340,7 +1345,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             };
             let Some(target) = exception_targets.get(&label) else {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     format!("implicit exception edge label {label} has no unique target block"),
                 ));
@@ -1348,7 +1353,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             };
             let Some(expected) = arg_count(target) else {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     format!("implicit exception edge label {label} targets block ^{target} which does not exist"),
                 ));
@@ -1356,7 +1361,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             };
             if op.exception_payload().len() != expected {
                 errors.push(VerifyError::op(
-                    *bid,
+                    bid,
                     op_index,
                     format!(
                         "implicit exception edge to ^{} passes {} args but block expects {}",
@@ -1373,7 +1378,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     && args.len() != expected
                 {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!(
                             "branch to ^{} passes {} args but block expects {}",
                             target,
@@ -1394,7 +1399,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     && then_args.len() != expected
                 {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!(
                             "cond_branch to ^{} passes {} then_args but block expects {}",
                             then_block,
@@ -1407,7 +1412,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     && else_args.len() != expected
                 {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!(
                             "cond_branch to ^{} passes {} else_args but block expects {}",
                             else_block,
@@ -1433,7 +1438,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     && default_args.len() != expected
                 {
                     errors.push(VerifyError::block(
-                        *bid,
+                        bid,
                         format!(
                             "switch default ^{} passed {} args but block expects {}",
                             default,
@@ -1447,7 +1452,7 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         && args.len() != expected
                     {
                         errors.push(VerifyError::block(
-                            *bid,
+                            bid,
                             format!(
                                 "switch case {} to ^{} passes {} args but block expects {}",
                                 case_val,
@@ -1475,13 +1480,13 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
     let dom = ProgramPointDominance::compute_executable(func);
     let mut definitions = HashMap::default();
 
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for arg in &block.args {
-            definitions.insert(arg.id, (*bid, None));
+            definitions.insert(arg.id, (bid, None));
         }
         for (op_idx, op) in block.ops.iter().enumerate() {
             for result in &op.results {
-                definitions.insert(*result, (*bid, Some(op_idx)));
+                definitions.insert(*result, (bid, Some(op_idx)));
             }
         }
     }
@@ -1523,23 +1528,23 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             }
         };
 
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         // Skip unreachable blocks — their ops may reference values whose
         // definitions no longer dominate them after optimization passes
         // changed the CFG (e.g., SCCP branch folding).
-        if !dom.is_reachable(*bid) {
+        if !dom.is_reachable(bid) {
             continue;
         }
         for (op_idx, op) in block.ops.iter().enumerate() {
             for operand in &op.operands {
-                check_use(*bid, Some(op_idx), *operand, errors);
+                check_use(bid, Some(op_idx), *operand, errors);
             }
         }
         // Check terminator operands.
         match &block.terminator {
             Terminator::Branch { args, .. } => {
                 for v in args {
-                    check_use(*bid, None, *v, errors);
+                    check_use(bid, None, *v, errors);
                 }
             }
             Terminator::CondBranch {
@@ -1548,12 +1553,12 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 else_args,
                 ..
             } => {
-                check_use(*bid, None, *cond, errors);
+                check_use(bid, None, *cond, errors);
                 for v in then_args {
-                    check_use(*bid, None, *v, errors);
+                    check_use(bid, None, *v, errors);
                 }
                 for v in else_args {
-                    check_use(*bid, None, *v, errors);
+                    check_use(bid, None, *v, errors);
                 }
             }
             Terminator::Switch {
@@ -1562,14 +1567,14 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 default_args,
                 ..
             } => {
-                check_use(*bid, None, *value, errors);
+                check_use(bid, None, *value, errors);
                 for (_, _, args) in cases {
                     for v in args {
-                        check_use(*bid, None, *v, errors);
+                        check_use(bid, None, *v, errors);
                     }
                 }
                 for v in default_args {
-                    check_use(*bid, None, *v, errors);
+                    check_use(bid, None, *v, errors);
                 }
             }
             Terminator::StateDispatch {
@@ -1579,16 +1584,16 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             } => {
                 for (_, _, args) in cases {
                     for v in args {
-                        check_use(*bid, None, *v, errors);
+                        check_use(bid, None, *v, errors);
                     }
                 }
                 for v in default_args {
-                    check_use(*bid, None, *v, errors);
+                    check_use(bid, None, *v, errors);
                 }
             }
             Terminator::Return { values } => {
                 for v in values {
-                    check_use(*bid, None, *v, errors);
+                    check_use(bid, None, *v, errors);
                 }
             }
             Terminator::Unwind | Terminator::Unreachable => {}
@@ -1729,41 +1734,35 @@ mod tests {
                     let target = func.fresh_block();
                     let carried_callable = func.fresh_value();
                     let carried_self = func.fresh_value();
-                    func.blocks.insert(
-                        target,
-                        TirBlock {
-                            id: target,
-                            args: vec![
-                                TirValue {
-                                    id: carried_callable,
-                                    ty: TirType::DynBox,
-                                },
-                                TirValue {
-                                    id: carried_self,
-                                    ty: TirType::DynBox,
-                                },
-                            ],
-                            ops: vec![call(carried_callable, carried_self)],
-                            terminator: Terminator::Return {
-                                values: vec![result],
+                    func.insert_block(TirBlock {
+                        id: target,
+                        args: vec![
+                            TirValue {
+                                id: carried_callable,
+                                ty: TirType::DynBox,
                             },
+                            TirValue {
+                                id: carried_self,
+                                ty: TirType::DynBox,
+                            },
+                        ],
+                        ops: vec![call(carried_callable, carried_self)],
+                        terminator: Terminator::Return {
+                            values: vec![result],
                         },
-                    );
+                    });
                     terminator = Terminator::Branch {
                         target,
                         args: vec![callable, self_or_null],
                     };
                     if matches!(shape, Shape::UnreachableCarry) {
                         let dead = func.fresh_block();
-                        func.blocks.insert(
-                            dead,
-                            TirBlock {
-                                id: dead,
-                                args: vec![],
-                                ops: std::mem::take(&mut entry_ops),
-                                terminator,
-                            },
-                        );
+                        func.insert_block(TirBlock {
+                            id: dead,
+                            args: vec![],
+                            ops: std::mem::take(&mut entry_ops),
+                            terminator,
+                        });
                         terminator = Terminator::Return {
                             values: vec![receiver],
                         };
@@ -1805,17 +1804,14 @@ mod tests {
                 Shape::MergedWithReceiver => {
                     let join = func.fresh_block();
                     let ([joined_callable, joined_self], args) = pair_args(&mut func);
-                    func.blocks.insert(
-                        join,
-                        TirBlock {
-                            id: join,
-                            args,
-                            ops: vec![call(joined_callable, joined_self)],
-                            terminator: Terminator::Return {
-                                values: vec![result],
-                            },
+                    func.insert_block(TirBlock {
+                        id: join,
+                        args,
+                        ops: vec![call(joined_callable, joined_self)],
+                        terminator: Terminator::Return {
+                            values: vec![result],
                         },
-                    );
+                    });
                     terminator = Terminator::CondBranch {
                         cond: receiver,
                         then_block: join,
@@ -1835,17 +1831,14 @@ mod tests {
                     ));
                     let join = func.fresh_block();
                     let ([joined_callable, joined_self], args) = pair_args(&mut func);
-                    func.blocks.insert(
-                        join,
-                        TirBlock {
-                            id: join,
-                            args,
-                            ops: vec![call(joined_callable, joined_self)],
-                            terminator: Terminator::Return {
-                                values: vec![result],
-                            },
+                    func.insert_block(TirBlock {
+                        id: join,
+                        args,
+                        ops: vec![call(joined_callable, joined_self)],
+                        terminator: Terminator::Return {
+                            values: vec![result],
                         },
-                    );
+                    });
                     let else_args = match shape {
                         Shape::TwoLoadsMerged => vec![other_callable, other_self],
                         Shape::TwoLoadsMixed => vec![callable, other_self],
@@ -1864,44 +1857,35 @@ mod tests {
                     let body = func.fresh_block();
                     let exit = func.fresh_block();
                     let ([header_callable, header_self], args) = pair_args(&mut func);
-                    func.blocks.insert(
-                        header,
-                        TirBlock {
-                            id: header,
-                            args,
-                            ops: vec![],
-                            terminator: Terminator::CondBranch {
-                                cond: receiver,
-                                then_block: body,
-                                then_args: vec![],
-                                else_block: exit,
-                                else_args: vec![],
-                            },
+                    func.insert_block(TirBlock {
+                        id: header,
+                        args,
+                        ops: vec![],
+                        terminator: Terminator::CondBranch {
+                            cond: receiver,
+                            then_block: body,
+                            then_args: vec![],
+                            else_block: exit,
+                            else_args: vec![],
                         },
-                    );
-                    func.blocks.insert(
-                        body,
-                        TirBlock {
-                            id: body,
-                            args: vec![],
-                            ops: vec![],
-                            terminator: Terminator::Branch {
-                                target: header,
-                                args: vec![header_callable, header_self],
-                            },
+                    });
+                    func.insert_block(TirBlock {
+                        id: body,
+                        args: vec![],
+                        ops: vec![],
+                        terminator: Terminator::Branch {
+                            target: header,
+                            args: vec![header_callable, header_self],
                         },
-                    );
-                    func.blocks.insert(
-                        exit,
-                        TirBlock {
-                            id: exit,
-                            args: vec![],
-                            ops: vec![call(header_callable, header_self)],
-                            terminator: Terminator::Return {
-                                values: vec![result],
-                            },
+                    });
+                    func.insert_block(TirBlock {
+                        id: exit,
+                        args: vec![],
+                        ops: vec![call(header_callable, header_self)],
+                        terminator: Terminator::Return {
+                            values: vec![result],
                         },
-                    );
+                    });
                     terminator = Terminator::Branch {
                         target: header,
                         args: vec![callable, self_or_null],
@@ -1909,17 +1893,14 @@ mod tests {
                 }
                 Shape::Branched => {
                     let target = func.fresh_block();
-                    func.blocks.insert(
-                        target,
-                        TirBlock {
-                            id: target,
-                            args: vec![],
-                            ops: vec![call(callable, self_or_null)],
-                            terminator: Terminator::Return {
-                                values: vec![result],
-                            },
+                    func.insert_block(TirBlock {
+                        id: target,
+                        args: vec![],
+                        ops: vec![call(callable, self_or_null)],
+                        terminator: Terminator::Return {
+                            values: vec![result],
                         },
-                    );
+                    });
                     terminator = Terminator::CondBranch {
                         cond: self_or_null,
                         then_block: target,
@@ -1929,14 +1910,14 @@ mod tests {
                     };
                 }
             }
-            let block = func.blocks.get_mut(&entry).unwrap();
+            let block = func.block_mut(entry);
             block.ops = entry_ops;
             block.terminator = terminator;
             func
         };
         for opcode in [OpCode::LoadMethod, OpCode::LoadSuperMethod] {
             let mut func = build(&Shape::Returned);
-            let load = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
+            let load = &mut func.block_mut(func.entry_block).ops[0];
             load.opcode = opcode;
             load.set_proven_target(true);
             let mut errors = Vec::new();
@@ -2000,8 +1981,7 @@ mod tests {
         }
 
         let mut func = build(&Shape::Carried);
-        let Terminator::Branch { args, .. } =
-            &mut func.blocks.get_mut(&func.entry_block).unwrap().terminator
+        let Terminator::Branch { args, .. } = &mut func.block_mut(func.entry_block).terminator
         else {
             panic!("the carried pair must use a branch");
         };
@@ -2037,7 +2017,7 @@ mod tests {
                 crate::FunctionReturnAbi::Void,
             );
             let name = target.map(|name| func.intern_name(name));
-            let block = func.blocks.get_mut(&func.entry_block).unwrap();
+            let block = func.block_mut(func.entry_block);
             let mut op = TirOp::new(
                 opcode,
                 if operands { vec![ValueId(0)] } else { vec![] },
@@ -2157,7 +2137,7 @@ mod tests {
             let mut call = TirOp::new(OpCode::Call, vec![ValueId(0)], vec![])
                 .with_origin(crate::OpKind::CallGuarded);
             call.callee = callee;
-            let block = func.blocks.get_mut(&func.entry_block).unwrap();
+            let block = func.block_mut(func.entry_block);
             block.ops.push(call);
             block.terminator = Terminator::Return { values: vec![] };
             verify_function(&func)
@@ -2192,7 +2172,7 @@ mod tests {
             );
             let results = (0..results).map(|_| func.fresh_value()).collect();
             let name = name.map(|name| func.intern_name(name));
-            let block = func.blocks.get_mut(&func.entry_block).unwrap();
+            let block = func.block_mut(func.entry_block);
             let mut op = TirOp::new(
                 OpCode::CallBuiltin,
                 (0..operands).map(|index| ValueId(index as u32)).collect(),
@@ -2323,9 +2303,9 @@ mod tests {
             .with_payload(payload)
             .with_routing(routing);
             op.set_name(name);
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
+            func.block_mut(func.entry_block).ops.push(op);
             assert!(verify_operation_shapes(&func).is_ok(), "{}", shape.kind);
-            func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
+            func.block_mut(func.entry_block).ops[0]
                 .operands
                 .push(ValueId(101));
             // A typed opcode reports its canonical kind; an alias names the same shape.
@@ -2344,7 +2324,7 @@ mod tests {
                 shape.kind,
                 errors[0].message
             );
-            let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
+            let op = &mut func.block_mut(func.entry_block).ops[0];
             op.operands.pop();
             if shape.value_rule == SimpleIrOpValueRule::NonNegative {
                 op.payload = OpPayload::None;
@@ -2396,7 +2376,7 @@ mod tests {
                 }),
                 ..Default::default()
             });
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
+            func.block_mut(func.entry_block).ops.push(op);
             verify_operation_shapes(&func).map_err(|errors| errors[0].message.clone())
         };
         let symbol = || Some("class:m:P");
@@ -2421,15 +2401,13 @@ mod tests {
                 TirType::None,
                 crate::FunctionReturnAbi::Void,
             );
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
+            func.block_mut(func.entry_block)
                 .ops
                 .push(TirOp::new(opcode, vec![], vec![]).with_dialect(Dialect::Scf));
             assert!(verify_operation_shapes(&func).is_ok());
             let definition =
                 crate::tir::op_routing::ClassDefinition::intern("class:m:P", func.names_mut());
-            let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
+            let op = &mut func.block_mut(func.entry_block).ops[0];
             op.set_routing(crate::tir::op_routing::OpRouting {
                 class_definition: Some(definition),
                 ..Default::default()
@@ -2473,7 +2451,7 @@ mod tests {
         let result = ValueId(func.next_value);
         func.next_value += 1;
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(TirOp::new(
             OpCode::Add,
             vec![ValueId(0), ValueId(1)],
@@ -2499,7 +2477,7 @@ mod tests {
     #[test]
     fn async_work_marker_rejects_unrelated_tir_opcodes() {
         let mut func = valid_add_function();
-        func.blocks.get_mut(&func.entry_block).unwrap().ops[0].set_exception_frame_metadata(
+        func.block_mut(func.entry_block).ops[0].set_exception_frame_metadata(
             super::super::ops::ExceptionFrameMetadata {
                 async_work_poll: true,
                 ..Default::default()
@@ -2537,7 +2515,7 @@ mod tests {
         };
         let origin = Some(crate::OpKind::InvokeFfi);
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(
                 OpCode::Call,
@@ -2579,7 +2557,7 @@ mod tests {
         };
         let origin = Some(crate::OpKind::InvokeFfi);
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![ValueId(0), ValueId(1)], vec![result])
                 .with_origin(origin)
@@ -2615,7 +2593,7 @@ mod tests {
         };
         let origin = Some(crate::OpKind::InvokeFfi);
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![ValueId(0), ValueId(1)], vec![result])
                 .with_origin(origin)
@@ -2653,7 +2631,7 @@ mod tests {
             native_callable_symbol: Some(func.intern_name("scipy.ndimage.distance_transform_edt")),
             ..Default::default()
         };
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(TirOp::new(OpCode::Call, vec![], vec![result]).with_routing(routing));
@@ -2685,7 +2663,7 @@ mod tests {
         );
         let results: Vec<ValueId> = (0..result_count).map(|_| func.fresh_value()).collect();
         let operands = (0..operand_count).map(|idx| ValueId(idx as u32)).collect();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(TirOp::new(opcode, operands, results).with_payload(payload));
@@ -2760,7 +2738,7 @@ mod tests {
             crate::FunctionReturnAbi::Void,
         );
         // Point the entry block terminator to a block that doesn't exist.
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::Branch {
             target: BlockId(99),
             args: vec![],
@@ -2789,7 +2767,7 @@ mod tests {
         let v0 = func.fresh_value();
         let bb1 = func.fresh_block();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![v0]));
@@ -2799,15 +2777,12 @@ mod tests {
         };
 
         // bb1 expects no args.
-        func.blocks.insert(
-            bb1,
-            TirBlock {
-                id: bb1,
-                args: vec![], // expects 0
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: bb1,
+            args: vec![], // expects 0
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
 
         let result = verify_function(&func);
         assert!(result.is_err());
@@ -2828,7 +2803,7 @@ mod tests {
                 TirType::None,
                 crate::FunctionReturnAbi::Void,
             );
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(
                 TirOp::new(OpCode::CheckException, vec![], vec![])
                     .with_payload(payload)
@@ -2859,7 +2834,7 @@ mod tests {
                         labels.reverse();
                     }
                     func.label_id_map.extend(labels);
-                    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+                    let entry = func.block_mut(func.entry_block);
                     entry.ops.push(
                         TirOp::new(opcode, vec![], vec![])
                             .with_exception_label(77)
@@ -2906,19 +2881,16 @@ mod tests {
             let handler_arg = func.fresh_value();
             func.value_types.insert(handler_arg, TirType::DynBox);
             func.label_id_map.insert(handler.0, 77);
-            func.blocks.insert(
-                handler,
-                TirBlock {
-                    id: handler,
-                    args: vec![TirValue {
-                        id: handler_arg,
-                        ty: TirType::DynBox,
-                    }],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+            func.insert_block(TirBlock {
+                id: handler,
+                args: vec![TirValue {
+                    id: handler_arg,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
+            func.block_mut(func.entry_block).ops.push(
                 TirOp::new(opcode, vec![], vec![])
                     .with_exception_label(77)
                     .with_exception_frame_metadata(super::super::ops::ExceptionFrameMetadata {
@@ -2927,8 +2899,7 @@ mod tests {
                         ..Default::default()
                     }),
             );
-            func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-                Terminator::Return { values: vec![] };
+            func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
 
             let errors = verify_function(&func).expect_err("missing exception payload must fail");
             assert!(
@@ -2938,7 +2909,7 @@ mod tests {
                 "unexpected errors for {opcode:?}: {errors:?}"
             );
 
-            func.blocks.get_mut(&func.entry_block).unwrap().ops[0].operands = vec![ValueId(0)];
+            func.block_mut(func.entry_block).ops[0].operands = vec![ValueId(0)];
             assert!(
                 verify_function(&func).is_ok(),
                 "one payload per handler arg must verify for {opcode:?}: {:?}",
@@ -2956,7 +2927,7 @@ mod tests {
             crate::FunctionReturnAbi::Void,
         );
         let v0 = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         // Define v0 twice.
         entry
             .ops
@@ -2985,7 +2956,7 @@ mod tests {
             TirType::I64,
             crate::FunctionReturnAbi::Value,
         );
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::Return {
             values: vec![ValueId(0), ValueId(1)],
         };
@@ -3007,7 +2978,7 @@ mod tests {
             crate::FunctionReturnAbi::Void,
         );
         let undefined = ValueId(999);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         // `undefined` is never defined.
         entry
             .ops
@@ -3049,7 +3020,7 @@ mod tests {
         let v2 = func.fresh_value();
 
         // Entry.
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::CondBranch {
             cond: ValueId(0),
             then_block: bb1,
@@ -3059,26 +3030,20 @@ mod tests {
         };
 
         // bb1.
-        func.blocks.insert(
-            bb1,
-            TirBlock {
-                id: bb1,
-                args: vec![],
-                ops: vec![TirOp::const_int(1, v1)],
-                terminator: Terminator::Return { values: vec![v1] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: bb1,
+            args: vec![],
+            ops: vec![TirOp::const_int(1, v1)],
+            terminator: Terminator::Return { values: vec![v1] },
+        });
 
         // bb2.
-        func.blocks.insert(
-            bb2,
-            TirBlock {
-                id: bb2,
-                args: vec![],
-                ops: vec![TirOp::const_int(0, v2)],
-                terminator: Terminator::Return { values: vec![v2] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: bb2,
+            args: vec![],
+            ops: vec![TirOp::const_int(0, v2)],
+            terminator: Terminator::Return { values: vec![v2] },
+        });
 
         assert!(
             verify_function(&func).is_ok(),
@@ -3117,7 +3082,7 @@ mod tests {
                 func.value_types.insert(value, TirType::DynBox);
             }
             func.label_id_map.insert(handler.0, 17);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             // Registration precedes allocation but does not execute the handler.
             entry
                 .ops
@@ -3134,30 +3099,24 @@ mod tests {
                 .ops
                 .push(capture_transfer(OpCode::CheckException, 17, vec![]));
             entry.terminator = Terminator::Return { values: vec![] };
-            func.blocks.insert(
-                handler,
-                TirBlock {
-                    id: handler,
+            func.insert_block(TirBlock {
+                id: handler,
+                args: vec![],
+                ops: vec![
+                    capture_op(OpCode::DecRef, vec![owner], vec![]),
+                    capture_op(OpCode::BuildList, vec![], vec![handler_owner]),
+                ],
+                terminator: Terminator::Branch {
+                    target: continuation,
                     args: vec![],
-                    ops: vec![
-                        capture_op(OpCode::DecRef, vec![owner], vec![]),
-                        capture_op(OpCode::BuildList, vec![], vec![handler_owner]),
-                    ],
-                    terminator: Terminator::Branch {
-                        target: continuation,
-                        args: vec![],
-                    },
                 },
-            );
-            func.blocks.insert(
-                continuation,
-                TirBlock {
-                    id: continuation,
-                    args: vec![],
-                    ops: vec![capture_op(OpCode::DecRef, vec![handler_owner], vec![])],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            });
+            func.insert_block(TirBlock {
+                id: continuation,
+                args: vec![],
+                ops: vec![capture_op(OpCode::DecRef, vec![handler_owner], vec![])],
+                terminator: Terminator::Return { values: vec![] },
+            });
             let result = verify_function(&func);
             if early_observation {
                 let errors = result.expect_err("early exceptional entry skips the captured owner");
@@ -3193,7 +3152,7 @@ mod tests {
                 func.value_types.insert(value, TirType::DynBox);
             }
             func.label_id_map.insert(cleanup.0, 19);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry
                 .ops
                 .push(capture_op(OpCode::BuildList, vec![], vec![common]));
@@ -3205,42 +3164,36 @@ mod tests {
                 else_args: vec![],
             };
             for (id, owner) in [(left, left_owner), (right, right_owner)] {
-                func.blocks.insert(
+                func.insert_block(TirBlock {
                     id,
-                    TirBlock {
-                        id,
-                        args: vec![],
-                        ops: vec![
-                            capture_op(OpCode::BuildList, vec![], vec![owner]),
-                            capture_transfer(OpCode::CheckException, 19, vec![owner]),
-                        ],
-                        terminator: Terminator::Return { values: vec![] },
-                    },
-                );
-            }
-            func.blocks.insert(
-                cleanup,
-                TirBlock {
-                    id: cleanup,
-                    args: vec![TirValue {
-                        id: payload,
-                        ty: TirType::DynBox,
-                    }],
+                    args: vec![],
                     ops: vec![
-                        capture_op(
-                            OpCode::DecRef,
-                            vec![if capture_arm_local {
-                                left_owner
-                            } else {
-                                common
-                            }],
-                            vec![],
-                        ),
-                        capture_op(OpCode::DecRef, vec![payload], vec![]),
+                        capture_op(OpCode::BuildList, vec![], vec![owner]),
+                        capture_transfer(OpCode::CheckException, 19, vec![owner]),
                     ],
                     terminator: Terminator::Return { values: vec![] },
-                },
-            );
+                });
+            }
+            func.insert_block(TirBlock {
+                id: cleanup,
+                args: vec![TirValue {
+                    id: payload,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![
+                    capture_op(
+                        OpCode::DecRef,
+                        vec![if capture_arm_local {
+                            left_owner
+                        } else {
+                            common
+                        }],
+                        vec![],
+                    ),
+                    capture_op(OpCode::DecRef, vec![payload], vec![]),
+                ],
+                terminator: Terminator::Return { values: vec![] },
+            });
             let result = verify_function(&func);
             if capture_arm_local {
                 let errors = result.expect_err("right entry does not define left's captured owner");
@@ -3269,7 +3222,7 @@ mod tests {
         let bb_join = func.fresh_block();
         let bb_dead = func.fresh_block();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::CondBranch {
             cond: ValueId(0),
             then_block: bb_then,
@@ -3278,50 +3231,38 @@ mod tests {
             else_args: vec![],
         };
 
-        func.blocks.insert(
-            bb_then,
-            TirBlock {
-                id: bb_then,
+        func.insert_block(TirBlock {
+            id: bb_then,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: bb_join,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: bb_join,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.insert(
-            bb_else,
-            TirBlock {
-                id: bb_else,
+        });
+        func.insert_block(TirBlock {
+            id: bb_else,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: bb_join,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: bb_join,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.insert(
-            bb_join,
-            TirBlock {
-                id: bb_join,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![ValueId(1)],
-                },
+        });
+        func.insert_block(TirBlock {
+            id: bb_join,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![ValueId(1)],
             },
-        );
-        func.blocks.insert(
-            bb_dead,
-            TirBlock {
-                id: bb_dead,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unreachable,
-            },
-        );
+        });
+        func.insert_block(TirBlock {
+            id: bb_dead,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unreachable,
+        });
 
         let dom_tree = ProgramPointDominance::compute_executable(&func);
         assert!(dom_tree.definition_available(func.entry_block, None, bb_then, 0));
@@ -3350,7 +3291,7 @@ mod tests {
         }
         let unreachable = func.fresh_block();
 
-        let entry_block = func.blocks.get_mut(&entry).unwrap();
+        let entry_block = func.block_mut(entry);
         entry_block.terminator = Terminator::CondBranch {
             cond: ValueId(0),
             then_block: blocks[0],
@@ -3376,25 +3317,19 @@ mod tests {
                     args: vec![],
                 }
             };
-            func.blocks.insert(
-                *bid,
-                TirBlock {
-                    id: *bid,
-                    args: vec![],
-                    ops: vec![],
-                    terminator,
-                },
-            );
-        }
-        func.blocks.insert(
-            unreachable,
-            TirBlock {
-                id: unreachable,
+            func.insert_block(TirBlock {
+                id: *bid,
                 args: vec![],
                 ops: vec![],
-                terminator: Terminator::Unreachable,
-            },
-        );
+                terminator,
+            });
+        }
+        func.insert_block(TirBlock {
+            id: unreachable,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unreachable,
+        });
 
         let dom_tree = ProgramPointDominance::compute_executable(&func);
         let policy = dominators::CfgEdgePolicy::TerminatorOnly;
@@ -3415,7 +3350,7 @@ mod tests {
                 if block == target {
                     return true;
                 }
-                stack.extend(func.blocks[&block].terminator.successors());
+                stack.extend(func.block(block).terminator.successors());
             }
             false
         };

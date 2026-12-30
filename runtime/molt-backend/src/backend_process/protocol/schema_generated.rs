@@ -268,6 +268,35 @@ pub(crate) enum RefusalOrigin {
     NotExamined,
 }
 
+/// The operation whose operands are statically known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ImportOperation {
+    Statement,
+    ImportModule,
+    DunderImport,
+}
+
+/// The abstract value of a present module metadata field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ImportMetadataKind {
+    Known,
+    None,
+    Invalid,
+    Unknown,
+}
+
+/// A missing __all__ differs from an unproved export list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InventoryExportKind {
+    Absent,
+    Known,
+    Unknown,
+    Incomplete,
+}
+
 /// Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -349,10 +378,11 @@ pub(crate) enum ProgramSyntaxAttribute {
     PrintFileAndLine,
 }
 
-/// Why the build admitted a root outside the entry's imports.
+/// Why the build admitted a root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ProgramSupportRole {
+pub(crate) enum ProgramRootRole {
+    Entry,
     Explicit,
     Core,
     NativeRuntime,
@@ -385,13 +415,14 @@ pub(crate) enum ProgramResolutionRefusalKind {
     ModuleNotFoundError,
 }
 
-/// The remaining evidence or runtime protocol required at a lowering site.
+/// A provider candidate observed by the resolver. An unlisted directory precludes reuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ProgramLoweringImportRequirement {
-    ResolveAtRuntime,
-    ExecuteRuntimeProtocol,
-    ReadStarExports,
+pub(crate) enum ProgramLookupKind {
+    Absent,
+    File,
+    Directory,
+    Unlisted,
 }
 
 /// One source to describe, identified by its content.
@@ -511,8 +542,6 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) isolate_spawn_line: Option<u32>,
     /// Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name.
     pub(crate) callable_candidates: Vec<CallableCandidate>,
-    /// Deferred source keys that may admit a complete deferred owner transfer.
-    pub(crate) transfer_owners: Vec<SourceKey>,
     pub(crate) publications: ModulePublicationsFacts,
 }
 
@@ -676,26 +705,10 @@ pub(crate) struct SyntaxFactsResponse {
     pub(crate) elapsed_us: u64,
 }
 
-/// A finite string supplied to a declaration parameter.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerScanArgument {
-    pub(crate) slot: u32,
-    pub(crate) value: String,
-}
-
-/// A source key and proved argument values for one executable body.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DeferredOwnerQuery {
-    pub(crate) owner: SourceKey,
-    pub(crate) arguments: Vec<OwnerScanArgument>,
-}
-
 /// The local binding inputs shared by a batch from one admitted source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerScanPremise {
+pub(crate) struct ImportInventoryPremise {
     pub(crate) foreign_writes: Option<Vec<String>>,
     pub(crate) foreign_universe: Option<Vec<String>>,
     pub(crate) noncanonical_imports: Vec<String>,
@@ -707,212 +720,196 @@ pub(crate) struct OwnerScanPremise {
     pub(crate) opaque_activation_sources: Option<Vec<SourceKey>>,
 }
 
-/// A batch from one source revision. The source descriptor identifies its normalized UTF-8 text.
+/// One source in a target inventory. Its namespace premise reflects this caller's closed provider graph.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerScansRequest {
-    /// The producer client operation that owns this source revision.
+pub(crate) struct ImportInventorySource {
+    pub(crate) source: SyntaxFactsSource,
+    pub(crate) module_name: String,
+    pub(crate) is_package: bool,
+    pub(crate) premise: Option<ImportInventoryPremise>,
+}
+
+/// The active intrinsic loader vocabulary and generated stub marker, sent once per wave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntrinsicInventoryPolicy {
+    pub(crate) loaders: Vec<String>,
+    pub(crate) stub_marker: String,
+}
+
+/// Only the provider cycle audit needs declaration locations in dormant bodies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InitializationPolicy {
+    pub(crate) declarations: bool,
+}
+
+/// One wave of held source revisions in request order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImportInventoryRequest {
     pub(crate) operation: u64,
     pub(crate) target_minor: u8,
     pub(crate) target_sys_platform: Option<String>,
-    pub(crate) source: SyntaxFactsSource,
-    pub(crate) module_name: Option<String>,
-    pub(crate) is_package: bool,
-    /// Reference spellings used by the source execution resolver.
-    pub(crate) source_execution_names: Vec<String>,
-    pub(crate) premise: OwnerScanPremise,
-    pub(crate) queries: Vec<DeferredOwnerQuery>,
+    pub(crate) query: ImportInventoryQuery,
+    pub(crate) sources: Vec<ImportInventorySource>,
 }
 
-/// A formal parameter accepting a keyword.
+/// A known metadata string, Python None, invalid value or unresolved value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerKeyword {
+pub(crate) struct ImportMetadata {
+    pub(crate) kind: ImportMetadataKind,
+    pub(crate) value: Option<String>,
+}
+
+/// Metadata captured from the globals argument. A missing field differs from Python None.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CapturedImportGlobals {
+    pub(crate) package: Option<ImportMetadata>,
+    pub(crate) spec_parent: Option<ImportMetadata>,
+    pub(crate) name: Option<ImportMetadata>,
+    pub(crate) has_path: bool,
+}
+
+/// Import operands required for a diagnostic and package star completion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImportOperands {
+    pub(crate) kind: ImportOperation,
     pub(crate) name: String,
-    pub(crate) key: u32,
+    pub(crate) level: u32,
+    pub(crate) fromlist: Vec<String>,
+    pub(crate) globals_were_supplied: bool,
+    pub(crate) globals_state: Option<CapturedImportGlobals>,
+    pub(crate) package_argument: Option<ImportMetadata>,
+    pub(crate) level_is_invalid: bool,
 }
 
-/// One declared callable. Integers select keys in the response dictionary.
+/// Static resolution and runtime execution are independent. A warning may require execution even for a proven module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerDeclaration {
-    pub(crate) owner: u32,
-    pub(crate) kind: String,
-    pub(crate) positional: Vec<u32>,
-    pub(crate) vararg: Option<u32>,
-    pub(crate) keywords: Vec<OwnerKeyword>,
-    pub(crate) kwarg: Option<u32>,
-    pub(crate) required: Vec<u32>,
+pub(crate) struct ImportCandidates {
+    pub(crate) modules: Vec<String>,
+    pub(crate) errors: Vec<String>,
+    pub(crate) requires_runtime: bool,
+    pub(crate) requires_runtime_execution: bool,
 }
 
-/// Source origins returned or yielded by a callable.
+/// The local binding and its name on the imported module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerResult {
-    pub(crate) owner: u32,
-    pub(crate) returned: Vec<u32>,
-    pub(crate) returned_exposed: Vec<u32>,
-    pub(crate) yielded: Vec<u32>,
-    pub(crate) yielded_exposed: Vec<u32>,
-    pub(crate) returns_calls_only: bool,
+pub(crate) struct ImportAlias {
+    pub(crate) local: String,
+    pub(crate) member: String,
 }
 
-/// A source member selection.
+/// An import site, including deferred scopes. A null request is a runtime-only call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerAttribute {
-    pub(crate) owner: u32,
+pub(crate) struct InventorySite {
+    pub(crate) source: SourceKey,
+    pub(crate) request: Option<ImportOperands>,
+    pub(crate) plan: ImportCandidates,
+    pub(crate) owner_plan: ImportCandidates,
+    pub(crate) bindings: Vec<ImportAlias>,
+    /// Export reads can survive an opaque call. They do not establish bindings.
+    pub(crate) star_owners: Vec<String>,
+}
+
+/// A private binding without a visible local read. Location groups targets of the same call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntrinsicBinding {
     pub(crate) name: String,
-    pub(crate) receivers: Vec<u32>,
+    pub(crate) intrinsic: String,
+    pub(crate) line: u32,
+    pub(crate) col: u32,
 }
 
-/// The value selected by one Python element protocol.
+/// An intrinsic requirement in an expression statement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerElement {
-    pub(crate) owner: u32,
-    pub(crate) protocol: String,
-    pub(crate) origins: Vec<u32>,
-    pub(crate) key: Option<String>,
+pub(crate) struct DiscardedIntrinsic {
+    pub(crate) intrinsic: String,
+    pub(crate) line: u32,
 }
 
-/// A read of a value that may be callable. The identity mask is little-word-first.
+/// Local use before publication and graph decisions. Facade statements must bind to the same revision's sites.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerCallable {
-    pub(crate) owner: u32,
-    pub(crate) identity_words: Vec<u64>,
+pub(crate) struct IntrinsicInventory {
+    pub(crate) used: Vec<String>,
+    pub(crate) unread: Vec<IntrinsicBinding>,
+    pub(crate) discarded: Vec<DiscardedIntrinsic>,
+    pub(crate) policy_gate: bool,
+    pub(crate) generated_stub: bool,
+    pub(crate) facade: Option<Vec<SourceKey>>,
 }
 
-/// A source await or yield-from.
+/// Absolute client declaration, including dormant code. Never schedules a provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerCompletion {
-    pub(crate) owner: u32,
-    pub(crate) origins: Vec<u32>,
+pub(crate) struct AbsoluteImport {
+    pub(crate) name: String,
+    pub(crate) line: u32,
 }
 
-/// An attribute write on a source receiver.
+/// The import facts of one source, before completion against the package graph.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerWrite {
-    pub(crate) source: u32,
-    pub(crate) owner: Option<u32>,
-    pub(crate) receivers: Vec<u32>,
-    pub(crate) names: Option<Vec<String>>,
-}
-
-/// Known strings of an activation partition, or null for arbitrary strings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerLiteralClass {
-    pub(crate) strings: Option<Vec<String>>,
-}
-
-/// The literal classes of a declaration’s positional arguments.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerPartition {
-    pub(crate) owner: u32,
-    pub(crate) classes: Vec<OwnerLiteralClass>,
-}
-
-/// An observed use of a source value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerDemand {
-    pub(crate) source: u32,
-    pub(crate) phase: String,
-    pub(crate) argument_count: Option<u32>,
-    pub(crate) owner: Option<u32>,
-    pub(crate) argument_call: Option<u32>,
-}
-
-/// The source initializer’s export outcome.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerExport {
-    pub(crate) status: String,
+pub(crate) struct ImportInventory {
+    pub(crate) intrinsics: Option<IntrinsicInventory>,
+    pub(crate) sites: Vec<InventorySite>,
+    pub(crate) exports: InventoryExportKind,
     pub(crate) names: Vec<String>,
     pub(crate) reason: Option<String>,
 }
 
-/// A positional, keyword or unpacked operand and its source values.
+/// A package export read, separately selected for file custody and initialization.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerCallOperand {
-    pub(crate) position: Option<u32>,
-    pub(crate) keyword: Option<String>,
-    pub(crate) direct: Vec<u32>,
-    pub(crate) exposed: Vec<u32>,
+pub(crate) struct StarDemand {
+    pub(crate) owner: String,
+    pub(crate) statement: bool,
+    pub(crate) deferred: bool,
 }
 
-/// A reached call with its argument and result provenance.
+/// Package custody. Neither a possible runtime import nor a dormant client mention proves execution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerCall {
-    pub(crate) owner: u32,
-    pub(crate) callees: Vec<u32>,
-    pub(crate) intrinsic_result: Vec<u64>,
-    pub(crate) arguments: Vec<OwnerCallOperand>,
-    pub(crate) argument_strings: Vec<Option<String>>,
-    pub(crate) bound_update_keys: Option<Vec<String>>,
-    pub(crate) unbound_update_keys: Option<Vec<String>>,
-    pub(crate) dispatch: String,
-    pub(crate) frame: Option<u32>,
+pub(crate) struct InitializationImports {
+    /// Initializer dependencies under normal explicit-lazy policy.
+    pub(crate) immediate: Vec<String>,
+    /// Explicit lazy declarations without an initializer read. Still package their sources.
+    pub(crate) deferred: Vec<String>,
+    pub(crate) statements: ImportCandidates,
+    pub(crate) stars: Vec<StarDemand>,
+    /// File candidates only on star demand. Null means unproved exports.
+    pub(crate) star_children: Option<Vec<String>>,
+    /// Absent unless requested, empty when no declarations were found.
+    pub(crate) declarations: Option<Vec<AbsoluteImport>>,
 }
 
-/// A conditional call whose complete import request must be resolved at runtime.
+/// Only a missing inventory with no refusal requests the exact captured text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerRuntimeCall {
-    pub(crate) identities: Vec<u64>,
-    pub(crate) site: u32,
-    pub(crate) returned_modules: Vec<String>,
-    pub(crate) returned_sources: Vec<u32>,
-    pub(crate) returned_exposed: Vec<u32>,
+pub(crate) struct ImportInventoryResult {
+    pub(crate) key: String,
+    pub(crate) module_name: String,
+    pub(crate) inventory: Option<ImportInventory>,
+    pub(crate) initialization: Option<InitializationImports>,
+    pub(crate) refusal: Option<SyntaxRefusal>,
 }
 
-/// Complete facts of an admitted deferred body, indexed in its source-key dictionary.
+/// Results for a single batch from one compiler revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OwnerTransfer {
-    pub(crate) declarations: Vec<OwnerDeclaration>,
-    pub(crate) result: Option<OwnerResult>,
-    pub(crate) attributes: Vec<OwnerAttribute>,
-    pub(crate) elements: Vec<OwnerElement>,
-    pub(crate) callables: Vec<OwnerCallable>,
-    pub(crate) calls: Vec<OwnerCall>,
-    pub(crate) runtime_calls: Vec<OwnerRuntimeCall>,
-    pub(crate) completions: Vec<OwnerCompletion>,
-    pub(crate) attribute_writes: Vec<OwnerWrite>,
-    pub(crate) partitions: Vec<OwnerPartition>,
-    pub(crate) demands: Vec<OwnerDemand>,
-    pub(crate) exports: OwnerExport,
-}
-
-/// A null transfer delegates this body to the full source scan. Its source key dictionary is local to this record.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerScanAnswer {
-    pub(crate) keys: Vec<SourceKey>,
-    pub(crate) read_opaque: bool,
-    pub(crate) transfer: Option<OwnerTransfer>,
-}
-
-/// One source’s ordered answers. A changed path requests a fresh source snapshot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerScansResponse {
+pub(crate) struct ImportInventoryResponse {
     pub(crate) producer: String,
-    pub(crate) source_key: String,
-    pub(crate) source_missing: bool,
-    pub(crate) source_parsed: bool,
-    pub(crate) initializer_solves: u64,
-    pub(crate) foreign_slots: Vec<String>,
-    /// Runtime result identities queried while solving this batch, including reused initializer state.
-    pub(crate) normal_result_reads: Vec<u64>,
-    pub(crate) answers: Vec<OwnerScanAnswer>,
+    pub(crate) results: Vec<ImportInventoryResult>,
 }
 
 /// A named module initializer in the source-target import dispatcher.
@@ -1186,12 +1183,13 @@ pub(crate) struct ProgramRefusedSource {
     pub(crate) codegen_refusal: Option<SyntaxRefusal>,
 }
 
-/// The admitted source roots of one support role. Closures derive from the lowering plan's dependencies.
+/// The roots of one role and the nonroots they reach, indexed by the lowering plan's closure_names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProgramSupportRoots {
-    pub(crate) role: ProgramSupportRole,
-    pub(crate) modules: Vec<String>,
+pub(crate) struct ProgramReachability {
+    pub(crate) role: ProgramRootRole,
+    pub(crate) roots: Vec<u32>,
+    pub(crate) reached: Vec<u32>,
 }
 
 /// One immutable filesystem and provider policy for discovery and lowering. Missing change-set evidence requires fresh provider lookup. Module spellings appear only here, as admitted user and configuration text.
@@ -1380,12 +1378,24 @@ pub(crate) struct ProgramEntryResolution {
     pub(crate) refusal: Option<ProgramResolutionRefusal>,
 }
 
+/// An exact lexical lookup that can change the selected provider. Alias siblings and script ancestors can lie outside the module roots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramProviderLookup {
+    pub(crate) path: String,
+    pub(crate) kind: ProgramLookupKind,
+    /// The parent listing must match the entry spelling. Initializers use direct metadata.
+    pub(crate) exact: bool,
+}
+
 /// The held graph for the same operation as the lowering plan. Every module reference is a slot into `module_names`, which serves reflection and messages only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramFilesystemResult {
     pub(crate) import_redirects: ProgramImportRedirects,
     pub(crate) module_names: Vec<String>,
+    /// Sorted provider evidence from this validation, empty for unheld results.
+    pub(crate) lookups: Vec<ProgramProviderLookup>,
     /// One row per slot of `module_names`.
     pub(crate) modules: Vec<ProgramFilesystemModule>,
     pub(crate) entries: Vec<ProgramEntryResolution>,
@@ -1394,7 +1404,6 @@ pub(crate) struct ProgramFilesystemResult {
     pub(crate) rejected_entry: Option<ProgramRefusedSource>,
     /// Nonempty when the request must be repeated with these assessments; no graph is held.
     pub(crate) undiagnosed: Vec<ProgramUndiagnosedSource>,
-    pub(crate) support: Vec<ProgramSupportRoots>,
 }
 
 /// A source revision whose ordinary declarations need executable bodies.
@@ -1439,16 +1448,7 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) filesystem: Option<ProgramFilesystemInputs>,
 }
 
-/// An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramLoweringImport {
-    pub(crate) source: SourceKey,
-    pub(crate) requirement: ProgramLoweringImportRequirement,
-    pub(crate) candidates: Vec<String>,
-}
-
-/// The source and direct providers of one selected lowering unit, with pending import and admission questions in its context.
+/// The declarations, source, providers and proven namespace facts needed by a lowering client.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramLoweringModule {
@@ -1459,19 +1459,16 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) source: SyntaxFactsSource,
     /// The selected view can issue a callable or module body.
     pub(crate) can_publish: bool,
-    pub(crate) resolver_context: Option<String>,
-    pub(crate) dependencies: Vec<String>,
+    /// The estimated work of this source job, in source-byte equivalents.
+    pub(crate) cost: u64,
     /// The shared premise closure of the module's component.
-    pub(crate) closure: Option<u32>,
-    pub(crate) open_imports: Vec<ProgramLoweringImport>,
-    /// Unanswered names in this row's source and resolver context.
-    pub(crate) provider_queries: Vec<String>,
+    pub(crate) closure: u32,
     /// IdentityMask words: the builtins this module reads that no writer reaches.
     pub(crate) builtins: Vec<u64>,
     /// The builtin names this module reads that a writer reaches, each with its writer.
     pub(crate) builtin_refusals: Vec<ProgramBuiltinRefusal>,
-    /// Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
-    pub(crate) own_names: Option<Vec<String>>,
+    /// Sorted globals writable by deferred code or through the initializer's own mapping. Absent for an unbounded writer.
+    pub(crate) binding_writers: Option<Vec<String>>,
     /// The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
     pub(crate) own_namespace_line: u32,
     /// The module-scope `globals().pop(k, d)` statements the program proves reach no mapping (HF-1189): the initializer lowers each to a delete of `k` if bound.
@@ -1512,14 +1509,10 @@ pub(crate) struct ProgramLoweringPlan {
     /// The names at this plan's wire-local module slots.
     pub(crate) closure_names: Vec<String>,
     pub(crate) closures: Vec<ProgramLoweringClosure>,
-}
-
-/// A plan for this source revision, omitted only when the requested selection is already retained by the caller.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramLoweringResult {
-    pub(crate) revision: u64,
-    pub(crate) plan: Option<ProgramLoweringPlan>,
+    pub(crate) reachability: Vec<ProgramReachability>,
+    /// Direct providers and support roots before native admission, indexed by closure_names.
+    pub(crate) requests: Vec<u32>,
+    pub(crate) dependency_edges: u64,
 }
 
 /// The texts that the build compiled for `eval` and `exec`.
@@ -1541,7 +1534,7 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) application_entries: Option<Vec<ProgramInitializerBody>>,
     /// Present with the application entries.
     pub(crate) texts: Option<ProgramTexts>,
-    pub(crate) lowering: Option<ProgramLoweringResult>,
+    pub(crate) lowering: Option<ProgramLoweringPlan>,
     pub(crate) filesystem: Option<ProgramFilesystemResult>,
 }
 
@@ -1740,6 +1733,14 @@ pub(crate) struct StoredSourceBody {
     pub(crate) source_key: String,
     pub(crate) size: u64,
     pub(crate) digest: String,
+}
+
+/// Select source-local policy evidence or an executable package inventory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ImportInventoryQuery {
+    Intrinsics(IntrinsicInventoryPolicy),
+    Initialization(InitializationPolicy),
 }
 
 /// Where a compile job's IR comes from: exactly one source.

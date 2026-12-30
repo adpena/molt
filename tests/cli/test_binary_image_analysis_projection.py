@@ -55,8 +55,10 @@ def _inputs(
         package_parent_modules=frozenset(),
         namespace_module_names=frozenset(),
         module_graph=paths,
+        lowering_plan=SimpleNamespace(dependency_edges=0),
         module_graph_metadata=SimpleNamespace(
-            logical_source_path_by_module={name: f"<{name}>" for name in paths}
+            frontend_module_costs=dict.fromkeys(names, 1.0),
+            logical_source_path_by_module={name: f"<{name}>" for name in paths},
         ),
         module_resolution_cache=_ModuleResolutionCache(),
         native_artifact_plan=_NativePlan(),
@@ -68,7 +70,6 @@ def _inputs(
         ),
         module_order=sorted(names),
         module_layers=[sorted(names)],
-        module_deps={name: set() for name in names},
         module_dep_closures={name: frozenset() for name in names},
         has_back_edges=False,
     )
@@ -81,7 +82,6 @@ def _payload(
     return diagnostics._frontend_binary_image_analysis_payload(
         import_plan=plan,
         frontend_analysis=analysis,
-        frontend_module_costs={},
         known_classes={},
         enable_phi=False,
         module_chunking=False,
@@ -177,7 +177,8 @@ def test_projection_reads_inline_source_from_its_lease(
 def test_omitted_details_never_read_parse_or_project_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan, analysis = _inputs(tmp_path, {"app": "x = 1\n"})
+    plan, analysis = _inputs(tmp_path, {"app": "x = 1\n", "bad": "if\n"})
+    del plan.module_graph_metadata.frontend_module_costs["bad"]
 
     def forbidden(*_args: object, **_kwargs: object) -> NoReturn:
         raise AssertionError("non-full diagnostics must not inspect source")
@@ -190,6 +191,7 @@ def test_omitted_details_never_read_parse_or_project_source(
     payload = _payload(plan, analysis, full=False)
     assert payload["source_identity"]["detail"] == "omitted"
     assert payload["source_ast"]["detail"] == "omitted"
+    assert payload["lowering"]["frontend_cost_top"] == [{"module": "app", "cost": 1.0}]
 
 
 def test_projection_keeps_lease_validation_and_recaptures_new_lease(

@@ -50,6 +50,12 @@ impl<D> Default for Incidences<D> {
 }
 
 impl<D: Eq + Hash> Incidences<D> {
+    pub(crate) fn contains(&self, id: OriginId) -> bool {
+        self.known
+            .get(&id.word())
+            .is_some_and(|word| word & id.bit() != 0)
+    }
+
     /// First publication of this candidate at this value.
     pub(crate) fn publish(&mut self, candidate: OriginId) -> bool {
         let known = self.known.entry(candidate.word()).or_default();

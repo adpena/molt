@@ -11,48 +11,11 @@ from tests.namespace_summary_test_support import seeded_admission
 
 import molt.cli as cli
 from molt.cli import module_graph
-from molt.cli import module_import_scanner
 from molt.compiler_analysis import python_binding_flow, python_source_keys
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
-
-_MODULE_IMPORT_SCANNER_NAMES = (
-    "_IMPORT_SCAN_MODES",
-    "_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES",
-    "_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES",
-    "_DynamicRelativeImportDiscovery",
-    "_collect_imports",
-    "_collect_imports_for_graph",
-    "_collect_import_scan_requests",
-    "_collect_static_source_execution_requests",
-    "_expand_static_package_all_star_children",
-    "_complete_import_scan",
-    "_module_init_scan_nodes",
-    "_StaticImportCallPayload",
-    "_static_module_all_exports",
-    "_static_string_sequence",
-    "_validate_import_scan_mode",
-)
-
-_MODULE_IMPORT_SCANNER_DEFINITIONS = (
-    "_IMPORT_SCAN_MODES =",
-    "_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES =",
-    "_RUNTIME_IMPORT_SUPPORT_ROOT_MODULES =",
-    "class _DynamicRelativeImportDiscovery:",
-    "def _collect_imports(",
-    "def _collect_imports_for_graph(",
-    "def _collect_import_scan_requests(",
-    "def _collect_static_source_execution_requests(",
-    "def _expand_static_package_all_star_children(",
-    "def _complete_import_scan(",
-    "def _module_init_scan_nodes(",
-    "class _StaticImportCallPayload:",
-    "def _static_module_all_exports(",
-    "def _static_string_sequence(",
-    "def _validate_import_scan_mode(",
-)
 
 _SOURCE_IMPORT_NAMES = (
     "_DynamicRelativeImportDiscovery",
@@ -77,23 +40,15 @@ _SOURCE_IMPORT_NAMES = (
 
 
 def test_cli_module_import_scanner_authority_is_single_home() -> None:
-    for name in _MODULE_IMPORT_SCANNER_NAMES:
-        owner = (
-            _source_import_scan
-            if name in _SOURCE_IMPORT_NAMES
-            else module_import_scanner
-        )
-        assert hasattr(owner, name)
-        if owner is _source_import_scan:
-            assert name not in vars(module_import_scanner)
+    from importlib.util import find_spec
+
+    assert find_spec("molt.cli.module_import_scanner") is None
+    for name in _SOURCE_IMPORT_NAMES:
         assert not hasattr(module_graph, name)
         assert not hasattr(cli, name)
-
-    module_graph_source = inspect.getsource(module_graph)
-    cli_source = inspect.getsource(cli)
-    for marker in _MODULE_IMPORT_SCANNER_DEFINITIONS:
-        assert marker not in module_graph_source
-        assert marker not in cli_source
+    for name in ("_complete_import_scan", "_expand_static_package_all_star_children"):
+        assert not hasattr(module_graph, name)
+        assert not hasattr(cli, name)
 
 
 def test_default_argument_dunder_import_helper_is_in_static_closure() -> None:
@@ -216,7 +171,6 @@ def test_scan_reads_premise_only_through_recorded_questions() -> None:
     import scan consults a namespace premise only through binding policies
     (recorded per fixpoint) and the recorded ``__all__`` export question, so
     no direct premise read can escape the read set."""
-    import inspect
 
     source = inspect.getsource(_source_import_scan)
     tree = ast.parse(source)

@@ -18331,4 +18331,3 @@ STDLIB_INDEX: Mapping[str, ReleaseIndex] = MappingProxyType(
         ),
     }
 )
-UNPROVIDED = frozenset().union(*(row.missing for row in STDLIB_INDEX.values()))

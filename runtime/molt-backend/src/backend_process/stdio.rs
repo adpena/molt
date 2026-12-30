@@ -28,7 +28,7 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         error,
         health: None,
         syntax_facts: None,
-        owner_scans: None,
+        import_inventory: None,
         program_revision: None,
         image: None,
         link_prepare: None,
@@ -187,7 +187,7 @@ fn handle_answer(
         if request.jobs.is_some()
             || request.link_prepare.is_some()
             || request.program_revision.is_some()
-            || request.owner_scans.is_some()
+            || request.import_inventory.is_some()
             || request.syntax_facts.is_some()
         {
             return (
@@ -207,7 +207,7 @@ fn handle_answer(
     if let Some(link) = &request.link_prepare {
         if request.jobs.is_some()
             || request.program_revision.is_some()
-            || request.owner_scans.is_some()
+            || request.import_inventory.is_some()
             || request.syntax_facts.is_some()
         {
             return (
@@ -253,11 +253,11 @@ fn handle_answer(
             None,
         );
     }
-    if let Some(batch) = &request.owner_scans {
+    if let Some(batch) = &request.import_inventory {
         return (
-            match owners.answer(batch) {
+            match owners.import_inventory(batch) {
                 Ok(batch) => DaemonResponse {
-                    owner_scans: Some(batch),
+                    import_inventory: Some(batch),
                     ..response(None, false)
                 },
                 Err(error) => response(Some(error), false),
@@ -604,18 +604,25 @@ mod tests {
                 .map(|at| (at.root, at.relative_path.as_str())),
             Some((0, "helper.py"))
         );
-        let plan = result.lowering.unwrap().plan.unwrap();
+        let plan = result.lowering.unwrap();
         let application = plan.modules.iter().find(|row| row.name == "app").unwrap();
-        assert!(application.dependencies.iter().any(|name| name == "helper"));
+        let requests = |name: &str| {
+            plan.requests
+                .iter()
+                .any(|&slot| plan.closure_names[slot as usize] == name)
+        };
+        let reaches = |name: &str| {
+            plan.closures[application.closure as usize]
+                .modules
+                .iter()
+                .any(|&slot| plan.closure_names[slot as usize] == name)
+        };
+        assert!(requests("helper") && reaches("helper"));
         assert!(has(&graph, "vendor"));
         assert!(!has(&graph, "unused"));
         assert!(!has(&graph, "only_for_lowering"));
-        assert!(
-            application
-                .dependencies
-                .iter()
-                .any(|name| name == "only_for_lowering")
-        );
+        assert!(requests("only_for_lowering") && reaches("only_for_lowering"));
+        assert!(!requests("unused"));
 
         // A modified source path cannot change this operation's held input.
         // The initializer request carries a source identity, with no bytes or path.

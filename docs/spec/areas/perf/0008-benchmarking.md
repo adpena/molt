@@ -111,6 +111,15 @@ separately from total image bytes. Test the small image and a guest that uses
 each affected capability. A static call site or retained symbol alone gives no
 estimate of its executed cost.
 
+For an independent binary check, use the [Zerolang controls and limits](../../../design/optimization_evidence_registry.md#zerolang-as-an-independent-reader).
+Match the exact linked bytes first. Check that every mapped instruction
+falls within its subject and that mapped and unmapped weights sum to the
+recorded total before ranking sites. Change placement alone to challenge
+an apparent speedup. Change one callee contract while retaining the caller
+bytes to challenge attribution reuse. A reader limit leaves that observation
+unresolved. Never discard the application or score its reduced case in its
+place.
+
 ### Check semantics and measure outcomes
 
 - Bind every observation to workload inputs, target and ABI, compiler and runtime

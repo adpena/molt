@@ -2403,7 +2403,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0xb8fcc556e6db543b
+RUNTIME_ROOTS_FINGERPRINT = 0xc92313cf88109a3d
 INTRINSIC_MANIFEST_FINGERPRINT = 0xb88e31a66cc960b0
 
 

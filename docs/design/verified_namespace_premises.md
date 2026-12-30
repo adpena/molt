@@ -30,6 +30,7 @@ are unchanged.
 | Change | Rule and work removed |
 | --- | --- |
 | Finite names | Carry the proved set to each reader. Drop the widening of every multi-name read to all members. |
+| Foreign writers | Keep the finite names and their escaped sites together. Once a computed write opens a target, retain its witness and discard per-name evidence for that target. A named store cannot replace the witness. |
 | Binding plans | Reuse the same scope bindings and carry settled demand through provider waves. Stop rebuilding identical binding plans for each visit. |
 | Imported values | Join stored fields with reached readers, including mapping aliases. Drop the assumption that an imported module exposes all fields on every use. |
 | Namespace effects | Separate storing into a mapping from observing its contents. Drop publication of operands for calls proved inert. |
@@ -44,6 +45,31 @@ are unchanged.
 The runtime descriptor rule already on main demands reduction providers such as
 `copyreg` at reachable operations. Registering a method alone cannot justify a
 module root. This rule belongs to the ABI producer.
+
+### Native support declarations and demand (HF-938)
+
+Register the artifact digest, owned packages, source pins and callable exports
+at admission. Reject conflicting pins even for an unused provider. A declaration
+alone causes no support file reads. A reached runtime import or a file outside
+the native package uses complete source. A reached artifact or direct source
+binding that needs a slice requests the common closure of callable exports.
+The unit is the set of declared slices. An export on one artifact can be the
+only reader of a definition on another. If a planning input cannot be read,
+verified, decoded or parsed, or an export has no binding, refuse publication.
+Never interpret incomplete planning as absence.
+
+Compute the selection at most once within a source revision. Retain only the
+physical generations it observed, including files used solely to establish
+absence. Check these at publication and before accepting a whole graph again.
+A changed selector gets no previous selection. An unrelated entry can still
+use the manifest if an unused file has disappeared.
+
+The Rust image reader admits dormant declarations. It still refuses a reached
+native artifact or pinned support source, including a missing file or namespace.
+The corpus test `native_support_fences_planning_inputs_across_artifacts_and_revisions`
+checks withdrawal, recovery and publication. The image test
+`image_admits_only_dormant_native_support` checks the refusal boundary. Neither
+qualifies native linkage or the frontend switch.
 
 ### Reusing the standard library
 

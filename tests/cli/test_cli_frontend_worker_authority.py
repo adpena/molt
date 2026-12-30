@@ -254,6 +254,7 @@ def test_serial_producer_selection_survives_actual_cold_and_warm_lowering(
         module_graph_metadata=_build_module_graph_metadata(
             {"app": path},
             stdlib_root=tmp_path / "stdlib",
+            frontend_module_costs={"app": 1.0},
             entry_module="app",
             entry_execution_kind="script",
             namespace_portions_by_module={},

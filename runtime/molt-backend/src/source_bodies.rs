@@ -108,10 +108,11 @@ mod publication;
 pub use code_symbols::{CodeSite, reserve_code_symbols};
 use module_initializer::ImportDependency;
 pub use module_initializer::{
-    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleEntry,
-    ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal,
-    ModulePublicationRefusal, NestedBody, TextBody, TextInput, TextRow, emit_text_table,
-    emit_tuple_constants, lower_module_initializer, lower_text, valid_global_layout,
+    EntryOrigin, EntryOrigins, FixedImportRow, ImportDependencies, ImportHook,
+    ModuleCallableDeclarations, ModuleEntry, ModuleImportPolicy, ModuleInitializer,
+    ModuleInitializerInput, ModuleInitializerRefusal, ModulePublicationRefusal, NestedBody,
+    TextBody, TextInput, TextRow, emit_text_table, emit_tuple_constants, lower_entry_initializer,
+    lower_module_initializer, lower_text, valid_global_layout,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -2351,7 +2352,7 @@ impl<'t> Emitter<'t> {
         let Node::Attribute { value, attr, .. } = self.tree.node(*func) else {
             return None;
         };
-        let [pairs] = args.as_slice() else {
+        let [pairs] = args.as_ref() else {
             return None;
         };
         (!self.writable_frame

@@ -23,6 +23,48 @@ from tools import cross_run, trunk_loop
 CELLS = ("portability.queue.linux",)
 
 
+def test_direct_farm_auto_workers_fit_live_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import host_capacity
+    from tools.molt_dev_gates import cell_work_demand
+    from tools.proof_plan import ProofCommand, ProofPlan
+
+    cell = "portability.queue.windows"
+    plan = ProofPlan.load()
+    command = next(row for row in plan.commands if row.id == cell)
+    root = plan.path.parent.parent
+    budget = host_capacity.HostBudget(24, 32 << 30, 14 << 30)
+    demand = cell_work_demand(command, root, 24)
+    assert isinstance(host_capacity.admit(budget, demand, []), host_capacity.Lease)
+    # A smaller share still has to hold the prerequisite backend build.
+    below = host_capacity.HostBudget(24, 32 << 30, 7 << 30)
+    assert isinstance(host_capacity.admit(below, demand, []), host_capacity.Refusal)
+    fixed = ProofCommand(
+        cell, {**command.data, "argv": [*command.data["argv"], "-n", "16"]}
+    )
+    assert isinstance(
+        host_capacity.admit(budget, cell_work_demand(fixed, root, 24), []),
+        host_capacity.Refusal,
+    )
+
+    monkeypatch.setattr(host_capacity, "host_work_dir", lambda *_: tmp_path)
+    monkeypatch.setattr(host_capacity, "execution_cpu_count", lambda: 24)
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", lambda: budget)
+    record = {
+        "checkout": str(root),
+        "run_id": "auto",
+        "selection": {"commands": {cell: command.data}},
+    }
+    argv: list[str] = []
+    child: dict[str, str] = {}
+    with trunk_loop.cell_resources(
+        record, cell, cross_run.FarmPurpose.EXEC, argv, child
+    ):
+        assert argv == ["--cpu-grant", "14"]
+        assert child[host_capacity.MEMORY_SLICE_ENV] == str(14 << 30)
+
+
 def _member(name: str, size: int = 1) -> zipfile.ZipInfo:
     item = zipfile.ZipInfo(name)
     item.file_size = size

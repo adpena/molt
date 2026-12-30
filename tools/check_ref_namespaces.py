@@ -3,8 +3,8 @@
 
 Hidden refs accumulate because nothing reads or retires them: on 2026-12-12
 the primary checkout held 2,056 refs/preserved, 184 refs/archive and 11
-refs/harvest refs, against 134 branches. Only branches, remote-tracking and
-tag refs, and the queue's refs/molt/last-green are owned namespaces. A tool
+refs/harvest refs, against 134 branches. Branches, remote-tracking and
+tag refs, the queue and Linux VM transport have owners. A tool
 that needs a new namespace extends `ALLOWED` here with its retirement path.
 
 The finder is `git grep` over tracked Python under tools/ and src/molt/; the
@@ -19,11 +19,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+# One host-owned tip per guest transfer name, retired with that stream
+# or its guest clone (docs/OPERATIONS.md, Moving commits in).
+LINUX_VM_NAMESPACE = "refs/molt/linux-vm/"
+
 ALLOWED = (
     "refs/heads",
     "refs/remotes/",
     "refs/tags/",
     "refs/molt/last-green",
+    LINUX_VM_NAMESPACE,
     # Read only: the hosted CI merge ref GitHub publishes for a pull request.
     "refs/pull/",
 )

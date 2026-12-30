@@ -459,7 +459,7 @@ def test_process_image_authority_rejects_mutation_and_conflicting_identity(
         process_image_capture.revalidate_images([captured])
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows resolved image spelling")
+@pytest.mark.host("windows", "native Windows resolved image spelling")
 @pytest.mark.parametrize("preserve_path", [False, True])
 @pytest.mark.parametrize("disposition", ["require-exit", "terminate"])
 def test_windows_process_image_roundtrip_keeps_canonical_coordinate(
@@ -636,7 +636,7 @@ def test_real_git_launcher_runtime_closure_is_kernel_observed(tmp_path: Path) ->
     assert process_image_capture.revalidate_images(images) == images
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows directory-entry identity")
+@pytest.mark.host("windows", "native Windows directory-entry identity")
 def test_image_membership_normalizes_windows_device_spelling(tmp_path):
     image = tmp_path / "Compiler.EXE"
     image.write_bytes(b"image")
@@ -648,7 +648,7 @@ def test_image_membership_normalizes_windows_device_spelling(tmp_path):
     ) == process_image_capture._image_path_key(Path(ordinary))
 
 
-@pytest.mark.skipif(os.name != "nt", reason="actual Windows extended path capture")
+@pytest.mark.host("windows", "actual Windows extended path capture")
 def test_extended_windows_environment_tool_reaches_both_consumers(tmp_path):
     from tools.proof_queue_pkg import execution_environment
 
@@ -753,9 +753,7 @@ def test_proof_image_admission_refuses_parent_traversal_before_custody(
             command_identity._run_captured([str(witness)], cwd=tmp_path, env={})
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="native Windows case-sensitive directory capability"
-)
+@pytest.mark.host("windows", "native Windows case-sensitive directory capability")
 @pytest.mark.parametrize("kind", ["file", "hardlink", "symlink"])
 def test_windows_case_distinct_entries_keep_image_and_watch_identity(tmp_path, kind):
     from molt.llvm_linker_roles import lexical_executable_path
@@ -801,7 +799,7 @@ def test_windows_case_distinct_entries_keep_image_and_watch_identity(tmp_path, k
     assert len([row for row in native if row["role"] == "compiler"]) == 2
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows directory-entry identity")
+@pytest.mark.host("windows", "native Windows directory-entry identity")
 def test_windows_case_distinct_ancestor_aliases_and_missing_entries(tmp_path):
     target = tmp_path / "target"
     target.mkdir()
@@ -838,7 +836,7 @@ def test_windows_case_distinct_ancestor_aliases_and_missing_entries(tmp_path):
     assert watch.owns(upper)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows path identity")
+@pytest.mark.host("windows", "native Windows path identity")
 def test_windows_exact_name_image_custody_uses_real_file_identity(tmp_path):
     executable = tmp_path / "ExactCompiler.EXE"
     executable.write_bytes(b"exact image")
@@ -858,7 +856,7 @@ def test_windows_exact_name_image_custody_uses_real_file_identity(tmp_path):
     )
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows verbatim entry semantics")
+@pytest.mark.host("windows", "native Windows verbatim entry semantics")
 @pytest.mark.parametrize("suffix", [".", " "])
 @pytest.mark.parametrize("ancestor", [False, True])
 @pytest.mark.parametrize("same_inode", [False, True])
@@ -923,7 +921,7 @@ def test_verbatim_sensitive_entry_cannot_borrow_ordinary_image(
         supervisor_custody._supervisor_fixed_images({}, {}, [str(selected)])
 
 
-@pytest.mark.skipif(os.name != "nt", reason="native Windows namespace syntax")
+@pytest.mark.host("windows", "native Windows namespace syntax")
 @pytest.mark.parametrize(
     "coordinate",
     [
@@ -950,9 +948,7 @@ def test_unsupported_windows_namespace_refuses_before_lookup_or_probe(
         command_identity._run_captured([coordinate], cwd=tmp_path, env={})
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="native Windows per-drive working directory"
-)
+@pytest.mark.host("windows", "native Windows per-drive working directory")
 @pytest.mark.parametrize("cross_drive", [False, True])
 @pytest.mark.parametrize("consumer", ["product", "capture"])
 def test_windows_drive_relative_selection_preserves_absolute_entrypoint(

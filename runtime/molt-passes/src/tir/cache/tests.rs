@@ -169,9 +169,14 @@ fn warm_memory_hits_share_storage_and_do_not_copy_artifact_bytes() {
     let mut cache = make_cache_with_memory_limit(2 * 1024 * 1024);
     let hash = fixture_hash("warm", b"large-artifact");
     let artifact = vec![0x5a; 1024 * 1024];
-    cache.put(&hash, &artifact).unwrap();
+    let allocation = artifact.as_ptr();
+    let published = cache.put_owned(&hash, artifact).unwrap().unwrap();
+    assert_eq!(published.as_ptr(), allocation);
+    let equal = cache.put_owned(&hash, published.to_vec()).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&published.0, &equal.0));
 
     let first = cache.get(&hash).unwrap();
+    assert!(Arc::ptr_eq(&published.0, &first.0));
     let second = cache.get(&hash).unwrap();
     assert!(Arc::ptr_eq(&first.0, &second.0));
     let lru_capacity = cache.resident.capacity();
@@ -693,6 +698,31 @@ fn corrupt_artifact_repairs_then_same_key_divergence_is_immutably_poisoned() {
         reopened.put(&hash, b"rebuilt-artifact"),
         Err(CompilationCacheWriteError::Integrity(_))
     ));
+}
+
+#[test]
+fn publication_and_residency_have_independent_limits() {
+    let hash = fixture_hash("owned", b"oversize");
+    for resident in [0, 4096] {
+        for disk in [512, 4096] {
+            let dir = tmp_cache_dir();
+            let mut cache = CompilationCache::open_with_limits(dir.clone(), resident, 8, disk);
+            for _ in 0..2 {
+                let result = cache.put_owned(&hash, vec![0x5a; 1024]).unwrap();
+                assert_eq!(result.is_some(), disk == 4096);
+                assert_eq!(cache.artifact_path(&hash).unwrap().exists(), disk == 4096);
+                assert_eq!(cache.resident.len(), usize::from(resident == 4096));
+            }
+            if disk == 4096 {
+                std::fs::remove_dir_all(dir).unwrap();
+            } else {
+                assert!(
+                    !dir.exists(),
+                    "memory-only writes should leave the disk untouched"
+                );
+            }
+        }
+    }
 }
 
 #[test]

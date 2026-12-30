@@ -37,6 +37,7 @@ mod deferred_codegen;
 #[cfg(feature = "jit")]
 pub use deferred_codegen::AssemblyError;
 mod machine_code_cache;
+mod standalone;
 mod thread_record;
 pub(in crate::native_backend) use deferred_codegen::inspect_native_cfg;
 #[cfg(test)]
@@ -78,7 +79,7 @@ pub enum NativeProgramScope {
 pub struct CompileOutput {
     /// The compiled object file bytes.
     pub bytes: Vec<u8>,
-    /// The admitted input key if these bytes came from the LLVM artifact store.
+    /// The admitted input key if these bytes came from an object store.
     pub reused_object_key: Option<String>,
     /// The terminal TIR these bytes were emitted from, also on a store hit;
     /// `None` for a worker's terminal object.

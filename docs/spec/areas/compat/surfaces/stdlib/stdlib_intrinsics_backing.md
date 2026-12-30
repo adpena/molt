@@ -50,7 +50,7 @@ and unrelated unresolved relative operands retain their runtime custody obligati
 ## Coverage Baseline
 Top-level + submodule name coverage is enforced against the CPython
 3.12–3.15 union baseline.
-- baseline: `tools/stdlib_module_union.py`
+- baseline: `tools/stdlib_module_union.json`
 - generator: `tools/gen_stdlib_module_union.py`
 - Python source index generator `tools/gen_stdlib_members.py`
 - workflow doc: `docs/spec/areas/compat/surfaces/stdlib/stdlib_union_baseline.md`

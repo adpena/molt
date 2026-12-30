@@ -14,9 +14,10 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import ast
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 import re
 import sys
+import tomllib
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -26,11 +27,6 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-try:
-    import tomllib  # Python 3.11+
-except ModuleNotFoundError:
-    import tomli as tomllib  # type: ignore[no-redef]
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -38,6 +34,7 @@ from tools.wasm_abi_gen.intrinsic_availability import (  # noqa: E402
     IntrinsicAvailability,
     load_intrinsic_availability,
 )
+from tools.gen_runtime_names import load_names  # noqa: E402
 from tools.generator_io import (  # noqa: E402
     display_path,
     generator_main,
@@ -63,47 +60,6 @@ RUNTIME_CARGO_TOML = ROOT / "runtime/molt-runtime/Cargo.toml"
 RUNTIME_ABI_TOML = ROOT / "runtime/runtime_abi.toml"
 
 
-def _non_runtime_callable_intrinsics() -> frozenset[str]:
-    """Raw compiler primitives that never become Python function objects.
-
-    Every other intrinsic is a runtime callable, so the runtime callable
-    catalog (HF-881) holds its typed identity under its symbol.
-    """
-    data = tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))
-    return frozenset(data.get("non_runtime_callable_intrinsic", ()))
-
-
-def runtime_root_declarations() -> dict[str, tuple[str, ...]]:
-    """Loader dependencies of compiled and runtime-dispatched entries."""
-    data = tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))
-    declarations = {}
-    for kind in ("import", "runtime_callable"):
-        for item in data[kind]:
-            if "runtime_roots" not in item:
-                continue
-            roots = item["runtime_roots"]
-            symbol = item["name"]
-            if kind == "import":
-                symbol = item.get("runtime_name", f"molt_{symbol}")
-            if (
-                not isinstance(roots, list)
-                or not roots
-                or not all(
-                    isinstance(root, str)
-                    and all(part.isidentifier() for part in root.split("."))
-                    for root in roots
-                )
-                or roots != sorted(set(roots))
-            ):
-                raise ValueError(
-                    f"{symbol}: expected strictly sorted runtime module names"
-                )
-            if symbol in declarations:
-                raise ValueError(f"{symbol}: runtime roots declared twice")
-            declarations[symbol] = tuple(roots)
-    return dict(sorted(declarations.items()))
-
-
 CompletionKind = Literal["load", "call", "store"]
 
 
@@ -115,6 +71,16 @@ class CompletionStep:
     # The NameId variant of the called function or the bound name.
     member: str
     roots: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Importer:
+    """One part of a native import object that runs a pinned module."""
+
+    symbol: str
+    members: tuple[str, ...]
+    # Owner and name of each read that gives the object to a program.
+    reached_by: tuple[tuple[str, str], ...]
 
 
 _COMPLETION_FIELDS: dict[CompletionKind, set[str]] = {
@@ -149,9 +115,8 @@ def _completion_step(module: str, row: object) -> CompletionStep:
     return CompletionStep(kind, member, tuple(roots))
 
 
-def runtime_module_completions() -> dict[str, tuple[CompletionStep, ...]]:
+def _module_completions(data: Mapping) -> dict[str, tuple[CompletionStep, ...]]:
     """The steps the runtime takes when each pinned module's body completes."""
-    data = tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))
     completions = {}
     for row in data["runtime_module_completion"]:
         module = row.get("module")
@@ -165,12 +130,126 @@ def runtime_module_completions() -> dict[str, tuple[CompletionStep, ...]]:
     return completions
 
 
-def declared_runtime_roots() -> tuple[str, ...]:
-    roots = {root for roots in runtime_root_declarations().values() for root in roots}
-    for module, steps in runtime_module_completions().items():
-        roots.add(module)
-        roots.update(root for step in steps for root in step.roots)
-    return tuple(sorted(roots))
+def _importers(data: Mapping, pinned: Mapping[str, list[str]]) -> tuple[Importer, ...]:
+    importers = []
+    for row in data["runtime_callable"]:
+        if (importer := row.get("importer")) is None:
+            continue
+        symbol = row["name"]
+        if set(importer) - {"member", "members"} != {"reached_by"} or (
+            importer.get("members", "pinned") != "pinned"
+        ):
+            raise ValueError(f"invalid importer row {symbol}")
+        members = (
+            pinned[symbol]
+            if "members" in importer
+            else [importer["member"]]
+            if "member" in importer
+            else []
+        )
+        sources = (item.split(".") for item in importer["reached_by"])
+        reached_by = tuple((owner, name) for owner, name in sources)
+        importers.append(Importer(symbol, tuple(members), reached_by))
+    return tuple(importers)
+
+
+class _Registry(NamedTuple):
+    """One ABI snapshot for both sides of module registry admission."""
+
+    non_callable: frozenset[str]
+    names: Mapping[str, str]
+    declarations: Mapping[str, tuple[str, ...]]
+    methods: Mapping[str, str]
+    # The roots in registry order. Only a completion needs a root without callers.
+    callers: Mapping[str, list[str]]
+    completions: Mapping[str, tuple[CompletionStep, ...]]
+    importers: tuple[Importer, ...]
+    # The runtime entry that runs each pinned module, by module name.
+    pinned_entries: Mapping[str, str]
+    roots_fingerprint: int
+    manifest_fingerprint: int
+
+
+def _registry(entries: list[IntrinsicEntry]) -> _Registry:
+    data = tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))
+    names = load_names()
+    declarations: dict[str, tuple[str, ...]] = {}
+    methods: dict[str, str] = {}
+    for kind in ("import", "runtime_callable"):
+        for item in data[kind]:
+            symbol = item["name"]
+            if kind == "import":
+                symbol = item.get("runtime_name", f"molt_{symbol}")
+            if "object_member" in item:
+                member = item["object_member"]
+                if (
+                    kind != "runtime_callable"
+                    or "runtime_roots" not in item
+                    or not isinstance(member, str)
+                    or member not in names
+                    or member in methods.values()
+                ):
+                    raise ValueError(
+                        f"invalid or duplicate rooted object method {symbol}: {member}"
+                    )
+                methods[symbol] = member
+            if "runtime_roots" not in item:
+                continue
+            roots = item["runtime_roots"]
+            if (
+                not isinstance(roots, list)
+                or not roots
+                or not all(
+                    isinstance(root, str)
+                    and all(part.isidentifier() for part in root.split("."))
+                    for root in roots
+                )
+                or roots != sorted(set(roots))
+            ):
+                raise ValueError(
+                    f"{symbol}: expected strictly sorted runtime module names"
+                )
+            if symbol in declarations:
+                raise ValueError(f"{symbol}: runtime roots declared twice")
+            declarations[symbol] = tuple(roots)
+    declarations = dict(sorted(declarations.items()))
+    callers: dict[str, list[str]] = {}
+    for symbol, targets in declarations.items():
+        for root in targets:
+            callers.setdefault(root, []).append(symbol)
+    completions = _module_completions(data)
+    for module, steps in completions.items():
+        for root in (module, *(root for step in steps for root in step.roots)):
+            callers.setdefault(root, [])
+    pinned_entries = {
+        root: row["name"]
+        for row in data["runtime_callable"]
+        if row.get("importer", {}).get("members") == "pinned"
+        for root in row["runtime_roots"]
+    }
+    # Bind the public selector too. Identical root sets can dispatch differently.
+    roots_payload = "\n".join(
+        f"{symbol}\t{','.join(targets)}\t{names[methods[symbol]] if symbol in methods else ''}"
+        for symbol, targets in declarations.items()
+    )
+    roots_payload += "".join(
+        f"\n{module}\t{step.kind}\t{step.member}\t{','.join(step.roots)}"
+        for module, steps in completions.items()
+        for step in steps
+    )
+    manifest = "".join(f"{e.name}\t{e.symbol}\t{e.arity}\n" for e in entries)
+    return _Registry(
+        frozenset(data.get("non_runtime_callable_intrinsic", ())),
+        names,
+        declarations,
+        methods,
+        dict(sorted(callers.items())),
+        completions,
+        _importers(data, _pinned_function_rows(pinned_entries)),
+        pinned_entries,
+        _fingerprint(roots_payload),
+        _fingerprint(manifest),
+    )
 
 
 _RUNTIME_AVAILABILITY = load_intrinsic_availability(MANIFEST)
@@ -701,7 +780,7 @@ def _append_leaf_resolver_arm(
 def _leaf_function_path_prefix(
     mod_name: str,
     symbol: str,
-    leaf: dict[str, object],
+    leaf: Mapping[str, object],
 ) -> str:
     path_prefixes = leaf.get("path_prefixes")
     if path_prefixes is None:
@@ -730,7 +809,7 @@ def _leaf_function_path_prefix(
     return best[1]
 
 
-def _leaf_resolver_output(mod_name: str, leaf: dict[str, object]) -> Path:
+def _leaf_resolver_output(mod_name: str, leaf: Mapping[str, object]) -> Path:
     output = leaf["output"]
     if not isinstance(output, Path):
         raise TypeError(f"leaf resolver output for {mod_name!r} must be a Path")
@@ -740,7 +819,7 @@ def _leaf_resolver_output(mod_name: str, leaf: dict[str, object]) -> Path:
 def _render_leaf_resolver_module(
     mod_name: str,
     symbols: list[str],
-    leaf: dict[str, object],
+    leaf: Mapping[str, object],
 ) -> str:
     lines: list[str] = []
     lines.append("// @generated by tools/gen_intrinsics.py. DO NOT EDIT.\n")
@@ -761,7 +840,7 @@ def _render_leaf_resolver_module(
 
 
 def _render_leaf_facade_resolver_module(
-    leaf: dict[str, object],
+    leaf: Mapping[str, object],
     cfg_gate: str,
 ) -> str:
     crate_path = str(leaf["crate_path"])
@@ -968,27 +1047,9 @@ def _fingerprint(payload: str) -> int:
     return int.from_bytes(hashlib.sha256(payload.encode()).digest()[:8], "little")
 
 
-def _manifest_fingerprints(entries: list[IntrinsicEntry]) -> tuple[int, int]:
-    """The RuntimeRoot and intrinsic-manifest fingerprints. The compiler
-    stamps both into the module registry header; registry install refuses a
-    runtime whose fingerprints differ (bedrock design §13 D6)."""
-    roots = "\n".join(
-        f"{symbol}\t{','.join(targets)}"
-        for symbol, targets in runtime_root_declarations().items()
-    )
-    roots += "".join(
-        f"\n{module}\t{step.kind}\t{step.member}\t{','.join(step.roots)}"
-        for module, steps in runtime_module_completions().items()
-        for step in steps
-    )
-    manifest = "".join(
-        f"{entry.name}\t{entry.symbol}\t{entry.arity}\n" for entry in entries
-    )
-    return _fingerprint(roots), _fingerprint(manifest)
-
-
 def _render_generated_rs(
     entries: list[IntrinsicEntry],
+    registry: _Registry,
 ) -> tuple[dict[Path, str], tuple[Path, ...]]:
     """Render ``generated.rs`` and its resolver tree as unformatted Rust.
 
@@ -1063,7 +1124,7 @@ def _render_generated_rs(
     lines.append("}\n\n")
     lines.append("/// Ordered by public lookup name for the shared resolver.\n")
     lines.append("pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[\n")
-    non_callable = _non_runtime_callable_intrinsics()
+    non_callable = registry.non_callable
     for entry in sorted(entries, key=lambda entry: entry.name):
         lines.append("    IntrinsicSpec {\n")
         lines.append(f'        name: "{entry.name}",\n')
@@ -1088,14 +1149,10 @@ def _render_generated_rs(
         lines.append(f"        callable: {callable},\n")
         lines.append("    },\n")
     lines.append("];\n\n")
-    _roots_fingerprint, manifest_fingerprint = _manifest_fingerprints(entries)
-    lines.append(
-        "pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = "
-        f"0x{manifest_fingerprint:016x};\n"
-    )
+    lines.append("pub(crate) use molt_codegen_abi::INTRINSIC_MANIFEST_FINGERPRINT;\n")
 
     sources[OUT_RS] = "".join(lines)
-    sources[OUT_RUNTIME_ROOTS_RS] = _render_runtime_roots_rs(entries)
+    sources[OUT_RUNTIME_ROOTS_RS] = _render_runtime_roots_rs(registry)
     return sources, owned_dirs
 
 
@@ -1111,199 +1168,51 @@ def runtime_root_variant(name: str) -> str:
     return "".join(parts)
 
 
-def _completion_step_rs(step: CompletionStep) -> str:
-    roots = [f"RuntimeRoot::{runtime_root_variant(root)}" for root in step.roots]
-    if step.kind == "load":
-        return f"CompletionStep::Load({roots[0]})"
-    if step.kind == "call":
-        return (
-            f"CompletionStep::Call {{ function: crate::NameId::{step.member}, "
-            f"arguments: &[{', '.join(roots)}] }}"
-        )
-    return (
-        f"CompletionStep::Store {{ name: crate::NameId::{step.member}, "
-        f"into: {roots[0]} }}"
-    )
+def _name_ids(registry: _Registry) -> dict[str, str]:
+    """The NameId variant of each spelling."""
+    return {spelling: identity for identity, spelling in registry.names.items()}
 
 
-def _runtime_name_variants() -> dict[str, str]:
-    from tools.gen_runtime_names import load_names
-
-    return {spelling: variant for variant, spelling in load_names().items()}
-
-
-def _render_runtime_roots_rs(entries: list[IntrinsicEntry]) -> str:
+def _render_runtime_roots_rs(registry: _Registry) -> str:
     """The ``RuntimeRoot`` enum, shared by the runtime and its satellite
     crates through molt-codegen-abi (bedrock design §13 D6, IC6)."""
-    roots = declared_runtime_roots()
-    declarations = runtime_root_declarations()
-    completions = runtime_module_completions()
-    variants = [runtime_root_variant(root) for root in roots]
-    if len(set(variants)) != len(variants):
-        raise ValueError(f"runtime roots collide as RuntimeRoot variants: {roots}")
-    declared_by = {
-        root: [symbol for symbol, declared in declarations.items() if root in declared]
-        + [
-            f"the completion of {module}"
-            for module, steps in completions.items()
-            if root == module or any(root in step.roots for step in steps)
-        ]
-        for root in roots
-    }
-    roots_fingerprint, _manifest_fingerprint = _manifest_fingerprints(entries)
+    variants = {root: runtime_root_variant(root) for root in registry.callers}
+    if len(set(variants.values())) != len(variants):
+        raise ValueError(f"runtime roots collide as RuntimeRoot variants: {variants}")
     lines = [
         "// @generated by tools/gen_intrinsics.py from runtime/runtime_abi.toml\n",
         "// DO NOT EDIT BY HAND.\n\n",
-        "/// A module the runtime imports by typed identity: the sorted union of\n",
-        "/// the ABI's `runtime_roots` and `runtime_module_completion` rows. The module registry\n",
-        "/// marks each root's row with this index; the runtime never imports a\n",
-        "/// root by its spelled name.\n",
-        "#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]\n",
-        "#[repr(u8)]\n",
-        "pub enum RuntimeRoot {\n",
+        f"pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x{registry.roots_fingerprint:016x};\n",
+        f"pub const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x{registry.manifest_fingerprint:016x};\n\n",
+        "runtime_roots! {\n",
     ]
-    for index, variant in enumerate(variants):
-        lines.append(f"    {variant} = {index},\n")
-    lines.append("}\n\n")
-    lines.append(
-        "/// One step the runtime takes when the body of a pinned module completes.\n"
-        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n"
-        "pub enum CompletionStep {\n"
-        "    /// Import a module.\n"
-        "    Load(RuntimeRoot),\n"
-        "    /// Call a function of the completed module with modules as arguments.\n"
-        "    Call { function: crate::NameId, arguments: &'static [RuntimeRoot] },\n"
-        "    /// Bind the completed module to a name in another module.\n"
-        "    Store { name: crate::NameId, into: RuntimeRoot },\n"
-        "}\n\n"
-        "impl CompletionStep {\n"
-        "    /// The other modules this step imports.\n"
-        "    pub const fn modules(&self) -> &[RuntimeRoot] {\n"
-        "        match self {\n"
-        "            Self::Load(root) | Self::Store { into: root, .. } => core::slice::from_ref(root),\n"
-        "            Self::Call { arguments, .. } => arguments,\n"
-        "        }\n    }\n}\n\n"
-    )
-    lines.append("impl RuntimeRoot {\n")
-    lines.append(f"    pub const COUNT: usize = {len(roots)};\n")
-    lines.append("    pub const ALL: [RuntimeRoot; Self::COUNT] = [\n")
-    for variant in variants:
-        lines.append(f"        RuntimeRoot::{variant},\n")
-    lines.append("    ];\n\n")
-    lines.append("    /// The module name the registry row carries.\n")
-    lines.append("    pub const fn name(self) -> &'static str {\n")
-    lines.append("        match self {\n")
-    for root, variant in zip(roots, variants):
-        lines.append(f'            RuntimeRoot::{variant} => "{root}",\n')
-    lines.append("        }\n    }\n\n")
-    lines.append("    /// The runtime entries whose Rust bodies import this root.\n")
-    lines.append("    pub const fn declared_by(self) -> &'static [&'static str] {\n")
-    lines.append("        match self {\n")
-    for root, variant in zip(roots, variants):
-        names = ", ".join(f'"{name}"' for name in declared_by[root])
-        lines.append(f"            RuntimeRoot::{variant} => &[{names}],\n")
-    lines.append("        }\n    }\n\n")
-    completed = ", ".join(
-        f"RuntimeRoot::{runtime_root_variant(root)}" for root in completions
-    )
-    lines.append("    /// The modules with completion steps.\n")
-    lines.append(
-        f"    pub const COMPLETED: [RuntimeRoot; {len(completions)}] = [{completed}];\n\n"
-    )
-    lines.append(
-        "    /// What the runtime does, in order, when this module's body completes.\n"
-    )
-    lines.append("    pub const fn completion(self) -> &'static [CompletionStep] {\n")
-    lines.append("        match self {\n")
-    for module, steps in completions.items():
-        rows = ", ".join(_completion_step_rs(step) for step in steps)
-        lines.append(
-            f"            RuntimeRoot::{runtime_root_variant(module)} => &[{rows}],\n"
+    for root, callers in registry.callers.items():
+        lines.append(f'    {variants[root]} => "{root}" [{", ".join(callers)}],\n')
+    lines.append("}\n\nruntime_imports! {\n")
+    for symbol, targets in registry.declarations.items():
+        roots = ", ".join(variants[root] for root in targets)
+        member = registry.methods.get(symbol)
+        selector = f" as {symbol.upper()}_MEMBER {member}" if member else ""
+        lines.append(f"    {symbol} => [{roots}]{selector},\n")
+    lines.append("}\n\nruntime_completions! {\n")
+    for module, steps in registry.completions.items():
+        rows = ", ".join(
+            f"{step.kind} {f'NameId::{step.member} ' if step.member else ''}"
+            f"({', '.join(variants[root] for root in step.roots)})"
+            for step in steps
         )
-    lines.append("            _ => &[],\n        }\n    }\n\n")
-    lines.append("    pub const fn index(self) -> u8 {\n        self as u8\n    }\n\n")
-    lines.append("    pub const fn from_index(index: u8) -> Option<RuntimeRoot> {\n")
-    lines.append("        if (index as usize) < Self::COUNT {\n")
-    lines.append("            Some(Self::ALL[index as usize])\n")
-    lines.append("        } else {\n            None\n        }\n    }\n}\n\n")
-    lines.append(
-        "/// Stamped into the module registry header; install refuses a runtime\n"
-        "/// whose loader dependencies differ.\n"
-    )
-    lines.append(
-        f"pub const RUNTIME_ROOTS_FINGERPRINT: u64 = 0x{roots_fingerprint:016x};\n"
-    )
-    methods = {
-        row["name"]: row["object_member"]
-        for row in tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))[
-            "runtime_callable"
-        ]
-        if "object_member" in row
-    }
-    lines.append("impl crate::RuntimeCallable {\n")
-    for symbol, member in methods.items():
-        if symbol not in declarations or not member.isidentifier():
-            raise ValueError(f"invalid rooted object method {symbol}: {member}")
-        lines.append(
-            f"pub const {symbol.upper()}_MEMBER: crate::NameId = crate::NameId::{member};\n"
-        )
-    lines.append(
-        "pub const ROOTED_OBJECT_METHODS: &'static [(crate::NameId, Self)] = &[\n"
-    )
-    for symbol in methods:
-        lines.append(f"(Self::{symbol.upper()}_MEMBER, Self::{symbol}),\n")
-    lines.append("];\n")
-    variants_by_name = _runtime_name_variants()
-    lines.append(
-        "/// The parts of the native import objects that run a pinned module.\n"
-        "pub const IMPORTERS: &'static [crate::ImporterEntry] = &[\n"
-    )
-    pinned = _pinned_function_rows()
-
-    def name_ids(names: Iterable[str]) -> str:
-        return ", ".join(f"crate::NameId::{variants_by_name[name]}" for name in names)
-
-    for row in tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))[
-        "runtime_callable"
-    ]:
-        if (importer := row.get("importer")) is None:
-            continue
-        if set(importer) - {"member", "members"} != {"reached_by"} or (
-            importer.get("members", "pinned") != "pinned"
-        ):
-            raise ValueError(f"invalid importer row {row['name']}")
-        symbol = row["name"]
-        members = (
-            pinned[symbol]
-            if "members" in importer
-            else [importer["member"]]
-            if "member" in importer
-            else []
-        )
+        lines.append(f"    {variants[module]} => [{rows}],\n")
+    lines.append("}\n\nruntime_importers! {\n")
+    name_ids = _name_ids(registry)
+    for importer in registry.importers:
+        members = ", ".join(f"NameId::{name_ids[name]}" for name in importer.members)
         sources = ", ".join(
-            f'crate::ImporterSource {{ owner: "{owner}", '
-            f"name: crate::NameId::{variants_by_name[name]} }}"
-            for owner, name in (item.split(".") for item in importer["reached_by"])
+            f'"{owner}" NameId::{name_ids[name]}' for owner, name in importer.reached_by
         )
-        lines.append(
-            f"crate::ImporterEntry {{ entry: Self::{symbol}, "
-            f"members: &[{name_ids(members)}], reached_by: &[{sources}] }},\n"
-        )
-    lines.append("];\n")
+        lines.append(f"    {importer.symbol} [{members}] from [{sources}],\n")
     lines.append(
-        "/// The entries that run a pinned module for a function without a body.\n"
+        f"}}\n\npinned_entries!({', '.join(registry.pinned_entries.values())});\n"
     )
-    entries = ", ".join(f"Self::{symbol}" for symbol in _pinned_entries().values())
-    lines.append(f"pub const PINNED_ENTRIES: &'static [Self] = &[{entries}];\n")
-    lines.append(
-        "pub const fn runtime_roots(self) -> &'static [RuntimeRoot] {\nmatch self {\n"
-    )
-    for symbol, targets in declarations.items():
-        targets_rs = ", ".join(
-            f"RuntimeRoot::{runtime_root_variant(root)}" for root in targets
-        )
-        lines.append(f"Self::{symbol} => &[{targets_rs}],\n")
-    lines.append("_ => &[],\n}\n}\n}\n")
     return "".join(lines)
 
 
@@ -1346,7 +1255,9 @@ def _render_intrinsic_names_rs(entries: list[IntrinsicEntry]) -> str:
     return "\n".join(lines)
 
 
-def _render_intrinsic_symbols_py(entries: list[IntrinsicEntry]) -> str:
+def _render_intrinsic_symbols_py(
+    entries: list[IntrinsicEntry], registry: _Registry
+) -> str:
     lines: list[str] = []
     lines.append(
         "# @generated by tools/gen_intrinsics.py from "
@@ -1375,25 +1286,24 @@ def _render_intrinsic_symbols_py(entries: list[IntrinsicEntry]) -> str:
         if entry.argument_binder is not None:
             lines.append(f'    "{entry.name}",\n')
     lines.append("})\n\n\n")
-    roots_fingerprint, manifest_fingerprint = _manifest_fingerprints(entries)
     lines.append(
         "# The runtime roots in RuntimeRoot order (runtime ABI `runtime_roots`).\n"
     )
-    names = declared_runtime_roots()
+    names = registry.callers
     roots = ", ".join(f'"{root}"' for root in names) + ("," if len(names) == 1 else "")
     lines.append(f"RUNTIME_ROOTS: tuple[str, ...] = ({roots})\n")
     lines.append(
         "# The roots each declaring runtime entry's Rust body imports.\n"
         "INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {\n"
     )
-    for symbol, declared_roots in runtime_root_declarations().items():
+    for symbol, declared_roots in registry.declarations.items():
         declared = ", ".join(f'"{root}"' for root in declared_roots)
         comma = "," if len(declared_roots) == 1 else ""
         lines.append(f'    "{symbol}": ({declared}{comma}),\n')
     lines.append("}\n")
-    lines.append(f"RUNTIME_ROOTS_FINGERPRINT = 0x{roots_fingerprint:016x}\n")
+    lines.append(f"RUNTIME_ROOTS_FINGERPRINT = 0x{registry.roots_fingerprint:016x}\n")
     lines.append(
-        f"INTRINSIC_MANIFEST_FINGERPRINT = 0x{manifest_fingerprint:016x}\n\n\n"
+        f"INTRINSIC_MANIFEST_FINGERPRINT = 0x{registry.manifest_fingerprint:016x}\n\n\n"
     )
     lines.append("def intrinsic_runtime_symbol_name(name: str) -> str:\n")
     lines.append("    signature = INTRINSIC_SIGNATURES.get(name)\n")
@@ -1565,11 +1475,12 @@ def generated_outputs() -> dict[Path, str]:
     public_type_getters = _render_public_type_getters()
     _validate_symbols(entries, public_type_getters)
     _validate_declared_features(_RUNTIME_AVAILABILITY)
-    rust_sources, owned_dirs = _render_generated_rs(entries)
-    public_rs, public_py = _render_public_objects(entries)
+    registry = _registry(entries)
+    rust_sources, owned_dirs = _render_generated_rs(entries, registry)
+    public_rs, public_py = _render_public_objects(entries, registry)
     rust_sources[OUT_PUBLIC_RS] = public_rs
     rust_sources[OUT_PINNED_CLASSES_RS] = _render_pinned_classes()
-    rust_sources[OUT_PINNED_MEMBERS_RS] = _render_pinned_members()
+    rust_sources[OUT_PINNED_MEMBERS_RS] = _render_pinned_members(registry)
     rust_sources[OUT_INTRINSIC_NAMES_RS] = _render_intrinsic_names_rs(entries)
     rust_sources.update(public_type_getters)
     posix_rs, posix_names = _render_posix_inventory()
@@ -1585,7 +1496,7 @@ def generated_outputs() -> dict[Path, str]:
         _RUNTIME_AVAILABILITY
     )
     outputs[OUT_PYI] = _render_pyi(raw)
-    outputs[OUT_INTRINSIC_SYMBOLS_PY] = _render_intrinsic_symbols_py(entries)
+    outputs[OUT_INTRINSIC_SYMBOLS_PY] = _render_intrinsic_symbols_py(entries, registry)
     outputs[OUT_PUBLIC_PY] = ruff_format_source(public_py, path=OUT_PUBLIC_PY)
     outputs.update(_render_publication_sites())
     outputs[POSIX_PROVIDER] = _replace_region(
@@ -1694,11 +1605,11 @@ def _render_posix_inventory() -> tuple[str, str]:
     return "".join(rust), "".join(python)
 
 
-def _render_public_objects(entries: list[IntrinsicEntry]) -> tuple[str, str]:
-    from tools.gen_runtime_names import load_names
-
+def _render_public_objects(
+    entries: list[IntrinsicEntry], registry: _Registry
+) -> tuple[str, str]:
     objects = load_public_objects()
-    name_ids = {spelling: identity for identity, spelling in load_names().items()}
+    name_ids = _name_ids(registry)
     rust = [
         "// @generated by tools/gen_intrinsics.py. DO NOT EDIT.\n",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
@@ -1990,23 +1901,10 @@ def capture_pinned_classes() -> dict[Path, str]:
     return _pinned_class_files(releases)
 
 
-def _pinned_entries() -> dict[str, str]:
-    """The runtime entry that runs each pinned module, by module name."""
-    return {
-        root: row["name"]
-        for row in tomllib.loads(RUNTIME_ABI_TOML.read_text(encoding="utf-8"))[
-            "runtime_callable"
-        ]
-        if row.get("importer", {}).get("members") == "pinned"
-        for root in row["runtime_roots"]
-    }
-
-
-def _pinned_function_rows() -> dict[str, list[str]]:
+def _pinned_function_rows(entries: Mapping[str, str]) -> dict[str, list[str]]:
     """The members of the native classes that stay Python, by module entry."""
     import json
 
-    entries = _pinned_entries()
     rows: dict[str, set[str]] = {}
     for identity in _pinned_class_objects().values():
         if not identity.pinned_class.issued_early:
@@ -2049,14 +1947,14 @@ def _shared_rows(releases: list[tuple[int, list]]) -> list[tuple[int, object]]:
     return [(mask, row) for mask, row in merged]
 
 
-def _render_pinned_members() -> str:
+def _render_pinned_members(registry: _Registry) -> str:
     """The native class members that the runtime builds from pinned facts."""
     import json
 
     from molt._stdlib_members_generated import STDLIB_INDEX
 
-    variants = _runtime_name_variants()
-    entries = _pinned_entries()
+    variants = _name_ids(registry)
+    entries = registry.pinned_entries
 
     def text(value: str | None) -> str:
         return "None" if value is None else f"Some({json.dumps(value)})"

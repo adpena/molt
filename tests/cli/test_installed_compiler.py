@@ -1178,7 +1178,7 @@ def test_installed_consumers_share_one_exact_byte_capture(
                 namespace_portions_by_module={},
                 module_is_package_by_module={},
                 module_execution_kind_by_module={},
-                frontend_module_costs=None,
+                frontend_module_costs={},
                 module_source_role_by_module={},
                 namespace_premise_by_module={},
                 demanded_callables_by_module={},

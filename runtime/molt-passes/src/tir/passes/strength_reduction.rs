@@ -54,7 +54,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     }
 
     // Phase 2: Scan all blocks and rewrite eligible ops.
-    let block_ids: Vec<_> = func.block_ids().collect();
+    let block_ids = func.ordered_block_ids();
     for bid in block_ids {
         let old_ops = {
             let block = func.block_mut(bid);

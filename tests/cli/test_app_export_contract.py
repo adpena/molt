@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import inspect
 import json
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -22,12 +24,24 @@ from molt.cli.app_export_contract import (
     exported_app_symbols,
     validate_app_export_contract,
 )
+from molt.cli.closed_world_bindings import ModuleNamespaceFacts
+from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from molt.compiler_analysis.python_identity_catalog_generated import NO_INVALID_MEMBERS
 from molt.frontend import SimpleTIRGenerator
 from molt.frontend._types import _MOLT_CLOSURE_PARAM
 from tests.source_declaration_support import module_function
 
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
+
+_PREMISE = PythonNamespacePremise((), NO_INVALID_MEMBERS, NO_INVALID_MEMBERS, ())
+_contract = partial(
+    build_app_export_contract,
+    entry_module="probe",
+    registry_digest="a" * 64,
+    namespace=ModuleNamespaceFacts(frozenset(), _PREMISE, 0),
+)
 
 
 def _frontend_ir_and_contract(
@@ -46,12 +60,7 @@ def _frontend_ir_and_contract(
     )
     generator.visit(generator.prepare_source(source))
     ir = generator.to_json(scope="module")
-    return ir, build_app_export_contract(
-        entry_module="probe",
-        ir=ir,
-        function_metadata=ir["function_metadata"],
-        registry_digest="a" * 64,
-    )
+    return ir, _contract(ir=ir, function_metadata=ir["function_metadata"])
 
 
 def test_app_export_contract_owns_binding_families_and_last_definition() -> None:
@@ -146,6 +155,28 @@ del gone
     }
 
 
+def test_export_projection_uses_graph_writers_without_mutating_the_carrier() -> None:
+    ir, original = _frontend_ir_and_contract("def f(): pass\ndef g(): pass\n")
+    project = partial(_contract, ir=ir, function_metadata=ir["function_metadata"])
+    known = ModuleNamespaceFacts(frozenset(), _PREMISE, 0)
+    for namespace in (
+        None,
+        replace(known, own_names=None),
+        replace(known, premise=None),
+        replace(known, initializer_star_import=True),
+        replace(known, premise=replace(_PREMISE, namespace_reflected=True)),
+        replace(known, premise=replace(_PREMISE, code_rebinding=True)),
+        replace(known, premise=replace(_PREMISE, frame_locals_writer="probe:1")),
+    ):
+        assert not exported_app_symbols(project(namespace=namespace))
+    assert project(namespace=replace(known, own_namespace_line=3)) == original
+    contract = project(namespace=replace(known, own_names=frozenset({"f"})))
+    assert exported_app_symbols(contract) == (compiled_execution_symbol("py.probe.g"),)
+    assert compiled_execution_symbol("py.probe.f") in excluded_app_symbols(contract)
+    assert contract["contract_digest"] != original["contract_digest"]
+    assert project() == original
+
+
 def test_app_export_contract_digest_rejects_mutation() -> None:
     _ir, contract = _frontend_ir_and_contract("def alpha(value):\n    return value\n")
     contract["registry_digest"] = "b" * 64
@@ -207,20 +238,10 @@ def test_app_export_contract_requires_entries_that_adopt_their_arguments() -> No
     # host release each argument a second time.
     entries["py.probe.alpha"]["parameter_custody"] = ["transferred", "borrowed"]
     with pytest.raises(ValueError, match="must adopt every parameter"):
-        build_app_export_contract(
-            entry_module="probe",
-            ir=ir,
-            function_metadata=ir["function_metadata"],
-            registry_digest="a" * 64,
-        )
+        _contract(ir=ir, function_metadata=ir["function_metadata"])
     del entries["py.probe.alpha"]["parameter_custody"]
     with pytest.raises(ValueError, match="must adopt every parameter"):
-        build_app_export_contract(
-            entry_module="probe",
-            ir=ir,
-            function_metadata=ir["function_metadata"],
-            registry_digest="a" * 64,
-        )
+        _contract(ir=ir, function_metadata=ir["function_metadata"])
 
 
 def test_contract_builder_only_projects_frontend_resolved_metadata() -> None:
@@ -230,18 +251,15 @@ def test_contract_builder_only_projects_frontend_resolved_metadata() -> None:
         "ir",
         "function_metadata",
         "registry_digest",
+        "namespace",
     }
-    assert parameters["function_metadata"].default is inspect.Parameter.empty
+    for required in ("function_metadata", "namespace"):
+        assert parameters[required].default is inspect.Parameter.empty
     source = inspect.getsource(app_export_contract)
     assert "import ast" not in source
     assert "NodeVisitor" not in source
     with pytest.raises(ValueError, match="frontend-resolved"):
-        build_app_export_contract(
-            entry_module="probe",
-            ir={"functions": []},
-            function_metadata={},
-            registry_digest="a" * 64,
-        )
+        _contract(ir={"functions": []}, function_metadata={})
 
 
 @pytest.mark.parametrize("defect", ["missing", "orphan", "duplicate-table", "embedded"])
@@ -263,12 +281,7 @@ def test_app_contract_requires_one_owned_sidecar_table(defect: str) -> None:
         ir["functions"][0]["app_callable_bindings"] = []
     before = deepcopy(ir)
     with pytest.raises(ValueError):
-        build_app_export_contract(
-            entry_module="probe",
-            ir=ir,
-            function_metadata=metadata,
-            registry_digest="a" * 64,
-        )
+        _contract(ir=ir, function_metadata=metadata)
     assert ir == before
 
 
@@ -304,7 +317,7 @@ def test_app_exports_use_body_capture_not_generic_syntax():
 
 
 def test_forged_flat_export_of_closure_keeps_custody_refusal():
-    ir, _contract = _frontend_ir_and_contract("def captured[T](value): return T\n")
+    ir, _ = _frontend_ir_and_contract("def captured[T](value): return T\n")
     carrier = next(
         row["app_callable_bindings"]
         for row in ir["function_metadata"].values()
@@ -314,12 +327,7 @@ def test_forged_flat_export_of_closure_keeps_custody_refusal():
     binding["disposition"] = "export"
     binding["reason"] = None
     with pytest.raises(ValueError, match="must adopt every parameter"):
-        build_app_export_contract(
-            entry_module="probe",
-            ir=ir,
-            function_metadata=ir["function_metadata"],
-            registry_digest="a" * 64,
-        )
+        _contract(ir=ir, function_metadata=ir["function_metadata"])
 
 
 @pytest.mark.parametrize(

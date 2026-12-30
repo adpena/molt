@@ -7,10 +7,6 @@ from molt.compiler_analysis import python_import_scan as _source_import_scan
 from molt.compiler_analysis.python_import_scan import ImportScanMode
 
 import ast
-import copy
-import ntpath
-import os
-import posixpath
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -22,25 +18,18 @@ import pytest
 from tests.namespace_summary_test_support import seeded_admission
 
 from molt.cli import module_graph_cache as records
-from molt.cli import module_import_scanner as scanner
 from molt.cli.module_resolution import _ModuleResolutionCache
-from molt.cli.module_source import PythonSourceSnapshot
 from molt.target_python import TargetPythonVersion
 from tests.source_record_test_support import replace_source_record, source_records
 
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from tests.namespace_summary_test_support import analyze_source_bindings
 
-pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+pytestmark = pytest.mark.usefixtures("host_syntax_facts", "isolated_molt_cache")
 
 # The scanned module is the whole closed program, so no code holds a PEP 667
 # frame-locals writer (HF-901) and callbacks leave its locals in SSA.
 WHOLE_PROGRAM = PythonNamespacePremise((), 0, 0, ())
-
-
-@pytest.fixture(autouse=True)
-def tooling_identity(monkeypatch, isolated_molt_cache):
-    monkeypatch.setattr(records, "_import_scan_tooling_fingerprint", lambda: "requests")
 
 
 def write(path: Path, text: str = "pass\n") -> Path:
@@ -118,11 +107,13 @@ def test_path_request_extraction_never_reads_filesystem(
 
 
 @pytest.mark.parametrize(
-    ("module", "joiner"),
-    [("os.path", os.path.join), ("posixpath", posixpath.join), ("ntpath", ntpath.join)],
+    ("module", "operation"),
+    [("os.path", "os_join"), ("posixpath", "posix_join"), ("ntpath", "nt_join")],
 )
 @pytest.mark.parametrize("parts", [("a/b", "/reset", "leaf.py"), ("a", "b", "leaf.py")])
-def test_explicit_join_flavor_matches_host_python(tmp_path, module, joiner, parts):
+def test_explicit_join_preserves_operation_and_operands(
+    tmp_path: Path, module: str, operation: str, parts: tuple[str, ...]
+) -> None:
     tree = ast.parse(
         f"import {module}\nimport runpy\n"
         f"runpy.run_path({module}.join({', '.join(repr(p) for p in parts)}))\n"
@@ -132,12 +123,10 @@ def test_explicit_join_flavor_matches_host_python(tmp_path, module, joiner, part
         tree, is_package=source.name == "__init__.py"
     )
     assert len(requests) == 1
-    from molt.cli.python_import_topology import PythonImportTopology
-
-    value = scanner._resolve_static_source_path(
-        requests[0].path, source, PythonImportTopology()
-    )
-    assert value == joiner(*parts)
+    request = requests[0].path
+    assert not isinstance(request, str)
+    assert request.operation == operation
+    assert tuple(request.parts) == parts
 
 
 def test_resolver_ast_memo_distinguishes_source_generations(tmp_path):
@@ -226,12 +215,9 @@ def test_persisted_source_requests_bind_complete_namespace_premise(
     from molt.compiler_analysis.python_identity_catalog_generated import (
         ALL_INVALID_MEMBERS,
     )
-    from molt.compiler_analysis.python_imports import _ImportScanRequests
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
-    from tests.namespace_summary_test_support import rust_namespace_summary
 
     path = write(tmp_path / "entry.py", "pass\n")
-    snapshot = PythonSourceSnapshot.capture(path)
     premises = (
         None,
         PythonNamespacePremise((), 0, 0, ()),
@@ -239,45 +225,28 @@ def test_persisted_source_requests_bind_complete_namespace_premise(
         PythonNamespacePremise(None, 0, 0, ()),
         PythonNamespacePremise((), ALL_INVALID_MEMBERS, ALL_INVALID_MEMBERS, ()),
     )
-    options = dict(module_name="entry", is_package=False, import_scan_mode="full")
-    requests = []
-    payloads = []
-    paths = []
-    for index, premise in enumerate(premises):
-        request = _ImportScanRequests(
-            (f"generation_{index}",),
-            (),
-            namespace_summary=rust_namespace_summary(snapshot.text),
-        )
-        records._write_persisted_import_scan(
-            path,
-            **options,
-            namespace_premise=premise,
-            scan=request,
-            snapshot=snapshot,
-        )
-        requests.append(request)
-        cache_key = records._import_scan_cache_key(
-            path, **options, namespace_premise=premise
-        )
-        paths.append(cache_key)
-        payloads.append(source_records("import-scan")[cache_key])
-    assert len(set(paths)) == len(premises)
-    for premise, request in zip(premises, requests):
-        assert (
-            records._read_persisted_import_scan_record(
-                path, **options, namespace_premise=premise, snapshot=snapshot
+    counts = {}
+    for premise in premises:
+        for _ in range(2):
+            records._stdlib_intrinsic_source_facts(
+                "entry",
+                path,
+                premise,
+                target_python=TargetPythonVersion(3, 12, 0),
+                operation_counts=counts,
             )
-            == request
-        )
-    # The key alone names the premise view (missing and unknown included):
-    # a row stores no copy of it (schema 51).
-    assert all("namespace_premise" not in payload for payload in payloads)
+    assert counts == {
+        "intrinsic_source_requests": 2 * len(premises),
+        "intrinsic_source_misses": len(premises),
+        "intrinsic_source_hits": len(premises),
+    }
+    # Each new graph replaces the former premise in the same source slot.
+    assert len(source_records("intrinsic-facts")) == 1
 
 
 def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
     source = (
@@ -300,14 +269,8 @@ def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
     default_syntax_facts_table().seed_namespace_summary(
         parsed.admission, source, target, package="pkg"
     )
-    original = _source_import_scan.python_scope_declarations
-    declarations = []
-
-    def observe(*args, **kwargs):
-        declarations.append(args[0])
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(_source_import_scan, "python_scope_declarations", observe)
+    declarations = Mock(wraps=_source_import_scan.python_scope_declarations)
+    monkeypatch.setattr(_source_import_scan, "python_scope_declarations", declarations)
     owners = [python_node_source_key(node) for node in parsed.tree.body[1:]]
     projections = [
         _source_import_scan._collect_imports_for_graph(
@@ -327,22 +290,23 @@ def test_module_export_fact_is_shared_by_owner_arguments_and_star_consumer(
             (owners[1], ((0, "one"),)),
         )
     ]
-    children, exports = scanner._expand_static_package_all_star_children(
-        ("pkg",),
-        resolution_cache=cache,
+    from molt.stdlib_intrinsic_policy import classify_stdlib_module_statuses
+
+    consumer = write(tmp_path / "consumer.py", "from pkg import *\n")
+    classification = classify_stdlib_module_statuses(
+        {"pkg": package, "pkg.visible": visible, "consumer": consumer},
         target_python=target,
-        module_graph={"pkg": package, "pkg.visible": visible},
     )
     assert all(projection.all_exports.names == expected for projection in projections)
-    assert exports["pkg"].names == expected
-    assert children == {"pkg": ("pkg.visible",)}
+    assert classification.import_evidence["pkg"].inventory.names == expected
+    assert "pkg.visible" in classification.import_evidence["consumer"].proven_modules
     # Only the two function declarations need the module-level export check;
     # changing an activated owner or its arguments must not repeat that walk.
-    assert len(declarations) == 2
+    assert declarations.call_count == 2
 
 
-def test_module_export_fact_qualifies_target_and_namespace_premise():
-    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+def test_module_export_fact_qualifies_target_and_namespace_premise() -> None:
+    from molt.compiler_analysis.python_imports import SourceAllExports
 
     source = "__all__ = ['visible']\nmarker: __all__\n"
     tree = ast.parse(source)
@@ -353,9 +317,10 @@ def test_module_export_fact_qualifies_target_and_namespace_premise():
         default_syntax_facts_table().seed_namespace_summary(
             admission, source, TargetPythonVersion(3, minor, 0), package=""
         )
-    closed = PythonNamespacePremise((), 0, 0, ())
 
-    def exports(minor, premise):
+    def exports(
+        minor: int, premise: PythonNamespacePremise = WHOLE_PROGRAM
+    ) -> SourceAllExports:
         return _source_import_scan._static_module_all_exports(
             tree,
             target_python=TargetPythonVersion(3, minor, 0),
@@ -369,13 +334,13 @@ def test_module_export_fact_qualifies_target_and_namespace_premise():
     exec(compile(source, "exports.py", "exec", dont_inherit=True), namespace)
     if sys.version_info < (3, 14):
         assert namespace["__annotations__"]["marker"] is namespace["__all__"]
-    assert exports(13, closed).status == "unknown"
-    assert exports(14, closed).names == ("visible",)
+    assert exports(13).status == "unknown"
+    assert exports(14).names == ("visible",)
     assert (
         exports(14, PythonNamespacePremise(("__all__",), 0, 0, ())).status == "unknown"
     )
     assert exports(14, PythonNamespacePremise(None, 0, 0, ())).status == "unknown"
-    assert exports(14, closed).names == ("visible",)
+    assert exports(14).names == ("visible",)
     with pytest.raises(ValueError, match="different tree"):
         _source_import_scan._static_module_all_exports(
             ast.parse(source),
@@ -384,172 +349,65 @@ def test_module_export_fact_qualifies_target_and_namespace_premise():
         )
 
 
-@pytest.fixture
-def module_cache_fact_record(tmp_path):
-    from molt.compiler_analysis.python_imports import (
-        _ImportScanRequests,
-        _SourceValueSummary,
-    )
-    from molt.compiler_analysis.python_source_keys import python_node_source_key
-    from tests.namespace_summary_test_support import rust_namespace_summary
-
-    source = write(
-        tmp_path / "cache_owner.py",
-        "import sys\ndef provider():\n    return 1\n"
-        "sys.modules['alias'] = provider\n"
-        "loaded = sys.modules.get('alias', provider)\n",
-    )
-    snapshot = PythonSourceSnapshot.capture(source)
-    tree = ast.parse(snapshot.content)
-    provider = python_node_source_key(tree.body[1])
-    write_source = python_node_source_key(tree.body[2].targets[0])
-    read_source = python_node_source_key(tree.body[3].value)
-    options = dict(
-        module_name="cache_owner",
-        is_package=False,
-        import_scan_mode="full",
-        target_sys_platform="linux",
-    )
-
-    def publish(keys=("alias", "other"), contained=False):
-        values = _SourceValueSummary(
-            cache_writes=(
-                (write_source, keys, frozenset({provider}), frozenset({provider})),
-            ),
-            cache_reads=(
-                (
-                    read_source,
-                    keys,
-                    frozenset({provider}),
-                    frozenset({provider}),
-                    contained,
-                ),
-            ),
-        )
-        request = _ImportScanRequests(
-            (),
-            (),
-            source_values=values,
-            namespace_summary=rust_namespace_summary(snapshot.text),
-        )
-        records._write_persisted_import_scan(
-            source, **options, scan=request, snapshot=snapshot
-        )
-        key = records._import_scan_cache_key(source, **options)
-        return source, snapshot, options, key, request
-
-    return publish
-
-
-@pytest.mark.parametrize("keys", [None, ("",), ("alias", "other")])
-@pytest.mark.parametrize("contained", [False, True])
-def test_module_cache_source_values_roundtrip_canonical_storage_facts(
-    module_cache_fact_record, keys, contained
-):
-    source, snapshot, options, key, request = module_cache_fact_record(keys, contained)
-    payload = source_records("import-scan")[key]
-    assert payload["target_sys_platform"] == "linux"
-    raw = payload["source_values"]
-    assert raw["cache_writes"][0][1] == (None if keys is None else list(keys))
-    assert raw["cache_reads"][0][-1] is contained
-    assert (
-        records._read_persisted_import_scan_record(source, **options, snapshot=snapshot)
-        == request
-    )
-    retired = copy.deepcopy(payload)
-    retired["version"] = 36
-    replace_source_record("import-scan", key, retired)
-    assert (
-        records._read_persisted_import_scan_record(source, **options, snapshot=snapshot)
-        is None
-    )
-    replace_source_record("import-scan", key, payload)
-    # Equal reads are source-only: the target generation and source-byte
-    # admission remain the existing enclosing cache authority.
-    assert (
-        records._read_persisted_import_scan_record(
-            source, **{**options, "target_sys_platform": "win32"}, snapshot=snapshot
-        )
-        is None
-    )
-    source.write_text("CHANGED = True\n", encoding="utf-8")
-    assert records._read_persisted_import_scan_record(source, **options) is None
-
-
-@pytest.mark.parametrize("field", ["cache_writes", "cache_reads"])
 @pytest.mark.parametrize(
-    "defect",
+    "section,field,invalid",
     [
-        "missing",
-        "container",
-        "row-width",
-        "source",
-        "keys-container",
-        "keys-empty",
-        "keys-order",
-        "keys-duplicate",
-        "keys-type",
-        "origins-container",
-        "origin-source",
-        "contained-origins-container",
-        "contained-origin-source",
-        "retired-width",
+        ("facts", field, [])
+        for field in ("cache_reads", "cache_writes", "source_values", "source_demands")
+    ]
+    + [
+        (section, field, value)
+        for section, fields in (
+            ("premise", ("code_rebinding",)),
+            ("intrinsics", ("policy_gate", "generated_stub")),
+            ("request", ("globals_were_supplied", "level_is_invalid")),
+            ("plan", ("requires_runtime", "requires_runtime_execution")),
+            ("owner_plan", ("requires_runtime", "requires_runtime_execution")),
+        )
+        for field in fields
+        for value in (None, 0, 1, "false")
     ],
 )
-def test_module_cache_source_values_reject_malformed_storage_facts(
-    module_cache_fact_record, field, defect
-):
-    source, snapshot, options, key, _request = module_cache_fact_record()
-    payload = source_records("import-scan")[key]
-    values = payload["source_values"]
-    row = values[field][0]
-    if defect == "missing":
-        del values[field]
-    elif defect == "container":
-        values[field] = {}
-    elif defect == "row-width":
-        row.append(None)
-    elif defect == "source":
-        row[0] = [False, 0, 1, 0, "Subscript"]
-    elif defect == "keys-container":
-        row[1] = "alias"
-    elif defect == "keys-empty":
-        row[1] = []
-    elif defect == "keys-order":
-        row[1] = ["z", "a"]
-    elif defect == "keys-duplicate":
-        row[1] = ["alias", "alias"]
-    elif defect == "keys-type":
-        row[1] = [True]
-    elif defect == "origins-container":
-        row[2] = {}
-    elif defect == "origin-source":
-        row[2] = [[-1, 0, 1, 0, "FunctionDef"]]
-    elif defect == "contained-origins-container":
-        row[3] = {}
-    elif defect == "contained-origin-source":
-        row[3] = [[-1, 0, 1, 0, "FunctionDef"]]
+def test_inventory_refuses_retired_graph_fields_and_non_boolean_evidence(
+    tmp_path: Path, section: str, field: str, invalid: object
+) -> None:
+    from molt.stdlib_intrinsic_policy import StdlibModuleIntrinsicFacts
+
+    path = write(tmp_path / "entry.py", "import sys\nsys.modules['alias'] = sys\n")
+    counts = {}
+
+    def load() -> StdlibModuleIntrinsicFacts:
+        return records._stdlib_intrinsic_source_facts(
+            "entry",
+            path,
+            WHOLE_PROGRAM,
+            target_python=TargetPythonVersion(3, 12, 0),
+            operation_counts=counts,
+        )
+
+    first = load()
+    [(key, payload)] = source_records("intrinsic-facts").items()
+    facts = payload["facts"]
+    (site,) = facts["sites"]
+    row = {
+        "facts": facts,
+        "premise": payload["premise"],
+        "intrinsics": facts["intrinsics"],
+        "request": site["request"],
+        "plan": site["plan"],
+        "owner_plan": site["owner_plan"],
+    }[section]
+    if section == "facts":
+        assert field not in row
     else:
-        row.pop()
-    replace_source_record("import-scan", key, payload)
-    assert (
-        records._read_persisted_import_scan_record(source, **options, snapshot=snapshot)
-        is None
-    )
-
-
-@pytest.mark.parametrize("contained", [None, 0, 1, "false"])
-def test_module_cache_read_containment_is_a_closed_boolean(
-    module_cache_fact_record, contained
-):
-    source, snapshot, options, key, _request = module_cache_fact_record()
-    payload = source_records("import-scan")[key]
-    payload["source_values"]["cache_reads"][0][-1] = contained
-    replace_source_record("import-scan", key, payload)
-    assert (
-        records._read_persisted_import_scan_record(source, **options, snapshot=snapshot)
-        is None
-    )
+        assert type(row[field]) is bool
+    row[field] = invalid
+    # Recompute the envelope. This must fail typed admission, not the checksum.
+    replace_source_record("intrinsic-facts", key, payload)
+    assert load() == first
+    assert counts["intrinsic_source_rejected"] == 1
+    assert load() == first
+    assert counts["intrinsic_source_hits"] == 1
 
 
 _CLASSED_HOOK = (
@@ -655,6 +513,7 @@ def test_joined_activation_uses_existing_finite_cache_write_projection(
         assert scan.source_values.cache_writes == ()
     # The registered name still participates; the joined argument grants no
     # exact constructor result or fresh-module substitution to either branch.
+    assert isinstance(owner.body[1], ast.Assign)
     creation = owner.body[1].value
     result = bindings.expression_result(creation)
     assert result.kind == "unknown" and not result.fresh_container
@@ -691,6 +550,7 @@ def test_closed_local_literal_callers_remove_only_the_impossible_import(
         + ("escaped = outer()\nescaped('')\n" if route == "escape" else "outer()\n")
     )
     tree = ast.parse(source)
+    assert isinstance(tree.body[0], ast.FunctionDef)
     owner = tree.body[0].body[0]
     assert isinstance(owner, ast.FunctionDef)
     # This fixture is the complete closed program, with no external callback or

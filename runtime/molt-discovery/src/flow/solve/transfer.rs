@@ -1,0 +1,1764 @@
+//! Transfer rules for ordinary and open operands on the same value graph.
+
+use super::*;
+
+impl Solver<'_> {
+    /// The bit for the sort of `object`, or none.
+    pub(super) fn sort(&mut self, object: u32) -> u64 {
+        let at = object as usize;
+        if self.sorts[at] == UNSORTED {
+            let kind = self.kind[at];
+            self.sorts[at] = match kind {
+                Kind::Star | Kind::Module | Kind::Class | Kind::Instance | Kind::Finder => OWN,
+                _ => {
+                    let next = (self.sort_ids.len() as u32).min(u32::from(OWN)) as u8;
+                    let key = (kind as u8, self.native_type(object));
+                    *self.sort_ids.entry(key).or_insert(next)
+                }
+            };
+        }
+        1_u64.checked_shl(u32::from(self.sorts[at])).unwrap_or(0)
+    }
+
+    pub(super) fn display(&self, object: u32) -> Option<(usize, Site)> {
+        let module = *self.displays.get(&object)? as usize;
+        let row = &self.modules[module];
+        let local = object - (row.object + 1);
+        Some((module, row.extent.sites[local as usize]))
+    }
+
+    fn store_field(&mut self, object: u32, key: u32, src: u32) {
+        self.watch(
+            key,
+            Constraint::Key {
+                space: object,
+                src,
+                dst: NONE,
+            },
+        );
+    }
+
+    fn store_item(&mut self, id: u32, object: u32, key: u32, src: u32) {
+        let cell = self.cell(object, self.words.rest);
+        self.edge(src, cell, STORE);
+        self.edge(key, cell, STORE);
+        if self.a[object as usize] == self.words.dict
+            && matches!(
+                self.display(object),
+                Some((_, Site::Pairs(..) | Site::Kwargs(..)))
+            )
+        {
+            match self
+                .fields
+                .entry(object)
+                .or_insert(FieldDemand::Deferred(NONE))
+            {
+                FieldDemand::Observed => self.store_field(object, key, src),
+                FieldDemand::Deferred(head) => {
+                    let at = u32::try_from(self.links.len()).expect("link id overflow");
+                    self.links.push((id, *head));
+                    *head = at;
+                }
+            }
+        }
+    }
+
+    fn observe_fields(&mut self, object: u32, module: usize, initial: Run) {
+        let pending = match self.fields.insert(object, FieldDemand::Observed) {
+            Some(FieldDemand::Observed) => return,
+            Some(FieldDemand::Deferred(head)) => head,
+            None => NONE,
+        };
+        let offset = self.modules[module].value;
+        for at in initial.range().step_by(2) {
+            let items = &self.modules[module].extent.elements;
+            let (key, src) = (offset + items[at], offset + items[at + 1]);
+            self.store_field(object, key, src);
+        }
+        // Activating a key can install new constraints. Read its id again
+        // from the stable link instead of borrowing the watcher table.
+        let mut at = pending;
+        while at != NONE {
+            let (id, next) = self.links[at as usize];
+            let Constraint::SetItem { key, src, .. } = self.constraints[id as usize].1 else {
+                unreachable!("only item stores can defer a dictionary field");
+            };
+            self.store_field(object, key, src);
+            at = next;
+        }
+    }
+
+    /// An unknown alternative is already responsible for the open result and
+    /// its effects. Preserve concrete operands that can still resolve an
+    /// import. An unknown receiver must not be connected to every escaped
+    /// instance sharing its method. The receiver parameter remains open.
+    fn project_operand(&mut self, id: u32, object: u32, row: Constraint) -> Projection {
+        use Constraint as C;
+        use Projection::{Absorbed, Transfer};
+        let kind = self.kind[object as usize];
+        match (kind, row) {
+            (Kind::Constant, r)
+                if r.links() || matches!(r, C::Level { .. } | C::Find { .. } | C::Key { .. }) =>
+            {
+                Transfer
+            }
+            (_, C::ImportArgument { .. })
+            | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
+            | (Kind::Class, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
+            | (Kind::Instance, C::Call { .. })
+            | (Kind::Space, C::Item { .. } | C::SetItem { .. })
+            | (Kind::Module, C::Attribute { .. } | C::ImportStar { .. } | C::Submodules { .. })
+            | (
+                Kind::Bound | Kind::Function | Kind::Native | Kind::Finder,
+                C::Call { .. } | C::Bind { .. },
+            ) => Transfer,
+            (
+                Kind::Class,
+                C::Call {
+                    dst,
+                    arguments,
+                    from,
+                },
+            ) => {
+                let instance = self.unique(Kind::Instance, object, NONE);
+                self.add(dst, instance);
+                let init = self.words.init;
+                let found = self.lookup(object, init);
+                self.watch(found, C::Initializer { arguments, from });
+                Absorbed
+            }
+            (Kind::Instance, C::Attribute { name, dst, from }) => {
+                self.read(object, name, dst);
+                let class = self.a[object as usize];
+                let found = self.lookup(class, name);
+                self.watch(
+                    found,
+                    C::Bind {
+                        receiver: STAR,
+                        class,
+                        dst,
+                        from,
+                    },
+                );
+                Absorbed
+            }
+            (
+                Kind::Native,
+                C::Attribute { .. }
+                | C::Inherit { .. }
+                | C::InheritAfter { .. }
+                | C::InheritAll { .. },
+            ) if self.a[object as usize] == self.words.object => Transfer,
+            (Kind::Class, C::Attribute { name, dst, from }) => {
+                let found = self.lookup(object, name);
+                self.bind(found, name, NONE, object, dst, from);
+                Absorbed
+            }
+            (Kind::Container, C::First { .. } | C::Resume { .. } | C::Keyword { .. }) => Transfer,
+            (Kind::Container, C::Iterate { dst, .. }) => {
+                // The opaque arm already covers later writes. Keep the
+                // display operands on this allocation only.
+                if let Some((module, site)) = self.display(object)
+                    && let Some(initial) = site.initial()
+                {
+                    let offset = self.modules[module].value;
+                    for i in initial.range() {
+                        let src = self.modules[module].extent.elements[i];
+                        self.edge(offset + src, dst, LOAD);
+                    }
+                }
+                Absorbed
+            }
+            (
+                Kind::Container,
+                C::Item { dst, .. } | C::Contents { dst } | C::ExportSequence { dst },
+            ) => {
+                let cell = self.cell(object, self.words.rest);
+                self.edge(cell, dst, LOAD);
+                Absorbed
+            }
+            (Kind::Container, C::SetItem { src, key, .. }) => {
+                self.store_item(id, object, key, src);
+                Absorbed
+            }
+            _ => Absorbed,
+        }
+    }
+
+    pub(super) fn apply(&mut self, id: u32, constraint: Constraint, object: u32, projected: bool) {
+        let sort = self.sort(object);
+        if self.done[id as usize] & sort != 0 {
+            return;
+        }
+        let typed = std::mem::replace(&mut self.typed, false);
+        let cause = self.constraint_cause[id as usize];
+        let outer = std::mem::replace(&mut self.now, cause);
+        let origin = self.origin.replace(effects::Origin::Watch(id));
+        let flow = if projected
+            && matches!(
+                self.project_operand(id, object, constraint),
+                Projection::Absorbed
+            ) {
+            Flow::Before
+        } else {
+            self.transfer(constraint, object);
+            self.apply_one(id, constraint, object)
+        };
+        if let Some(dst) = constraint.result()
+            && !flow.reaches(dst)
+        {
+            // No rule spoke for the result.
+            self.native(self.words.unmodelled, object, Run::default(), dst, NONE);
+        }
+        if std::mem::replace(&mut self.typed, typed) {
+            self.done[id as usize] |= sort;
+        }
+        self.origin = origin;
+        self.now = outer;
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn apply_one(&mut self, id: u32, constraint: Constraint, object: u32) -> Flow {
+        let kind = self.kind[object as usize];
+        let (a, b) = (self.a[object as usize], self.b[object as usize]);
+        match constraint {
+            Constraint::Member {
+                target,
+                access,
+                from,
+            } => {
+                if let Some(text) = self.text_of(object) {
+                    let name = self.names.id(&text);
+                    let operation = match access {
+                        MemberAccess::Read(dst) => Constraint::Attribute { name, dst, from },
+                        MemberAccess::Store(src) => Constraint::SetAttribute { name, src, from },
+                        MemberAccess::Delete => Constraint::DeleteAttribute { name, from },
+                    };
+                    self.watch(target, operation);
+                }
+                Flow::Effect
+            }
+            Constraint::Attribute { name, dst, from } => {
+                self.attribute(object, name, dst, from).into()
+            }
+            Constraint::SetAttribute { name, src, from } => {
+                self.set_attribute(object, name, src, from);
+                Flow::Effect
+            }
+            Constraint::DeleteAttribute { name, from } => {
+                self.delete_attribute(object, name, from);
+                Flow::Effect
+            }
+            Constraint::Item { key, dst, from } => match kind {
+                Kind::Container => {
+                    let sliced = self.derive(Derived::Sliced(key, dst)).0;
+                    self.add(sliced, object);
+                    self.watch(key, Constraint::Slice { sliced, dst });
+                    self.keyed(key, object, from);
+                    let contents = self.contents(object);
+                    self.edge(contents, dst, LOAD).into()
+                }
+                Kind::Space => {
+                    self.keyed(key, object, from);
+                    let row = Constraint::Key {
+                        space: object,
+                        src: NONE,
+                        dst,
+                    };
+                    self.watch(key, row).into()
+                }
+                Kind::Native => {
+                    let arguments = self.pass(&[(Pass::Positional, key)]);
+                    let name = self.words.class_getitem;
+                    let action = MemberUse::Invoke(arguments);
+                    self.member_result(a, name, object, action, dst, from)
+                        .into()
+                }
+                _ => {
+                    let arguments = self.pass(&[(Pass::Positional, key)]);
+                    let slot = self.slot(object, self.words.getitem, arguments, dst, from);
+                    if kind == Kind::Class {
+                        let found = self.lookup(object, self.words.class_getitem);
+                        let receiver = self.only(object);
+                        let rows =
+                            self.pass(&[(Pass::Positional, receiver), (Pass::Positional, key)]);
+                        self.call(found, rows, dst, from);
+                    }
+                    slot.0.into()
+                }
+            },
+            Constraint::SetItem { key, src, from } => {
+                match kind {
+                    Kind::Container => {
+                        self.store_item(id, object, key, src);
+                        self.keyed(key, object, from);
+                    }
+                    Kind::Space => {
+                        let row = Constraint::Key {
+                            space: object,
+                            src,
+                            dst: NONE,
+                        };
+                        self.watch(key, row);
+                        self.keyed(key, object, from);
+                    }
+                    _ => {
+                        let rows = self.pass(&[(Pass::Positional, key), (Pass::Positional, src)]);
+                        let void = self.void;
+                        self.slot(object, self.words.setitem, rows, void, from);
+                    }
+                }
+                Flow::Effect
+            }
+            Constraint::DeleteItem { key, from } => {
+                match kind {
+                    Kind::Container => self.keyed(key, object, from),
+                    Kind::Space => {
+                        self.watch(key, Constraint::DeleteKey { space: a });
+                        self.keyed(key, object, from);
+                    }
+                    _ => {
+                        let rows = self.pass(&[(Pass::Positional, key)]);
+                        let void = self.void;
+                        self.slot(object, self.words.delitem, rows, void, from);
+                    }
+                }
+                Flow::Effect
+            }
+            Constraint::DeleteKey { space } => {
+                if self.kind[space as usize] == Kind::Class {
+                    match self.text_of(object) {
+                        Some(name) => {
+                            let name = self.names.id(&name);
+                            self.uncover(space, name);
+                        }
+                        None => self.uncover_all(space),
+                    }
+                }
+                Flow::Effect
+            }
+            Constraint::Slice { sliced, dst } => {
+                let whole = kind == Kind::Star || kind == Kind::Container && a == self.words.slice;
+                if whole {
+                    self.edge(sliced, dst, LOAD);
+                }
+                self.typed = !whole;
+                Flow::Effect
+            }
+            Constraint::Key { space, src, dst } => {
+                let name = self.text_of(object).map(|text| self.names.id(&text));
+                self.typed = kind != Kind::Constant;
+                match (name, src) {
+                    (Some(name), NONE) => self.read(self.a[space as usize], name, dst).into(),
+                    (Some(name), src) => {
+                        self.write(space, name, src);
+                        Flow::Effect
+                    }
+                    (None, NONE) => {
+                        let contents = self.contents(space);
+                        self.edge(contents, dst, LOAD).into()
+                    }
+                    (None, src) if self.kind[space as usize] == Kind::Container => {
+                        let unmatched = self.derive(Derived::UnknownEntry(space)).0;
+                        self.edge(src, unmatched, STORE);
+                        Flow::Effect
+                    }
+                    (None, src) => {
+                        self.write(space, self.words.rest, src);
+                        Flow::Effect
+                    }
+                }
+            }
+            Constraint::Contents { dst } => match kind {
+                Kind::Star => self.open(dst).into(),
+                Kind::Container | Kind::Space => {
+                    let contents = self.contents(object);
+                    self.edge(contents, dst, LOAD).into()
+                }
+                // `keys()` gives the names and `__getitem__` the values.
+                _ => {
+                    let from = NONE;
+                    let keys = self.derive(Derived::Hook(object, NONE, self.words.keys)).0;
+                    self.attribute(object, self.words.keys, keys, from);
+                    let names = self.derive(Derived::Entry(keys)).0;
+                    self.call(keys, Run::default(), names, from);
+                    let element = self.derive(Derived::Element(names)).0;
+                    self.watch(names, Constraint::Iterate { dst: element, from });
+                    let rows = self.pass(&[(Pass::Positional, element)]);
+                    let slot = self.slot(object, self.words.getitem, rows, dst, from);
+                    slot.0.into()
+                }
+            },
+            Constraint::Keyword { name, dst } => {
+                if let Some((module, site @ (Site::Pairs(..) | Site::Kwargs(..)))) =
+                    self.display(object)
+                {
+                    self.observe_fields(object, module, site.initial().unwrap_or_default());
+                    let field = self.cell(object, name);
+                    // Explicitly bound parameters consume their keywords.
+                    // Later writes to the pack itself still reach its cell.
+                    if let Site::Kwargs(_, local) = site
+                        && !self.modules[module].extent.functions[local as usize]
+                            .named_parameters()
+                            .iter()
+                            .any(|&(key, _)| key == name)
+                    {
+                        let sources = self.forwarded_sources(object, name);
+                        self.watch(sources, Constraint::Keyword { name, dst: field });
+                    }
+                    let unmatched = self.derive(Derived::UnknownEntry(object)).0;
+                    self.edge(field, dst, LOAD);
+                    self.edge(unmatched, dst, LOAD).into()
+                } else if kind == Kind::Container {
+                    let all = self.members_of(object);
+                    self.edge(all, dst, LOAD).into()
+                } else {
+                    let value = self.only(object);
+                    self.watch(value, Constraint::Contents { dst }).into()
+                }
+            }
+            Constraint::Resume { rest, dst, pack } => {
+                self.first_argument(rest, dst, pack, 0);
+                Given::to(dst).into()
+            }
+            Constraint::First {
+                rest,
+                dst,
+                pack,
+                skip,
+            } => {
+                let site = self.display(object);
+                if skip == 0
+                    && let Some((_, Site::Args(_))) = site
+                {
+                    let head = self.derive(Derived::PackHead(object)).0;
+                    if rest.length != 0 || pack != NONE {
+                        let empty = self.derive(Derived::EmptyPack(object)).0;
+                        self.watch(empty, Constraint::Resume { rest, dst, pack });
+                    }
+                    self.edge(head, dst, LOAD).into()
+                } else if let Some((_, Site::Tuple(_, initial))) = site
+                    && skip >= initial.length
+                {
+                    self.first_argument(rest, dst, pack, skip - initial.length);
+                    Given::to(dst).into()
+                } else if let Some((module, Site::Tuple(_, initial) | Site::TupleHead(_, initial))) =
+                    site
+                    && (skip == 0 || matches!(site, Some((_, Site::Tuple(..)))))
+                {
+                    let row = &self.modules[module];
+                    let first = row.value + row.extent.elements[(initial.start + skip) as usize];
+                    self.edge(first, dst, LOAD).into()
+                } else if skip != 0 {
+                    // An unknown length can straddle the fixed parameters.
+                    // Its aggregate bounds the head. Definite positions in
+                    // the suffix can still rule out an empty surplus.
+                    let aggregate = self.cell(pack, self.words.rest);
+                    let head = u32::from(matches!(site, Some((_, Site::TupleHead(..)))));
+                    let tail = self.arguments[rest.range()]
+                        .iter()
+                        .filter(|row| row.0 == Pass::Positional)
+                        .count();
+                    if tail <= (skip - head) as usize {
+                        self.empty_pack(pack);
+                    }
+                    self.edge(aggregate, dst, LOAD).into()
+                } else {
+                    self.first_argument(rest, dst, pack, 0);
+                    if kind == Kind::Container {
+                        let source = self.cell(object, self.words.rest);
+                        self.edge(source, dst, LOAD).into()
+                    } else {
+                        let value = self.only(object);
+                        self.watch(value, Constraint::Iterate { dst, from: NONE })
+                            .into()
+                    }
+                }
+            }
+            Constraint::Iterate { dst, from } => match kind {
+                Kind::Star => {
+                    let operator = self.words.operator;
+                    self.native(operator, NONE, Run::default(), dst, from)
+                        .into()
+                }
+                // The names of a mapping, or the parts of a constant.
+                Kind::Space | Kind::Constant | Kind::Any => self.add(dst, ANY).into(),
+                Kind::Container => {
+                    let contents = self.contents(object);
+                    self.edge(contents, dst, LOAD).into()
+                }
+                _ => {
+                    let iterator = self.memo(Derived::Iterator(object), |this, iterator| {
+                        this.slot(object, this.words.iter, Run::default(), iterator, NONE);
+                    });
+                    self.watch(iterator, Constraint::Next { dst, from });
+                    let unknown = self.unknown;
+                    let rows = self.pass(&[(Pass::Positional, unknown)]);
+                    let slot = self.slot(object, self.words.getitem, rows, dst, from);
+                    slot.0.into()
+                }
+            },
+            Constraint::Next { dst, from } => match kind {
+                Kind::Container => {
+                    let contents = self.contents(object);
+                    self.edge(contents, dst, LOAD).into()
+                }
+                _ => self.typed_slot(object, self.words.next, Run::default(), dst, from),
+            },
+            Constraint::Await { dst, from } => match kind {
+                Kind::Container => {
+                    let contents = self.contents(object);
+                    self.edge(contents, dst, LOAD).into()
+                }
+                _ => {
+                    let waiter = self.memo(Derived::Waiter(object), |this, waiter| {
+                        this.slot(object, this.words.await_, Run::default(), waiter, NONE);
+                    });
+                    self.watch(waiter, Constraint::Next { dst, from });
+                    // The result is the argument of a `StopIteration`.
+                    let raised = self.raised;
+                    self.watch(
+                        raised,
+                        Constraint::Attribute {
+                            name: self.words.value,
+                            dst,
+                            from,
+                        },
+                    )
+                    .into()
+                }
+            },
+            Constraint::Slot {
+                name,
+                arguments,
+                dst,
+                from,
+            } => self.typed_slot(object, name, arguments, dst, from),
+            Constraint::Left {
+                operator,
+                left,
+                right,
+                dst,
+                from,
+            } => {
+                let arguments = self.pass(&[(Pass::Positional, right)]);
+                let mut typed = true;
+                let flow = match operator {
+                    Operator::Is { .. } => Flow::Effect,
+                    // `Truth` has the rule for two constants.
+                    Operator::Compare { .. } if matches!(kind, Kind::Constant | Kind::Any) => {
+                        Flow::Effect
+                    }
+                    Operator::Compare { forward, .. } => {
+                        typed = self.slot(object, forward, arguments, dst, from).1;
+                        Flow::Effect
+                    }
+                    Operator::Arithmetic {
+                        forward, in_place, ..
+                    } => {
+                        let slot = self.slot(object, forward, arguments, dst, from);
+                        typed = slot.1;
+                        if in_place != NONE {
+                            typed &= self.slot(object, in_place, arguments, dst, from).1;
+                        }
+                        slot.0.into()
+                    }
+                };
+                let (name, compare) = match operator {
+                    Operator::Is { .. } => {
+                        self.typed = true;
+                        return flow;
+                    }
+                    Operator::Compare { reflected, .. } => (reflected, true),
+                    Operator::Arithmetic { reflected, .. } => (reflected, false),
+                };
+                let arguments = self.pass(&[(Pass::Positional, left)]);
+                let row = Constraint::Reflected {
+                    name,
+                    arguments,
+                    compare,
+                    dst,
+                    from,
+                };
+                self.watch(right, row);
+                self.typed = typed;
+                flow
+            }
+            Constraint::Reflected {
+                name,
+                arguments,
+                compare,
+                dst,
+                from,
+            } => {
+                if compare && matches!(kind, Kind::Constant | Kind::Any) {
+                    self.typed = true;
+                    return Flow::Effect;
+                }
+                self.typed_slot(object, name, arguments, dst, from)
+            }
+            Constraint::Truth { node, side } => {
+                self.truth(node, side as usize, object);
+                let row = &self.comparisons[node as usize];
+                self.typed = kind != Kind::Constant
+                    && (matches!(kind, Kind::Any | Kind::Native)
+                        || matches!(row.operator, Operator::Compare { .. }));
+                if row.given == [true; 3] {
+                    self.done[id as usize] = u64::MAX;
+                }
+                Flow::Effect
+            }
+            Constraint::Super {
+                above,
+                name,
+                dst,
+                from,
+            } => {
+                let types = match kind {
+                    Kind::Star => {
+                        let operator = self.words.operator;
+                        return self
+                            .native(operator, NONE, Run::default(), dst, from)
+                            .into();
+                    }
+                    Kind::Class => {
+                        let own = self.only(object);
+                        let row = Constraint::SuperOf {
+                            above,
+                            receiver: NONE,
+                            class: NONE,
+                            name,
+                            dst,
+                            from,
+                        };
+                        self.watch(own, row);
+                        self.classes[a as usize].metas
+                    }
+                    Kind::Module | Kind::Instance => self.classes_of(object),
+                    // The type of each other object is native for its life.
+                    _ if above != NONE => return Flow::Raises(Raise::NoInstance),
+                    _ => self.classes_of(object),
+                };
+                let row = Constraint::SuperOf {
+                    above,
+                    receiver: object,
+                    class: NONE,
+                    name,
+                    dst,
+                    from,
+                };
+                self.watch(types, row).into()
+            }
+            Constraint::SuperOf {
+                above,
+                receiver,
+                class,
+                name,
+                dst,
+                from,
+            } => {
+                if class != NONE {
+                    let found = self.definitions_after(class, above, name);
+                    return self.bind(found, name, receiver, class, dst, from).into();
+                }
+                let found = match kind {
+                    Kind::Class if above != NONE => {
+                        let row = Constraint::SuperOf {
+                            above,
+                            receiver,
+                            class: object,
+                            name,
+                            dst,
+                            from,
+                        };
+                        let accepted = self.accepted(object, above);
+                        return self.watch(accepted, row).into();
+                    }
+                    Kind::Class => self.definitions_after(object, above, name),
+                    Kind::Native if above != NONE => {
+                        return Flow::Raises(Raise::NoInstance);
+                    }
+                    _ => {
+                        let found = self.derive(Derived::Raw(object, name)).0;
+                        let own = self.only(object);
+                        self.watch(own, Constraint::InheritAll { name, dst: found });
+                        found
+                    }
+                };
+                self.bind(found, name, receiver, object, dst, from).into()
+            }
+            Constraint::Adopt { object: owner } => {
+                if kind == Kind::Star {
+                    self.hold_cells(owner);
+                } else {
+                    let rest = self.cell(owner, self.words.rest);
+                    let one = self.only(object);
+                    self.watch(one, Constraint::Contents { dst: rest });
+                }
+                Flow::Effect
+            }
+            Constraint::Descriptor {
+                receiver,
+                src,
+                from,
+            } => {
+                let void = self.void;
+                let first = self.only(receiver);
+                let mut rows = vec![(Pass::Positional, first)];
+                let name = if src == NONE {
+                    self.words.delete
+                } else {
+                    rows.push((Pass::Positional, src));
+                    self.words.set
+                };
+                if kind == Kind::Native {
+                    if matches!(self.parts.get(&a), Some((NativeRead::Descriptor(_), _))) {
+                        let rows = self.pass(&rows[1..]);
+                        self.native(a, receiver, rows, void, from);
+                    }
+                } else {
+                    let rows = self.pass(&rows);
+                    self.slot(object, name, rows, void, from);
+                }
+                Flow::Effect
+            }
+            // Unknown calls have no reliable receiver. Keep concrete
+            // import operands of explicit arguments alongside the open
+            // result. A container can carry a name in either direction
+            // across a call, including a write read after __init__ returns.
+            Constraint::ImportArgument { dst } => {
+                if kind == Kind::Container {
+                    self.open(dst);
+                    self.add(dst, object);
+                } else if matches!(
+                    kind,
+                    Kind::Constant | Kind::Module | Kind::Space | Kind::Finder
+                ) || kind == Kind::Native && self.identity(a).is_some_and(import_operand)
+                    || kind == Kind::Function && self.functions[a as usize].import.is_some()
+                {
+                    self.add(dst, object);
+                } else {
+                    self.open(dst);
+                }
+                Flow::Effect
+            }
+            Constraint::Initializer { arguments, from } => {
+                let callee = match kind {
+                    Kind::Function => {
+                        let receiver = self.only(STAR);
+                        self.unique(Kind::Bound, object, receiver)
+                    }
+                    Kind::Bound | Kind::Native | Kind::Finder => object,
+                    _ => return Flow::Effect,
+                };
+                let callable = self.only(callee);
+                let mut rows = self.arguments[arguments.range()].to_vec();
+                for (_, v) in &mut rows {
+                    let source = *v;
+                    *v = self.memo(Derived::ImportArgument(source), |this, dst| {
+                        this.watch(source, Constraint::ImportArgument { dst });
+                    });
+                }
+                let projected = self.pass(&rows);
+                self.call(callable, projected, self.void, from);
+                Flow::Effect
+            }
+            Constraint::Call {
+                arguments,
+                dst,
+                from,
+            } => {
+                // Many receiver lookups may deliver the same bound target.
+                // The operation, its arguments and result identify the work.
+                // Each watcher still subscribes to all effects of that work.
+                let key = Invocation {
+                    callee: object,
+                    arguments,
+                    dst,
+                    from,
+                };
+                let next = self.called.len() as u32;
+                let invocation = *self.called.entry(key).or_insert(next);
+                self.request_dispatch(invocation);
+                if invocation != next {
+                    return Flow::Before;
+                }
+                match kind {
+                    Kind::Function => self.invoke(a, NONE, arguments, dst, from).into(),
+                    Kind::Bound => {
+                        (self.invoke(self.a[a as usize], b, arguments, dst, from)).into()
+                    }
+                    Kind::Class => self.construct(object, arguments, dst, from).into(),
+                    Kind::Native => self.native(a, b, arguments, dst, from).into(),
+                    Kind::Star => {
+                        self.demand_native(self.words.call, NativeDemand::Slot);
+                        let callee = self.words.callee;
+                        self.native(callee, NONE, arguments, dst, from).into()
+                    }
+                    Kind::Finder => {
+                        let finder = self
+                            .finder(object)
+                            .expect("source finder has an acquisition identity");
+                        self.find_native(finder, arguments, dst)
+                    }
+                    _ => self.typed_slot(object, self.words.call, arguments, dst, from),
+                }
+            }
+            Constraint::Test { then, other, from } => {
+                let truth = match kind {
+                    Kind::Constant => Some(self.scalars[a as usize].truth()),
+                    Kind::Module | Kind::Function | Kind::Bound | Kind::Native | Kind::Finder => {
+                        Some(true)
+                    }
+                    _ => None,
+                };
+                if truth != Some(false) {
+                    self.enter(then);
+                }
+                if truth != Some(true) {
+                    self.enter(other);
+                }
+                if truth.is_none() && !matches!(kind, Kind::Constant | Kind::Any) {
+                    let void = self.void;
+                    let mut typed = true;
+                    for name in [self.words.bool_, self.words.len] {
+                        typed &= self.slot(object, name, Run::default(), void, from).1;
+                    }
+                    self.typed = typed;
+                } else {
+                    self.typed = kind != Kind::Constant;
+                }
+                Flow::Effect
+            }
+            Constraint::Bind {
+                receiver,
+                class,
+                dst,
+                from,
+            } => match kind {
+                Kind::Function if receiver != NONE => {
+                    // The method is the function at this binding site.
+                    // A new receiver grows its self argument, never the callee set.
+                    let receivers = if receiver == STAR {
+                        self.only(STAR)
+                    } else {
+                        let receivers = self.derive(Derived::Receivers(object)).0;
+                        self.add(receivers, receiver);
+                        receivers
+                    };
+                    let bound = self.unique(Kind::Bound, object, receivers);
+                    self.add(dst, bound).into()
+                }
+                // A member of a type binds. A function of a module does not.
+                Kind::Native if b == NONE && self.parts.contains_key(&a) => {
+                    let receiver = if receiver == NONE { class } else { receiver };
+                    if matches!(self.parts.get(&a), Some((NativeRead::Descriptor(_), _))) {
+                        self.native(a, receiver, Run::default(), dst, from).into()
+                    } else {
+                        let bound = self.unique(Kind::Native, a, receiver);
+                        self.add(dst, bound).into()
+                    }
+                }
+                Kind::Star => {
+                    let receiver = if receiver == NONE { class } else { receiver };
+                    let name = self.words.descriptor;
+                    self.native(name, receiver, Run::default(), dst, from)
+                        .into()
+                }
+                Kind::Instance => {
+                    let unknown = self.unknown;
+                    let first = if receiver == NONE {
+                        unknown
+                    } else {
+                        self.only(receiver)
+                    };
+                    let class = self.only(class);
+                    let rows = self.pass(&[(Pass::Positional, first), (Pass::Positional, class)]);
+                    self.slot(object, self.words.get, rows, dst, from);
+                    self.add(dst, object).into()
+                }
+                _ => self.add(dst, object).into(),
+            },
+            Constraint::Inherit { name, dst } => match kind {
+                Kind::Class => {
+                    let found = self.lookup(object, name);
+                    self.edge(found, dst, LOAD).into()
+                }
+                Kind::Star => self.open(dst).into(),
+                Kind::Native => match self.natives.get(&(a, name)) {
+                    Some(&read) => {
+                        let native = self.member_name(read, name);
+                        let native = self.unique(Kind::Native, native, NONE);
+                        self.add(dst, native).into()
+                    }
+                    None => self.open(dst).into(),
+                },
+                _ => Flow::Raises(Raise::NoType),
+            },
+            Constraint::InheritAfter { above, name, dst } => {
+                if kind == Kind::Class {
+                    let found = self.definitions_after(object, above, name);
+                    self.edge(found, dst, LOAD).into()
+                } else {
+                    let own = self.only(object);
+                    self.watch(own, Constraint::Inherit { name, dst }).into()
+                }
+            }
+            Constraint::Below { above, dst } => {
+                match kind {
+                    Kind::Class => {
+                        let below = self.below(object, above);
+                        self.edge(below, dst, COPY);
+                    }
+                    Kind::Star => {
+                        self.open(dst);
+                    }
+                    _ => {}
+                }
+                Flow::Effect
+            }
+            Constraint::Accept { dst } => {
+                if kind == Kind::Native {
+                    return Flow::Raises(Raise::NoInstance);
+                }
+                self.add(dst, ANY).into()
+            }
+            Constraint::Order { class, above } => {
+                self.compare(class, above);
+                Flow::Effect
+            }
+            Constraint::InheritAll { name, dst } => {
+                if kind == Kind::Class {
+                    let found = self.every_definition(object, name);
+                    self.edge(found, dst, LOAD).into()
+                } else {
+                    let own = self.only(object);
+                    self.watch(own, Constraint::Inherit { name, dst }).into()
+                }
+            }
+            Constraint::Meta {
+                class,
+                name,
+                dst,
+                from,
+            } => match kind {
+                Kind::Class => {
+                    let found = self.lookup(object, name);
+                    self.bind(found, name, class, object, dst, from).into()
+                }
+                Kind::Native => {
+                    (self.member_result(a, name, class, MemberUse::Read, dst, from)).into()
+                }
+                Kind::Star => {
+                    let descriptor = self.words.descriptor;
+                    self.native(descriptor, class, Run::default(), dst, from)
+                        .into()
+                }
+                _ => Flow::Raises(Raise::NoType),
+            },
+            Constraint::Base { class, from } => {
+                let metas = self.classes[self.a[class as usize] as usize].metas;
+                match kind {
+                    Kind::Class => {
+                        let theirs = self.classes[a as usize].metas;
+                        self.edge(theirs, metas, COPY);
+                        let hook = self.lookup(object, self.words.init_subclass);
+                        let key = Derived::Hook(object, class, self.words.init_subclass);
+                        let bound = self.derive(key).0;
+                        self.watch(
+                            hook,
+                            Constraint::Bind {
+                                receiver: class,
+                                class,
+                                dst: bound,
+                                from,
+                            },
+                        );
+                        let keywords = self.class_keywords(class);
+                        let void = self.void;
+                        self.call(bound, keywords, void, from);
+                    }
+                    Kind::Star => {
+                        self.open(metas);
+                        // Unseen code gets the class in `__init_subclass__`.
+                        self.native(self.words.operator, class, Run::default(), metas, from);
+                    }
+                    Kind::Native if self.native_types.contains(&a) => {}
+                    _ => {
+                        let bases = self.classes[self.a[class as usize] as usize].bases;
+                        let rows = self.pass(&[(Pass::Positional, bases)]);
+                        let hook = self.words.mro_entries;
+                        let hook_value = self.derive(Derived::Hook(object, NONE, hook)).0;
+                        self.attribute(object, hook, hook_value, from);
+                        let found = self.derive(Derived::Hook(object, class, hook)).0;
+                        self.call(hook_value, rows, found, from);
+                        self.watch(found, Constraint::Iterate { dst: bases, from });
+                    }
+                }
+                Flow::Effect
+            }
+            Constraint::Construct { class, from } => {
+                let space = self.unique(Kind::Space, class, NONE);
+                let row = self.a[class as usize] as usize;
+                // The class statement gives its own name.
+                let name = {
+                    let class = &self.classes[row];
+                    let module = &self.modules[class.module as usize];
+                    module.extent.classes[class.local as usize].title
+                };
+                let name = self.name_value(name);
+                let (space, bases) = (self.only(space), self.classes[row].bases);
+                if kind == Kind::Star {
+                    // An unseen metaclass can have an `mro` too. This covers
+                    // each metaclass that the open value absorbs.
+                    self.rebased.insert(class);
+                    self.reorder(class);
+                    self.uncover_all(class);
+                    self.open(bases);
+                }
+                let prepared = self.classes[row].prepared;
+                let (namespace, _) = self.derive(Derived::Namespace(class));
+                self.edge(space, namespace, COPY);
+                self.edge(prepared, namespace, COPY);
+                let space = namespace;
+                let mut rows = vec![
+                    (Pass::Positional, name),
+                    (Pass::Positional, bases),
+                    (Pass::Positional, space),
+                ];
+                let keywords = self.class_keywords(class);
+                rows.extend_from_slice(&self.arguments[keywords.range()]);
+                let module = self.classes[row].module as usize;
+                let result = {
+                    let module = &self.modules[module];
+                    let local = self.classes[row].local as usize;
+                    module.value + module.extent.classes[local].result
+                };
+                // `type.__new__` gives the class.
+                self.add(result, class);
+                let mut head = vec![(Pass::Positional, name), (Pass::Positional, bases)];
+                head.extend_from_slice(&rows[3..]);
+                let head = self.pass(&head);
+                if kind != Kind::Class && !(kind == Kind::Native && a == self.words.type_) {
+                    let prepare = self.words.prepare;
+                    let hook = self.derive(Derived::Hook(object, NONE, prepare)).0;
+                    self.attribute(object, prepare, hook, from);
+                    self.call(hook, head, prepared, from);
+                }
+                match kind {
+                    Kind::Class => {
+                        let arguments = self.pass(&rows);
+                        for (name, arguments, dst) in [
+                            (self.words.init, arguments, self.void),
+                            (self.words.prepare, head, prepared),
+                        ] {
+                            let found = self.lookup(object, name);
+                            let bound = self.derive(Derived::Hook(object, class, name)).0;
+                            self.watch(
+                                found,
+                                Constraint::Bind {
+                                    receiver: class,
+                                    class: object,
+                                    dst: bound,
+                                    from,
+                                },
+                            );
+                            self.call(bound, arguments, dst, from);
+                        }
+                        let found = self.lookup(object, self.words.mro);
+                        self.watch(
+                            found,
+                            Constraint::Ordered {
+                                class,
+                                meta: object,
+                                from,
+                            },
+                        );
+                        let meta = self.only(object);
+                        rows.insert(0, (Pass::Positional, meta));
+                        let arguments = self.pass(&rows);
+                        let found = self.lookup(object, self.words.new);
+                        self.call(found, arguments, result, from);
+                    }
+                    Kind::Native if a == self.words.type_ => {}
+                    _ => {
+                        let arguments = self.pass(&rows);
+                        let meta = self.only(object);
+                        self.call(meta, arguments, result, from);
+                    }
+                }
+                Flow::Effect
+            }
+            Constraint::Ordered { class, meta, from } => {
+                // `type.mro` gives the order that the solver computes. Any
+                // other one gives the classes to search, in its own order.
+                let own = (NativeRead::Method(self.words.type_), self.words.mro);
+                if kind != Kind::Native || self.parts.get(&a) != Some(&own) {
+                    self.rebased.insert(class);
+                    self.reorder(class);
+                    self.uncover_all(class);
+                    let key = Derived::Hook(meta, class, self.words.mro);
+                    let bound = self.derive(key).0;
+                    let this = self.only(object);
+                    self.watch(
+                        this,
+                        Constraint::Bind {
+                            receiver: class,
+                            class: meta,
+                            dst: bound,
+                            from,
+                        },
+                    );
+                    let order = self.derive(Derived::Entry(bound)).0;
+                    self.call(bound, Run::default(), order, from);
+                    let bases = self.classes[self.a[class as usize] as usize].bases;
+                    self.watch(order, Constraint::Iterate { dst: bases, from });
+                }
+                Flow::Effect
+            }
+            Constraint::Named { class, from } => {
+                let unknown = self.unknown;
+                let class = self.only(class);
+                let rows = self.pass(&[(Pass::Positional, class), (Pass::Positional, unknown)]);
+                let void = self.void;
+                self.slot(object, self.words.set_name, rows, void, from);
+                Flow::Effect
+            }
+            Constraint::Find { finder, dst } => {
+                // A missing argument raises before optional lookup can
+                // supply a fallback. Wait for an actual name operand.
+                if finder == Acquisition::Optional {
+                    let none = self.scalar(Scalar::None);
+                    self.add(dst, none);
+                }
+                if let Some(name) = self.text_of(object) {
+                    let name = self.names.id(&name);
+                    let native = self.unique(Kind::Native, name, NONE);
+                    self.add(dst, native).into()
+                } else {
+                    self.open(dst).into()
+                }
+            }
+            Constraint::Level {
+                globals,
+                name,
+                fromlist,
+                dst,
+                from,
+            } => {
+                let level = match (kind, self.scalars.get(a as usize)) {
+                    (Kind::Constant, Some(Scalar::Int(PyInt::Small(level)))) => {
+                        u32::try_from(*level).ok()
+                    }
+                    _ => None,
+                };
+                let Some(level) = level else {
+                    return self.unknown_import(dst, from, NONE).into();
+                };
+                // Positive levels on __import__ are relative to its
+                // explicit globals mapping, not the caller's frame.
+                let package = if level == 0 {
+                    NONE
+                } else if globals == NONE {
+                    return self.unknown_import(dst, from, NONE).into();
+                } else {
+                    self.memo(Derived::Package(globals), |this, value| {
+                        let key = this.name_value(this.words.package);
+                        this.watch(
+                            globals,
+                            Constraint::Item {
+                                key,
+                                dst: value,
+                                from: NONE,
+                            },
+                        );
+                    })
+                };
+                let row = Constraint::ImportName {
+                    package,
+                    fromlist,
+                    level,
+                    leaf: false,
+                    dst,
+                    from,
+                };
+                self.watch(name, row).into()
+            }
+            Constraint::ImportName {
+                package,
+                fromlist,
+                level,
+                leaf,
+                dst,
+                from,
+            } => {
+                let Some(name) = self.text_of(object) else {
+                    return self.unknown_import(dst, from, NONE).into();
+                };
+                if level > 0 || name.starts_with('.') {
+                    if package == NONE {
+                        return self.unknown_import(dst, from, NONE).into();
+                    }
+                    let tail = if level == 0 {
+                        name.trim_start_matches('.')
+                    } else {
+                        &name
+                    };
+                    let level = if level == 0 {
+                        (name.len() - tail.len()) as u32
+                    } else {
+                        level
+                    };
+                    let row = Constraint::Relative {
+                        level,
+                        name: self.names.id(tail),
+                        binding: RelativeBinding::Call { fromlist, leaf },
+                        dst,
+                        from,
+                        at: NONE,
+                    };
+                    return self.watch(package, row).into();
+                }
+                let full = self.names.id(&name);
+                self.imported_call(full, full, fromlist, leaf, dst, from)
+                    .into()
+            }
+            Constraint::FromList { full, dst, from } => {
+                match self.text_of(object) {
+                    Some(member) => {
+                        let void = self.void;
+                        if member == "*" {
+                            if let Some(cell) = self.registered(full) {
+                                self.watch(cell, Constraint::Submodules { full, from });
+                            }
+                        } else {
+                            let member = self.names.id(&member);
+                            self.import_member(full, member, true, void, from);
+                        }
+                    }
+                    // `TypeError`: an item of a `fromlist` is a text.
+                    None if kind == Kind::Constant => {}
+                    None => {
+                        self.unknown_import(dst, from, NONE);
+                    }
+                }
+                Flow::Effect
+            }
+            Constraint::Relative {
+                level,
+                name,
+                binding,
+                dst,
+                from,
+                at,
+            } => match self.text_of(object) {
+                Some(package) => {
+                    let Some(full) =
+                        package_relative_name(&package, level as usize, self.names.text(name))
+                    else {
+                        self.open(self.raised);
+                        return Flow::Raises(Raise::InvalidAnchor);
+                    };
+                    let full = self.names.id(&full);
+                    match binding {
+                        RelativeBinding::Statement { member, leaf } => {
+                            self.import_member(full, member, leaf, dst, from)
+                        }
+                        RelativeBinding::Call { fromlist, leaf } => {
+                            self.imported_call(full, name, fromlist, leaf, dst, from)
+                        }
+                    }
+                    .into()
+                }
+                // With `None` the import machinery asks `__spec__`.
+                None if kind == Kind::Constant
+                    && !matches!(self.scalars[a as usize], Scalar::None) =>
+                {
+                    Flow::Raises(Raise::NoText)
+                }
+                None => self.unknown_import(dst, from, at).into(),
+            },
+            Constraint::ImportStar { full, from } => {
+                let target = self.modules[self.frame_module[from as usize] as usize].object;
+                match kind {
+                    Kind::Module => {
+                        self.demand_all(object);
+                        self.star_targets.entry(object).or_default().push(target);
+                        for (name, value) in self.cell_values(object) {
+                            self.star(value, name, target);
+                        }
+                    }
+                    _ => {
+                        let rest = self.cell(target, self.words.rest);
+                        let one = self.only(object);
+                        self.watch(one, Constraint::Contents { dst: rest });
+                    }
+                }
+                let all = self.derive(Derived::Hook(object, NONE, self.words.all)).0;
+                self.attribute(object, self.words.all, all, from);
+                let element = self.derive(Derived::Element(all)).0;
+                self.watch(all, Constraint::Iterate { dst: element, from });
+                self.watch(all, Constraint::ExportSequence { dst: element });
+                let row = Constraint::Exported {
+                    source: object,
+                    full,
+                    from,
+                };
+                self.watch(element, row);
+                Flow::Effect
+            }
+            Constraint::Submodules { full, from } => {
+                let all = self.derive(Derived::Hook(object, NONE, self.words.all)).0;
+                self.attribute(object, self.words.all, all, from);
+                let element = self.derive(Derived::Element(all)).0;
+                self.watch(all, Constraint::Iterate { dst: element, from });
+                self.watch(all, Constraint::ExportSequence { dst: element });
+                let row = Constraint::FromList {
+                    full,
+                    dst: self.void,
+                    from,
+                };
+                self.watch(element, row);
+                Flow::Effect
+            }
+            Constraint::Exported { source, full, from } => {
+                let target = self.modules[self.frame_module[from as usize] as usize].object;
+                // An unknown name is one of the cells, and those are copied.
+                if let Some(name) = self.text_of(object) {
+                    let name = self.names.id(&name);
+                    let cell = self.cell(target, name);
+                    self.attribute(source, name, cell, from);
+                    self.import_child(full, name, cell);
+                } else {
+                    self.unlistable(ImportCause::Export);
+                }
+                Flow::Effect
+            }
+            Constraint::ExportSequence { dst } => {
+                if kind == Kind::Container {
+                    let members = self.cell(object, self.words.rest);
+                    self.edge(members, dst, LOAD);
+                }
+                Flow::Effect
+            }
+            Constraint::Hold => {
+                self.hold(object);
+                Flow::Effect
+            }
+            Constraint::Evaluated { from } => {
+                // Without globals, or with `None`, the code has the caller's.
+                let absent = match kind {
+                    Kind::Star | Kind::Any => true,
+                    Kind::Constant => matches!(self.scalars[a as usize], Scalar::None),
+                    _ => false,
+                };
+                if absent {
+                    self.hold_caller(from);
+                }
+                Flow::Effect
+            }
+            Constraint::Reached { dst } => {
+                if !matches!(kind, Kind::Constant | Kind::Any) {
+                    let made = self.unique(Kind::Container, self.words.result, NONE);
+                    let cell = self.cell(made, self.words.rest);
+                    self.open(cell);
+                    self.add(dst, made);
+                }
+                Flow::Effect
+            }
+        }
+    }
+
+    fn typed_slot(&mut self, object: u32, name: u32, arguments: Run, dst: u32, from: u32) -> Flow {
+        let (given, typed) = self.slot(object, name, arguments, dst, from);
+        self.typed = typed;
+        given.into()
+    }
+
+    pub(super) fn text_of(&self, object: u32) -> Option<String> {
+        if self.kind[object as usize] != Kind::Constant {
+            return None;
+        }
+        match &self.scalars[self.a[object as usize] as usize] {
+            Scalar::Str(text) => text.as_utf8().map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    /// The solve does not know which module an import names. `at` is the
+    /// statement in the module of `from`, or `NONE` for a call with the
+    /// result `dst`. A set, so the order of the work does not change it.
+    pub(super) fn unknown_import(&mut self, dst: u32, from: u32, at: u32) -> Given {
+        self.report.unknown_imports += 1;
+        // An unknown name exposes any module already in the registry,
+        // including those registered by later fixed-point iterations.
+        {
+            self.give(self.registry);
+        }
+        if at == NONE {
+            self.unlistable(ImportCause::Target);
+        } else {
+            self.unlistable_statement(self.frame_module[from as usize], at, ImportCause::Anchor);
+        }
+        self.open(dst)
+    }
+
+    pub(super) fn compared_values(&mut self, operator: Operator, values: [u32; 2], dst: u32) {
+        let node = self.comparisons.len() as u32;
+        self.comparisons.push(Comparison {
+            operator,
+            dst,
+            sorts: [0; 2],
+            constants: [Vec::new(), Vec::new()],
+            given: [false; 3],
+        });
+        for (side, value) in (0..).zip(values) {
+            self.watch(value, Constraint::Truth { node, side });
+        }
+    }
+
+    /// `object` comes to one operand: the results with the other operand.
+    pub(super) fn truth(&mut self, node: u32, side: usize, object: u32) {
+        let sort = match self.kind[object as usize] {
+            Kind::Star => OPEN,
+            Kind::Any => UNKNOWN,
+            Kind::Constant => SCALAR,
+            Kind::Native => BUILTIN,
+            _ => OTHER,
+        };
+        let across = 1 - side;
+        let row = &self.comparisons[node as usize];
+        let (operator, met) = (row.operator, row.sorts[across]);
+        let mut gives = [false; 3];
+        match operator {
+            Operator::Compare { .. } => {
+                gives[2] = met & !SCALAR != 0 || sort != SCALAR && met != 0;
+            }
+            Operator::Is { negated } => {
+                let (unknown, different) = match sort {
+                    OPEN => (u8::MAX, 0),
+                    UNKNOWN => (OPEN | UNKNOWN | SCALAR, BUILTIN | OTHER),
+                    SCALAR => (OPEN | UNKNOWN, BUILTIN | OTHER),
+                    // Two spellings can name one native object.
+                    BUILTIN => (OPEN | BUILTIN, UNKNOWN | SCALAR | OTHER),
+                    // Allocation sites are not identities. Interning and
+                    // namespace adoption can make distinct sites alias.
+                    _ => (OPEN | OTHER, UNKNOWN | SCALAR | BUILTIN),
+                };
+                gives[2] = met & unknown != 0;
+                gives[usize::from(negated)] = met & different != 0;
+            }
+            Operator::Arithmetic { .. } => return,
+        }
+        if sort == SCALAR {
+            for &constant in &row.constants[across] {
+                if (0..3).all(|at| gives[at] || row.given[at]) {
+                    break;
+                }
+                let pair = if side == 0 {
+                    (object, constant)
+                } else {
+                    (constant, object)
+                };
+                let known = match operator {
+                    Operator::Is { negated } => {
+                        self.identical(pair.0, pair.1).map(|same| same != negated)
+                    }
+                    Operator::Compare { order, .. } => self.ordered(order, pair.0, pair.1),
+                    Operator::Arithmetic { .. } => None,
+                };
+                gives[known.map_or(2, usize::from)] = true;
+            }
+        }
+        // An unknown result is also each known one, in every work order.
+        if gives[2] {
+            gives = [true; 3];
+        }
+        let row = &mut self.comparisons[node as usize];
+        row.sorts[side] |= sort;
+        if sort == SCALAR {
+            row.constants[side].push(object);
+        }
+        let dst = row.dst;
+        for (at, gives) in gives.into_iter().enumerate() {
+            if gives && !std::mem::replace(&mut self.comparisons[node as usize].given[at], true) {
+                let result = if at == 2 {
+                    ANY
+                } else {
+                    self.scalar(Scalar::Bool(at == 1))
+                };
+                self.add(dst, result);
+            }
+        }
+    }
+
+    /// `is` for two constants, if it is known.
+    fn identical(&self, left: u32, right: u32) -> Option<bool> {
+        let scalar = |object: u32| &self.scalars[self.a[object as usize] as usize];
+        let (left, right) = (scalar(left), scalar(right));
+        if !left.same_literal(right) {
+            return Some(false);
+        }
+        matches!(left, Scalar::None | Scalar::Bool(_)).then_some(true)
+    }
+
+    /// The result of a comparison of two constants, if it is known.
+    fn ordered(&self, order: CompareOrder, left: u32, right: u32) -> Option<bool> {
+        use std::cmp::Ordering;
+        let scalar = |object: u32| &self.scalars[self.a[object as usize] as usize];
+        let (left, right) = (scalar(left), scalar(right));
+        let compared = || left.py_cmp(right);
+        match order {
+            CompareOrder::Equal => Some(left.py_eq(right)),
+            CompareOrder::NotEqual => Some(!left.py_eq(right)),
+            CompareOrder::Less => compared().map(|order| order == Ordering::Less),
+            CompareOrder::LessEqual => compared().map(|order| order != Ordering::Greater),
+            CompareOrder::Greater => compared().map(|order| order == Ordering::Greater),
+            CompareOrder::GreaterEqual => compared().map(|order| order != Ordering::Less),
+        }
+    }
+
+    /// Bind what `name` found in `class` to `receiver`. The class statement
+    /// makes `__new__` a static method and two others class methods.
+    pub(super) fn bind(
+        &mut self,
+        found: u32,
+        name: u32,
+        receiver: u32,
+        class: u32,
+        dst: u32,
+        from: u32,
+    ) -> Given {
+        if name == self.words.new {
+            return self.edge(found, dst, LOAD);
+        }
+        let by_class = name == self.words.init_subclass || name == self.words.class_getitem;
+        let row = Constraint::Bind {
+            receiver: if by_class && receiver == NONE {
+                class
+            } else {
+                receiver
+            },
+            class,
+            dst,
+            from,
+        };
+        self.watch(found, row)
+    }
+
+    /// What the types of `object` define for `name`, not bound.
+    fn raw(&mut self, object: u32, name: u32) -> u32 {
+        self.memo(Derived::Raw(object, name), |this, raw| {
+            let types = if this.kind[object as usize] == Kind::Class {
+                this.classes[this.a[object as usize] as usize].metas
+            } else {
+                this.classes_of(object)
+            };
+            this.watch(types, Constraint::Inherit { name, dst: raw });
+        })
+    }
+
+    /// `name` can be absent in the namespace of `class`.
+    fn uncover(&mut self, class: u32, name: u32) {
+        if self.indefinite.insert((class, name)) {
+            let found = self.lookup(class, name);
+            self.inherit(class, name, found);
+        }
+    }
+
+    fn delete_attribute(&mut self, object: u32, name: u32, from: u32) {
+        let kind = self.kind[object as usize];
+        if kind == Kind::Class {
+            self.uncover(object, name);
+        }
+        let key = self.name_value(name);
+        let rows = self.pass(&[(Pass::Positional, key)]);
+        let void = self.void;
+        self.slot(object, self.words.delattr, rows, void, from);
+        if matches!(kind, Kind::Class | Kind::Instance) {
+            let raw = self.raw(object, name);
+            let row = Constraint::Descriptor {
+                receiver: object,
+                src: NONE,
+                from,
+            };
+            self.watch(raw, row);
+        }
+    }
+
+    fn class_keywords(&mut self, class: u32) -> Run {
+        let row = &self.classes[self.a[class as usize] as usize];
+        let (module, local) = (row.module as usize, row.local as usize);
+        let run = self.modules[module].extent.classes[local].keywords;
+        let run = Run {
+            start: run.start + self.modules[module].argument,
+            ..run
+        };
+        let metaclass = self.words.metaclass;
+        let rows: Vec<Argument> = self.arguments[run.range()]
+            .iter()
+            .filter(|row| row.0 != Pass::Keyword(metaclass))
+            .copied()
+            .collect();
+        self.pass(&rows)
+    }
+
+    pub(super) fn attribute(&mut self, object: u32, name: u32, dst: u32, from: u32) -> Given {
+        let kind = self.kind[object as usize];
+        let a = self.a[object as usize];
+        match kind {
+            // An open value can be a frame or a function of any module.
+            Kind::Star => {
+                self.demand_native(name, NativeDemand::Attribute);
+                let given = self.open(dst);
+                // An open receiver can select an inherited native descriptor.
+                // Keep only provider-confirmed import operands alongside it.
+                if let Some(&method) = self.rooted_methods.get(&name) {
+                    let bound = self.unique(Kind::Native, method, STAR);
+                    self.add(dst, bound);
+                }
+                // A `__getattr__` that unseen code holds gets the name.
+                let key = self.name_value(name);
+                self.edge(key, self.held_values, CALL);
+                if name == self.words.frame_globals || name == self.words.globals {
+                    let names = self.any_frame(true);
+                    self.add(dst, names);
+                } else if name == self.frame_locals {
+                    let names = self.any_frame(false);
+                    self.add(dst, names);
+                }
+                given
+            }
+            Kind::Module | Kind::Function | Kind::Bound => {
+                self.read(object, name, dst);
+                if kind == Kind::Module {
+                    let hook = self.cell(object, self.words.getattr);
+                    let key = self.name_value(name);
+                    let rows = self.pass(&[(Pass::Positional, key)]);
+                    self.call(hook, rows, dst, from);
+                }
+                let owner = self.native_type(object);
+                self.member_result(owner, name, object, MemberUse::Read, dst, from)
+            }
+            Kind::Native => {
+                let is_type = self.native_types.contains(&a);
+                let owner = if is_type { a } else { self.words.native };
+                self.member_result(owner, name, NONE, MemberUse::Read, dst, from)
+            }
+            Kind::Any | Kind::Constant | Kind::Container | Kind::Space | Kind::Names => {
+                let owner = self.native_type(object);
+                self.member_result(owner, name, object, MemberUse::Read, dst, from)
+            }
+            Kind::Finder => {
+                let owner = self.words.function;
+                self.member_result(owner, name, NONE, MemberUse::Read, dst, from)
+            }
+            Kind::Super => {
+                let receivers = self.b[object as usize];
+                let above = self.cell_class.get(&a).copied().unwrap_or(NONE);
+                let row = Constraint::Super {
+                    above,
+                    name,
+                    dst,
+                    from,
+                };
+                let given = self.watch(receivers, row);
+                // `__self__`, `__thisclass__` and `__self_class__`.
+                let owner = self.words.super_;
+                if !matches!(
+                    self.natives.get(&(owner, name)),
+                    Some(NativeRead::Method(_))
+                ) {
+                    self.member_result(owner, name, object, MemberUse::Read, dst, from);
+                }
+                given
+            }
+            Kind::Class => {
+                let found = self.lookup(object, name);
+                self.bind(found, name, NONE, object, dst, from);
+                let meta = self.special(object, name);
+                self.edge(meta, dst, LOAD);
+                self.missing(object, name, dst, from)
+            }
+            Kind::Instance => {
+                self.read(object, name, dst);
+                let found = self.special(object, name);
+                self.edge(found, dst, LOAD);
+                self.missing(object, name, dst, from)
+            }
+        }
+    }
+
+    /// The hooks that can answer an attribute read of a class or instance.
+    pub(super) fn missing(&mut self, object: u32, name: u32, dst: u32, from: u32) -> Given {
+        let key = self.name_value(name);
+        let rows = self.pass(&[(Pass::Positional, key)]);
+        let own = self.special(object, self.words.getattr);
+        self.call(own, rows, dst, from);
+        let every = self.special(object, self.words.getattribute);
+        self.call(every, rows, dst, from)
+    }
+
+    pub(super) fn name_value(&mut self, name: u32) -> u32 {
+        let text = self.names.text(name).to_owned();
+        let scalar = self.scalar(Scalar::Str(text.as_str().into()));
+        self.only(scalar)
+    }
+
+    fn set_attribute(&mut self, object: u32, name: u32, src: u32, from: u32) {
+        let void = self.void;
+        let kind = self.kind[object as usize];
+        match kind {
+            Kind::Star => {
+                // A `__setattr__` that unseen code holds gets the name too.
+                let key = self.name_value(name);
+                let rows = self.pass(&[(Pass::Positional, key), (Pass::Positional, src)]);
+                self.native(self.words.operator, NONE, rows, void, from);
+                if name == self.class_name || name == self.words.bases {
+                    let row = Constraint::SetAttribute { name, src, from };
+                    self.watch(self.held_values, row);
+                } else {
+                    self.store(name, src);
+                }
+            }
+            Kind::Module | Kind::Function | Kind::Bound | Kind::Class | Kind::Instance => {
+                if name == self.dict_name {
+                    self.watch(src, Constraint::Adopt { object });
+                    return;
+                }
+                if name == self.class_name {
+                    let types = if kind == Kind::Class {
+                        self.classes[self.a[object as usize] as usize].metas
+                    } else {
+                        self.classes_of(object)
+                    };
+                    self.edge(src, types, STORE);
+                    return;
+                }
+                if name == self.words.bases && kind == Kind::Class {
+                    self.rebased.insert(object);
+                    self.reorder(object);
+                    let bases = self.classes[self.a[object as usize] as usize].bases;
+                    self.watch(src, Constraint::Iterate { dst: bases, from });
+                    return;
+                }
+                self.write(object, name, src);
+                let key = self.name_value(name);
+                let rows = self.pass(&[(Pass::Positional, key), (Pass::Positional, src)]);
+                self.slot(object, self.words.setattr, rows, void, from);
+                if matches!(kind, Kind::Class | Kind::Instance) {
+                    let raw = self.raw(object, name);
+                    let row = Constraint::Descriptor {
+                        receiver: object,
+                        src,
+                        from,
+                    };
+                    self.watch(raw, row);
+                } else {
+                    self.store_native(object, name, src, from);
+                }
+            }
+            _ => self.store_native(object, name, src, from),
+        }
+    }
+}

@@ -441,15 +441,7 @@ pub(super) fn run_module_observed(
     coverage.check(environment, module, "frame_elision");
     observe(ModuleStep::Module(ModuleBoundary::FrameElision, module));
 
-    let call_graph = CallGraph::build(module);
-    emit_module_stage_audit(
-        environment,
-        "after-initial-call-graph",
-        module,
-        None,
-        audit_start.elapsed().as_millis(),
-    );
-    let summaries = if let Some(cache) = finalization_cache.as_deref_mut() {
+    if let Some(cache) = finalization_cache.as_deref_mut() {
         let pre_summary_writes = flow
             .changed
             .iter()
@@ -458,6 +450,21 @@ pub(super) fn run_module_observed(
             .chain(release.written.iter())
             .chain(tee_written.iter());
         cache.record_preterminal_writes(bound_functions.iter().copied().chain(pre_summary_writes));
+    }
+    let call_graph = CallGraph::build_with_local(module, |id| {
+        finalization_cache
+            .as_ref()?
+            .local_summary(id)
+            .map(|summary| &summary.calls)
+    });
+    emit_module_stage_audit(
+        environment,
+        "after-initial-call-graph",
+        module,
+        None,
+        audit_start.elapsed().as_millis(),
+    );
+    let summaries = if let Some(cache) = finalization_cache.as_deref_mut() {
         let mut local_summaries = 0;
         let summaries = ModuleSummaries::compute_with_local(module, &call_graph, |id, func| {
             let summary = cache.take_local_summary(id, func, &module.table);

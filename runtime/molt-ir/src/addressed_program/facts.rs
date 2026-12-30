@@ -4,10 +4,7 @@ use crate::class_identity::{check_class_symbols, class_symbol};
 use crate::code_slots::{CodeSlotBindings, CodeSlotUse};
 use crate::function_table::published::{FunctionCellPublications, resolve_publications};
 use crate::function_table::{OutsideSymbols, bind_function_reference, function_ids_by_symbol};
-use crate::ir::{
-    CrossFunctionUse, ModuleRegistryIR, ModuleSlotUse, validate_declared_function_names,
-    validate_module_registry,
-};
+use crate::ir::{CrossFunctionUse, ModuleRegistryIR, ModuleSlotUse, validate_module_registry};
 use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 use crate::tir::dominators::SimpleExecutionDominance;
 use crate::{FunctionIR, FunctionId, FunctionReferenceRole, OpKind};
@@ -19,6 +16,13 @@ pub(super) struct FunctionAdmissionFacts {
     pub(super) operation_count: usize,
     pub(super) link: super::FunctionLinkFacts,
     pub(super) callables: super::FunctionCallableFacts,
+    pub(super) uses: ProgramUses,
+}
+
+/// Only the facts needed to bind a complete set of symbolic bodies.
+/// Addresses, retained export metadata and copied headers belong to the
+/// separate case where a body can outlive this program.
+pub(super) struct ProgramUses {
     references: Vec<FunctionReference>,
     calls: Vec<CrossFunctionUse<'static>>,
     code_slots: Vec<CodeSlotUse>,
@@ -27,7 +31,7 @@ pub(super) struct FunctionAdmissionFacts {
     publications: FunctionCellPublications,
     /// Global loads of builtin function names, bound against the module's
     /// registry row in `ResolvedProgram` assembly.
-    pub(super) builtin_loads: Vec<super::builtin_loads::BuiltinLoad>,
+    builtin_loads: Vec<super::builtin_loads::BuiltinLoad>,
 }
 
 struct FunctionReference {
@@ -46,7 +50,7 @@ pub(super) struct FunctionBinding {
 
 impl FunctionAdmissionFacts {
     pub(super) fn of(function: &FunctionIR, dominance: Option<&SimpleExecutionDominance>) -> Self {
-        let mut facts = Self {
+        Self {
             declaration: function.declaration(),
             compiled_entry: CompiledExecutionEntry::from_logical(&function.name),
             operation_count: function.ops.len(),
@@ -54,6 +58,14 @@ impl FunctionAdmissionFacts {
                 unreachable!("addressed function body carries a program-local callee")
             }),
             callables: super::FunctionCallableFacts::of(function),
+            uses: ProgramUses::of(function, dominance),
+        }
+    }
+}
+
+impl ProgramUses {
+    pub(super) fn of(function: &FunctionIR, dominance: Option<&SimpleExecutionDominance>) -> Self {
+        let mut facts = Self {
             references: Vec::new(),
             calls: Vec::new(),
             code_slots: Vec::new(),
@@ -81,7 +93,9 @@ impl FunctionAdmissionFacts {
         }
         facts
     }
+}
 
+impl FunctionAdmissionFacts {
     pub(super) fn retained_bytes(&self) -> usize {
         fn strings_size(items: &Vec<String>) -> usize {
             items.capacity() * size_of::<String>()
@@ -95,7 +109,15 @@ impl FunctionAdmissionFacts {
             + strings_size(&header.params)
             + header.param_types.as_ref().map_or(0, strings_size)
             + header.parameter_custody.capacity() * size_of::<crate::ParameterCustody>()
-            + self.references.capacity() * size_of::<FunctionReference>()
+            + self.link.retained_bytes()
+            + self.callables.retained_bytes()
+            + self.uses.allocated_bytes()
+    }
+}
+
+impl ProgramUses {
+    fn allocated_bytes(&self) -> usize {
+        self.references.capacity() * size_of::<FunctionReference>()
             + self
                 .references
                 .iter()
@@ -127,17 +149,15 @@ impl FunctionAdmissionFacts {
                 .sum::<usize>()
             + self.publications.retained_bytes()
             + self.builtin_loads.capacity() * size_of::<super::builtin_loads::BuiltinLoad>()
-            + self.link.retained_bytes()
-            + self.callables.retained_bytes()
     }
 }
 
 pub(super) fn resolve(
-    facts: &[&FunctionAdmissionFacts],
+    facts: &[&ProgramUses],
     declarations: &[FunctionIR],
     registry: Option<&ModuleRegistryIR>,
     code_slots: &CodeSlotBindings,
-) -> Result<Vec<Vec<FunctionBinding>>, String> {
+) -> Result<Vec<super::BodyBindings>, String> {
     let symbols = function_ids_by_symbol(declarations);
     if symbols.len() != declarations.len() {
         let (index, row) = declarations
@@ -175,7 +195,10 @@ pub(super) fn resolve(
                 });
             }
         }
-        bindings.push(bound);
+        bindings.push(super::BodyBindings {
+            callees: bound,
+            builtin_loads: Vec::new(),
+        });
     }
     check_class_symbols(
         facts
@@ -193,6 +216,7 @@ pub(super) fn resolve(
             symbols.get(symbol).copied()
         }))
     {
+        let bound = &mut bound.callees;
         for read in reads {
             // Explicit symbolic cell references were resolved first. The
             // publication join fills only reads still missing a target.
@@ -216,7 +240,7 @@ pub(super) fn resolve(
     ) -> Result<(), String>|
      -> Result<(), String> {
         for ((row, caller), bindings) in facts.iter().zip(declarations).zip(&bindings) {
-            let mut bound = bindings.iter().peekable();
+            let mut bound = bindings.callees.iter().peekable();
             for site in &row.calls {
                 while bound.peek().is_some_and(|entry| entry.index < site.index()) {
                     bound.next();
@@ -231,7 +255,6 @@ pub(super) fn resolve(
         Ok(())
     };
     validate_calls(CrossFunctionUse::validate_context)?;
-    validate_declared_function_names(declarations)?;
     validate_calls(CrossFunctionUse::validate_abi)?;
     validate_calls(CrossFunctionUse::validate_custody)?;
     for (row, declaration) in facts.iter().zip(declarations) {
@@ -242,7 +265,12 @@ pub(super) fn resolve(
         }
     }
     validate_module_registry(registry).map_err(|error| error.to_string())?;
-    for (row, declaration) in facts.iter().zip(declarations) {
+    for ((row, declaration), resolution) in facts.iter().zip(declarations).zip(&mut bindings) {
+        resolution.builtin_loads = super::builtin_loads::BuiltinLoad::bind(
+            &row.builtin_loads,
+            declaration.module.as_deref(),
+            registry,
+        );
         for requirement in &row.module_slots {
             requirement
                 .validate(registry, &declaration.name)

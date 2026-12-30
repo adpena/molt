@@ -3,9 +3,16 @@ from __future__ import annotations
 from tests.cli.native_link_test_support import resolve_native_artifact_plan
 from tests.cli.frontend_test_support import prepare_entry_analysis
 from tests.build_record_launcher import reported_launch_products
-from tests.application_entry_support import fixture_application_entries
+from tests.application_entry_support import (
+    empty_app_export_contract,
+    fixture_application_entries,
+)
 
-from molt.backend_protocol_generated import LeaseJobSource, ProbeJobSource
+from molt.backend_protocol_generated import (
+    LeaseJobSource,
+    ProbeJobSource,
+    ProgramLoweringPlan,
+)
 from molt.compiler_analysis.python_function_kind import FunctionKind
 
 from tests.source_declaration_support import module_function
@@ -99,7 +106,6 @@ from molt.cli import link_pipeline as cli_link_pipeline
 from molt.cli import maintenance as cli_maintenance
 from molt.cli import module_cache as cli_module_cache
 from molt.cli import module_dependencies as cli_module_dependencies
-from molt.cli import module_import_scanner as cli_module_import_scanner
 from molt.cli import module_resolution as cli_module_resolution
 from molt.cli import module_source as cli_module_source
 from molt.cli import module_stdlib_policy as cli_module_stdlib_policy
@@ -112,7 +118,6 @@ from molt.cli import source_extension_runtime_imports as cli_runtime_imports
 from molt.cli import source_extensions as cli_source_extensions
 from molt.cli import syntax_facts as cli_syntax_facts
 from molt.cli import wrapper_build as cli_wrapper_build
-from molt.cli.app_export_contract import build_app_export_contract
 from molt.cli.backend_artifact_contract import (
     BackendArtifactContract,
     BackendArtifactKind,
@@ -136,7 +141,6 @@ from molt.cli.external_native import (
 from molt.cli.frontend_parallel import _FrontendWorkerResourceDecision
 from molt.compiler_analysis.python_imports import (
     ModuleSourceRole,
-    _ImportScanRequests,
     _StaticSourceExecutionRequest,
 )
 from molt.native_target import resolve_native_target_spec
@@ -308,22 +312,6 @@ def native_archives(
         lambda: runtime_fixture_root.path / "symbol-cache",
     )
     return catalog
-
-
-def _empty_app_export_contract(tmp_path: Path) -> Path:
-    path = tmp_path / "app_export_contract.json"
-    path.write_text(
-        json.dumps(
-            build_app_export_contract(
-                entry_module="app",
-                ir={"functions": [{"name": "pyinit.app", "params": [], "ops": []}]},
-                function_metadata={"pyinit.app": {"app_callable_bindings": []}},
-                registry_digest="d" * 64,
-            )
-        ),
-        encoding="utf-8",
-    )
-    return path
 
 
 def _rewrite_preserving_mtime(
@@ -1054,6 +1042,7 @@ def _sealed_manifest_custody_overrides() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("target_minor", [12, 13, 14, 15])
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_sealed_manifest_runtime_import_field_is_self_contained_without_source(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -1070,21 +1059,9 @@ def test_sealed_manifest_runtime_import_field_is_self_contained_without_source(
     is absent. Without the field the submodule used to silently vanish.
     """
     selected_target = TargetPythonVersion(3, target_minor, 0)
-    collected_targets: list[TargetPythonVersion] = []
-    parsed_targets: list[TargetPythonVersion] = []
-    original_collect = _source_import_scan._collect_imports
-    original_parse = cli_external_native._parse_source_for_target
+    from unittest.mock import patch
+    from molt.cli.syntax_facts import _CompilerHost
 
-    def collect_selected(*args, target_python, **kwargs):
-        collected_targets.append(target_python)
-        return original_collect(*args, target_python=target_python, **kwargs)
-
-    def parse_selected(*args, target_python, **kwargs):
-        parsed_targets.append(target_python)
-        return original_parse(*args, target_python=target_python, **kwargs)
-
-    monkeypatch.setattr(_source_import_scan, "_collect_imports", collect_selected)
-    monkeypatch.setattr(cli_external_native, "_parse_source_for_target", parse_selected)
     external_root = tmp_path / "site"
     # The runtime-imported package-internal submodule has NO Python importer.
     hidden_path = external_root / "nativepkg" / "hidden.py"
@@ -1131,16 +1108,25 @@ def test_sealed_manifest_runtime_import_field_is_self_contained_without_source(
     )
     assert policy_error is None
     assert policy is not None
-    plan, plan_errors = resolve_native_artifact_plan(
-        external_module_roots=(external_root,),
-        admitted_packages=policy.admitted_external_packages,
-        target=admit_target("wasm"),
-        target_python=selected_target,
-    )
+    with patch.object(
+        _CompilerHost, "inventory", autospec=True, side_effect=_CompilerHost.inventory
+    ) as inventory:
+        plan, plan_errors = resolve_native_artifact_plan(
+            external_module_roots=(external_root,),
+            admitted_packages=policy.admitted_external_packages,
+            target=admit_target("wasm"),
+            target_python=selected_target,
+        )
     assert plan_errors == []
     assert plan is not None
-    assert parsed_targets and set(parsed_targets) == {selected_target}
-    assert collected_targets and set(collected_targets) == {selected_target}
+    waves = [call.args[1] for call in inventory.call_args_list]
+    assert {wave.target_minor for wave in waves} == {target_minor}
+    assert [
+        row.module_name
+        for wave in waves
+        for row in wave.sources
+        if row.module_name == "nativepkg.hidden"
+    ] == ["nativepkg.hidden"]
     artifact = plan.artifacts[0]
     # The stdlib import went to the AOT import-graph closure; the
     # package-internal C-only import got staged as a support module even though
@@ -1192,6 +1178,7 @@ def test_admission_accepts_attested_empty_runtime_imports() -> None:
     ) == ((), [])
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 @pytest.mark.parametrize(
     "imported_module", ["nativepkg.missing", "nativepkg._sibling", "nativepkg._native"]
 )
@@ -1225,8 +1212,8 @@ def test_attested_runtime_module_without_python_source_survives_admission(
     artifact = next(
         item for item in plan.artifacts if item.module == "nativepkg._native"
     )
-    # Missing Python source cannot distinguish a missing dependency from a
-    # native sibling/self module. Preserve the exact fact for graph resolution.
+    # Rust reads the Python parent. Only graph resolution can tell a missing
+    # leaf from a native sibling or the requesting extension itself.
     assert imported_module in artifact.runtime_python_imports
 
 
@@ -3181,6 +3168,7 @@ def test_external_native_artifact_plan_selects_python_exported_imports(
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_selects_callable_exported_imports(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -3243,6 +3231,7 @@ def test_external_native_artifact_plan_selects_callable_exported_imports(
     }
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_selects_module_attr_callable_exports(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -3388,6 +3377,7 @@ def test_external_native_artifact_plan_rejects_fake_module_attr_export(
     )
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_rejects_duplicate_module_roots(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -3664,6 +3654,7 @@ def test_external_native_artifact_plan_rejects_archive_callable_symbol_without_c
     ), errors
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_accepts_archive_callable_defined_symbol(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -4952,6 +4943,7 @@ def test_external_native_artifact_plan_filters_to_required_modules(
     assert str(artifact_path) in required_errors[0]
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_does_not_expand_package_root_to_children(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -6685,6 +6677,7 @@ def test_external_native_artifact_plan_closes_over_object_capsule_requirements(
     assert by_module["numpy._core._multiarray_umath"].provided_capsules == (capsule,)
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_external_native_artifact_plan_publishes_capsule_owner_alias_modules(
     native_archives: NativeArchiveFixtureCatalog,
     tmp_path: Path,
@@ -8351,7 +8344,8 @@ def test_collect_static_source_execution_preserves_loader_name_and_path(
     target = tmp_path / "runtime_site" / "target.py"
     target.parent.mkdir()
     target.write_text("VALUE = 1\n", encoding="utf-8")
-    entry = tmp_path / "main.py"
+    from importlib.util import spec_from_file_location
+
     tree = ast.parse(
         "import importlib.util\n"
         f"path = {str(target)!r}\n"
@@ -8361,15 +8355,9 @@ def test_collect_static_source_execution_preserves_loader_name_and_path(
     requests = _source_import_scan._collect_static_source_execution_requests(
         tree, is_package=False
     )
-    assert requests == (_StaticSourceExecutionRequest("loaded_name", str(target)),)
-    completed = cli_module_import_scanner._complete_import_scan(
-        _ImportScanRequests((), requests),
-        source_path=entry,
-        module_graph={},
-        resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    assert completed.source_executions == (("loaded_name", target.resolve()),)
+    spec = spec_from_file_location("loaded_name", target)
+    assert spec is not None and spec.origin is not None
+    assert requests == (_StaticSourceExecutionRequest(spec.name, spec.origin),)
 
 
 def test_cached_json_round_trips_molt_value_and_set() -> None:
@@ -11438,23 +11426,52 @@ def test_frontend_lowering_cache_summary_attests_hits_and_relowered_work() -> No
     }
 
 
-def test_reverse_module_dependencies_maps_dependents_once() -> None:
-    module_deps = {
-        "main": {"alpha", "beta"},
-        "alpha": {"leaf"},
-        "beta": set(),
-        "leaf": set(),
+@pytest.fixture
+def import_schedule(
+    tmp_path: Path, host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer
+) -> ProgramLoweringPlan:
+    """One repeated import, a transitive dependency and an independent sibling."""
+    entry = tmp_path / "main.py"
+    entry.write_bytes(b"import alpha\nimport beta\nimport alpha\n")
+    (tmp_path / "alpha.py").write_bytes(b"import leaf\n")
+    (tmp_path / "beta.py").touch()
+    (tmp_path / "leaf.py").touch()
+    plan = cli_module_graph.discover_filesystem(
+        _DEFAULT_TARGET_PYTHON_VERSION, entry, [("program", tmp_path)]
+    ).lowering
+    assert plan is not None
+    return plan
+
+
+def test_reverse_module_dependencies_maps_dependents_once(
+    import_schedule: ProgramLoweringPlan,
+) -> None:
+    # For each provider edit the consumer now observes the transitive closure.
+    plan = import_schedule
+    assert plan.dependency_edges == 3
+    dependents: dict[str, list[str]] = {name: [] for name in plan.closure_names}
+    for job in plan.modules:
+        for slot in plan.closures[job.closure].modules:
+            provider = plan.closure_names[slot]
+            if provider != job.name:
+                dependents[provider].append(job.name)
+    assert {k: sorted(v) for k, v in dependents.items()} == {
+        "alpha": ["main"],
+        "beta": ["main"],
+        "leaf": ["alpha", "main"],
+        "main": [],
     }
 
-    reverse = cli_module_dependencies._reverse_module_dependencies(
-        module_deps,
-        {"main", "alpha", "beta", "leaf"},
-    )
 
-    assert reverse["leaf"] == {"alpha"}
-    assert reverse["alpha"] == {"main"}
-    assert reverse["beta"] == {"main"}
-    assert reverse["main"] == set()
+def test_build_frontend_module_costs_precomputes_source_and_dep_costs(
+    import_schedule: ProgramLoweringPlan,
+) -> None:
+    assert {job.name: job.cost for job in import_schedule.modules} == {
+        "main": 38 + 2 * 512,
+        "alpha": 12 + 512,
+        "beta": 1,
+        "leaf": 1,
+    }
 
 
 def test_module_dependencies_from_imports_resolves_direct_graph_edges() -> None:
@@ -13671,8 +13688,7 @@ def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b"],
         module_source_role_by_module=dict.fromkeys(["a", "b"], "user"),
-        module_sources={"a": "x=1\n", "b": "y=2\n"},
-        module_deps={"a": set(), "b": set()},
+        module_costs=dict.fromkeys("ab", 4.0),
         max_workers=8,
         min_modules=3,
         min_predicted_cost=1.0,
@@ -13684,8 +13700,7 @@ def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "c"],
         module_source_role_by_module=dict.fromkeys(["a", "b", "c"], "user"),
-        module_sources={"a": "x=1\n", "b": "y=2\n", "c": "z=3\n"},
-        module_deps={"a": set(), "b": set(), "c": set()},
+        module_costs=dict.fromkeys("abc", 4.0),
         max_workers=8,
         min_modules=2,
         min_predicted_cost=100_000.0,
@@ -13699,13 +13714,7 @@ def test_choose_frontend_parallel_layer_workers_scales_workers_by_cost() -> None
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "c", "d"],
         module_source_role_by_module=dict.fromkeys(["a", "b", "c", "d"], "user"),
-        module_sources={
-            "a": "x" * 40_000,
-            "b": "y" * 40_000,
-            "c": "z" * 40_000,
-            "d": "w" * 40_000,
-        },
-        module_deps={"a": {"x"}, "b": {"x"}, "c": {"x"}, "d": {"x"}},
+        module_costs=dict.fromkeys("abcd", 40512.0),
         max_workers=6,
         min_modules=2,
         min_predicted_cost=1.0,
@@ -13715,15 +13724,35 @@ def test_choose_frontend_parallel_layer_workers_scales_workers_by_cost() -> None
     assert int(decision["workers"]) == 4
 
 
-def test_build_frontend_module_costs_precomputes_source_and_dep_costs() -> None:
-    costs = cli_module_graph._build_frontend_module_costs(
-        {"a", "b"},
-        module_sources={"a": "x" * 10, "b": ""},
-        module_deps={"a": {"root"}, "b": set()},
+def test_serial_schedule_costs_only_source_jobs() -> None:
+    details: list[dict[str, object]] = []
+    serial = cli_frontend_parallel
+    serial._append_frontend_serial_disabled_layer_detail(
+        details,
+        module_order=["bad", "valid"],
+        serial_layer_state=serial._fresh_frontend_parallel_layer_state(),
+        syntax_error_modules={
+            "bad": cli_models.ModuleSyntaxErrorInfo(
+                "SyntaxError", ("invalid syntax",), ()
+            )
+        },
+        frontend_module_costs={"valid": 19.0},
+        module_source_role_by_module={"bad": "stdlib", "valid": "user"},
+        frontend_parallel_config=serial._resolve_frontend_parallel_config(
+            module_count=1
+        ),
+        serial_layer_started_ns=0,
     )
-
-    assert costs["a"] == 10.0 + 512.0
-    assert costs["b"] == 1.0
+    assert details[0]["module_count"] == 2
+    assert details[0]["candidate_count"] == 1
+    assert details[0]["predicted_cost_total"] == 19.0
+    assert details[0]["stdlib_candidates"] == 0
+    with pytest.raises(KeyError, match="missing"):
+        serial._frontend_layer_static_metrics(
+            ["missing"],
+            frontend_module_costs={},
+            module_source_role_by_module={"missing": "user"},
+        )
 
 
 def test_upstream_library_sources_own_their_bodies(tmp_path: Path) -> None:
@@ -13740,6 +13769,9 @@ def test_upstream_library_sources_own_their_bodies(tmp_path: Path) -> None:
             "molt.gpu.tensor": provider_root.parent / "gpu" / "tensor.py",
             "signal": tmp_path / "app" / "signal.py",
         },
+        frontend_module_costs=dict.fromkeys(
+            ("warnings", "traceback", "_weakref", "molt.gpu.tensor", "signal"), 1.0
+        ),
         entry_module="app",
         entry_execution_kind="script",
         namespace_portions_by_module={},
@@ -13763,8 +13795,7 @@ def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> No
         entry_module="app_entry",
         entry_execution_kind="script",
         namespace_portions_by_module={"ns": (str(tmp_path / "ns"),)},
-        module_sources={"app_entry": "print('ok')\n", "pkg": ""},
-        module_deps={"app_entry": {"pkg"}, "pkg": set()},
+        frontend_module_costs={"app_entry": 524.0, "pkg": 1.0},
         stdlib_root=cli_module_resolution._stdlib_root_path(),
     )
 
@@ -13780,7 +13811,6 @@ def test_build_module_graph_metadata_bundles_related_views(tmp_path: Path) -> No
         "app_entry": "user",
         "pkg": "user",
     }
-    assert metadata.frontend_module_costs is not None
     assert metadata.frontend_module_costs["app_entry"] == 12.0 + 512.0
 
 
@@ -13789,6 +13819,7 @@ def test_module_lowering_metadata_view_reuses_precomputed_maps(tmp_path: Path) -
     module_path.write_text("VALUE = 1\n", encoding="utf-8")
     metadata = cli_module_graph._build_module_graph_metadata(
         {"pkg": module_path},
+        frontend_module_costs={"pkg": 1.0},
         entry_module="pkg",
         entry_execution_kind="module",
         namespace_portions_by_module={},
@@ -13813,6 +13844,7 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
     module_path.write_text("import alpha\n", encoding="utf-8")
     metadata = cli_module_graph._build_module_graph_metadata(
         {"main": module_path, "alpha": tmp_path / "alpha.py"},
+        frontend_module_costs={"main": 1.0, "alpha": 1.0},
         entry_module="main",
         entry_execution_kind="script",
         namespace_portions_by_module={},
@@ -13837,21 +13869,11 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
     assert set(execution_view.scoped_known_classes) == {ClassId("main", "MainClass")}
 
 
-def test_choose_frontend_parallel_layer_workers_uses_precomputed_costs_and_flags(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        cli_frontend_parallel,
-        "_predict_frontend_module_cost",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("unexpected live cost recompute")
-        ),
-    )
-
+def test_choose_frontend_parallel_layer_workers_uses_precomputed_costs_and_flags() -> (
+    None
+):
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b", "warnings"],
-        module_sources={},
-        module_deps={},
         module_costs={"a": 40000.0, "b": 40000.0, "warnings": 40000.0},
         module_source_role_by_module={"a": "user", "b": "user", "warnings": "stdlib"},
         max_workers=8,
@@ -14922,7 +14944,7 @@ def test_prepare_backend_setup_materializes_backend_before_cache_key(
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15036,7 +15058,7 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_hit(
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15168,7 +15190,7 @@ def test_prepare_backend_setup_stages_runtime_callables_before_native_cache_miss
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15296,7 +15318,7 @@ def test_prepare_backend_setup_uses_runtime_callable_digest_instead_of_native_as
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -15431,7 +15453,7 @@ def test_prepare_backend_setup_stages_runtime_callables_for_object_emit_without_
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -16229,7 +16251,7 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
     archive_dir, _lock = shared_stdlib_cache_entry(isolated_molt_cache, "a" * 64)
     archive_dir.mkdir(parents=True)
     stdlib_archive = archive_dir / "stdlib.a"
-    stdlib_archive.write_bytes(b"!<arch>\n")
+    stdlib_archive.write_bytes(static_archive_bytes(b"first"))
 
     output_wasm = tmp_path / "out" / "output.wasm"
     output_wasm.parent.mkdir(parents=True, exist_ok=True)
@@ -16366,7 +16388,7 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         "split_runtime": False,
         "precompile": False,
         "wasm_facts_scanner": tmp_path / "molt-wasm-facts",
-        "app_export_contract_path": _empty_app_export_contract(tmp_path),
+        "app_export_contract_path": empty_app_export_contract(tmp_path, "app"),
         "stdlib_archive": stdlib_archive,
     }
 
@@ -16525,6 +16547,11 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         "--preserve-debug-sections",
     ]
 
+    # Private workspaces issue a fresh projection for each identical build.
+    moved = tmp_path / "next-projection" / "stdlib.a"
+    moved.parent.mkdir()
+    stdlib_archive.rename(moved)
+    common_kwargs["stdlib_archive"] = moved
     second_phase_starts: dict[str, float] = {}
     second, second_err = cli_non_native_output._prepare_non_native_build_result(
         validate_inputs=lambda: None, **common_kwargs, phase_starts=second_phase_starts
@@ -16534,6 +16561,15 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
     assert len(link_calls) == 1
     # A skipped relink runs no link, so it claims no link phase.
     assert "wasm_link" not in second_phase_starts
+
+    if os.name != "nt":
+        alias = tmp_path / "alias.a"
+        alias.symlink_to(moved)
+        rejected, error = cli_non_native_output._prepare_non_native_build_result(
+            validate_inputs=lambda: None, **{**common_kwargs, "stdlib_archive": alias}
+        )
+        assert rejected is None and error is not None and len(link_calls) == 1
+        assert "not one stable regular file" in capsys.readouterr().out
 
     # Changed receipt coordinates do not relink equal, freshly admitted members.
     prior_admissions = len(admission_calls)
@@ -16668,6 +16704,21 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
     assert relinked_err is None and relinked is not None
     assert len(link_calls) == 3
 
+    saved = moved.stat()
+    moved.write_bytes(static_archive_bytes(b"other"))
+    os.utime(moved, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+    changed, error = cli_non_native_output._prepare_non_native_build_result(
+        validate_inputs=lambda: None, **common_kwargs
+    )
+    assert changed is not None and error is None and len(link_calls) == 4
+    assert fingerprints[-1]["hash"] != fingerprints[-2]["hash"]
+
+    moved.write_bytes(b"!<arch>\ncorrupt")
+    broken, error = cli_non_native_output._prepare_non_native_build_result(
+        validate_inputs=lambda: None, **common_kwargs
+    )
+    assert broken is None and error is not None and len(link_calls) == 4
+
 
 @pytest.mark.parametrize(
     "fail_after_rival,change_source", [(False, False), (True, False), (False, True)]
@@ -16715,7 +16766,7 @@ def test_wasm_deployment_interleaving_keeps_producer_bytes_and_policy_together(
         molt_root=tmp_path,
         split_runtime=True,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
     )
     real_exports = cli_non_native_output._app_export_manifest
     generation_type = cli_non_native_output.WasmDeploymentGeneration
@@ -16915,7 +16966,7 @@ def test_prepare_non_native_build_result_keeps_shared_runtime_canonical_for_link
         split_runtime=False,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
     )
 
     assert err is None
@@ -17103,7 +17154,7 @@ def test_prepare_non_native_build_result_split_runtime_reuses_shared_runtime_sur
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
     prepared, err = cli_non_native_output._prepare_non_native_build_result(
@@ -17472,7 +17523,7 @@ def test_prepare_non_native_build_result_split_runtime_relinks_stale_native_app(
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
 
@@ -17629,7 +17680,7 @@ def test_prepare_non_native_build_result_uses_runtime_cpython_abi_provider(
         split_runtime=False,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
 
@@ -17775,7 +17826,7 @@ def test_prepare_non_native_build_result_split_runtime_uses_runtime_cpython_abi(
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=native_artifact_plan,
     )
 
@@ -18048,7 +18099,7 @@ def test_prepare_non_native_build_result_split_runtime_rejects_unbacked_native_i
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
     )
 
@@ -18134,7 +18185,7 @@ def test_prepare_non_native_build_result_split_runtime_does_not_export_runtime_t
         split_runtime=True,
         precompile=False,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
     )
 
     assert err is None
@@ -18366,7 +18417,7 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -18409,7 +18460,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
             module_functions={},
             native_callable_exports={},
             native_python_exports=(),
-            module_deps={},
             source_modules=(),
             module_chunk_max_ops=0,
             known_modules_sorted=(),
@@ -18418,7 +18468,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
             module_graph_metadata=empty_module_graph_metadata,
             module_chunking=False,
             scoped_lowering_inputs=None,
-            frontend_module_costs={},
             known_classes={},
             frontend_phase_timeout=None,
             target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
@@ -25610,7 +25659,7 @@ def test_cache_variant_differs_when_stdlib_split_toggles(tmp_path: Path) -> None
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -25692,7 +25741,7 @@ def test_prepare_backend_cache_setup_routes_stdlib_object_to_explicit_cache_dir(
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -25769,7 +25818,7 @@ def test_prepare_backend_cache_setup_routes_no_cache_stdlib_object_to_explicit_c
         namespace_portions_by_module={},
         module_is_package_by_module={},
         module_execution_kind_by_module={},
-        frontend_module_costs=None,
+        frontend_module_costs={},
         module_source_role_by_module={"sys": "stdlib"},
         namespace_premise_by_module={},
         demanded_callables_by_module={},
@@ -26734,7 +26783,7 @@ def test_failed_wasm_link_evidence_survives_private_deployment_cleanup(
         molt_root=tmp_path,
         split_runtime=split_runtime,
         wasm_facts_scanner=tmp_path / "molt-wasm-facts",
-        app_export_contract_path=_empty_app_export_contract(tmp_path),
+        app_export_contract_path=empty_app_export_contract(tmp_path, "app"),
         resolved_capability_policy=CapabilityManifest().resolve(),
     )
     assert prepared is None and error is not None
@@ -26751,12 +26800,15 @@ def _real_frontend_fake_backend(
     project: Path,
     cache_root: Path,
     workers: int,
-    records: list[dict[str, object]],
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
-) -> Iterator[None]:
+    *,
+    observe: Callable[[dict[str, Any], FunctionDigests], dict[str, object]]
+    | None = None,
+) -> Iterator[list[dict[str, object]]]:
     """Share the session's admitted compiler, keeping each build's records private."""
     from molt.default_paths import syntax_facts_store_root
-    from tests.determinism.test_ir_determinism import _executable_ir_record
+
+    records: list[dict[str, object]] = []
 
     producer = replace(host_syntax_facts, store=syntax_facts_store_root(cache_root))
     backend_bin = project / "fixture-backend"
@@ -26806,22 +26858,22 @@ def _real_frontend_fake_backend(
 
         def capture(**kwargs):
             result = prepare(**kwargs)
+            if observe is None:
+                return result
             # Observe the real final CLI IR and actual cache authority, including
             # on a warm backend hit. No test-side IR sorting or fake frontend.
-            record = _executable_ir_record(
-                kwargs["ir"], function_digests=kwargs["function_digests"]
-            )
+            record = observe(kwargs["ir"], kwargs["function_digests"])
             record["actual_cache_key"] = result.cache_key
             record["actual_function_cache_key"] = result.function_cache_key
-            assert record["actual_cache_key"]
+            assert record["actual_cache_key"] and record["actual_function_cache_key"]
             records.append(record)
             return result
 
         patch.setattr(cli_backend_cache_setup, "_prepare_backend_cache_setup", capture)
-        yield
+        yield records
 
 
-def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, object]:
+def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, Any]:
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
         result = cli_build_command.build(
@@ -26839,65 +26891,107 @@ def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, 
     return json.loads(stdout.getvalue())["data"]["compile_diagnostics"]
 
 
+def _assert_lowering_owners(
+    diagnostics: Mapping[str, Any],
+    *,
+    workers: int,
+    required_rust: set[str],
+    misses: set[str] | frozenset[str] = frozenset(),
+    hits: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Account for every module once. Only Python workers observe a cache."""
+    frontend = diagnostics["frontend_parallel"]
+    assert frontend["workers"] == workers
+    assert frontend["enabled"] is (workers > 0)
+    digests = frontend["rust_module_initializer_digests"]
+    assert required_rust <= set(digests), (
+        f"missing Rust owners {required_rust - set(digests)}"
+    )
+    assert sorted(frontend["rust_module_initializer_owners"]) == sorted(digests)
+    counts = frontend["rust_module_initializer_source_lowering"]
+    assert set(counts) == set(digests)
+    for name, digest in digests.items():
+        assert len(bytes.fromhex(digest)) == 32, (
+            f"invalid initializer digest for {name}"
+        )
+        assert counts[name]["rust_module_initializers"] == 1, name
+        assert counts[name]["rust_initializer_source_reparses"] == 0, name
+
+    python_modules = misses | hits
+    assert not misses & hits and not python_modules.intersection(digests)
+    expected = dict.fromkeys(digests, "rust_module_initializer")
+    expected.update(dict.fromkeys(misses, "parallel" if workers else "serial_disabled"))
+    expected.update(
+        dict.fromkeys(hits, "parallel_cache_hit" if workers else "serial_cache_hit")
+    )
+    rows = frontend["worker_timings"]
+    actual = {row["module"]: row["mode"] for row in rows}
+    assert len(actual) == len(rows), "duplicate module lowering"
+    _assert_same_fields(expected, actual, "module lowering owner or cache mode")
+
+    lowering = frontend["source_lowering"]
+    assert lowering["cached_modules"] == len(hits)
+    if not misses:
+        assert lowering.get("python_modules_visited", 0) == 0
+    if python_modules:
+        cache = diagnostics["frontend_lowering_cache"]
+        assert cache["observed"] == len(python_modules)
+        assert cache["hits"] == len(hits) and cache["misses"] == len(misses)
+    else:
+        assert "frontend_lowering_cache" not in diagnostics, (
+            "unexpected Python lowering"
+        )
+    return digests
+
+
+def _assert_same_fields(
+    first: Mapping[str, object], second: Mapping[str, object], context: str
+) -> None:
+    """Identify a changed module or wire format without dumping the entire IR."""
+    changed = set(first) ^ set(second)
+    changed.update(k for k in first.keys() & second.keys() if first[k] != second[k])
+    assert not changed, f"{context} differs in {sorted(changed)}"
+
+
 def _capture_hashseed_cli_builds(
     project: Path,
     cache_root: Path,
     workers: int,
     output: str,
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
+    mixed: bool,
 ) -> dict[str, object]:
     """Real CLI/frontend/cache inputs; replace only native artifact production."""
-    records: list[dict[str, object]] = []
+    from tests.determinism.test_ir_determinism import _executable_ir_record
+
+    def observe(ir: dict[str, Any], digests: FunctionDigests) -> dict[str, object]:
+        return _executable_ir_record(ir, function_digests=digests)
+
     with _real_frontend_fake_backend(
-        project, cache_root, workers, records, host_syntax_facts
-    ):
-        diagnostics = [
-            _cli_build_diagnostics(project, "main.py", output)
-            for _generation in ("cold", "warm")
-        ]
-    for generation in diagnostics:
-        parallel = generation["frontend_parallel"]
-        assert parallel["workers"] == workers
-        assert parallel["enabled"] is (workers > 0)
+        project, cache_root, workers, host_syntax_facts, observe=observe
+    ) as records:
+        cold = _cli_build_diagnostics(project, "main.py", output)
+        warm = _cli_build_diagnostics(project, "main.py", output)
     assert len(records) == 2
-    assert records[0] == records[1], (
-        "warm frontend hydration changed emitted IR/cache identity"
+    _assert_same_fields(records[0], records[1], "cold and warm CLI output")
+    leaves = {"alpha", "beta"} if mixed else set()
+    required = {"__future__", "main", "alpha", "beta"} - leaves
+    initializers = _assert_lowering_owners(
+        cold, workers=workers, required_rust=required, misses=leaves
     )
-    assert diagnostics[1]["frontend_lowering_cache"]["hits"] > 0
-    if workers:
-        assert diagnostics[0]["frontend_parallel"]["enabled"] is True
-        assert any(
-            row["mode"] == "parallel_cache_hit"
-            for row in diagnostics[1]["frontend_parallel"]["worker_timings"]
-        )
-    return {
-        "records": records,
-        "warm_hits": diagnostics[1]["frontend_lowering_cache"]["hits"],
-    }
-
-
-def _assert_reused_rust_initializers(
-    first: dict[str, Any], second: dict[str, Any], expected: set[str]
-) -> None:
-    digests = first["rust_module_initializer_digests"]
-    assert set(digests) == expected
-    assert digests == second["rust_module_initializer_digests"]
-    for frontend in (first, second):
-        counts = frontend["rust_module_initializer_source_lowering"]
-        assert {
-            name: row["rust_module_initializers"] for name, row in counts.items()
-        } == dict.fromkeys(expected, 1)
-        assert sorted(
-            row["module"]
-            for row in frontend["worker_timings"]
-            if row["mode"] == "rust_module_initializer"
-        ) == sorted(expected)
+    reused = _assert_lowering_owners(
+        warm, workers=workers, required_rust=required, hits=leaves
+    )
+    _assert_same_fields(initializers, reused, "cold and warm initializer identity")
+    return {"record": records[0], "initializers": initializers}
 
 
 @pytest.mark.slow
 @pytest.mark.long_pole
+@pytest.mark.parametrize("mixed", [False, True], ids=["rust", "mixed"])
 def test_programs_share_the_lowered_form_of_every_imported_module(
     tmp_path: Path,
+    mixed: bool,
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> None:
     # The entry's name once entered every module's lowering identity, so each
@@ -26908,31 +27002,50 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
     (project / "shared.py").write_text(
         "def value():\n    return 41 + 1\n", encoding="utf-8"
     )
-    for name in ("first", "second"):
-        (project / f"{name}.py").write_text(
-            "import shared\nprint(shared.value())\n", encoding="utf-8"
+    entry_text = "import shared\nprint(shared.value())\n"
+    if mixed:
+        # Non-annotation future features require the Python worker. Keep a
+        # Rust-owned shared dependency underneath two real cache consumers.
+        for name in ("left", "right"):
+            (project / f"{name}.py").write_text(
+                "from __future__ import division\nimport shared\nvalue = shared.value()\n",
+                encoding="utf-8",
+            )
+        entry_text = (
+            "from __future__ import division\nimport left\nimport right\n"
+            "print(left.value + right.value)\n"
         )
-    with _real_frontend_fake_backend(
-        project, tmp_path / "cache", 0, [], host_syntax_facts
-    ):
-        first = _cli_build_diagnostics(project, "first.py", "first.o")
-        second = _cli_build_diagnostics(project, "second.py", "second.o")
-    for generation in (first, second):
-        assert generation["frontend_parallel"]["workers"] == 0
-        assert generation["frontend_parallel"]["enabled"] is False
-    cold, warm = first["frontend_lowering_cache"], second["frontend_lowering_cache"]
-    assert cold["hits"] == 0 and cold["observed"] == warm["observed"] > 2
-    assert warm["hits"] == warm["observed"] - 1
-    first_frontend = first["frontend_parallel"]
-    second_frontend = second["frontend_parallel"]
-    _assert_reused_rust_initializers(
-        first_frontend, second_frontend, {"__future__", "shared"}
-    )
-    assert [
-        row["module"]
-        for row in second_frontend["worker_timings"]
-        if row["mode"] not in {"serial_cache_hit", "rust_module_initializer"}
-    ] == ["second"]
+    for name in ("first", "second"):
+        (project / f"{name}.py").write_text(entry_text, encoding="utf-8")
+    shared = {"__future__", "shared"}
+    imports = {"left", "right"} if mixed else set()
+    with _real_frontend_fake_backend(project, tmp_path / "cache", 0, host_syntax_facts):
+        first = _assert_lowering_owners(
+            _cli_build_diagnostics(project, "first.py", "first.o"),
+            workers=0,
+            required_rust=shared if mixed else shared | {"first"},
+            misses=imports | {"first"} if mixed else set(),
+        )
+        second = _assert_lowering_owners(
+            _cli_build_diagnostics(project, "second.py", "second.o"),
+            workers=0,
+            required_rust=shared if mixed else shared | {"second"},
+            misses={"second"} if mixed else set(),
+            hits=imports,
+        )
+        _assert_same_fields(
+            {k: v for k, v in first.items() if k != "first"},
+            {k: v for k, v in second.items() if k != "second"},
+            "shared initializer identity across entry points",
+        )
+        if mixed:
+            repeat = _assert_lowering_owners(
+                _cli_build_diagnostics(project, "second.py", "repeat.o"),
+                workers=0,
+                required_rust=shared,
+                hits=imports | {"second"},
+            )
+            _assert_same_fields(second, repeat, "repeated initializer identity")
 
 
 @pytest.mark.slow
@@ -26950,33 +27063,57 @@ def test_warm_module_products_reuse_serialized_ir(
         "from collections import ChainMap\nprint(ChainMap({'x': 42})['x'])\n",
         encoding="utf-8",
     )
-    records: list[dict[str, object]] = []
-    with _real_frontend_fake_backend(
-        project, tmp_path / "cache", workers, records, host_syntax_facts
+    # Compare the bytes the CLI sends, including the full lease. Keeping two
+    # base64 copies of every serialization in pytest used over 18 GiB here.
+    import filecmp
+    import tempfile
+
+    def observe(ir: dict[str, Any], digests: FunctionDigests) -> dict[str, object]:
+        assert ir["functions"] and any(fn.get("ops") for fn in ir["functions"])
+        for view in ("lease", "json"):
+            path = Path(directory) / f"{view}-{len(records)}"
+            if view == "lease":
+                with path.open("wb") as binary:
+                    BackendIrProgram(ir, digests).write(binary)
+            else:
+                with path.open("w", encoding="utf-8", newline="") as text:
+                    CACHE_KEYS._write_backend_ir_text(text, ir)
+            assert path.stat().st_size > 0
+            if records:
+                reference = path.with_name(f"{view}-0")
+                assert filecmp.cmp(reference, path, shallow=False), (
+                    f"cold and warm {view} differ "
+                    f"({reference.stat().st_size} and {path.stat().st_size} bytes)"
+                )
+                path.unlink()
+                reference.unlink()
+        # The product identifies the payload by header and ordered body digests.
+        # Re-encoding all functions in one Python JSON string adds another 2.4 GB.
+        payload = CACHE_KEYS._cache_backend_payload_ir(ir)
+        return {"cache_digest": CACHE_KEYS._cache_payload_digest(payload, digests)}
+
+    with (
+        tempfile.TemporaryDirectory(dir=tmp_path) as directory,
+        _real_frontend_fake_backend(
+            project, tmp_path / "cache", workers, host_syntax_facts, observe=observe
+        ) as records,
     ):
         cold = _cli_build_diagnostics(project, "main.py", "program.o")
-
         warm = _cli_build_diagnostics(project, "main.py", "program.o")
-    assert len(records) == 2 and records[0] == records[1]
-    cache = warm["frontend_lowering_cache"]
-    assert cache["observed"] > 2 and cache["hits"] == cache["observed"]
-    cold_frontend = cold["frontend_parallel"]
-    warm_frontend = warm["frontend_parallel"]
-    _assert_reused_rust_initializers(
-        cold_frontend,
-        warm_frontend,
-        {"__future__", "importlib._bootstrap_external", "operator"},
-    )
-    modes = {
-        row["mode"]
-        for row in warm_frontend["worker_timings"]
-        if row["mode"] != "rust_module_initializer"
+    assert len(records) == 2
+    _assert_same_fields(records[0], records[1], "cold and warm cache identity")
+    required = {
+        "main",
+        "collections",
+        "__future__",
+        "importlib._bootstrap_external",
+        "operator",
     }
-    lowering = warm_frontend["source_lowering"]
-    assert lowering["cached_modules"] == cache["hits"]
-    assert lowering.get("python_modules_visited", 0) == 0
-    assert modes <= {"serial_cache_hit", "parallel_cache_hit"}
-    assert ("parallel_cache_hit" if workers else "serial_cache_hit") in modes
+    _assert_same_fields(
+        _assert_lowering_owners(cold, workers=workers, required_rust=required),
+        _assert_lowering_owners(warm, workers=workers, required_rust=required),
+        "cold and warm initializer identity",
+    )
 
 
 # Each frontend worker mode under two fixed and two independently random hash
@@ -26996,8 +27133,10 @@ _HASHSEED_BUILDS = (
 
 @pytest.mark.slow
 @pytest.mark.long_pole
+@pytest.mark.parametrize("mixed", [False, True], ids=["rust", "mixed"])
 def test_cli_cold_warm_production_bytes_and_cache_keys_ignore_hashseed(
     tmp_path: Path,
+    mixed: bool,
     host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> None:
     project = tmp_path / "project"
@@ -27009,16 +27148,18 @@ def test_cli_cold_warm_production_bytes_and_cache_keys_ignore_hashseed(
         "import beta\nimport alpha\nprint(alpha.VALUE + beta.compute(4))\n",
         encoding="utf-8",
     )
+    prefix = "from __future__ import division\n" if mixed else ""
     (project / "alpha.py").write_text(
-        "LEFT, RIGHT, *TAIL = [1, 2, 3, 4]\nVALUE = LEFT + RIGHT + TAIL[0]\n",
+        prefix + "LEFT, RIGHT, *TAIL = [1, 2, 3, 4]\nVALUE = LEFT + RIGHT + TAIL[0]\n",
         encoding="utf-8",
     )
     (project / "beta.py").write_text(
-        "def compute(limit):\n    return sum([value := item * 2 for item in range(limit)])\n",
+        prefix
+        + "def compute(limit):\n    return sum([value := item * 2 for item in range(limit)])\n",
         encoding="utf-8",
     )
 
-    def build(index: int) -> tuple[object, ...]:
+    def build(index: int) -> dict[str, dict[str, object]]:
         workers, seed = _HASHSEED_BUILDS[index]
         cache = tmp_path / f"cache-{index}"
         # Fresh interpreters inherit pytest's isolated storage and Cargo
@@ -27036,7 +27177,7 @@ producer = SyntaxFactsProducer(
     cache_compiler_fingerprint={host_syntax_facts.cache_compiler_fingerprint!r},
 )
 print(json.dumps(_capture_hashseed_cli_builds(
-    Path({str(project)!r}), Path({str(cache)!r}), {workers}, "output-{index}.o", producer
+    Path({str(project)!r}), Path({str(cache)!r}), {workers}, "output-{index}.o", producer, {mixed!r}
 )))
 """
         completed = run_cli_test_process(
@@ -27049,15 +27190,18 @@ print(json.dumps(_capture_hashseed_cli_builds(
         )
         assert completed.returncode == 0, completed.stderr
         assert completed.stdout.strip()
-        result = json.loads(completed.stdout)
-        assert result["warm_hits"] > 0
-        return (workers, seed, result["records"])
+        return json.loads(completed.stdout)
 
     first = build(0)
     with ThreadPoolExecutor(max_workers=3) as executor:
         rest = list(executor.map(build, range(1, len(_HASHSEED_BUILDS))))
-    differing = [record[:2] for record in rest if record[2] != first[2]]
-    assert not differing, f"builds differ from {first[:2]}: {differing}"
+    for (workers, seed), result in zip(_HASHSEED_BUILDS[1:], rest, strict=True):
+        for field in ("initializers", "record"):
+            _assert_same_fields(
+                first[field],
+                result[field],
+                f"{field} with {workers} workers and seed {seed}",
+            )
 
 
 def test_frontend_semantic_fingerprint_ignores_hashseed(tmp_path: Path) -> None:

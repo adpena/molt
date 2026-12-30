@@ -32,7 +32,7 @@ _HANG_BOUND_S = 300.0
 pytestmark = pytest.mark.usefixtures("session_sentinel_paused")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="backend daemon uses POSIX sockets")
+@pytest.mark.host("posix", "backend daemon uses POSIX sockets")
 def test_xdist_workers_inherit_one_live_controller_lease(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     project = tmp_path / "project"
@@ -554,9 +554,7 @@ def test_birth_bound_daemon_reuse_never_signals_replacement(tmp_path, monkeypatc
     assert not daemon.terminate_backend_daemon_identity(owned)
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="POSIX backend daemon and pass_fds custody"
-)
+@pytest.mark.host("posix", "POSIX backend daemon and pass_fds custody")
 def test_guardian_loads_owner_custody_from_a_guest_project_root(tmp_path):
     # A guest project has no `tools` package, and the guardian runs from it with
     # no inherited import path; it must still load the owner's custody modules.
@@ -575,9 +573,7 @@ def test_guardian_loads_owner_custody_from_a_guest_project_root(tmp_path):
     assert closed is not None and closed["state"] == "closed"
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="POSIX backend daemon and pass_fds custody"
-)
+@pytest.mark.host("posix", "POSIX backend daemon and pass_fds custody")
 def test_suite_lease_binds_the_build_control_it_writes_without_cargo_target_dir(
     tmp_path,
 ):
@@ -613,9 +609,7 @@ def test_suite_lease_binds_the_build_control_it_writes_without_cargo_target_dir(
     assert active.guardian.poll() == 0
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="POSIX backend daemon and pass_fds custody"
-)
+@pytest.mark.host("posix", "POSIX backend daemon and pass_fds custody")
 def test_owned_suite_guardian_closes_on_eof_without_backend_build(tmp_path):
     root, env, managed_roots = _managed_suite_environment(tmp_path)
     active = suite.SuiteDaemonLease.start(project_root=root, environ=env)
@@ -720,7 +714,7 @@ def test_guardian_failure_still_runs_bounded_suite_fallback(tmp_path, monkeypatc
     assert env == {}
 
 
-@pytest.mark.skipif(os.name != "posix", reason="real fork ownership requires POSIX")
+@pytest.mark.host("posix", "real fork ownership requires POSIX")
 def test_fork_child_does_not_keep_suite_eof_alive(tmp_path):
     import signal
 
@@ -920,9 +914,7 @@ _PROTOCOL_ENDINGS = {
 }
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="real guarded daemon-scope transfer requires POSIX"
-)
+@pytest.mark.host("posix", "real guarded daemon-scope transfer requires POSIX")
 @pytest.mark.parametrize(
     ("ending", "lock_mode"),
     [
@@ -2186,7 +2178,7 @@ def _assert_suite_retirement(roots, available):
             assert admitted is available, root
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX EOF guardian")
+@pytest.mark.host("posix", "POSIX EOF guardian")
 def test_suite_failed_wait_retains_existing_owner_through_gc(tmp_path, monkeypatch):
     import gc
     import subprocess
@@ -2218,7 +2210,7 @@ def test_suite_failed_wait_retains_existing_owner_through_gc(tmp_path, monkeypat
     _assert_suite_retirement(roots, True)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX EOF guardian")
+@pytest.mark.host("posix", "POSIX EOF guardian")
 def test_suite_spawn_refusal_releases_prebirth_state_use(tmp_path, monkeypatch):
     import subprocess
 
@@ -2234,7 +2226,7 @@ def test_suite_spawn_refusal_releases_prebirth_state_use(tmp_path, monkeypatch):
     _assert_suite_retirement(roots, True)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX EOF guardian")
+@pytest.mark.host("posix", "POSIX EOF guardian")
 def test_suite_state_ack_admits_real_cold_import_beyond_birth_budget(
     tmp_path, monkeypatch
 ):

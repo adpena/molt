@@ -12,9 +12,8 @@ pub(crate) use archive::{
     write_native_archive_objects,
 };
 pub(crate) use batching::{
-    NativeApplicationArtifactOptions, NativeApplicationArtifactResult, NativeBatchInput,
-    NativeBatchJobSpec, NativeBatchObjectJob, batch_external_function_names,
-    external_function_declarations, project_batch_functions,
+    NativeApplicationArtifactOptions, NativeBatchInput, NativeBatchJobSpec, NativeBatchObjectJob,
+    batch_external_function_names, external_function_declarations, project_batch_functions,
     release_native_backend_batch_memory_to_os, resolved_batch_op_budget_limit,
     resolved_batch_size_limit, stable_native_batches,
 };

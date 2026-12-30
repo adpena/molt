@@ -1,3 +1,4 @@
+use crate::backend_process::origin::EmittedArtifact;
 mod jobs;
 mod plan;
 mod reuse;
@@ -9,7 +10,7 @@ use std::path::Path;
 use molt_backend::SimpleIR;
 use molt_ir::backend_environment::NativeCodegenEnvironment;
 
-use super::super::{NativeApplicationArtifactOptions, NativeApplicationArtifactResult};
+use super::super::NativeApplicationArtifactOptions;
 use plan::NativeApplicationBatchPlan;
 
 pub(crate) fn compile_batched_native_application_archive_to_path(
@@ -19,7 +20,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
     function_count: usize,
     batch_size: usize,
     batch_ops_budget: usize,
-) -> io::Result<NativeApplicationArtifactResult> {
+) -> io::Result<EmittedArtifact> {
     let environment = NativeCodegenEnvironment::capture(options.environment)?;
     let mut plan_record = if let Some(cache) = options.object_cache.as_ref() {
         let mut record = reuse::ApplicationPlanRecord::new(
@@ -35,7 +36,6 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
             &options.resources.thread_pools,
             cache,
             output_path,
-            function_count,
             options.log_prefix,
         )? {
             return Ok(artifact);
@@ -121,9 +121,8 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
         function_count,
         total_batches
     );
-    Ok(NativeApplicationArtifactResult {
-        function_count,
-        batch_count: total_batches,
+    Ok(EmittedArtifact {
+        standalone_key: None,
         codegen: crate::backend_process::origin::CodegenOrigin::NativeWorkers { workers },
         output,
         late_tir,

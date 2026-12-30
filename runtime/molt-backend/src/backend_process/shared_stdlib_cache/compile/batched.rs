@@ -10,7 +10,7 @@ use super::super::super::native_batch::{
     create_native_batch_temp_dir, finish_native_batch_temp_dir, project_batch_functions,
     release_native_backend_batch_memory_to_os, run_native_batch_worker_with_failure_artifacts,
 };
-use super::super::publish::{NativeObjectCache, StdlibArchiveProvenance};
+use super::super::publish::{Constituent, NativeObjectCache, StdlibArchiveProvenance};
 use super::plan::{StdlibBatchPlan, log_stdlib_batch, stdlib_batch_ops_budget};
 use molt_ir::content_digest::bytes_to_lower_hex;
 
@@ -162,71 +162,36 @@ impl PlannedStdlibArchive {
                         batch.ops,
                         stdlib_batch_ops_budget(environment),
                     );
-                    if let (Some(cache), Some(input)) = (cache, &batch.key)
-                        && let Some((object, origin)) = cache.admit(input)?
-                    {
-                        return Ok(Constituent::Reused(object, origin));
-                    }
-                    // The job is self-contained and hashed above; the worker reads
-                    // it from stdin, and only a failure writes it to disk for replay.
                     let object_path = stdlib_tmp_dir.join(format!("batch_{index}.o"));
-                    eprintln!(
-                        "{log_prefix}: compiling stdlib object miss {}/{}",
-                        index + 1,
-                        total
-                    );
-                    let origin =
-                        worker(batch.job, &format!("batch_{index}.msgpack"), &object_path)?;
-                    // A constituent is independently closed and verified. Publish
-                    // it before waiting for sibling jobs, so a failed or cancelled
-                    // archive build retains completed work for the next request.
-                    // Only the complete ordered collection can publish an archive.
-                    let origin = match (cache, batch.key) {
-                        (Some(cache), Some(key)) => cache.publish(&key, &object_path, &origin)?,
-                        _ => origin,
-                    };
-                    Ok::<_, io::Error>(Constituent::Emitted {
-                        path: object_path,
-                        origin,
+                    Constituent::materialize(cache.zip(batch.key.as_ref()), &object_path, || {
+                        eprintln!(
+                            "{log_prefix}: compiling stdlib object miss {}/{}",
+                            index + 1,
+                            total
+                        );
+                        worker(batch.job, &format!("batch_{index}.msgpack"), &object_path)
                     })
                 })
                 .into_iter()
                 .collect::<io::Result<Vec<_>>>()?;
             release_native_backend_batch_memory_to_os();
-            let hits = specs
-                .iter()
-                .filter(|spec| matches!(spec, Constituent::Reused(..)))
-                .count();
-            let reused_bytes = specs
-                .iter()
-                .map(|spec| match spec {
-                    Constituent::Reused(object, _) => object.len(),
-                    Constituent::Emitted { .. } => 0,
-                })
-                .sum::<u64>();
-            let compile_elapsed = started.elapsed();
-            let cache_started = Instant::now();
-            // Constituent publication already completed under each key's
-            // existing lock. Map outputs in archive member order.
-            let emitted_bytes = specs
-                .iter()
-                .map(|spec| match spec {
-                    Constituent::Reused(..) => Ok(0),
-                    Constituent::Emitted { path, .. } => Ok(std::fs::metadata(path)?.len()),
-                })
-                .sum::<io::Result<u64>>()?;
-            let constituents = resources
-                .thread_pools
-                .map(environment, specs, |spec| match spec {
-                    Constituent::Reused(object, origin) => Ok((object, origin)),
-                    Constituent::Emitted { path, origin } => {
-                        Ok((MappedObject::file(&path)?, origin))
-                    }
-                })
+            let mut hits = 0;
+            let mut reused_bytes = 0;
+            let mut emitted_bytes = 0;
+            let (objects, origins): (Vec<_>, Vec<_>) = specs
                 .into_iter()
-                .collect::<io::Result<Vec<_>>>()?;
-            let (objects, origins): (Vec<_>, Vec<_>) = constituents.into_iter().unzip();
-            let cache_elapsed = cache_started.elapsed();
+                .map(|spec| {
+                    match &spec {
+                        Constituent::Reused(object, _) => {
+                            hits += 1;
+                            reused_bytes += object.len();
+                        }
+                        Constituent::Emitted(object, _) => emitted_bytes += object.len(),
+                    }
+                    spec.into_parts()
+                })
+                .unzip();
+            let compile_elapsed = started.elapsed();
             let publication_started = Instant::now();
             // Completed objects stay mapped until assembly and its short cache
             // lock finish. No archive-sized intermediate copy.
@@ -237,13 +202,12 @@ impl PlannedStdlibArchive {
             publish(&objects, &provenance)?;
             drop(objects);
             eprintln!(
-                "{log_prefix}: stdlib object reuse: {} hits, {} misses, {} reused bytes, {} emitted bytes; restore/compile/constituent publication {:?}, map {:?}, archive publication {:?}",
+                "{log_prefix}: stdlib object reuse: {} hits, {} misses, {} reused bytes, {} emitted bytes; restore/compile/constituent publication and mapping {:?}, archive publication {:?}",
                 hits,
                 total - hits,
                 reused_bytes,
                 emitted_bytes,
                 compile_elapsed,
-                cache_elapsed,
                 publication_started.elapsed(),
             );
             Ok(())
@@ -254,16 +218,6 @@ impl PlannedStdlibArchive {
             compile_result,
         )
     }
-}
-
-enum Constituent {
-    /// An admitted cache generation, mapped in place.
-    Reused(MappedObject, NativeWorkerOrigin),
-    /// A worker's private output, published under its input key when present.
-    Emitted {
-        path: std::path::PathBuf,
-        origin: NativeWorkerOrigin,
-    },
 }
 
 #[cfg(test)]

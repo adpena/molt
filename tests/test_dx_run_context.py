@@ -18,6 +18,7 @@ import molt.dx as dx
 from molt import custody_layout
 from molt.checkout_state import scratch_state_root
 import pytest
+
 from molt.dx import (
     CANONICAL_RUN_ENV_KEYS,
     DX_ENV_KEYS,
@@ -933,7 +934,7 @@ def test_run_context_dx_env_installs_cross_platform_tool_defaults(
     assert env["MOLT_CACHE_MAX_AGE_DAYS"] == "30"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Unix socket transport")
+@pytest.mark.host("posix", "Unix socket transport")
 def test_dx_default_socket_directory_supports_actual_unix_bind(tmp_path: Path) -> None:
     import socket
     import uuid
@@ -953,7 +954,7 @@ def test_dx_default_socket_directory_supports_actual_unix_bind(tmp_path: Path) -
             path.unlink()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Unix daemon default")
+@pytest.mark.host("posix", "Unix daemon default")
 @pytest.mark.parametrize("alias", [False, True])
 def test_dx_default_socket_root_outlives_guarded_command_scratch(
     tmp_path: Path, alias: bool
@@ -2073,7 +2074,7 @@ def test_ephemeral_checkout_rejects_canonical_root_inside_source_tree(
         RunContext(repo_root).canonical_env(env, create_dirs=False)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="drive-letter semantics are Windows-only")
+@pytest.mark.host("windows", "drive-letter semantics are Windows-only")
 def test_verified_github_checkout_on_d_is_source_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2100,7 +2101,7 @@ def test_verified_github_checkout_on_d_is_source_only(
     assert custody.custody_root != custody.source_root
 
 
-@pytest.mark.skipif(os.name != "nt", reason="drive-letter semantics are Windows-only")
+@pytest.mark.host("windows", "drive-letter semantics are Windows-only")
 def test_verified_windows_ci_keeps_d_toolchain_cache_ephemeral(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -3390,7 +3391,7 @@ def test_statx_missing_from_libc_has_the_disk_remedy(monkeypatch):
         durable._linux_unique_mount_id(42)
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="native macOS parent capture")
+@pytest.mark.host("darwin", "native macOS parent capture")
 def test_apple_identity_ancestor_aba_never_combines_two_volumes(tmp_path, monkeypatch):
     """Replay c4-apple-ancestor-aba.json with both native volume authorities."""
     import tempfile
@@ -3447,7 +3448,7 @@ def test_apple_identity_ancestor_aba_never_combines_two_volumes(tmp_path, monkey
         assert not parent.is_symlink() and not parked.exists()
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="native macOS parent capture")
+@pytest.mark.host("darwin", "native macOS parent capture")
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_apple_identity_mode_zero_leaf_needs_no_leaf_open(tmp_path, monkeypatch, kind):
     from molt import durable_file_identity as durable
@@ -3500,9 +3501,7 @@ def test_apple_identity_unsearchable_parent_refuses_with_typed_remedy(tmp_path):
     assert subject.read_bytes() == b"retained"
 
 
-@pytest.mark.skipif(
-    sys.platform != "darwin", reason="native macOS real device attributes"
-)
+@pytest.mark.host("darwin", "native macOS real device attributes")
 def test_apple_identity_refuses_a_masked_cross_mount_leaf(tmp_path, monkeypatch):
     from molt import durable_file_identity as durable
 
@@ -3528,7 +3527,7 @@ def test_apple_identity_refuses_a_masked_cross_mount_leaf(tmp_path, monkeypatch)
     assert subject.read_bytes() == b"retained"
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="native macOS root capture")
+@pytest.mark.host("darwin", "native macOS root capture")
 def test_apple_identity_volume_root_uses_held_relative_dot(monkeypatch):
     from molt import durable_file_identity as durable
 

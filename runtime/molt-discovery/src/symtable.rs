@@ -20,8 +20,9 @@ use std::sync::Arc;
 
 use crate::TargetMinor;
 use crate::closed_world::scan::{CallableDeclaration, FunctionKind};
-use crate::symbol::{LocalSymbol, LocalSymbols};
+use crate::symbol::{LocalSymbol, LocalSymbols, sym};
 use crate::tree::{Constant, Ctx, Node, NodeId, Position, Tree};
+use indexmap::IndexMap;
 
 pub(crate) const DEF_GLOBAL: u32 = 1;
 pub(crate) const DEF_LOCAL: u32 = 2;
@@ -88,6 +89,32 @@ pub struct ClassCells {
     pub conditional_annotations: bool,
 }
 
+/// Facts for one mangled name in one lexical block, in declaration order.
+/// A detached evaluator has no scope. An inlined class comprehension may
+/// hide a declaration while its original occurrences still need an access.
+#[derive(Debug)]
+struct Binding {
+    flags: u32,
+    count: u32,
+    augmented: bool,
+    hidden: bool,
+    scope: Option<Scope>,
+    access: NameAccess,
+}
+
+impl Default for Binding {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            count: 0,
+            augmented: false,
+            hidden: false,
+            scope: None,
+            access: NameAccess::UNRESOLVED,
+        }
+    }
+}
+
 /// A symbol table entry (`PySTEntryObject`).
 #[derive(Debug)]
 pub struct Entry {
@@ -97,13 +124,7 @@ pub struct Entry {
     block: Block,
     /// The table's name (`ste_name`): what `is_namespace` matches.
     name: Box<str>,
-    /// Symbol flags in insertion order (`ste_symbols`).
-    symbols: Vec<(Box<str>, u32)>,
-    augmented: HashSet<LocalSymbol>,
-    pub(crate) counts: HashMap<LocalSymbol, u32>,
-    index: HashMap<Box<str>, usize>,
-    /// Resolved scopes after analysis.
-    scopes: HashMap<Box<str>, Scope>,
+    symbols: IndexMap<LocalSymbol, Binding>,
     children: Vec<usize>,
     comprehension: Option<NodeId>,
     generator: bool,
@@ -131,11 +152,7 @@ impl Entry {
             parent: None,
             block,
             name: name.into(),
-            symbols: Vec::new(),
-            augmented: HashSet::new(),
-            counts: HashMap::new(),
-            index: HashMap::new(),
-            scopes: HashMap::new(),
+            symbols: IndexMap::new(),
             children: Vec::new(),
             comprehension: None,
             generator: false,
@@ -156,33 +173,31 @@ impl Entry {
         }
     }
 
-    fn flags(&self, name: &str) -> u32 {
-        self.index.get(name).map_or(0, |&at| self.symbols[at].1)
+    fn flags(&self, symbol: LocalSymbol) -> u32 {
+        self.symbols.get(&symbol).map_or(0, |binding| binding.flags)
     }
 
-    fn set_flags(&mut self, name: &str, flags: u32) {
-        match self.index.get(name) {
-            Some(&at) => self.symbols[at].1 = flags,
-            None => {
-                self.index.insert(name.into(), self.symbols.len());
-                self.symbols.push((name.into(), flags));
-            }
-        }
+    fn access(&self, symbol: LocalSymbol) -> Option<NameAccess> {
+        let binding = self.symbols.get(&symbol)?;
+        binding.scope.map(|_| binding.access)
     }
 
-    fn contains(&self, name: &str) -> bool {
-        self.index.contains_key(name)
+    fn declared(&self) -> impl Iterator<Item = (LocalSymbol, &Binding)> {
+        self.symbols
+            .iter()
+            .filter(|(_, b)| !b.hidden)
+            .map(|(&s, b)| (s, b))
     }
 
-    fn remove(&mut self, name: &str) {
-        if let Some(at) = self.index.remove(name) {
-            self.symbols.remove(at);
-            for slot in self.index.values_mut() {
-                if *slot > at {
-                    *slot -= 1;
-                }
-            }
-        }
+    pub(crate) fn count(&self, symbol: LocalSymbol) -> Option<u32> {
+        let count = self.symbols.get(&symbol)?.count;
+        (count != 0).then_some(count)
+    }
+
+    pub(crate) fn bound_symbols(&self) -> impl Iterator<Item = LocalSymbol> + '_ {
+        self.symbols
+            .iter()
+            .filter_map(|(&symbol, b)| (b.count != 0).then_some(symbol))
     }
 
     fn is_function_like(&self) -> bool {
@@ -198,54 +213,21 @@ impl Entry {
 
     // CPython codegen_push_inlined_comprehension_locals allocates a save
     // slot before entering the body, even for a global walrus destination.
-    fn saved_locals(&self) -> impl Iterator<Item = &str> {
-        self.symbols.iter().filter_map(move |(name, flags)| {
-            (flags & (DEF_LOCAL | DEF_NONLOCAL) == DEF_LOCAL).then_some(name.as_ref())
+    fn saved_locals(&self) -> impl Iterator<Item = LocalSymbol> + '_ {
+        self.declared().filter_map(|(symbol, b)| {
+            (b.flags & (DEF_LOCAL | DEF_NONLOCAL) == DEF_LOCAL).then_some(symbol)
         })
     }
 
-    fn iteration_targets(&self) -> impl Iterator<Item = &str> {
-        self.declarations
-            .bound
-            .iter()
-            .filter(|name| self.flags(name) & DEF_COMP_ITER != 0)
-            .map(AsRef::as_ref)
-    }
-
-    /// The table's symbol names, in insertion order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.symbols.iter().map(|(name, _)| &**name)
-    }
-
-    fn uses<'a>(&'a self, names: &'a LocalSymbols) -> impl Iterator<Item = (&'a str, LocalSymbol)> {
-        self.symbols.iter().filter_map(move |(name, flags)| {
-            let symbol = names.find(name).expect("indexed symbol");
-            (flags & (USE | DEF_NONLOCAL) != 0 || self.augmented.contains(&symbol))
-                .then_some((name.as_ref(), symbol))
+    // The save/restore order is lexical, independent of declaration order.
+    fn iteration_targets<'a>(
+        &'a self,
+        names: &'a LocalSymbols,
+    ) -> impl Iterator<Item = (LocalSymbol, &'a str)> {
+        self.declarations.bound.iter().filter_map(move |name| {
+            let symbol = names.find(name).expect("bound symbol");
+            (self.flags(symbol) & DEF_COMP_ITER != 0).then_some((symbol, name.as_ref()))
         })
-    }
-
-    pub(crate) fn cells(&self) -> BTreeSet<Box<str>> {
-        self.names()
-            .filter(|name| self.scope(name) == Some(Scope::Cell))
-            .map(Into::into)
-            .collect()
-    }
-    pub(crate) fn rebinds(&self, name: &str) -> bool {
-        self.flags(name) & (DEF_LOCAL | DEF_IMPORT | DEF_GLOBAL | DEF_NONLOCAL) != 0
-    }
-    pub fn symbol_scopes(&self) -> impl Iterator<Item = (&str, Option<Scope>)> {
-        self.names().map(|name| (name, self.scope(name)))
-    }
-
-    pub(crate) fn declarations_with_flags(&self) -> impl Iterator<Item = (&str, u32)> {
-        self.symbols
-            .iter()
-            .map(|(name, flags)| (name.as_ref(), *flags))
-    }
-
-    fn scope(&self, name: &str) -> Option<Scope> {
-        self.scopes.get(name).copied()
     }
 
     pub fn name(&self) -> &str {
@@ -259,16 +241,15 @@ impl Entry {
     /// Locals-plus closure suffix before co_varnames folds shared slots
     /// into the fast prefix. CPython compile.c:dictbytype sorts the two
     /// dictionaries independently, then appends the implicit class cells.
-    pub fn closure_names(&self) -> (Vec<Box<str>>, Vec<Box<str>>) {
-        let mut cells = Vec::new();
+    fn closure_names(&self, names: &LocalSymbols) -> (Vec<Box<str>>, Vec<Box<str>>) {
+        let mut cells: Vec<Box<str>> = Vec::new();
         let mut free = Vec::new();
-        for (name, flags) in &self.symbols {
-            let scope = self.scope(name);
-            if scope == Some(Scope::Cell) || flags & DEF_COMP_CELL != 0 {
-                cells.push(name.clone());
+        for (symbol, binding) in self.declared() {
+            if binding.scope == Some(Scope::Cell) || binding.flags & DEF_COMP_CELL != 0 {
+                cells.push(names.get(symbol).into());
             }
-            if scope == Some(Scope::Free) || flags & DEF_FREE_CLASS != 0 {
-                free.push(name.clone());
+            if binding.scope == Some(Scope::Free) || binding.flags & DEF_FREE_CLASS != 0 {
+                free.push(names.get(symbol).into());
             }
         }
         cells.sort_unstable();
@@ -411,7 +392,6 @@ impl Tree {
 #[derive(Debug)]
 pub struct SymbolTable {
     pub(crate) writes: BindingWrites,
-    resolved: Vec<HashMap<LocalSymbol, NameAccess>>,
     borrowed_homes: HashSet<FrameHome>,
     pub(crate) definitions: HashMap<NodeId, usize>,
     imports: ModuleImports,
@@ -469,6 +449,21 @@ pub struct NameAccess {
 pub enum Evaluation {
     Executable,
     DeclarationOnly,
+}
+
+/// A symbol in the lexical table. Graphs admit a different subset of names
+/// in evaluation order, so their local ordinals cannot be used here.
+#[derive(Clone, Copy)]
+pub(crate) struct LexicalName(LocalSymbol);
+
+impl LexicalName {
+    pub(crate) fn index(self) -> usize {
+        self.0.index()
+    }
+
+    pub(crate) fn spelling(self, table: &SymbolTable) -> &str {
+        table.writes.names.get(self.0)
+    }
 }
 
 /// Identity within one analyzed tree. The lexical owner survives inlining.
@@ -557,13 +552,18 @@ impl SymbolTable {
     /// A syntactic occurrence stays attached to its lexical block even
     /// when its code is emitted into another block (PEP 709).
     pub fn resolve(&self, node: NodeId) -> NameAccess {
+        self.occurrence(node).1
+    }
+
+    pub(crate) fn occurrence(&self, node: NodeId) -> (Option<LexicalName>, NameAccess) {
         let Some(&(block, symbol, _)) = self.site(node) else {
-            return NameAccess::UNRESOLVED;
+            return (None, NameAccess::UNRESOLVED);
         };
-        self.resolved[block]
-            .get(&symbol)
-            .copied()
-            .unwrap_or(NameAccess::UNRESOLVED)
+        let access = self
+            .entry(block)
+            .access(symbol)
+            .unwrap_or(NameAccess::UNRESOLVED);
+        (Some(LexicalName(symbol)), access)
     }
 
     pub fn owner_block(&self, id: usize) -> Option<usize> {
@@ -578,6 +578,7 @@ impl SymbolTable {
         self.block_for(node, false)
             .into_iter()
             .flat_map(|block| self.entries[block].saved_locals())
+            .map(|symbol| self.writes.names.get(symbol))
     }
 
     pub fn code_owner(&self, id: usize) -> Option<NodeId> {
@@ -640,27 +641,54 @@ impl SymbolTable {
         Some(depth)
     }
 
+    fn spelled(&self, block: usize) -> impl Iterator<Item = (&str, &Binding)> {
+        self.entry(block)
+            .declared()
+            .map(|(symbol, b)| (self.writes.names.get(symbol), b))
+    }
+
+    pub fn symbol_scopes(&self, block: usize) -> impl Iterator<Item = (&str, Option<Scope>)> {
+        self.spelled(block).map(|(name, b)| (name, b.scope))
+    }
+
+    pub(crate) fn declarations_with_flags(
+        &self,
+        block: usize,
+    ) -> impl Iterator<Item = (&str, u32)> {
+        self.spelled(block).map(|(name, b)| (name, b.flags))
+    }
+
+    pub fn closure_names(&self, block: usize) -> (Vec<Box<str>>, Vec<Box<str>>) {
+        self.entry(block).closure_names(&self.writes.names)
+    }
+
+    pub(crate) fn cells(&self, block: usize) -> BTreeSet<Box<str>> {
+        self.symbol_scopes(block)
+            .filter(|(_, scope)| *scope == Some(Scope::Cell))
+            .map(|(name, _)| name.into())
+            .collect()
+    }
+
+    pub(crate) fn rebinds(&self, block: usize, name: &str) -> bool {
+        self.writes.names.find(name).is_some_and(|symbol| {
+            self.entry(block).flags(symbol) & (DEF_LOCAL | DEF_IMPORT | DEF_GLOBAL | DEF_NONLOCAL)
+                != 0
+        })
+    }
+
     /// Per-block projection, including implicit symbols without bytecode.
     pub fn bindings(&self, block: usize) -> impl Iterator<Item = (&str, NameAccess)> {
-        self.entry(block).names().map(move |name| {
-            let access = self
-                .writes
-                .names
-                .find(name)
-                .and_then(|id| self.resolved[block].get(&id).copied())
-                .unwrap_or(NameAccess::UNRESOLVED);
-            (name, access)
-        })
+        self.spelled(block).map(|(name, b)| (name, b.access))
     }
 
     pub(crate) fn binding_count(&self, node: NodeId) -> Option<u32> {
         let BindingId(owner, symbol) = self.binding_id(node)?;
-        self.entry(owner).counts.get(&symbol).copied()
+        self.entry(owner).count(symbol)
     }
 
     pub fn binding_id(&self, node: NodeId) -> Option<BindingId> {
         let &(block, symbol, _) = self.site(node)?;
-        Some(BindingId(self.resolved[block].get(&symbol)?.owner?, symbol))
+        Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
     }
 
     /// Bindings in the exact order of the PEP 709 save/restore region.
@@ -668,13 +696,19 @@ impl SymbolTable {
         let &block = self.definitions.get(&node)?;
         let entry = self.entry(block);
         entry
-            .iteration_targets()
-            .map(|name| {
-                let symbol = self.writes.names.find(name)?;
-                let cell = matches!(self.resolved[block].get(&symbol)?.storage, Storage::Cell(_));
+            .iteration_targets(&self.writes.names)
+            .map(|(symbol, name)| {
+                let cell = matches!(self.entry(block).access(symbol)?.storage, Storage::Cell(_));
                 Some((BindingId(block, symbol), name, cell))
             })
             .collect()
+    }
+
+    pub(crate) fn class_object_binding(&self, block: usize) -> Option<BindingId> {
+        self.writes
+            .names
+            .find("__class__")
+            .map(|symbol| BindingId(block, symbol))
     }
 
     pub(crate) fn frame_bindings<'a>(
@@ -693,9 +727,9 @@ impl SymbolTable {
             block,
             variables: variables.map(key).collect::<Option<_>>()?,
             cells: cells.map(key).collect::<Option<_>>()?,
-            class_object: key("__class__"),
+            class_object: self.class_object_binding(block),
             type_tuple: self.writes.names.find(TYPE_TUPLE).and_then(|symbol| {
-                Some(BindingId(self.resolved[block].get(&symbol)?.owner?, symbol))
+                Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
             }),
             class_mapping: key(CLASS_MAPPING_CELL),
             format: key(TYPE_FORMAT),
@@ -731,7 +765,7 @@ impl SymbolTable {
                 let mut current = Some(block);
                 while let Some(id) = current {
                     let entry = self.entry(id);
-                    if let Some(access) = self.resolved[id].get(&symbol)
+                    if let Some(access) = entry.access(symbol)
                         && matches!(
                             access.storage,
                             Storage::Cell(_) | Storage::TypeParameterCell(_)
@@ -749,7 +783,11 @@ impl SymbolTable {
     /// An isolated comprehension local needs a host frame home even
     /// when a nested function captures it in a cell.
     pub(crate) fn inline_owner(&self, node: NodeId) -> Option<NodeId> {
-        let owner = self.entry(self.resolve(node).owner?);
+        self.inline_access_owner(self.resolve(node))
+    }
+
+    pub(crate) fn inline_access_owner(&self, access: NameAccess) -> Option<NodeId> {
+        let owner = self.entry(access.owner?);
         owner.comprehension.filter(|_| owner.comp_inlined)
     }
 
@@ -765,7 +803,10 @@ impl SymbolTable {
             return Vec::new();
         };
         let entry = self.entry(index);
-        entry.iteration_targets().map(Box::from).collect()
+        entry
+            .iteration_targets(&self.writes.names)
+            .map(|(_, name)| Box::from(name))
+            .collect()
     }
 
     pub fn occurrences(&self) -> impl Iterator<Item = (NodeId, usize, &str)> {
@@ -779,49 +820,38 @@ impl SymbolTable {
             })
     }
 
-    pub(crate) fn uses(&self, block: usize) -> impl Iterator<Item = (&str, Storage<usize>)> {
-        self.entry(block)
-            .uses(&self.writes.names)
-            .map(move |(name, symbol)| {
-                let access = self.resolved[block]
-                    .get(&symbol)
-                    .copied()
-                    .unwrap_or(NameAccess::UNRESOLVED);
-                (name, access.storage)
-            })
+    pub(crate) fn uses(&self, block: usize) -> impl Iterator<Item = (LexicalName, Storage<usize>)> {
+        self.entry(block).declared().filter_map(|(name, b)| {
+            (b.flags & (USE | DEF_NONLOCAL) != 0 || b.augmented)
+                .then_some((LexicalName(name), b.access.storage))
+        })
     }
 
     fn index_bindings(
-        entries: &[Entry],
-        names: &mut LocalSymbols,
+        entries: &mut [Entry],
+        names: &LocalSymbols,
+        implicit: &Implicit,
         borrowed_homes: &mut HashSet<FrameHome>,
-    ) -> Vec<HashMap<LocalSymbol, NameAccess>> {
-        for implicit in [
-            TYPE_FORMAT,
-            CONDITIONAL_ANNOTATIONS,
-            CLASS_MAPPING_CELL,
-            OUTER_ITERATOR,
-        ] {
-            names.intern_str(implicit);
-        }
-        let mut rows: Vec<HashMap<LocalSymbol, NameAccess>> = Vec::with_capacity(entries.len());
-        for (index, entry) in entries.iter().enumerate() {
+    ) {
+        // A parent is allocated before any of its children.
+        for index in 0..entries.len() {
+            let (parents, rest) = entries.split_at_mut(index);
+            let entry = &mut rest[0];
             let mut frame = index;
-            while entries[frame].comp_inlined {
-                let Some(parent) = entries[frame].parent else {
-                    break;
-                };
+            let mut code = &*entry;
+            while code.comp_inlined {
+                let Some(parent) = code.parent else { break };
                 frame = parent;
+                code = &parents[parent];
             }
-            let code = &entries[frame];
+            let module_frame = code.block == Block::Module;
             if entry.comp_inlined {
-                for target in entry.iteration_targets() {
-                    borrowed_homes.insert(FrameHome(BindingId(frame, names.intern_str(target))));
+                for (target, _) in entry.iteration_targets(names) {
+                    borrowed_homes.insert(FrameHome(BindingId(frame, target)));
                 }
             }
-            let mut row = HashMap::with_capacity(entry.scopes.len());
-            for (name, scope) in &entry.scopes {
-                let symbol = names.intern_str(name);
+            for (&symbol, binding) in &mut entry.symbols {
+                let Some(scope) = binding.scope else { continue };
                 let mut local_owner = index;
                 let storage = match scope {
                     _ if entry.block == Block::Module => Storage::Global,
@@ -838,16 +868,16 @@ impl SymbolTable {
                             let Some(id) = parent else {
                                 break Storage::UnresolvedOwner;
                             };
-                            let p = &entries[id];
+                            let p = &parents[id];
                             if p.block == Block::Class {
-                                if (&**name == "__class__" && p.class_cells.class)
-                                    || (&**name == CLASS_MAPPING_CELL && p.class_cells.namespace)
-                                    || (&**name == CONDITIONAL_ANNOTATIONS
+                                if (symbol == implicit.class && p.class_cells.class)
+                                    || (symbol == implicit.mapping && p.class_cells.namespace)
+                                    || (symbol == implicit.conditional
                                         && p.class_cells.conditional_annotations)
                                 {
                                     break Storage::Cell(id);
                                 }
-                            } else if let Some(&place) = rows[id].get(&symbol) {
+                            } else if let Some(place) = p.access(symbol) {
                                 match place.storage {
                                     Storage::Fast if entry.comp_inlined => {
                                         local_owner = place.owner.unwrap_or(id);
@@ -868,10 +898,10 @@ impl SymbolTable {
                 };
                 let lookup = match storage {
                     Storage::Fast | Storage::UnresolvedOwner => Lookup::Direct,
-                    _ if *scope == Scope::GlobalExplicit => Lookup::Direct,
+                    _ if scope == Scope::GlobalExplicit => Lookup::Direct,
                     _ if entry.block == Block::Class => Lookup::Class,
                     _ if entry.can_see_class_scope => Lookup::ClassMapping,
-                    Storage::Global if code.block == Block::Module => Lookup::Module,
+                    Storage::Global if module_frame => Lookup::Module,
                     _ => Lookup::Direct,
                 };
                 let owner = match storage {
@@ -880,18 +910,13 @@ impl SymbolTable {
                     Storage::Global => Some(Self::TOP),
                     Storage::UnresolvedOwner => None,
                 };
-                row.insert(
-                    symbol,
-                    NameAccess {
-                        storage,
-                        lookup,
-                        owner,
-                    },
-                );
+                binding.access = NameAccess {
+                    storage,
+                    lookup,
+                    owner,
+                };
             }
-            rows.push(row);
         }
-        rows
     }
 
     pub const TOP: usize = 0;
@@ -942,7 +967,7 @@ impl SymbolTable {
             }
             let class = self.entries[index].block == Block::Class;
             let entry = &self.entries[index];
-            let (cells, free) = entry.closure_names();
+            let (cells, free) = self.closure_names(index);
             if class {
                 let class_cells = entry.class_cells;
                 metadata.classes.insert(node, class_cells);
@@ -971,14 +996,14 @@ impl SymbolTable {
                 evaluator_targets
                     .entry(owner)
                     .or_default()
-                    .extend(entry.saved_locals());
+                    .extend(entry.saved_locals().map(|id| self.writes.names.get(id)));
             }
         }
         for (block, entry) in self.entries.iter().enumerate() {
             let Some(expression) = entry.type_expression else {
                 continue;
             };
-            let (mut cellvars, mut freevars) = entry.closure_names();
+            let (mut cellvars, mut freevars) = self.closure_names(block);
             let mut captures = self
                 .capture_ids(block, &self.free_symbols(&freevars))
                 .map(|v| v.into_iter().map(|(k, _)| k).collect::<Vec<_>>());
@@ -1008,12 +1033,9 @@ impl SymbolTable {
                 .flatten()
                 .map(Box::from)
                 .collect();
-            for (name, _) in &entry.symbols {
-                if matches!(
-                    entry.scope(name),
-                    Some(Scope::GlobalExplicit | Scope::GlobalImplicit)
-                ) {
-                    globals.push(name.clone());
+            for (name, scope) in self.symbol_scopes(block) {
+                if matches!(scope, Some(Scope::GlobalExplicit | Scope::GlobalImplicit)) {
+                    globals.push(name.into());
                 }
             }
             cellvars.sort_by_key(|name| {
@@ -1090,17 +1112,16 @@ fn analyze(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
     let mut entries = builder.entries;
     let minor = target.minor();
     let mut free = HashSet::new();
-    let mut global = HashSet::new();
-    let mut type_params = HashSet::new();
+    let implicit = Implicit::admit(&mut builder.writes.names);
+    let mut enclosing = Enclosing::new(builder.writes.names.len());
     analyze_block(
-        &mut builder.writes.names,
+        &builder.writes.names,
+        &implicit,
         &mut entries,
         minor,
         SymbolTable::TOP,
-        None,
+        &mut enclosing,
         &mut free,
-        &mut global,
-        &mut type_params,
         None,
     )
     .map_err(|mut error| {
@@ -1149,10 +1170,13 @@ fn analyze(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         }
     }
     let mut borrowed_homes = HashSet::new();
-    let resolved =
-        SymbolTable::index_bindings(&entries, &mut builder.writes.names, &mut borrowed_homes);
+    SymbolTable::index_bindings(
+        &mut entries,
+        &builder.writes.names,
+        &implicit,
+        &mut borrowed_homes,
+    );
     Ok(SymbolTable {
-        resolved,
         borrowed_homes,
         definitions,
         writes: builder.writes,
@@ -1191,19 +1215,6 @@ fn error<T>(message: impl Into<String>, line: u32) -> Result<T> {
         line,
         kind: SymtableErrorKind::Syntax,
     })
-}
-
-/// `_Py_Mangle`.
-fn mangle(private: Option<&str>, name: &str) -> Option<String> {
-    let private = private?;
-    if !name.starts_with("__") || name.ends_with("__") || name.contains('.') {
-        return None;
-    }
-    let stripped = private.trim_start_matches('_');
-    if stripped.is_empty() {
-        return None;
-    }
-    Some(format!("_{stripped}{name}"))
 }
 
 fn is_docstring(tree: &Tree, body: &[NodeId]) -> bool {
@@ -1378,23 +1389,19 @@ impl<'a> Builder<'a> {
         self.stack.pop();
     }
 
-    /// `_Py_MaybeMangle` against the current entry.
-    fn maybe_mangle(&self, name: &str) -> Box<str> {
-        let cur = self.cur();
-        if let Some(set) = self.entries[cur].mangled_names
-            && !self.mangled[set].contains(name)
+    /// Resolve private names once at collection. Ordinary identifiers borrow
+    /// the syntax spelling until the local interner admits a new name.
+    fn identifier(&mut self, name: &str) -> LocalSymbol {
+        let allowed = self.entries[self.cur()]
+            .mangled_names
+            .is_none_or(|set| self.mangled[set].contains(name));
+        if allowed
+            && let Some(mangled) =
+                crate::canonical::mangle_private_name(self.private.as_deref(), name)
         {
-            return name.into();
+            return self.writes.names.intern(mangled);
         }
-        match mangle(self.private.as_deref(), name) {
-            Some(mangled) => mangled.into(),
-            None => name.into(),
-        }
-    }
-
-    fn lookup(&self, name: &str) -> u32 {
-        let mangled = self.maybe_mangle(name);
-        self.entries[self.cur()].flags(&mangled)
+        self.writes.names.intern_str(name)
     }
 
     /// `__debug__` stores are a symbol-table error from 3.14 (the compiler
@@ -1408,45 +1415,55 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn add_def_ctx(&mut self, name: &str, flag: u32, ctx: Ctx, line: u32) -> Result<()> {
-        if flag & (DEF_PARAM | DEF_LOCAL | DEF_IMPORT) != 0 {
+    fn add_def(&mut self, name: &str, flag: u32, line: u32) -> Result<()> {
+        let symbol = self.identifier(name);
+        self.define(symbol, name, flag, Ctx::Store, line)
+    }
+
+    fn define_at(&mut self, node: NodeId, name: &str, flag: u32, line: u32) -> Result<()> {
+        let symbol = self.record_name(node, name);
+        self.define(symbol, name, flag, Ctx::Store, line)
+    }
+
+    fn define(
+        &mut self,
+        symbol: LocalSymbol,
+        name: &str,
+        flag: u32,
+        ctx: Ctx,
+        line: u32,
+    ) -> Result<()> {
+        if flag & DEF_BOUND != 0 {
             self.check_name(name, ctx, line)?;
         }
-        if flag & DEF_TYPE_PARAM != 0
-            && let Some(set) = self.entries[self.cur()].mangled_names
-        {
-            self.mangled[set].insert(name.into());
-        }
-        let cur = self.cur();
-        self.add_def_helper(name, flag, cur, line)
+        self.add_def_helper(symbol, name, flag, self.cur(), line)
     }
 
-    fn add_def(&mut self, name: &str, flag: u32, line: u32) -> Result<()> {
-        let ctx = if flag == USE { Ctx::Load } else { Ctx::Store };
-        self.add_def_ctx(name, flag, ctx, line)
-    }
-
-    fn add_def_helper(&mut self, name: &str, flag: u32, ste: usize, line: u32) -> Result<()> {
-        let mangled = self.maybe_mangle(name);
+    fn add_def_helper(
+        &mut self,
+        symbol: LocalSymbol,
+        name: &str,
+        flag: u32,
+        ste: usize,
+        line: u32,
+    ) -> Result<()> {
         let entry = &mut self.entries[ste];
-        let mut val = flag;
-        if entry.contains(&mangled) {
-            let old = entry.flags(&mangled);
-            if flag & DEF_PARAM != 0 && old & DEF_PARAM != 0 {
-                let noun = if self.minor >= 15 {
-                    "parameter"
-                } else {
-                    "argument"
-                };
-                return error(
-                    format!("duplicate {noun} '{name}' in function definition"),
-                    line,
-                );
-            }
-            if flag & DEF_TYPE_PARAM != 0 && old & DEF_TYPE_PARAM != 0 {
-                return error(format!("duplicate type parameter '{name}'"), line);
-            }
-            val |= old;
+        let binding = entry.symbols.entry(symbol).or_default();
+        let old = binding.flags;
+        let mut val = flag | old;
+        if flag & DEF_PARAM != 0 && old & DEF_PARAM != 0 {
+            let noun = if self.minor >= 15 {
+                "parameter"
+            } else {
+                "argument"
+            };
+            return error(
+                format!("duplicate {noun} '{name}' in function definition"),
+                line,
+            );
+        }
+        if flag & DEF_TYPE_PARAM != 0 && old & DEF_TYPE_PARAM != 0 {
+            return error(format!("duplicate type parameter '{name}'"), line);
         }
         if entry.comp_iter_target {
             if val & (DEF_GLOBAL | DEF_NONLOCAL) != 0 {
@@ -1459,20 +1476,25 @@ impl<'a> Builder<'a> {
             }
             val |= DEF_COMP_ITER;
         }
-        entry.set_flags(&mangled, val);
+        binding.flags = val;
+        if flag & (DEF_GLOBAL | DEF_NONLOCAL | DEF_BOUND) == 0 {
+            return Ok(());
+        }
+        let mangled = self.writes.names.get(symbol);
         let d = Arc::make_mut(&mut entry.declarations);
         if ste != SymbolTable::TOP && flag & DEF_GLOBAL != 0 {
-            d.globals.insert(mangled.clone());
+            d.globals.insert(mangled.into());
         }
         if flag & DEF_NONLOCAL != 0 {
-            d.nonlocals.insert(mangled.clone());
+            d.nonlocals.insert(mangled.into());
         }
         if flag & DEF_BOUND != 0
             && (ste == SymbolTable::TOP || val & (DEF_GLOBAL | DEF_NONLOCAL) == 0)
         {
-            let symbol = self.writes.names.intern_str(&mangled);
-            *entry.counts.entry(symbol).or_default() += 1;
-            d.bound.insert(mangled.clone());
+            binding.count += 1;
+            if binding.count == 1 {
+                d.bound.insert(mangled.into());
+            }
             if ste == SymbolTable::TOP {
                 self.writes
                     .module
@@ -1482,14 +1504,14 @@ impl<'a> Builder<'a> {
             }
         }
         if ste != SymbolTable::TOP && val & DEF_GLOBAL != 0 && flag & DEF_BOUND != 0 {
-            self.writes
-                .globals
-                .insert(self.writes.names.intern_str(&mangled));
+            self.writes.globals.insert(symbol);
         }
         if flag & DEF_PARAM == 0 && flag & DEF_GLOBAL != 0 {
-            let top = &mut self.entries[SymbolTable::TOP];
-            let old = top.flags(&mangled);
-            top.set_flags(&mangled, old | flag);
+            self.entries[SymbolTable::TOP]
+                .symbols
+                .entry(symbol)
+                .or_default()
+                .flags |= flag;
         }
         Ok(())
     }
@@ -1571,8 +1593,7 @@ impl<'a> Builder<'a> {
                 type_params,
             } => {
                 let module_scope = self.ste().block == Block::Module;
-                self.record_name(id, name);
-                self.add_def(name, DEF_LOCAL, line)?;
+                self.define_at(id, name, DEF_LOCAL, line)?;
                 let Node::Arguments {
                     defaults,
                     kw_defaults,
@@ -1625,8 +1646,7 @@ impl<'a> Builder<'a> {
                 decorator_list,
                 type_params,
             } => {
-                self.record_name(id, name);
-                self.add_def(name, DEF_LOCAL, line)?;
+                self.define_at(id, name, DEF_LOCAL, line)?;
                 self.exprs(decorator_list)?;
                 let saved = self.private.clone();
                 let generic = !type_params.is_empty();
@@ -1715,11 +1735,10 @@ impl<'a> Builder<'a> {
                 simple,
             } => {
                 if let Node::Name { id: name, .. } = self.node(*target) {
-                    self.with_evaluation(value.is_some(), |this| {
-                        this.record_name(*target, name);
-                        Ok(())
+                    let symbol = self.with_evaluation(value.is_some(), |this| {
+                        Ok(this.record_name(*target, name))
                     })?;
-                    let cur = self.lookup(name);
+                    let cur = self.entries[self.cur()].flags(symbol);
                     let at_module = self.cur() == SymbolTable::TOP;
                     if cur & (DEF_GLOBAL | DEF_NONLOCAL) != 0 && !at_module && *simple {
                         let kind = if cur & DEF_GLOBAL != 0 {
@@ -1731,9 +1750,9 @@ impl<'a> Builder<'a> {
                     }
                     let name_line = self.line(*target);
                     if *simple {
-                        self.add_def(name, DEF_ANNOT | DEF_LOCAL, name_line)?;
+                        self.define(symbol, name, DEF_ANNOT | DEF_LOCAL, Ctx::Store, name_line)?;
                     } else if value.is_some() {
-                        self.add_def(name, DEF_LOCAL, name_line)?;
+                        self.define(symbol, name, DEF_LOCAL, Ctx::Store, name_line)?;
                     }
                 } else if value.is_some() {
                     self.expr(*target)?;
@@ -1752,12 +1771,12 @@ impl<'a> Builder<'a> {
                 }
             }
             Node::AugAssign { target, value, .. } => {
-                if let Node::Name { id: name, .. } = self.node(*target) {
-                    let name = self.maybe_mangle(name);
-                    let symbol = self.writes.names.intern_str(&name);
-                    self.ste().augmented.insert(symbol);
-                }
                 self.visit_target_without_attribute_store(*target)?;
+                if let Some((block, symbol, _)) = self.writes.sites[target.index()]
+                    && let Some(binding) = self.entries[block].symbols.get_mut(&symbol)
+                {
+                    binding.augmented = true;
+                }
                 self.expr(*value)?;
             }
             Node::For {
@@ -1827,9 +1846,9 @@ impl<'a> Builder<'a> {
                         this.stmts(body)?;
                         // CPython 3.12 binds the else suite before handlers.
                         let (before_handlers, after_handlers) = if this.minor == 12 {
-                            (orelse.as_slice(), &[][..])
+                            (orelse.as_ref(), &[][..])
                         } else {
-                            (&[][..], orelse.as_slice())
+                            (&[][..], orelse.as_ref())
                         };
                         this.stmts(before_handlers)?;
                         for &handler in handlers {
@@ -1845,8 +1864,7 @@ impl<'a> Builder<'a> {
                                     .clears
                                     .push(handler);
                                 let handler_line = this.line(handler);
-                                this.record_name(handler, name);
-                                this.add_def(name, DEF_LOCAL, handler_line)?;
+                                this.define_at(handler, name, DEF_LOCAL, handler_line)?;
                             }
                             this.stmts(body)?;
                         }
@@ -1900,14 +1918,15 @@ impl<'a> Builder<'a> {
             }
             Node::Global { names } => {
                 for name in names {
-                    let cur = self.lookup(name);
+                    let symbol = self.identifier(name);
+                    let cur = self.entries[self.cur()].flags(symbol);
                     if cur & (DEF_PARAM | DEF_LOCAL | USE | DEF_ANNOT) != 0 {
                         return error(
                             format!("name '{name}' is used prior to global declaration"),
                             line,
                         );
                     }
-                    self.add_def(name, DEF_GLOBAL, line)?;
+                    self.define(symbol, name, DEF_GLOBAL, Ctx::Store, line)?;
                 }
             }
             Node::Nonlocal { names } => {
@@ -1915,14 +1934,15 @@ impl<'a> Builder<'a> {
                     self.first_module_nonlocal = self.tree.position(id);
                 }
                 for name in names {
-                    let cur = self.lookup(name);
+                    let symbol = self.identifier(name);
+                    let cur = self.entries[self.cur()].flags(symbol);
                     if cur & (DEF_PARAM | DEF_LOCAL | USE | DEF_ANNOT) != 0 {
                         return error(
                             format!("name '{name}' is used prior to nonlocal declaration"),
                             line,
                         );
                     }
-                    self.add_def(name, DEF_NONLOCAL, line)?;
+                    self.define(symbol, name, DEF_NONLOCAL, Ctx::Store, line)?;
                 }
             }
             Node::Expr { value } => self.expr(*value)?,
@@ -1987,11 +2007,11 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let store = bound.split('.').next().unwrap_or(bound);
-            self.record_name(alias, store);
-            self.add_def(store, DEF_IMPORT, line)?;
+            let symbol = self.record_name(alias, store);
+            self.define(symbol, store, DEF_IMPORT, Ctx::Store, line)?;
             let module_level = self.cur() == SymbolTable::TOP;
-            if module_level || (from && self.lookup(store) & DEF_GLOBAL != 0) {
-                let bound = self.maybe_mangle(store);
+            if module_level || (from && self.entries[self.cur()].flags(symbol) & DEF_GLOBAL != 0) {
+                let bound = self.writes.names.get(symbol).into();
                 let binding = self.imports.0.entry(bound).or_default();
                 binding.module_level |= module_level;
                 if from && asname.is_some() {
@@ -2046,8 +2066,7 @@ impl<'a> Builder<'a> {
             unreachable!("parameters")
         };
         let line = self.line(arg);
-        self.record_name(arg, name);
-        self.add_def(name, DEF_PARAM, line)
+        self.define_at(arg, name, DEF_PARAM, line)
     }
 
     /// A function's parameter and return annotations.
@@ -2195,8 +2214,10 @@ impl<'a> Builder<'a> {
             } => (name, [None, *default_value]),
             other => unreachable!("not a type parameter: {}", other.kind()),
         };
-        self.record_name(id, name);
-        self.add_def(name, DEF_TYPE_PARAM | DEF_LOCAL, line)?;
+        if let Some(set) = self.entries[self.cur()].mangled_names {
+            self.mangled[set].insert(name.into());
+        }
+        self.define_at(id, name, DEF_TYPE_PARAM | DEF_LOCAL, line)?;
         for expr in bounds.into_iter().flatten() {
             if name == "__classdict__" {
                 return error(
@@ -2230,8 +2251,7 @@ impl<'a> Builder<'a> {
             }
             Node::MatchStar { name } => {
                 if let Some(name) = name {
-                    self.record_name(id, name);
-                    self.add_def(name, DEF_LOCAL, line)?;
+                    self.define_at(id, name, DEF_LOCAL, line)?;
                 }
             }
             Node::MatchMapping {
@@ -2244,8 +2264,7 @@ impl<'a> Builder<'a> {
                     self.pattern(pattern)?;
                 }
                 if let Some(rest) = rest {
-                    self.record_name(id, rest);
-                    self.add_def(rest, DEF_LOCAL, line)?;
+                    self.define_at(id, rest, DEF_LOCAL, line)?;
                 }
             }
             Node::MatchClass {
@@ -2270,8 +2289,7 @@ impl<'a> Builder<'a> {
                     self.pattern(*pattern)?;
                 }
                 if let Some(name) = name {
-                    self.record_name(id, name);
-                    self.add_def(name, DEF_LOCAL, line)?;
+                    self.define_at(id, name, DEF_LOCAL, line)?;
                 }
             }
             other => unreachable!("not a pattern: {}", other.kind()),
@@ -2292,15 +2310,15 @@ impl<'a> Builder<'a> {
         error(message, line)
     }
 
-    fn record_name(&mut self, node: NodeId, name: &str) {
-        let name = self.maybe_mangle(name);
-        let symbol = self.writes.names.intern_str(&name);
+    fn record_name(&mut self, node: NodeId, name: &str) -> LocalSymbol {
+        let symbol = self.identifier(name);
         let evaluation = if self.evaluating {
             Evaluation::Executable
         } else {
             Evaluation::DeclarationOnly
         };
         self.writes.sites[node.index()] = Some((self.cur(), symbol, evaluation));
+        symbol
     }
 
     fn expr(&mut self, id: NodeId) -> Result<()> {
@@ -2314,11 +2332,18 @@ impl<'a> Builder<'a> {
                         line,
                     );
                 }
+                let Node::Name { id: name, ctx } = self.node(*target) else {
+                    unreachable!("assignment expression targets are names")
+                };
+                let symbol = self.record_name(*target, name);
+                let line = self.line(*target);
                 if self.entries[self.cur()].comprehension.is_some() {
-                    self.extend_namedexpr_scope(*target)?;
+                    self.extend_namedexpr_scope(symbol, name, line)?;
                 }
                 self.expr(*value)?;
-                self.expr(*target)?;
+                if !self.entries[self.cur()].in_unevaluated_annotation {
+                    self.define(symbol, name, DEF_LOCAL, *ctx, line)?;
+                }
             }
             Node::BoolOp { values, .. } => self.exprs(values)?,
             Node::BinOp { left, right, .. } => {
@@ -2472,10 +2497,10 @@ impl<'a> Builder<'a> {
                 if *ctx == Ctx::Del {
                     Arc::make_mut(&mut self.ste().declarations).clears.push(id);
                 }
-                self.record_name(id, name);
+                let symbol = self.record_name(id, name);
                 if !self.entries[self.cur()].in_unevaluated_annotation {
                     let flag = if *ctx == Ctx::Load { USE } else { DEF_LOCAL };
-                    self.add_def_ctx(name, flag, *ctx, line)?;
+                    self.define(symbol, name, flag, *ctx, line)?;
                     if *ctx == Ctx::Load
                         && self.entries[self.cur()].is_function_like()
                         && &**name == "super"
@@ -2490,16 +2515,11 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn extend_namedexpr_scope(&mut self, target: NodeId) -> Result<()> {
-        let Node::Name { id: name, .. } = self.node(target) else {
-            unreachable!("assignment expression targets are names")
-        };
-        let line = self.line(target);
+    fn extend_namedexpr_scope(&mut self, symbol: LocalSymbol, name: &str, line: u32) -> Result<()> {
         for depth in (0..self.stack.len()).rev() {
             let ste = self.stack[depth];
-            let mangled = self.maybe_mangle(name);
             if self.entries[ste].comprehension.is_some() {
-                let flags = self.entries[ste].flags(&mangled);
+                let flags = self.entries[ste].flags(symbol);
                 if flags & DEF_COMP_ITER != 0 && flags & DEF_LOCAL != 0 {
                     return error(
                         format!(
@@ -2514,7 +2534,6 @@ impl<'a> Builder<'a> {
                 Block::Function | Block::Module => {
                     let module = self.entries[ste].block == Block::Module;
                     if module {
-                        let symbol = self.writes.names.intern_str(&mangled);
                         self.writes
                             .module
                             .entry(self.statement)
@@ -2522,12 +2541,19 @@ impl<'a> Builder<'a> {
                             .push(symbol);
                         Arc::make_mut(&mut self.entries[ste].declarations)
                             .bound
-                            .insert(mangled.clone());
-                        *self.entries[ste].counts.entry(symbol).or_default() += 1;
+                            .insert(self.writes.names.get(symbol).into());
+                        self.entries[ste].symbols.entry(symbol).or_default().count += 1;
                     }
-                    let global = module || self.entries[ste].flags(&mangled) & DEF_GLOBAL != 0;
-                    self.add_def(name, if global { DEF_GLOBAL } else { DEF_NONLOCAL }, line)?;
+                    let global = module || self.entries[ste].flags(symbol) & DEF_GLOBAL != 0;
+                    self.define(
+                        symbol,
+                        name,
+                        if global { DEF_GLOBAL } else { DEF_NONLOCAL },
+                        Ctx::Store,
+                        line,
+                    )?;
                     return self.add_def_helper(
+                        symbol,
                         name,
                         if module { DEF_GLOBAL } else { DEF_LOCAL },
                         ste,
@@ -2643,236 +2669,254 @@ impl<'a> Builder<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Admit the implicit frame names before indexing lexical state. All later
+/// passes borrow the same immutable symbol domain.
+struct Implicit {
+    class: LocalSymbol,
+    mapping: LocalSymbol,
+    conditional: LocalSymbol,
+}
+
+impl Implicit {
+    fn admit(names: &mut LocalSymbols) -> Self {
+        names.intern_str(TYPE_FORMAT);
+        names.intern_str(OUTER_ITERATOR);
+        Self {
+            class: LocalSymbol::from_catalog(sym::DUNDER_CLASS),
+            mapping: names.intern_str(CLASS_MAPPING_CELL),
+            conditional: names.intern_str(CONDITIONAL_ANNOTATIONS),
+        }
+    }
+
+    fn hidden_in_class(&self, symbol: LocalSymbol, minor: u8) -> bool {
+        symbol == self.class
+            || (minor >= 13 && symbol == self.mapping)
+            || (minor >= 14 && symbol == self.conditional)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Inherited {
+    bound: bool,
+    type_parameter: bool,
+}
+
+/// A child borrows the enclosing environment. Entering a block costs only
+/// its changes, even when thousands of siblings share a large parent.
+struct Enclosing {
+    facts: Vec<Inherited>,
+    undo: Vec<(LocalSymbol, Inherited)>,
+}
+
+impl Enclosing {
+    fn new(symbols: usize) -> Self {
+        Self {
+            facts: vec![Inherited::default(); symbols],
+            undo: Vec::new(),
+        }
+    }
+
+    fn get(&self, symbol: LocalSymbol) -> Inherited {
+        self.facts[symbol.index()]
+    }
+
+    fn set(&mut self, symbol: LocalSymbol, next: Inherited) {
+        let slot = &mut self.facts[symbol.index()];
+        if *slot != next {
+            self.undo.push((symbol, *slot));
+            *slot = next;
+        }
+    }
+
+    fn enter(&mut self, entry: &Entry, implicit: &Implicit, minor: u8) -> usize {
+        let mark = self.undo.len();
+        if entry.children.is_empty() {
+            return mark;
+        }
+        let class = entry.block == Block::Class;
+        for (symbol, b) in entry.declared() {
+            let mut fact = self.get(symbol);
+            if b.flags & DEF_GLOBAL != 0 {
+                // A class body cannot hide an enclosing cell from its methods.
+                if !class {
+                    fact.bound = false;
+                }
+            } else if b.scope == Some(Scope::Local) {
+                fact.bound |= entry.is_function_like();
+                fact.type_parameter = b.flags & DEF_TYPE_PARAM != 0;
+            } else {
+                continue;
+            }
+            self.set(symbol, fact);
+        }
+        if class {
+            for symbol in [implicit.class, implicit.mapping]
+                .into_iter()
+                .chain((minor >= 14).then_some(implicit.conditional))
+            {
+                self.set(
+                    symbol,
+                    Inherited {
+                        bound: true,
+                        ..self.get(symbol)
+                    },
+                );
+            }
+        }
+        mark
+    }
+
+    fn leave(&mut self, mark: usize) {
+        for (symbol, prior) in self.undo.drain(mark..).rev() {
+            self.facts[symbol.index()] = prior;
+        }
+    }
+}
+
 fn analyze_name(
+    names: &LocalSymbols,
     symbol: LocalSymbol,
-    scopes: &mut HashMap<Box<str>, Scope>,
-    name: &str,
     flags: u32,
-    bound: Option<&HashSet<LocalSymbol>>,
-    local: &mut HashSet<LocalSymbol>,
-    free: &mut HashSet<LocalSymbol>,
-    global: &mut HashSet<LocalSymbol>,
-    type_params: &mut HashSet<LocalSymbol>,
-    class_entry: Option<&Entry>,
-    bound_discard: &mut Vec<LocalSymbol>,
-) -> Result<()> {
+    enclosing: Option<Inherited>,
+    class_flags: u32,
+) -> Result<Scope> {
     if flags & DEF_GLOBAL != 0 {
         if flags & DEF_NONLOCAL != 0 {
-            return error(format!("name '{name}' is nonlocal and global"), 0);
+            return error(
+                format!("name '{}' is nonlocal and global", names.get(symbol)),
+                0,
+            );
         }
-        scopes.insert(name.into(), Scope::GlobalExplicit);
-        global.insert(symbol);
-        if bound.is_some() {
-            bound_discard.push(symbol);
-        }
-        return Ok(());
+        return Ok(Scope::GlobalExplicit);
     }
     if flags & DEF_NONLOCAL != 0 {
-        let Some(bound) = bound else {
+        let Some(fact) = enclosing else {
             return Err(SymtableError {
                 message: "nonlocal declaration not allowed at module level".into(),
                 line: 0,
                 kind: SymtableErrorKind::ModuleScopeNonlocal { column: 0 },
             });
         };
-        if !bound.contains(&symbol) {
-            return error(format!("no binding for nonlocal '{name}' found"), 0);
-        }
-        if type_params.contains(&symbol) {
+        if !fact.bound {
             return error(
-                format!("nonlocal binding not allowed for type parameter '{name}'"),
+                format!("no binding for nonlocal '{}' found", names.get(symbol)),
                 0,
             );
         }
-        scopes.insert(name.into(), Scope::Free);
-        free.insert(symbol);
-        return Ok(());
+        if fact.type_parameter {
+            return error(
+                format!(
+                    "nonlocal binding not allowed for type parameter '{}'",
+                    names.get(symbol)
+                ),
+                0,
+            );
+        }
+        return Ok(Scope::Free);
     }
     if flags & DEF_BOUND != 0 {
-        scopes.insert(name.into(), Scope::Local);
-        local.insert(symbol);
-        global.remove(&symbol);
-        if flags & DEF_TYPE_PARAM != 0 {
-            type_params.insert(symbol);
-        } else {
-            type_params.remove(&symbol);
-        }
-        return Ok(());
+        return Ok(Scope::Local);
     }
-    if let Some(class_entry) = class_entry {
-        let class_flags = class_entry.flags(name);
-        if class_flags & DEF_GLOBAL != 0 {
-            scopes.insert(name.into(), Scope::GlobalExplicit);
-            return Ok(());
-        } else if class_flags & DEF_BOUND != 0 && class_flags & DEF_NONLOCAL == 0 {
-            scopes.insert(name.into(), Scope::GlobalImplicit);
-            return Ok(());
-        }
+    if class_flags & DEF_GLOBAL != 0 {
+        return Ok(Scope::GlobalExplicit);
     }
-    if let Some(bound) = bound
-        && bound.contains(&symbol)
-    {
-        scopes.insert(name.into(), Scope::Free);
-        free.insert(symbol);
-        return Ok(());
+    if class_flags & DEF_BOUND != 0 && class_flags & DEF_NONLOCAL == 0 {
+        return Ok(Scope::GlobalImplicit);
     }
-    scopes.insert(name.into(), Scope::GlobalImplicit);
-    Ok(())
+    if enclosing.is_some_and(|fact| fact.bound) {
+        return Ok(Scope::Free);
+    }
+    Ok(Scope::GlobalImplicit)
 }
 
-fn is_free_in_any_child(entries: &[Entry], entry: usize, name: &str) -> bool {
-    entries[entry]
-        .children
-        .iter()
-        .any(|&child| entries[child].scopes.get(name) == Some(&Scope::Free))
-}
-
-#[allow(clippy::too_many_arguments)]
 fn inline_comprehension(
-    names: &mut LocalSymbols,
+    implicit: &Implicit,
     entries: &mut [Entry],
     minor: u8,
     ste: usize,
     comp: usize,
-    scopes: &mut HashMap<Box<str>, Scope>,
     comp_free: &mut HashSet<LocalSymbol>,
-    inlined_cells: &mut HashSet<LocalSymbol>,
 ) {
-    let dunders: &[&str] = match minor {
-        12 => &["__class__"],
-        13 => &["__class__", "__classdict__"],
-        _ => &["__class__", "__classdict__", CONDITIONAL_ANNOTATIONS],
-    };
-    let mut removed: Vec<&str> = Vec::new();
-    let symbols: Vec<(Box<str>, u32)> = entries[comp].symbols.clone();
-    let class_parent = entries[ste].block == Block::Class;
-    for (name, comp_flags) in symbols {
-        if comp_flags & DEF_PARAM != 0 {
+    let (parents, rest) = entries.split_at_mut(comp);
+    let parent = &mut parents[ste];
+    let (child, descendants) = rest.split_first_mut().expect("comprehension block");
+    let class = parent.block == Block::Class;
+    for (&symbol, binding) in &mut child.symbols {
+        let flags = binding.flags;
+        if flags & DEF_PARAM != 0 || binding.hidden {
             continue;
         }
-        let symbol = names.intern_str(&name);
-        let mut scope = entries[comp]
-            .scopes
-            .get(&name)
-            .copied()
-            .unwrap_or(Scope::GlobalImplicit);
-        if scope == Scope::Cell || comp_flags & DEF_COMP_CELL != 0 {
-            inlined_cells.insert(symbol);
-        }
-        let existing = entries[ste]
-            .contains(&name)
-            .then(|| entries[ste].flags(&name));
-        if scope == Scope::Free && class_parent && dunders.contains(&&*name) {
-            scope = Scope::GlobalImplicit;
-            entries[comp].scopes.insert(name.clone(), scope);
-            if minor < 14 || !is_free_in_any_child(entries, comp, &name) {
+        let captured = || {
+            child.children.iter().any(|&id| {
+                descendants[id - comp - 1]
+                    .symbols
+                    .get(&symbol)
+                    .is_some_and(|b| b.scope == Some(Scope::Free))
+            })
+        };
+        if binding.scope == Some(Scope::Free) && class && implicit.hidden_in_class(symbol, minor) {
+            binding.scope = Some(Scope::GlobalImplicit);
+            binding.hidden = true;
+            if minor < 14 || !captured() {
                 comp_free.remove(&symbol);
             }
-            removed.push(
-                dunders
-                    .iter()
-                    .find(|d| **d == &*name)
-                    .copied()
-                    .unwrap_or(""),
-            );
         }
-        match existing {
-            None => {
-                entries[ste].set_flags(&name, comp_flags);
-                scopes.insert(name.clone(), scope);
+        let outer = parent.symbols.entry(symbol).or_default();
+        if outer.scope.is_none() {
+            outer.flags = flags;
+            outer.scope = binding.scope;
+        } else if !class {
+            if minor >= 14 && binding.scope == Some(Scope::Free) {
+                outer.flags |= flags & USE;
             }
-            Some(flags) => {
-                if minor >= 14
-                    && scope == Scope::Free
-                    && !class_parent
-                    && comp_flags & USE != 0
-                    && flags & USE == 0
-                {
-                    entries[ste].set_flags(&name, flags | USE);
-                }
-                if flags & DEF_BOUND != 0
-                    && !class_parent
-                    && !is_free_in_any_child(entries, comp, &name)
-                {
-                    comp_free.remove(&symbol);
-                }
+            if outer.flags & DEF_BOUND != 0 && !captured() {
+                comp_free.remove(&symbol);
             }
         }
+        if binding.scope == Some(Scope::Cell) || flags & DEF_COMP_CELL != 0 {
+            outer.flags |= DEF_COMP_CELL;
+        }
     }
-    for name in removed {
-        entries[comp].remove(name);
-    }
+    child.comp_inlined = true;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn analyze_block(
-    names: &mut LocalSymbols,
-    entries: &mut Vec<Entry>,
+    names: &LocalSymbols,
+    implicit: &Implicit,
+    entries: &mut [Entry],
     minor: u8,
     ste: usize,
-    mut bound: Option<&mut HashSet<LocalSymbol>>,
+    enclosing: &mut Enclosing,
     free: &mut HashSet<LocalSymbol>,
-    global: &mut HashSet<LocalSymbol>,
-    type_params: &mut HashSet<LocalSymbol>,
     class_entry: Option<usize>,
 ) -> Result<()> {
-    let mut local: HashSet<LocalSymbol> = HashSet::new();
-    let mut scopes: HashMap<Box<str>, Scope> = HashMap::new();
-    let mut newglobal: HashSet<LocalSymbol> = HashSet::new();
-    let mut newfree: HashSet<LocalSymbol> = HashSet::new();
-    let mut newbound: HashSet<LocalSymbol> = HashSet::new();
-    let mut inlined_cells: HashSet<LocalSymbol> = HashSet::new();
-    let block = entries[ste].block;
-    if block == Block::Class {
-        newglobal.extend(global.iter().cloned());
-        if let Some(bound) = bound.as_deref() {
-            newbound.extend(bound.iter().cloned());
+    let (parents, rest) = entries.split_at_mut(ste);
+    let entry = &mut rest[0];
+    let block = entry.block;
+    let parent_sees_class = entry.can_see_class_scope;
+    let class = class_entry.map(|i| &parents[i]);
+    for (&symbol, binding) in &mut entry.symbols {
+        let scope = analyze_name(
+            names,
+            symbol,
+            binding.flags,
+            (ste != SymbolTable::TOP).then(|| enclosing.get(symbol)),
+            class.map_or(0, |class| class.flags(symbol)),
+        )?;
+        if scope == Scope::Free {
+            free.insert(symbol);
         }
+        binding.scope = Some(scope);
     }
-    {
-        let symbols = &entries[ste].symbols;
-        let mut discards = Vec::new();
-        for (name, flags) in symbols {
-            let class = class_entry.map(|id| &entries[id]);
-            analyze_name(
-                names.intern_str(name),
-                &mut scopes,
-                name,
-                *flags,
-                bound.as_deref(),
-                &mut local,
-                free,
-                global,
-                type_params,
-                class,
-                &mut discards,
-            )?;
-            if let Some(bound) = bound.as_deref_mut() {
-                for name in discards.drain(..) {
-                    bound.remove(&name);
-                }
-            }
-        }
-    }
-    if block != Block::Class {
-        if entries[ste].is_function_like() {
-            newbound.extend(local.iter().cloned());
-        }
-        if let Some(bound) = bound.as_deref() {
-            newbound.extend(bound.iter().cloned());
-        }
-        newglobal.extend(global.iter().cloned());
-    } else {
-        newbound.insert(names.intern_str("__class__"));
-        newbound.insert(names.intern_str("__classdict__"));
-        if minor >= 14 {
-            newbound.insert(names.intern_str(CONDITIONAL_ANNOTATIONS));
-        }
-    }
-    let children = entries[ste].children.clone();
-    let parent_sees_class = entries[ste].can_see_class_scope;
-    for &child in &children {
+
+    let mark = enclosing.enter(entry, implicit, minor);
+    let mut newfree = HashSet::new();
+    // Only inlining can retract a child's captures. All other children
+    // contribute directly to the parent's union.
+    let children = std::mem::take(&mut entry.children);
+    let mut spliced = None;
+    for (at, &child) in children.iter().enumerate() {
         let new_class_entry = if entries[child].can_see_class_scope {
             if block == Block::Class {
                 Some(ste)
@@ -2885,94 +2929,73 @@ fn analyze_block(
         let inline = entries[child].comprehension.is_some()
             && !entries[child].generator
             && (minor == 12 || !parent_sees_class);
-        let mut child_bound = newbound.clone();
-        let mut child_free = HashSet::new();
-        let mut child_global = newglobal.clone();
-        let mut child_type_params = type_params.clone();
+        // Consume this set with the child. Draining and reusing it would
+        // scan the largest sibling's capacity for every small comprehension.
+        let mut inline_free = HashSet::new();
         analyze_block(
             names,
+            implicit,
             entries,
             minor,
             child,
-            Some(&mut child_bound),
-            &mut child_free,
-            &mut child_global,
-            &mut child_type_params,
+            enclosing,
+            if inline {
+                &mut inline_free
+            } else {
+                &mut newfree
+            },
             new_class_entry,
         )?;
         if inline {
-            inline_comprehension(
-                names,
-                entries,
-                minor,
-                ste,
-                child,
-                &mut scopes,
-                &mut child_free,
-                &mut inlined_cells,
-            );
-            entries[child].comp_inlined = true;
-        }
-        newfree.extend(child_free);
-    }
-    let mut spliced = Vec::new();
-    for &child in &children {
-        if entries[child].comp_inlined {
-            spliced.extend(entries[child].children.iter().copied());
-        } else {
-            spliced.push(child);
+            inline_comprehension(implicit, entries, minor, ste, child, &mut inline_free);
+            newfree.extend(inline_free);
+            spliced
+                .get_or_insert_with(|| children[..at].to_vec())
+                .extend_from_slice(&entries[child].children);
+        } else if let Some(ref mut result) = spliced {
+            result.push(child);
         }
     }
-    entries[ste].children = spliced;
-    if entries[ste].is_function_like() {
-        // analyze_cells
-        for (name, scope) in scopes.iter_mut() {
-            let symbol = names.intern_str(name);
-            if *scope == Scope::Local
-                && (newfree.contains(&symbol) || inlined_cells.contains(&symbol))
+    enclosing.leave(mark);
+    let entry = &mut entries[ste];
+    entry.children = spliced.unwrap_or(children);
+    if entry.is_function_like() {
+        for (&symbol, binding) in &mut entry.symbols {
+            if binding.scope == Some(Scope::Local)
+                && (newfree.remove(&symbol) || binding.flags & DEF_COMP_CELL != 0)
             {
-                *scope = Scope::Cell;
-                newfree.remove(&symbol);
+                binding.scope = Some(Scope::Cell);
             }
         }
     } else if block == Block::Class {
-        let captures_conditional_annotations =
-            newfree.remove(&names.intern_str(CONDITIONAL_ANNOTATIONS));
-        entries[ste].class_cells = ClassCells {
-            class: newfree.remove(&names.intern_str("__class__")),
-            namespace: newfree.remove(&names.intern_str("__classdict__")),
-            conditional_annotations: entries[ste].has_conditional_annotations
-                || captures_conditional_annotations,
+        let conditional = newfree.remove(&implicit.conditional);
+        entry.class_cells = ClassCells {
+            class: newfree.remove(&implicit.class),
+            namespace: newfree.remove(&implicit.mapping),
+            conditional_annotations: entry.has_conditional_annotations || conditional,
         };
     }
-    // update_symbols
-    let classflag = block == Block::Class || entries[ste].can_see_class_scope;
-    let entry = &mut entries[ste];
-    for index in 0..entry.symbols.len() {
-        let name = entry.symbols[index].0.clone();
-        if inlined_cells.contains(&names.intern_str(&name)) {
-            entry.symbols[index].1 |= DEF_COMP_CELL;
-        }
-        let scope = scopes.get(&name).copied().unwrap_or(Scope::GlobalImplicit);
-        entry.scopes.insert(name, scope);
-    }
-    let mut free_names: Vec<Box<str>> = newfree.iter().map(|&id| names.get(id).into()).collect();
-    free_names.sort();
-    for name in free_names {
-        if entry.contains(&name) {
+    let classflag = block == Block::Class || parent_sees_class;
+    // Sort only new closure slots. Existing declarations keep their order.
+    let mut free_names = Vec::new();
+    for &symbol in &newfree {
+        if let Some(binding) = entry.symbols.get_mut(&symbol) {
             if classflag {
-                let flags = entry.flags(&name);
-                entry.set_flags(&name, flags | DEF_FREE_CLASS);
+                binding.flags |= DEF_FREE_CLASS;
             }
-            continue;
+        } else if ste == SymbolTable::TOP || enclosing.get(symbol).bound {
+            free_names.push(symbol);
         }
-        if let Some(bound) = bound.as_deref()
-            && !bound.contains(&names.intern_str(&name))
-        {
-            continue;
-        }
-        entry.set_flags(&name, 0);
-        entry.scopes.insert(name, Scope::Free);
+    }
+    free_names.sort_unstable_by_key(|&symbol| names.get(symbol));
+    for symbol in free_names {
+        entry.symbols.insert(
+            symbol,
+            Binding {
+                scope: Some(Scope::Free),
+                ..Binding::default()
+            },
+        );
     }
     free.extend(newfree);
     Ok(())

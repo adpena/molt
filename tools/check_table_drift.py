@@ -44,7 +44,7 @@ from molt import target_python_policy  # noqa: E402
 
 # --- Source paths ---------------------------------------------------------
 FRONTEND_TYPES_PY = ROOT / "src" / "molt" / "frontend" / "_types.py"
-STDLIB_UNION_PY = ROOT / "tools" / "stdlib_module_union.py"
+STDLIB_UNION_JSON = ROOT / "tools" / "stdlib_module_union.json"
 GEN_STDLIB_UNION_PY = ROOT / "tools" / "gen_stdlib_module_union.py"
 # CPython-ABI PyModuleDef_Slot token headers (two ABI homes: inline + standalone lib).
 CPYTHON_ABI_HEADER = ROOT / "include" / "molt" / "Python.h"
@@ -171,7 +171,7 @@ def check_target_python_versions() -> CategoryResult:
         "target-python",
         "#4 supported target-Python versions (cli authority <-> stdlib-union baseline <-> generator)",
     )
-    union_text = _read(STDLIB_UNION_PY)
+    union_text = _read(STDLIB_UNION_JSON)
     gen_text = _read(GEN_STDLIB_UNION_PY)
     if not union_text or not gen_text:
         result.items.append(
@@ -190,16 +190,16 @@ def check_target_python_versions() -> CategoryResult:
         )
     )
 
-    baseline = _literal_tuple_of_str(
-        _parse_python_assign(union_text, "BASELINE_PYTHON_VERSIONS")
-    )
+    try:
+        data = json.loads(union_text)
+    except ValueError:
+        data = None
+    baseline = data.get("versions") if isinstance(data, dict) else None
     result.items.append(
         CheckItem(
             "stdlib-union-baseline",
-            baseline is not None and tuple(baseline) == authority_versions,
-            f"BASELINE_PYTHON_VERSIONS={baseline} vs authority {authority_versions}"
-            if baseline is not None
-            else "could not parse BASELINE_PYTHON_VERSIONS",
+            baseline == list(authority_versions),
+            f"stdlib union versions={baseline!r} vs authority {authority_versions}",
         )
     )
 

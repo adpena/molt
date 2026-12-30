@@ -39,12 +39,23 @@ pub(super) enum NamespaceView {
     /// A view, an iterator, a pair or a copy with entries inside.
     Contents,
 }
+
+/// A reference travels through ordinary forward edges as one candidate.
+/// Its members stay on the write row, including writes that arrive later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Contribution {
+    Concrete(Origin),
+    Registry,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Value {
     Source(ModuleId, SourceKey),
     Registry(crate::symbol::Symbol),
     RegistryRead,
     RegistryWrite,
+    RegistryReaders,
+    RegistryProjection(crate::symbol::Symbol),
     Returned(Callable),
     Callee(usize),
     /// Only the incoming origins are common. Each invocation remains
@@ -120,7 +131,8 @@ struct Row {
 #[derive(Default)]
 pub(super) struct CallableFlow {
     values: IndexMap<Value, Row>,
-    origins: IndexSet<Origin>,
+    origins: IndexSet<Contribution>,
+    registry: Option<OriginId>,
     uses: IndexSet<Use>,
     // Forward targets are resolved once, at edge insertion.
     forwards: Vec<Option<RowId>>,
@@ -149,8 +161,22 @@ impl CallableFlow {
     }
 
     pub(super) fn produce(&mut self, value: Value, origin: Origin) {
+        let origin = OriginId(index(
+            self.origins.insert_full(Contribution::Concrete(origin)).0,
+        ));
+        self.insert(value, origin);
+    }
+
+    pub(super) fn connect_registry(&mut self) {
+        if self.registry.is_none() {
+            let id = OriginId(index(self.origins.insert_full(Contribution::Registry).0));
+            self.registry = Some(id);
+            self.insert(Value::RegistryReaders, id);
+        }
+    }
+
+    fn insert(&mut self, value: Value, origin: OriginId) {
         let id = self.row(value);
-        let origin = OriginId(index(self.origins.insert_full(origin).0));
         let row = &mut self.values[id.0 as usize];
         if row.inputs.publish(origin) && !std::mem::replace(&mut row.queued, true) {
             self.queue.push_back(id);
@@ -175,11 +201,26 @@ impl CallableFlow {
     }
 
     pub(super) fn candidates(&self, value: Value) -> impl Iterator<Item = &Origin> {
-        self.values
-            .get(&value)
+        let local = self.values.get(&value);
+        let writes = local
+            .filter(|row| {
+                value != Value::RegistryWrite
+                    && self.registry.is_some_and(|id| row.inputs.contains(id))
+            })
+            .and_then(|row| Some((row, self.values.get(&Value::RegistryWrite)?)));
+        local
             .into_iter()
             .flat_map(|r| r.inputs.candidates())
-            .map(|id| &self.origins[id.0 as usize])
+            .chain(writes.into_iter().flat_map(|(row, writes)| {
+                writes
+                    .inputs
+                    .candidates()
+                    .filter(move |id| !row.inputs.contains(**id))
+            }))
+            .filter_map(|id| match &self.origins[id.0 as usize] {
+                Contribution::Concrete(origin) => Some(origin),
+                Contribution::Registry => None,
+            })
     }
     /// A callable instance may also occupy the callee slot.
     pub(super) fn sole_callee(&self, callee: Value, target: Callable) -> bool {
@@ -230,7 +271,7 @@ impl CallableFlow {
 
     /// Finish the forward closure before exposing a terminal to the caller.
     /// Effects can add either input; those arrivals start the next wave.
-    pub(super) fn next_effect(&mut self) -> Option<(Origin, Use)> {
+    pub(super) fn next_effect(&mut self) -> Option<(Contribution, Use)> {
         let mut runs = Vec::new();
         loop {
             while let Some(delivery) = self.effects.front_mut() {
@@ -243,13 +284,25 @@ impl CallableFlow {
                     .candidate(offset as usize);
                 let origin = self.origins[id.0 as usize];
                 let usage = self.uses[delivery.usage.0 as usize];
-                let reads = match usage {
-                    Use::InstanceLoss(_) => matches!(origin, Origin::Instance(_)),
-                    Use::Element(_) | Use::Copied => matches!(origin, Origin::Namespace(_)),
-                    _ => true,
-                };
-                if reads {
-                    return Some((origin, usage));
+                match origin {
+                    // A read stored back into the registry closes a cycle. Only
+                    // the concrete members of that row may leave it again.
+                    Contribution::Registry
+                        if self.values.get_index_of(&Value::RegistryWrite)
+                            == Some(delivery.row.0 as usize) =>
+                    {
+                        continue;
+                    }
+                    Contribution::Concrete(o)
+                        if match usage {
+                            Use::InstanceLoss(_) => !matches!(o, Origin::Instance(_)),
+                            Use::Element(_) | Use::Copied => !matches!(o, Origin::Namespace(_)),
+                            _ => false,
+                        } =>
+                    {
+                        continue;
+                    }
+                    _ => return Some((origin, usage)),
                 }
             }
             if self.queue.is_empty() {
@@ -291,6 +344,48 @@ impl CallableFlow {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SourceKind;
+
+    #[test]
+    fn cyclic_registry_reads_preserve_singleton_proofs_until_a_distinct_writer_arrives() {
+        let key = SourceKey {
+            line: 1,
+            col: 0,
+            end_line: 1,
+            end_col: 1,
+            kind: SourceKind::FunctionDef,
+        };
+        let a = (ModuleId(1), key);
+        let b = (ModuleId(2), key);
+        let local = Value::Source(ModuleId(3), key);
+        let reader = Value::Source(ModuleId(4), key);
+        for direct_first in [true, false] {
+            let mut flow = CallableFlow::default();
+            flow.register(Value::RegistryReaders, Use::Forward(reader));
+            flow.register(reader, Use::Forward(Value::RegistryWrite));
+            flow.register(local, Use::Forward(reader));
+            if direct_first {
+                flow.publish(local, a);
+            }
+            flow.connect_registry();
+            assert_eq!(flow.next_effect(), None);
+            if !direct_first {
+                assert_eq!(flow.candidates(reader).count(), 0);
+                flow.publish(local, a);
+            }
+            assert_eq!(flow.next_effect(), None);
+            assert!(flow.sole_callee(reader, a));
+            flow.publish(Value::RegistryWrite, b);
+            assert!(!flow.sole_callee(reader, a));
+            assert!(flow.sole_callee(local, a));
+            assert!(flow.origins(reader).copied().eq([a, b]));
         }
     }
 }

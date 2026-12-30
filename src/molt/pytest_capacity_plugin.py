@@ -46,6 +46,7 @@ import math
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -61,6 +62,14 @@ if TYPE_CHECKING:
     from xdist.workermanage import WorkerController
 
 _GIB = 1024**3
+
+# Only facts fixed for the life of a proof cell. Runtime probes stay skipif.
+_HOSTS = {
+    "posix": os.name == "posix",
+    "windows": os.name == "nt",
+    "non_windows": os.name != "nt",
+    "darwin": sys.platform == "darwin",
+}
 
 LONG_POLE_MARKER = "long_pole"
 # xdist keeps two tests queued on each worker, the running one and the next.
@@ -299,6 +308,9 @@ def _load_scheduled(config: pytest.Config) -> bool:
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
+        "markers", f"host(name, reason): requires one of {', '.join(_HOSTS)}"
+    )
+    config.addinivalue_line(
         "markers",
         f"{LONG_POLE_MARKER}: a test that takes far longer than most (measured "
         "10 s or more); xdist load scheduling starts it first",
@@ -321,6 +333,28 @@ def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
     _select_nodes(config, items)
+    # Resolve before replay inventory, including on workers. Keep the literal
+    # pytest mark so isolated body edits remain selectable by the test graph.
+    for item in items:
+        if "host" not in item.keywords:
+            continue
+        marks = list(item.iter_markers("host"))
+        if not marks:
+            continue
+        mark = marks[0]
+        if (
+            len(marks) != 1
+            or mark.kwargs
+            or len(mark.args) != 2
+            or not all(isinstance(arg, str) for arg in mark.args)
+            or mark.args[0] not in _HOSTS
+        ):
+            raise pytest.UsageError(
+                f"{item.nodeid}: expected one @pytest.mark.host(name, reason) with name in {tuple(_HOSTS)}"
+            )
+        name, reason = mark.args
+        if not _HOSTS[name]:
+            item.add_marker(pytest.mark.skip(reason=reason), append=False)
     inventory = config.getoption("molt_replay_inventory")
     part = config.getoption("molt_replay_part")
     still_open = config.getoption("molt_replay_open")

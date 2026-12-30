@@ -47,11 +47,5 @@ pub(super) fn emit_native_target(
         },
     )?;
 
-    let emitted =
-        compile_native_application_artifact_to_path(ir, Path::new(output_file), compile_options)?;
-    Ok(crate::backend_process::origin::EmittedArtifact {
-        output: emitted.output,
-        codegen: emitted.codegen,
-        late_tir: emitted.late_tir,
-    })
+    compile_native_application_artifact_to_path(ir, Path::new(output_file), compile_options)
 }

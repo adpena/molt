@@ -44,7 +44,12 @@ ty_module_resolver = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b
 ty_vendored = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9", optional = true }
 salsa = { version = "0.28.5", default-features = false, features = ["macros", "inventory"], optional = true }
 
+[[example]]
+name = "value_flow"
+required-features = ["filesystem"]
+
 [dev-dependencies]
+molt-python-codec = { path = "../molt-python-codec" }
 tempfile = "3"
 
 [lints]

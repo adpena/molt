@@ -1,0 +1,483 @@
+//! What an operation gives: never nothing without a proof.
+//!
+//! A value has three levels: no object, a set, and `STAR`. A transfer of a
+//! reached operation says which value it gave to, or why the operation
+//! raises. A transfer that says neither gives `STAR` ([`Solver::apply`]).
+//! After the fixed point one check reads each live operation again, without
+//! the transfers: a result with no object needs a proof from the final state.
+
+use super::{Derived, Kind, Known, Module, Operator, Solver, SourceId, package_relative_name};
+use crate::flow::extent::{FromSource, Op, Pass, Run, Site};
+use crate::flow::{IntSet, NONE};
+use crate::tree::NodeId;
+use crate::value::Scalar;
+
+/// The value that a write reached.
+#[derive(Clone, Copy)]
+pub(super) struct Given(u32);
+
+impl Given {
+    pub(super) fn to(value: u32) -> Self {
+        Self(value)
+    }
+}
+
+/// The closed list of transfers that give nothing: the operation raises.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Raise {
+    /// Only a type has definitions.
+    NoType,
+    NoArgument,
+    NoText,
+    InvalidAnchor,
+    /// `super(C, x)` refuses an `x` that is no instance of `C`.
+    NoInstance,
+}
+
+/// What a transfer says of the result of its constraint.
+#[must_use]
+pub(super) enum Flow {
+    Given(Given),
+    Raises(#[allow(dead_code)] Raise),
+    /// The constraint already met this object.
+    Before,
+    /// Only for a constraint with no result: else it means no rule.
+    Effect,
+}
+
+impl From<Given> for Flow {
+    fn from(given: Given) -> Self {
+        Flow::Given(given)
+    }
+}
+
+impl Flow {
+    pub(super) fn reaches(&self, dst: u32) -> bool {
+        match self {
+            Flow::Given(given) => given.0 == dst,
+            Flow::Raises(_) | Flow::Before => true,
+            Flow::Effect => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResultKind {
+    Object,
+    Constant,
+    Any,
+    Open,
+    Copy,
+    Global,
+    ClassName,
+    Attribute,
+    Item,
+    Contents,
+    Iterate,
+    Slot,
+    Call,
+    Import,
+    ImportFrom,
+    Binary,
+    Await,
+    Unmodelled,
+    Caught,
+}
+
+/// A reached operation that lost its result, and its place in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bottom {
+    pub source: SourceId,
+    pub node: NodeId,
+    pub kind: ResultKind,
+}
+
+/// Calls of a hook of a hook. Deeper is no proof.
+const DEPTH: u8 = 4;
+
+impl Solver<'_> {
+    pub(super) fn check_results(&mut self) {
+        self.report.bottom.clear();
+        self.report.raising = 0;
+        if self.report.unfinished {
+            return;
+        }
+        let (mut bottom, mut raising) = (Vec::new(), 0);
+        for module in &self.modules {
+            let Some((_, source)) = &module.origin else {
+                continue;
+            };
+            let extent = &module.extent;
+            let present = |value| !self.nothing(module.value + value);
+            let ready = |run: Run| {
+                let rows = &extent.arguments[run.range()];
+                rows.iter().all(|&(_, value)| present(value))
+            };
+            for (region, bounds) in extent.regions.windows(2).enumerate() {
+                if !self.live[module.region as usize + region] {
+                    continue;
+                }
+                for at in bounds[0] as usize..bounds[1] as usize {
+                    use ResultKind as K;
+                    let (kind, dst, ran) = match extent.ops[at] {
+                        Op::Object { dst, .. } => (K::Object, dst, true),
+                        Op::Constant { dst, .. } => (K::Constant, dst, true),
+                        Op::Any { dst } => (K::Any, dst, true),
+                        Op::Open { dst } => (K::Open, dst, true),
+                        Op::Caught { dst } => (K::Caught, dst, true),
+                        Op::Copy { src, dst } => (K::Copy, dst, present(src)),
+                        Op::Global { dst, .. } => (K::Global, dst, true),
+                        Op::ClassName { dst, .. } => (K::ClassName, dst, true),
+                        Op::Attribute { object, dst, .. } => (K::Attribute, dst, present(object)),
+                        Op::Item { object, key, dst } => {
+                            (K::Item, dst, present(object) && present(key))
+                        }
+                        Op::Contents { src, dst } => (K::Contents, dst, present(src)),
+                        Op::Iterate { src, dst } => (K::Iterate, dst, present(src)),
+                        Op::Slot {
+                            object,
+                            arguments,
+                            dst,
+                            ..
+                        } => (K::Slot, dst, present(object) && ready(arguments)),
+                        Op::Call {
+                            callee,
+                            arguments,
+                            dst,
+                        } => (K::Call, dst, present(callee) && ready(arguments)),
+                        Op::Import { dst, .. } => (K::Import, dst, true),
+                        Op::ImportFrom { dst, .. } => (K::ImportFrom, dst, true),
+                        Op::Binary {
+                            left, right, dst, ..
+                        } => (K::Binary, dst, present(left) && present(right)),
+                        Op::Await { src, dst } => (K::Await, dst, present(src)),
+                        Op::Unmodelled { arguments, dst } => (K::Unmodelled, dst, ready(arguments)),
+                        Op::SetGlobal { .. }
+                        | Op::SetClassName { .. }
+                        | Op::SetAttribute { .. }
+                        | Op::DeleteAttribute { .. }
+                        | Op::SetItem { .. }
+                        | Op::DeleteItem { .. }
+                        | Op::ImportLazy { .. }
+                        | Op::ImportStar { .. }
+                        | Op::Test { .. }
+                        | Op::Raise { .. } => continue,
+                    };
+                    if !ran || present(dst) {
+                        continue;
+                    }
+                    if self.raises(module, extent.ops[at]) {
+                        raising += 1;
+                    } else {
+                        bottom.push(Bottom {
+                            source: *source,
+                            node: extent.op_nodes[at],
+                            kind,
+                        });
+                    }
+                }
+            }
+        }
+        self.report.bottom = bottom;
+        self.report.raising = raising;
+    }
+
+    // ---- the proofs ---------------------------------------------------------
+
+    fn nothing(&self, value: u32) -> bool {
+        self.sets.is_empty(self.root(value))
+    }
+
+    fn objects(&self, value: u32) -> Vec<u32> {
+        let mut members = Vec::new();
+        self.sets.full(self.root(value)).members(&mut members);
+        members
+    }
+
+    fn all(&self, value: u32, proof: impl Fn(u32) -> bool) -> bool {
+        self.objects(value).into_iter().all(proof)
+    }
+
+    fn unbound(&self, object: u32, name: u32) -> bool {
+        [name, self.words.rest]
+            .into_iter()
+            .all(|name| (self.cells.get(&(object, name))).is_none_or(|&cell| self.nothing(cell)))
+    }
+
+    /// Check the final facts for every alternative. A syntactically
+    /// present spread can still contribute no argument to the call.
+    fn missing_name(&self, module: &Module, arguments: Run) -> bool {
+        let name = self.names.find(molt_codegen_abi::NameId::Name.as_str());
+        module.extent.arguments[arguments.range()]
+            .iter()
+            .all(|&(pass, value)| match pass {
+                Pass::Positional | Pass::Each => false,
+                Pass::Keyword(key) => Some(key) != name,
+                Pass::Star => self.all(module.value + value, |object| self.empty(object)),
+                Pass::Mapping => self.all(module.value + value, |object| {
+                    if let Some((_, Site::Pairs(..) | Site::Kwargs(..))) = self.display(object) {
+                        self.derived
+                            .get(&Derived::UnknownEntry(object))
+                            .is_some_and(|&rest| self.nothing(rest))
+                            && name
+                                .and_then(|key| self.cells.get(&(object, key)))
+                                .is_none_or(|&cell| self.nothing(cell))
+                    } else {
+                        self.empty(object)
+                    }
+                }),
+            })
+    }
+
+    /// The operation has its operands and gives nothing: it raises for each
+    /// object of its operands.
+    fn raises(&self, module: &Module, op: Op) -> bool {
+        let v = module.value;
+        match op {
+            Op::Global { name, .. } => {
+                self.unbound(module.object, name)
+                    && (self.builtins != NONE && self.unbound(self.builtins, name))
+            }
+            // The next place of the name has an operation of its own.
+            Op::ClassName { class, name, .. } => {
+                let object = module.object + 1 + class;
+                let row = &self.classes[self.a[object as usize] as usize];
+                self.unbound(object, name) && self.nothing(row.prepared)
+            }
+            Op::Attribute { object, name, .. } => {
+                self.all(v + object, |object| self.no_attribute(object, name))
+            }
+            Op::Item { object, key, .. } => {
+                self.all(v + object, |object| self.no_item(object, v + key))
+            }
+            Op::Contents { src, .. } | Op::Iterate { src, .. } => {
+                self.all(v + src, |object| self.no_element(object))
+            }
+            Op::Slot { object, name, .. } => {
+                self.all(v + object, |object| self.no_slot(object, name, DEPTH))
+            }
+            Op::Call {
+                callee, arguments, ..
+            } => self.all(v + callee, |callee| {
+                self.no_return(callee, DEPTH)
+                    || self.finder(callee).is_some() && self.missing_name(module, arguments)
+            }),
+            Op::Import { name, level, .. }
+            | Op::ImportFrom {
+                source: FromSource::Registry { name, level, .. },
+                ..
+            } => self.no_module(module, name, level),
+            Op::Binary {
+                operator:
+                    Operator::Arithmetic {
+                        forward,
+                        reflected,
+                        in_place,
+                    },
+                left,
+                right,
+                ..
+            } => {
+                self.all(v + left, |left| {
+                    self.no_slot(left, forward, DEPTH)
+                        && (in_place == NONE || self.no_slot(left, in_place, DEPTH))
+                }) && self.all(v + right, |right| self.no_slot(right, reflected, DEPTH))
+            }
+            Op::Await { src, .. } => self.all(v + src, |object| {
+                self.empty(object)
+                    || self.no_hook(object, self.words.await_, Derived::Waiter(object))
+            }),
+            _ => false,
+        }
+    }
+
+    /// The import machinery raises for the name: its source does not parse,
+    /// or the search keeps it out.
+    fn no_module(&self, module: &Module, name: u32, level: u32) -> bool {
+        let Some((_, id)) = module.origin.as_ref() else {
+            return false;
+        };
+        let access = self.sources.access(super::Use::Import(*id));
+        let raises = |name: &str| {
+            let known = self
+                .names
+                .find(name)
+                .and_then(|name| self.requests.get(&(name, access)));
+            matches!(known, Some(Known::Invalid | Known::Excluded))
+        };
+        let tail = self.names.text(name);
+        if level == 0 {
+            return raises(tail);
+        }
+        let package = self.cells.get(&(module.object, self.words.package));
+        package.is_some_and(|&package| {
+            !self.nothing(package)
+                && self.all(package, |object| match self.text_of(object) {
+                    Some(package) => package_relative_name(&package, level as usize, tail)
+                        .is_none_or(|full| raises(&full)),
+                    None => {
+                        self.kind[object as usize] == Kind::Constant
+                            && !matches!(
+                                self.scalars[self.a[object as usize] as usize],
+                                Scalar::None
+                            )
+                    }
+                })
+        })
+    }
+
+    /// A container that no store reached.
+    fn empty(&self, object: u32) -> bool {
+        self.kind[object as usize] == Kind::Container && self.unbound(object, self.words.rest)
+    }
+
+    fn no_element(&self, object: u32) -> bool {
+        self.empty(object)
+            || self.no_hook(object, self.words.iter, Derived::Iterator(object))
+                && self.no_slot(object, self.words.getitem, DEPTH)
+    }
+
+    /// `hook` of the object gives no object with a next value.
+    fn no_hook(&self, object: u32, hook: u32, given: Derived) -> bool {
+        self.no_slot(object, hook, DEPTH)
+            || self.derived.get(&given).is_some_and(|&given| {
+                !self.nothing(given)
+                    && self.all(given, |object| {
+                        self.empty(object) || self.no_slot(object, self.words.next, DEPTH)
+                    })
+            })
+    }
+
+    fn no_item(&self, object: u32, key: u32) -> bool {
+        match self.kind[object as usize] {
+            Kind::Container => self.empty(object),
+            Kind::Space => self.all(key, |key| {
+                self.text_of(key).is_some_and(|text| {
+                    let name = self.names.find(&text);
+                    name.is_some_and(|name| self.unbound(self.a[object as usize], name))
+                })
+            }),
+            Kind::Instance => self.no_slot(object, self.words.getitem, DEPTH),
+            Kind::Class => {
+                self.no_slot(object, self.words.getitem, DEPTH)
+                    && self.undefined(object, self.words.class_getitem, NONE)
+            }
+            _ => false,
+        }
+    }
+
+    fn no_attribute(&self, object: u32, name: u32) -> bool {
+        match self.kind[object as usize] {
+            Kind::Instance | Kind::Class => {
+                let own = if self.kind[object as usize] == Kind::Class {
+                    self.undefined(object, name, NONE)
+                } else {
+                    self.unbound(object, name)
+                };
+                own && self.no_type_defines(object, name)
+                    && self.no_slot(object, self.words.getattr, DEPTH)
+                    && self.no_slot(object, self.words.getattribute, DEPTH)
+            }
+            Kind::Super => {
+                let above =
+                    (self.cell_class.get(&self.a[object as usize])).map_or(NONE, |&row| row);
+                self.all(self.b[object as usize], |receiver| {
+                    let after = |class| {
+                        self.no_instance(class, above) || self.undefined(class, name, above)
+                    };
+                    let native = !matches!(
+                        self.kind[receiver as usize],
+                        Kind::Star | Kind::Module | Kind::Instance | Kind::Class
+                    );
+                    if native && above != NONE {
+                        return true;
+                    }
+                    self.types(receiver)
+                        .is_some_and(|types| self.all(types, after))
+                        && (self.kind[receiver as usize] != Kind::Class || after(receiver))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// `super()` of a method of `above` refuses each object of `class`.
+    fn no_instance(&self, class: u32, above: u32) -> bool {
+        above != NONE
+            && match self.kind[class as usize] {
+                Kind::Native => true,
+                Kind::Class => (self.derived.get(&Derived::Accepted(class, above)))
+                    .is_some_and(|&accepted| self.nothing(accepted)),
+                _ => false,
+            }
+    }
+
+    /// The classes of an object that a lookup through its types reads.
+    fn types(&self, object: u32) -> Option<u32> {
+        if self.kind[object as usize] == Kind::Class {
+            return Some(self.classes[self.a[object as usize] as usize].metas);
+        }
+        self.derived.get(&Derived::Classes(object)).copied()
+    }
+
+    fn no_type_defines(&self, object: u32, name: u32) -> bool {
+        self.types(object).is_some_and(|types| {
+            !self.nothing(types) && self.all(types, |class| self.undefined(class, name, NONE))
+        })
+    }
+
+    /// No class in the search order of `class` defines `name`; with `above`,
+    /// no class that can come after it.
+    fn undefined(&self, class: u32, name: u32, above: u32) -> bool {
+        let (mut seen, mut pending) = (IntSet::default(), vec![class]);
+        while let Some(class) = pending.pop() {
+            if !seen.insert(class) {
+                continue;
+            }
+            let a = self.a[class as usize];
+            match self.kind[class as usize] {
+                Kind::Class => {
+                    let before = above != NONE
+                        && (self.orders.get(&(class, above)))
+                            .is_some_and(|&order| order != super::Order::Free);
+                    if !before && !self.unbound(class, name) {
+                        return false;
+                    }
+                    pending.extend(self.objects(self.classes[a as usize].bases));
+                }
+                // Imported native declarations are positive only.
+                Kind::Native | Kind::Star => return false,
+                // No type.
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The type of `object` has no such slot, or no call of it returns.
+    fn no_slot(&self, object: u32, name: u32, depth: u8) -> bool {
+        if !matches!(self.kind[object as usize], Kind::Instance | Kind::Class) {
+            return false;
+        }
+        match self.bound_lookups.get(&(object, name)) {
+            Some(&found) if !self.nothing(found) => {
+                depth > 0 && self.all(found, |callee| self.no_return(callee, depth - 1))
+            }
+            _ => self.no_type_defines(object, name),
+        }
+    }
+
+    /// No statement of the callee returns.
+    fn no_return(&self, callee: u32, depth: u8) -> bool {
+        let function = match self.kind[callee as usize] {
+            Kind::Function => self.a[callee as usize],
+            Kind::Bound => self.a[self.a[callee as usize] as usize],
+            Kind::Instance => return self.no_slot(callee, self.words.call, depth),
+            _ => return false,
+        };
+        let (module, extent, local) = self.function(function);
+        let function = &extent.functions[local];
+        function.generator == NONE
+            && self.nothing(self.modules[module as usize].value + function.result)
+    }
+}
