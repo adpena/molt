@@ -1854,7 +1854,12 @@ mod tests {
             let anext = crate::molt_asyncgen_anext_attached_body(py, asyncgen);
             let asend =
                 crate::molt_asyncgen_asend_attached_body(py, asyncgen, MoltObject::none().bits());
-            let athrow = crate::molt_asyncgen_athrow_attached_body(py, asyncgen, thrown);
+            let arguments =
+                MoltObject::from_ptr(crate::alloc_tuple(py, &[asyncgen, thrown])).bits();
+            let keywords = MoltObject::from_ptr(crate::alloc_dict_with_pairs(py, &[])).bits();
+            let athrow = crate::molt_asyncgen_athrow_attached_body(py, arguments, keywords);
+            dec_ref_bits(py, keywords);
+            dec_ref_bits(py, arguments);
             let aclose = crate::molt_asyncgen_aclose_attached_body(py, asyncgen);
             assert!(!exception_pending(py));
             for (awaitable, class) in [

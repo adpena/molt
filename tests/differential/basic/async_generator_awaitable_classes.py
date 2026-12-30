@@ -10,6 +10,7 @@ async generator that the program leaves open.
 import asyncio
 import collections.abc
 import inspect
+import warnings
 
 PROTOCOL = ("__await__", "__iter__", "__next__", "send", "throw", "close")
 
@@ -162,6 +163,33 @@ async def returning():
 gen = returning()
 print("return1", outcome(lambda: gen.__anext__().send(None)))
 print("athrow-return", outcome(lambda: gen.athrow(ValueError).send(None)))
+
+
+def thrown(*args):
+    """athrow() at the first yield, with the warnings of the call."""
+    gen = catching()
+    outcome(lambda: gen.__anext__().send(None))
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always", DeprecationWarning)
+        result = outcome(lambda: gen.athrow(*args).send(None))
+    return result, [str(item.message) for item in seen]
+
+
+# CPython 3.15 counts the arguments in the call, earlier releases at the first
+# step.
+print("throw none", thrown())
+print("throw class", thrown(ValueError))
+print("throw value", thrown(ValueError, "v"))
+print("throw three", thrown(ValueError, ValueError("x"), None))
+print("throw four", thrown(ValueError, ValueError("x"), None, 1))
+print("throw int", thrown(1))
+print("throw tuple", thrown((ValueError, "v")))
+print("throw traceback", thrown(ValueError, None, 1))
+print("throw keyword", outcome(lambda: catching().athrow(value=1)))
+idle = numbers()
+print("count", outcome(lambda: type(idle.athrow()).__name__))
+outcome(lambda: idle.aclose().send(None))
+print("closed count", outcome(lambda: idle.athrow().send(None)))
 
 
 async def reuse():

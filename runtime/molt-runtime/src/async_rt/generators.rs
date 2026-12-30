@@ -1741,10 +1741,16 @@ pub(crate) fn molt_asyncgen_asend_attached_body(
 
 pub(crate) fn molt_asyncgen_athrow_attached_body(
     _py: &crate::PyToken<'_>,
-    asyncgen_bits: u64,
-    exc_bits: u64,
+    args: u64,
+    kwargs: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some((asyncgen_bits, arguments)) =
+            super::throw_protocol::parse_athrow_call(_py, args, kwargs)
+        else {
+            return MoltObject::none().bits();
+        };
+        let _arguments = crate::PtrDropGuard::new(_py, ptr_from_bits(arguments));
         unsafe {
             let Some(ptr) = maybe_ptr_from_bits(asyncgen_bits) else {
                 return raise_exception::<_>(
@@ -1763,11 +1769,16 @@ pub(crate) fn molt_asyncgen_athrow_attached_body(
             if let Some(raised) = asyncgen_call_firstiter_if_needed(_py, asyncgen_bits, ptr) {
                 return raised;
             }
+            if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
+                && !super::throw_protocol::athrow_count_accepted(_py, arguments)
+            {
+                return MoltObject::none().bits();
+            }
             asyncgen_future_new(
                 _py,
                 asyncgen_bits,
                 AsyncGeneratorOperation::Athrow,
-                exc_bits,
+                arguments,
             )
         }
     })
@@ -2001,7 +2012,11 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                             }
                             return MoltObject::none().bits() as i64;
                         }
-                        generator_throw_step(_py, gen_ptr, arg_bits)
+                        if super::throw_protocol::athrow_count_accepted(_py, arg_bits) {
+                            generator_throw_step(_py, gen_ptr, arg_bits)
+                        } else {
+                            Err(())
+                        }
                     }
                     AsyncGeneratorOperation::Aclose => {
                         if asyncgen_close_trace_enabled() {

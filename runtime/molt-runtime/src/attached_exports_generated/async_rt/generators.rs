@@ -197,15 +197,11 @@ pub unsafe extern "C" fn molt_asyncgen_asend(
 }
 #[unsafe(export_name = "molt_asyncgen_athrow__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_asyncgen_athrow(
-    __context: u64,
-    asyncgen_bits: u64,
-    exc_bits: u64,
-) -> u64 {
+pub unsafe extern "C" fn molt_asyncgen_athrow(__context: u64, args: u64, kwargs: u64) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_asyncgen_athrow);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_asyncgen_athrow_attached_body(_py, asyncgen_bits, exc_bits)
+    molt_asyncgen_athrow_attached_body(_py, args, kwargs)
 }
 #[unsafe(export_name = "molt_asyncgen_aclose__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]

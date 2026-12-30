@@ -187,11 +187,10 @@ crate::builtins::methods::native_method_table!(asyncgen_method_bits, publish_asy
             fn_ref!(molt_asyncgen_asend),
             2,
         )),
-        crate::NameId::Athrow => Some(builtin_func_bits(
+        crate::NameId::Athrow => Some(builtin_variadic_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).async_generator, crate::NameId::Athrow),
             fn_ref!(molt_asyncgen_athrow),
-            2,
         )),
         crate::NameId::Aclose => Some(builtin_func_bits(
             _py,
