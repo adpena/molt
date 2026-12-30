@@ -59,7 +59,6 @@ def test_capture_scope_is_explicit_and_never_a_semantic_codegen_input(
     from molt.backend_environment import (
         CodegenSelection,
         codegen_environment_inputs,
-        native_object_environment_inputs,
     )
     from molt.cli.rust_cpu_policy import RustCpuPolicy
     from tests.cli.native_link_test_support import (
@@ -110,9 +109,6 @@ def test_capture_scope_is_explicit_and_never_a_semantic_codegen_input(
     assert codegen_environment_inputs(
         env=dispatch.backend_env
     ) == codegen_environment_inputs(env=baseline)
-    assert native_object_environment_inputs(
-        dispatch.backend_env
-    ) == native_object_environment_inputs(baseline)
 
 
 @pytest.mark.parametrize("start_daemon", [False, True])

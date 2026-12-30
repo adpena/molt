@@ -5,6 +5,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
+/// The cache production admits, so no test states an authority of its own.
+fn admitted_cache(archive: &std::path::Path) -> NativeObjectCache {
+    let manifest = serde_json::json!({
+        "schema": "stdlib-manifest-v2-archive",
+        "artifact_kind": "archive",
+        "cache_key": "program",
+        "compiler_fingerprint": "compiler-a",
+        "target_triple": null,
+    })
+    .to_string();
+    NativeObjectCache::for_archive(
+        &Default::default(),
+        &Default::default(),
+        archive,
+        Some("program"),
+        Some(&manifest),
+        None,
+    )
+    .unwrap()
+    .expect("a request with a manifest reuses objects")
+}
+
 fn cache() -> NativeObjectCache {
     let cache_root = std::env::temp_dir().join(format!(
         "molt-stdlib-objects-{}-{}",
@@ -13,11 +35,8 @@ fn cache() -> NativeObjectCache {
     ));
     NativeObjectCache {
         object_root: cache_root.join("objects"),
-        cache_root,
-        authority: ObjectAuthority::from_manifest(&serde_json::json!({"compiler_fingerprint": "compiler-a", "cache_variant": "profile=dev;codegen_env=a", "executing_backend_sha256": "binary-a", "effective_codegen": "isa-a"})).unwrap(),
-        executable: std::env::current_exe().unwrap(),
-        stamp: ExecutableStamp::of(&std::env::current_exe().unwrap()).unwrap(),
         product: None,
+        ..admitted_cache(&cache_root.join("stdlib.a"))
     }
 }
 
@@ -173,14 +192,17 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
         cache.input_key(&changed).unwrap(),
         "layout changes must reemit metadata"
     );
-    for field in [
-        "compiler_fingerprint",
-        "cache_variant",
-        "executing_backend_sha256",
-        "effective_codegen",
-    ] {
-        let mut changed_authority: serde_json::Value =
-            serde_json::from_str(&cache.authority.manifest).unwrap();
+    let authority: serde_json::Value = serde_json::from_str(&cache.authority.manifest).unwrap();
+    let fields = authority.as_object().unwrap();
+    assert!(
+        ["executing_backend_product", "executing_backend_sha256"]
+            .iter()
+            .any(|field| fields.contains_key(*field)),
+        "the authority names the executing compiler"
+    );
+    assert!(fields.contains_key("effective_codegen"));
+    for field in fields.keys() {
+        let mut changed_authority = authority.clone();
         changed_authority[field] = serde_json::json!("changed");
         let other = NativeObjectCache {
             object_root: cache.object_root.clone(),
@@ -469,47 +491,10 @@ fn constituent_key_binds_actual_emitter_and_presence_gated_pass_inputs() {
     }
 }
 
-/// The production authority of a WASM request linked against `runtime`.
-fn admitted_cache(runtime: &str) -> NativeObjectCache {
-    let manifest = serde_json::json!({
-        "schema": "stdlib-manifest-v2-archive",
-        "artifact_kind": "archive",
-        "cache_key": "program",
-        "cache_variant": format!("profile=dev;wasm_runtime={runtime}"),
-        "compiler_fingerprint": "compiler-a",
-        "target_triple": null,
-    })
-    .to_string();
-    NativeObjectCache::for_archive(
-        &Default::default(),
-        &Default::default(),
-        &std::env::temp_dir().join("stdlib.a"),
-        Some("program"),
-        Some(&manifest),
-        None,
-    )
-    .unwrap()
-    .expect("a request with a manifest reuses objects")
-}
-
-#[test]
-fn a_changed_runtime_with_equal_entries_keeps_every_object_key() {
-    let (first, second) = (admitted_cache("pair-a"), admitted_cache("pair-b"));
-    let job = job();
-    assert_eq!(
-        first.input_key(&job).unwrap(),
-        second.input_key(&job).unwrap()
-    );
-    assert_eq!(
-        first.application_plan_key(&"plan").unwrap(),
-        second.application_plan_key(&"plan").unwrap()
-    );
-}
-
 #[test]
 fn a_changed_runtime_entry_set_changes_the_object_key() {
     use molt_ir::backend_environment::{BackendEnv, NativeCodegenEnvironment};
-    let cache = admitted_cache("pair-a");
+    let cache = cache();
     let key = |entries: &str| {
         let mut job = job();
         let digest = bytes_to_lower_hex(&Sha256::digest(entries));
@@ -523,22 +508,6 @@ fn a_changed_runtime_entry_set_changes_the_object_key() {
         cache.input_key(&job).unwrap()
     };
     assert_ne!(key("molt_add\nmolt_sub\n"), key("molt_add\n"));
-}
-
-#[test]
-fn another_executing_compiler_changes_the_object_key() {
-    let mut cache = admitted_cache("pair-a");
-    let job = job();
-    let key = cache.input_key(&job).unwrap();
-    let mut authority: serde_json::Value = serde_json::from_str(&cache.authority.manifest).unwrap();
-    let fields = authority.as_object_mut().unwrap();
-    let compiler = ["executing_backend_product", "executing_backend_sha256"]
-        .into_iter()
-        .find(|field| fields.contains_key(*field))
-        .expect("the authority names the executing compiler");
-    fields.insert(compiler.into(), serde_json::json!("another compiler"));
-    cache.authority = ObjectAuthority::from_manifest(&authority).unwrap();
-    assert_ne!(key, cache.input_key(&job).unwrap());
 }
 
 #[test]

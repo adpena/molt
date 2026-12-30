@@ -1338,7 +1338,6 @@ def test_admission_cache_export_fences_consumed_stdlib_generation(
                     "schema": "stdlib-manifest-v2-archive",
                     "artifact_kind": "archive",
                     "cache_key": generation_key,
-                    "cache_variant": "native",
                     "compiler_fingerprint": "producer",
                     "target_triple": contract.target_triple,
                 }

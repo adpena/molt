@@ -8863,7 +8863,6 @@ def test_link_receipt_failure_preserves_previous_output(
 def _write_shared_stdlib_test_contract(stdlib_obj: Path, cache_key: str) -> str:
     manifest = cli_backend_cache._shared_stdlib_manifest(
         cache_key=cache_key,
-        cache_variant="test",
         target_triple=None,
         fingerprints=CACHE_KEYS.ObjectCacheFingerprints("test", "tooling"),
     )

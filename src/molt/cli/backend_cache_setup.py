@@ -31,7 +31,6 @@ from molt.backend_binary_identity import identify_backend_binary
 from molt.cli.backend_execution import (
     _backend_native_codegen_identity,
     _backend_codegen_env_digest,
-    _native_object_codegen_env_digest,
     _backend_request_environment,
     _backend_environment_with_compiler_fingerprint,
     _backend_features_for_build_target,
@@ -140,7 +139,6 @@ def _cached_stdlib_cache_key_material(
     stdlib_modules_json: str | None,
     target_triple: str | None,
     cache_variant: str,
-    stdlib_object_variant: str,
     fingerprints: ObjectCacheFingerprints,
     function_digests: FunctionDigests,
     reference_index: FunctionReferenceIndex | None = None,
@@ -202,11 +200,10 @@ def _cached_stdlib_cache_key_material(
             pass
     # Small declarative metadata is projected from the live authority every
     # time; only the expensive complete-IR key computation is memoized. The
-    # backend keys each archive constituent by its closed job and the executing
-    # compiler, so neither the cache_key nor the variant reaches an object key.
+    # cache_key binds the whole-program variant. The backend leaves it out of
+    # each object key, which binds the closed job and the executing compiler.
     manifest = _shared_stdlib_manifest(
         cache_key=cache_key,
-        cache_variant=stdlib_object_variant,
         target_triple=target_triple,
         fingerprints=fingerprints,
     )
@@ -269,7 +266,7 @@ def _build_cache_variant(
 
     ``runtime_wasm_codegen_digest`` binds every whole-program WASM cache tier to
     the physical runtime pair its link consumes. An object imports the runtime
-    by name, so the backend leaves this variant out of its object keys.
+    by name, so this digest reaches no object key.
     It hashes both admitted members by role, not their publication receipt.
     Byte-identical republication can reuse app code only after fresh admission.
     Runtime source exclusion from the compiler fingerprint is not permission
@@ -471,33 +468,26 @@ def _prepare_backend_cache_setup(
         else ""
     )
 
-    def variant(codegen_env: str) -> str:
-        return _build_cache_variant(
-            profile=profile,
-            runtime_cargo=runtime_cargo_profile,
-            backend_cargo=backend_cargo_profile,
-            emit=emit_mode,
-            stdlib_split=split_stdlib_object,
-            codegen_env=codegen_env,
-            linked=linked,
-            target_python=target_python,
-            stdlib_profile=stdlib_profile,
-            backend_binary_identity=backend_binary_identity,
-            native_codegen_identity=native_codegen_identity,
-            external_static_packages_digest=external_static_packages_digest,
-            runtime_callable_symbols_digest=runtime_callable_symbols_digest,
-            runtime_wasm_codegen_digest=runtime_wasm_codegen_digest,
-        )
-
     # Whole-program artifacts bind the program context the backend reads (the
-    # entry module and the stdlib module set). The archive manifest records the
-    # variant without that context. No object key binds either variant: the
-    # backend keys an object by its closed job and the executing compiler.
-    cache_variant = variant(
-        _backend_codegen_env_digest(is_wasm=is_wasm, env=backend_environment)
-    )
-    stdlib_object_variant = variant(
-        _native_object_codegen_env_digest(backend_environment)
+    # entry module and the stdlib module set). No object key binds this variant:
+    # the backend keys an object by its closed job and the executing compiler.
+    cache_variant = _build_cache_variant(
+        profile=profile,
+        runtime_cargo=runtime_cargo_profile,
+        backend_cargo=backend_cargo_profile,
+        emit=emit_mode,
+        stdlib_split=split_stdlib_object,
+        codegen_env=_backend_codegen_env_digest(
+            is_wasm=is_wasm, env=backend_environment
+        ),
+        linked=linked,
+        target_python=target_python,
+        stdlib_profile=stdlib_profile,
+        backend_binary_identity=backend_binary_identity,
+        native_codegen_identity=native_codegen_identity,
+        external_static_packages_digest=external_static_packages_digest,
+        runtime_callable_symbols_digest=runtime_callable_symbols_digest,
+        runtime_wasm_codegen_digest=runtime_wasm_codegen_digest,
     )
     _record_backend_cache_stage_ms(
         stage_timings_ms,
@@ -551,7 +541,6 @@ def _prepare_backend_cache_setup(
                 stdlib_modules_json=stdlib_modules_json,
                 target_triple=target_triple,
                 cache_variant=cache_variant,
-                stdlib_object_variant=stdlib_object_variant,
                 fingerprints=fingerprints,
                 function_digests=function_digests,
                 reference_index=reference_index,
@@ -669,7 +658,6 @@ def _prepare_backend_cache_setup(
             stdlib_modules_json=stdlib_modules_json,
             target_triple=target_triple,
             cache_variant=cache_variant,
-            stdlib_object_variant=stdlib_object_variant,
             fingerprints=fingerprints,
             function_digests=function_digests,
             reference_index=reference_index,

@@ -547,7 +547,6 @@ fn archive_keeps_an_indivisible_source_closed_across_a_sibling_edit() {
         "artifact_kind": "archive",
         "cache_key": "program",
         "target_triple": null,
-        "cache_variant": "test-profile",
         "compiler_fingerprint": "test-compiler",
     })
     .to_string();

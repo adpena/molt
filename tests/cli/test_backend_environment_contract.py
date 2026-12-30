@@ -22,7 +22,6 @@ from molt.cli.backend_artifact_contract import (
 )
 from molt.cli.backend_execution import (
     _backend_codegen_env_digest,
-    _native_object_codegen_env_digest,
 )
 
 # These cases build synthetic projects and assert developer-host roots;
@@ -56,7 +55,6 @@ def test_llvm_levels_reach_requests_and_each_codegen_cache_identity() -> None:
     key = "MOLT_LLVM_OPT_LEVEL"
     native: set[str] = set()
     wasm: set[str] = set()
-    objects: set[str] = set()
     for profile in ("dev", "release"):
         assert key not in selection.environment({}, profile=profile)
     for level in ("O0", "O1", "O2", "O3"):
@@ -64,8 +62,7 @@ def test_llvm_levels_reach_requests_and_each_codegen_cache_identity() -> None:
         assert request_environment_inputs(env)[key] == level
         native.add(_backend_codegen_env_digest(is_wasm=False, env=env))
         wasm.add(_backend_codegen_env_digest(is_wasm=True, env=env))
-        objects.add(_native_object_codegen_env_digest(env))
-    assert len(native) == len(wasm) == len(objects) == 4
+    assert len(native) == len(wasm) == 4
 
 
 def test_wasm_jobs_read_the_native_catalog():
@@ -285,6 +282,7 @@ def _native_cache_setup(
     entry: str = "main",
     profile: str = "dev",
     stdlib_modules: tuple[str, ...] = (),
+    runtime_wasm_codegen_digest: str = "",
 ):
     from molt.cli import backend_cache_setup
     from molt.cli.backend_artifact_contract import resolve_backend_artifact_contract
@@ -324,6 +322,7 @@ def _native_cache_setup(
         ),
         target_python=TargetPythonVersion(3, 12, 0),
         backend_compiler_fingerprint="selected-compiler",
+        runtime_wasm_codegen_digest=runtime_wasm_codegen_digest,
         codegen=CodegenSelection(),
         rust_cpu=RustCpuPolicy.BASELINE,
     )
@@ -411,8 +410,9 @@ def test_stdlib_constituent_authority_binds_object_inputs_not_program_context(
 ):
     """The backend keys every stdlib archive constituent by this manifest
     without its cache_key (shared_stdlib_cache/publish/objects.rs), together
-    with the constituent's own job. An added import or another entry module
-    changes the program, never an unchanged constituent's machine code.
+    with the constituent's own job. An added import, another entry module or
+    another linked runtime changes the program, never an unchanged
+    constituent's machine code.
     """
     for name in environment_keys(
         "common", "native", "native_context", "native_partition", "native_reuse"
@@ -441,10 +441,22 @@ def test_stdlib_constituent_authority_binds_object_inputs_not_program_context(
         assert changed.stdlib_object_cache_key != baseline.stdlib_object_cache_key
         assert constituent_authority(changed) == constituent_authority(baseline)
 
-    # Settings an object job reads still separate constituents.
+    # A manifest that names the linked runtime's bytes makes a rebuilt runtime
+    # miss every object.
+    relinked = _native_cache_setup(
+        tmp_path,
+        stdlib_modules=("sys", "warnings"),
+        runtime_wasm_codegen_digest="another-pair",
+    )
+    assert relinked.stdlib_object_cache_key != baseline.stdlib_object_cache_key
+    assert constituent_authority(relinked) == constituent_authority(baseline)
+
+    # A setting an object job reads reaches it through the request. The job
+    # carries it into the object key, so the manifest does not repeat it.
     monkeypatch.setenv("MOLT_BACKEND_REGALLOC_ALGORITHM", "single_pass")
     tuned = _native_cache_setup(tmp_path, stdlib_modules=("sys", "warnings"))
-    assert constituent_authority(tuned) != constituent_authority(baseline)
+    assert tuned.backend_environment["MOLT_BACKEND_REGALLOC_ALGORITHM"] == "single_pass"
+    assert tuned.stdlib_object_cache_key != baseline.stdlib_object_cache_key
 
 
 def _daemon_digest(tmp_path, monkeypatch, env):

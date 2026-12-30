@@ -1366,7 +1366,6 @@ def _stdlib_object_derived_sidecars(archive: Path) -> tuple[Path, ...]:
 def _shared_stdlib_manifest(
     *,
     cache_key: str | None,
-    cache_variant: str,
     target_triple: str | None,
     fingerprints: ObjectCacheFingerprints,
 ) -> str | None:
@@ -1376,7 +1375,6 @@ def _shared_stdlib_manifest(
         "schema": _SHARED_STDLIB_MANIFEST_SCHEMA_VERSION,
         "artifact_kind": "archive",
         "cache_key": cache_key,
-        "cache_variant": cache_variant,
         "compiler_fingerprint": fingerprints.shared_stdlib,
         "target_triple": target_triple,
     }
