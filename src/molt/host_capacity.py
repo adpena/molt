@@ -961,11 +961,12 @@ class QueuePlace:
     With a new arrival for each part, a development run aged past a live try
     and held the host for 12 minutes between two of its gates (2026-12-30).
 
+    ``arrival_ns`` is the arrival time of a job that began in another process.
     The job's process owns the place. Closing it, or the process's death,
     drops the ticket. A later arrival then takes its turn.
     """
 
-    _arrival_ns: int | None = field(init=False, default=None)
+    arrival_ns: int | None = None
     _joined: tuple[Path, int] | None = field(init=False, default=None)
     _reserved: tuple[Path, BinaryIO] | None = field(init=False, default=None)
 
@@ -975,9 +976,9 @@ class QueuePlace:
         if reserved is not None:
             return reserved
         self._joined = queue, rank
-        if self._arrival_ns is None:
-            self._arrival_ns = time.time_ns()
-        return _take_ticket(queue, rank, arrival_ns=self._arrival_ns)
+        if self.arrival_ns is None:
+            self.arrival_ns = time.time_ns()
+        return _take_ticket(queue, rank, arrival_ns=self.arrival_ns)
 
     def reserve(self) -> None:
         """Queue for the next part while the current grant is still live.

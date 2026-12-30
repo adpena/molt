@@ -1215,7 +1215,13 @@ def compare_selection(
                     else next(iter(sorted(hosts)), None)
                 )
                 pending.setdefault(host, []).append(part)
-            for host, parts in pending.items():
+            # The candidate's place on this host is a ticket at the queue's
+            # head. Use it first, or end it when no replay runs here.
+            if None not in pending and clock.place is not None:
+                clock.place.end_local()
+            for host, parts in sorted(
+                pending.items(), key=lambda item: item[0] is not None
+            ):
                 if (ended := clock.ended()) is not None:
                     return Decision(
                         Outcome.UNDECIDED,

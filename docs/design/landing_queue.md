@@ -175,13 +175,28 @@ Changed native comparisons use the same compiler demand as a corpus shard.
 If both arms cannot fit, the verdict owner replays the uncovered base gates
 on the same host after the candidate closes. Each batch still needs its own grant.
 
-A try has one place in the host's queue, from its first heavy gate to its last
-(`host_capacity.QueuePlace`). Every batch queues with the arrival time of the
-first one, and it queues before the preceding batch releases its grant. So
-work that arrived after the try never runs between two of its gates. The arm's
-executor owns the place. Its last gate, its failure or its death ends it.
-Development work then takes its turn. Work that arrived a head start earlier
-than the try still goes first, and the try records that time as wait.
+A try has one place on each host, from its first admission there to the end of
+its last arm: the candidate, then the base replay when the two are serial. Its
+landing's process owns the place (`TryPlace`, `tools/molt_dev_try_run.py`). It
+ends with the comparison's decision, before publication, or when that process
+dies. Development work then takes its turn. The place has three parts:
+
+| Between | What keeps the place |
+| --- | --- |
+| Two batches of one arm | `host_capacity.QueuePlace`. The next batch queues with the first one's arrival time, before the preceding batch releases its grant. The arm's executor owns this part. |
+| Two arms on a Linux farm host | The landing holds a session there (`FarmHold`). It shares the lock of a live precheck service. Worker admission refuses development work under that lock and admits another try. |
+| Two arms on this host | The candidate's last batch reserves the replay's ticket. That replay runs before a farm host's. If no replay runs here, the ticket ends first. |
+
+Every run of a try records the arrival time of its first run, so the replay
+is ahead of all work that came later. The farm session starts when an arm is
+admitted. It ends while the next arm is queued, because the head of the queue
+must be able to run. Work that arrived a head start earlier than the try is
+that head. It goes first, also between the arms, and the try records that time
+as wait. A second try can run beside the first, but it passes no head: behind
+an older development run it waits for the first try and then for that run.
+An older controller's landing still has a place for one arm at most. If the
+session is lost, development work can enter between the arms, and the landing
+prints one line that says so.
 On 2026-12-30 each batch still took a new ticket. A proof waited six minutes
 behind one gate, so it was older than the new ticket's two-minute head start.
 It held the host for 12 minutes, and the landing charged them to the try's run

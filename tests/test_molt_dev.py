@@ -14883,6 +14883,55 @@ def test_aged_development_work_never_runs_between_two_gates_of_a_try(
             close_owned_test_process(child)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
+@pytest.mark.usefixtures("ample_host_memory")
+def test_development_work_waits_for_the_base_replay_on_this_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The place belonged to one arm. Work that queued during the candidate
+    took the host before the serial base replay."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+    from tools.molt_dev_try_run import TryPlace
+
+    queue = tmp_path / "host-work" / "development.queue"
+    development: list[tuple[Path, BinaryIO]] = []
+    gate = SelectedGate(("cargo", "check"), ("cargo",))
+    monkeypatch.delenv(host_capacity.HOST_WORK_HELD_ENV, raising=False)
+
+    def run(*_args: object, **_kwargs: object) -> molt_dev_gates.GateOutcome:
+        if not development:
+            rank = host_capacity.HostWorkClass.DEVELOPMENT.queue_rank
+            development.append(host_capacity._take_ticket(queue, rank))
+        return _gate_outcome(0, "", "")
+
+    def arm(name: str, place: TryPlace, *, follows: bool) -> None:
+        runtime = replace(
+            _heavy_runtime(molt_dev_gates, tmp_path / name, [gate], run),
+            work_class=host_capacity.HostWorkClass.TRY_RUN,
+            integration=False,
+            admission_timeout=_CALLBACK_BOUND_S,
+            place=place.local(),
+            arm_follows=follows,
+        )
+        molt_dev_gates.run_selected_gates([gate], runtime, [], host_limit=lambda: 1)
+        assert runtime.passed == [gate]
+
+    try:
+        with TryPlace() as place:
+            arm("candidate", place, follows=True)
+            assert host_capacity.preceding_ticket(queue, development[0][0]) is not None
+            arm("base", place, follows=False)
+            assert host_capacity.preceding_ticket(queue, development[0][0]) is None
+            # A comparison that never runs leaves nothing behind either.
+            arm("other", place, follows=True)
+        assert host_capacity.preceding_ticket(queue, development[0][0]) is None
+    finally:
+        for ticket in development:
+            host_capacity._drop_ticket(*ticket)
+
+
 @pytest.mark.usefixtures("ample_host_memory")
 def test_a_failed_handover_keeps_the_result_of_the_finished_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

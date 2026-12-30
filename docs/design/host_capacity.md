@@ -282,7 +282,8 @@ gates waited 30-36 minutes per handoff; the same 13-file gate now holds 13 of
 18 CPUs. Strict arrival order keeps a large job from starving behind a stream
 of small ones (no backfill).
 
-A job with several batches can keep one place (`QueuePlace`). A try does; see
+A job with several batches can keep one place (`QueuePlace`). A try keeps it
+through its base replay; see
 [Farm priority](landing_queue.md#farm-priority). It reserves its next ticket before
 it drops its grant. An admission reads the grants first and the queue second,
 under the class lock, so it always sees one of the two.

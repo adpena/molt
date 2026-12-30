@@ -14,8 +14,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from datetime import datetime
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Protocol, Self
+
+if TYPE_CHECKING:
+    from molt.host_capacity import QueuePlace
 
 # The longest a farm run queues for a worker slot, and the longest one try
 # waits in all. Past it the slots hang rather than work.
@@ -74,7 +78,83 @@ class PhaseObservation:
         return cls(text, TryPhase(value["phase"]), str(value["holder"]))
 
 
+class HostHold(Protocol):
+    """Keeps development work off one farm host until it is closed."""
+
+    def close(self) -> None: ...
+
+
 @dataclass
+class TryPlace:
+    """One try's place on its hosts, from its first arm to its last.
+
+    A serial base replay is a second run on the candidate's host. The place
+    keeps development work out between the two. The landing's process owns it.
+    Closing it ends it, and so does the death of that process.
+
+    On a farm host it is a hold beside the arms. An arm's admission starts the
+    hold. It ends while a later arm is queued there: that arm's own ticket,
+    which has the try's arrival time, then keeps the order. On this host it is
+    the ticket of the next batch (``QueuePlace``).
+    """
+
+    arrived_at: datetime | None = field(init=False, default=None)
+    _local: QueuePlace | None = field(init=False, default=None)
+    _holds: dict[str, HostHold] = field(init=False, default_factory=dict)
+    _queued: dict[str, set[TryArm]] = field(init=False, default_factory=dict)
+    _lock: threading.Lock = field(
+        init=False, default_factory=threading.Lock, repr=False
+    )
+
+    def arrive(self, now: datetime) -> datetime:
+        """The arrival time of every run of this try: its first run's."""
+        with self._lock:
+            if self.arrived_at is None:
+                self.arrived_at = now
+            return self.arrived_at
+
+    def local(self) -> QueuePlace:
+        """The place in this host's own queue."""
+        from molt.host_capacity import QueuePlace
+
+        if self._local is None:
+            self._local = QueuePlace()
+        return self._local
+
+    def end_local(self) -> None:
+        if self._local is not None:
+            self._local.close()
+
+    def observe(
+        self, arm: TryArm, host: str, phase: TryPhase, hold: Callable[[], HostHold]
+    ) -> None:
+        """Follow one phase that ``host`` reported for ``arm``'s run."""
+        with self._lock:
+            queued = self._queued.setdefault(host, set())
+            if phase is not TryPhase.WAITING:
+                arm.admitted = True
+                queued.discard(arm)
+                if not queued and host not in self._holds:
+                    self._holds[host] = hold()
+            elif not arm.admitted:
+                queued.add(arm)
+                if (held := self._holds.pop(host, None)) is not None:
+                    held.close()
+
+    def close(self) -> None:
+        self.end_local()
+        with self._lock:
+            while self._holds:
+                self._holds.popitem()[1].close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+@dataclass(eq=False)
 class TryArm:
     """One admitted part of a try: a farm run, or the gates of this host.
 
@@ -84,6 +164,8 @@ class TryArm:
     name: str
     holder: str
     phase: TryPhase = TryPhase.WAITING
+    # Its host granted it a slot. A later wait is for a gate lease.
+    admitted: bool = False
 
     def report(self, phase: TryPhase, holder: str = "") -> None:
         self.clock._move(self, phase, holder)
@@ -111,6 +193,8 @@ class TryRunClock:
     seconds: float
     clock: Callable[[], float] = time.monotonic
     wait_seconds: float = WORKER_SLOT_WAIT_S
+    # None for a run that no base replay follows.
+    place: TryPlace | None = None
     phase: TryPhase = field(init=False, default=TryPhase.WAITING)
     ran: float = field(init=False, default=0.0)
     waited: float = field(init=False, default=0.0)
@@ -193,6 +277,12 @@ class TryRunClock:
             if self.phase is TryPhase.WAITING:
                 return self.wait_seconds - self.waited
             return self.seconds - self.ran
+
+    def bound_left(self) -> float:
+        """The longest this try can still last: what is left of both bounds."""
+        with self._lock:
+            self._settle()
+            return max(0.0, self.seconds + self.wait_seconds - self.ran - self.waited)
 
     def limit_text(self) -> str:
         """Which bound ended the try, for its refusal."""

@@ -1029,6 +1029,12 @@ class SSHTransport(Transport):
             )
         return result.stdout.strip()
 
+    def input_shell_argv(self) -> list[str]:
+        """A POSIX shell on the host that reads its script from our input."""
+        if self.host.wsl_distribution:
+            return self._wsl_argv("bash", "-s")
+        return self._ssh_base() + ["sh -s"]
+
     def pull(self, remote_name: str, destination: Path) -> None:
         """Collect one literal leaf from this nonce-owned stage."""
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", remote_name) or remote_name in {

@@ -243,7 +243,7 @@ from tools.molt_dev_policy import (  # noqa: E402
     left_to_postsubmit,
     select_landing_gates,
 )
-from tools.molt_dev_try_run import TryPhase, TryRunClock  # noqa: E402
+from tools.molt_dev_try_run import TryPhase, TryPlace, TryRunClock  # noqa: E402
 from tools.dirty_tree_policy import (  # noqa: E402
     DEFAULT_DIRTY_TREE_IGNORE_GLOBS as DEFAULT_IGNORE_GLOBS,
     is_ignored as _is_ignored,
@@ -1547,12 +1547,13 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         with (
             integration_lease(repo, wait=args.wait_for_lock) as elapsed,
             landing_try_lease(repo),
+            TryPlace() as place,
         ):
             progress.emit(
                 "integration_lock_acquired",
                 acquisition_seconds=elapsed,
             )
-            returncode = _integrate_exclusive(args, progress=progress)
+            returncode = _integrate_exclusive(args, progress=progress, place=place)
             return returncode
     except BaseException as exc:
         error = exc
@@ -1591,7 +1592,10 @@ def cmd_integrate(args: argparse.Namespace) -> int:
 
 
 def _integrate_exclusive(
-    args: argparse.Namespace, *, progress: _IntegrationProgress
+    args: argparse.Namespace,
+    *,
+    progress: _IntegrationProgress,
+    place: TryPlace | None = None,
 ) -> int:
     repo = Path(args.repo).resolve()
     git = Git(repo)
@@ -1794,7 +1798,9 @@ def _integrate_exclusive(
     keep_going = needs_comparison(git, upstream_before)
     # One clock bounds a red landing. The candidate is its first arm; the base
     # replay opens its own. A farm wait of either stays outside the run budget.
-    comparison = TryRunClock("red landing comparison", FAST_LANDING_BUDGET.seconds)
+    comparison = TryRunClock(
+        "red landing comparison", FAST_LANDING_BUDGET.seconds, place=place
+    )
     candidate_arm = comparison.arm("candidate batch")
     candidate_arm.report(TryPhase.RUNNING)
     evidence_roots: list[tuple[Path, str | None]] = []
@@ -2065,6 +2071,8 @@ def _integrate_exclusive(
                     advanced=advanced.is_set,
                     clock=comparison,
                 )
+            if place is not None:
+                place.close()  # The last arm ended. Publication needs no host.
             if decision.outcome is not Outcome.LANDED:
                 (failures if failures else unproved).append(decision.detail)
             elif decision.red is not None:

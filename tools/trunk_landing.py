@@ -1487,6 +1487,7 @@ def execute(
     from tools.proof_command_argv import staged_pytest_timing_directory
     from tools.trunk_loop import TerminalStatus
     from molt.dx import RunContext, bind_repo_src_pythonpath
+    from molt.host_capacity import HostWorkClass, QueuePlace
 
     request = record["landing"]
     repo = Path(record["checkout"])
@@ -1636,19 +1637,25 @@ def execute(
                 ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
+                # A hand rerun of a record (no arrival) belongs to no try.
+                place=QueuePlace(trunk_loop.arrival_ns(record))
+                if purpose.work_class is HostWorkClass.TRY_RUN
+                and "arrived_at" in record
+                else None,
             )
             reused = _landing_passes(record, runnable, config=config, runtime=runtime)
             if reused:
                 result["reused"] = [i for i, gate in enumerate(gates) if gate in reused]
             remaining = [i for i in admitted if gates[i] not in reused]
             if remaining:
-                run_selected_gates(
-                    [gates[i] for i in remaining],
-                    runtime,
-                    seconds,
-                    keep_going=request["keep_going"],
-                    ordinals=tuple(i + 1 for i in remaining),
-                )
+                with runtime.place or contextlib.nullcontext():
+                    run_selected_gates(
+                        [gates[i] for i in remaining],
+                        runtime,
+                        seconds,
+                        keep_going=request["keep_going"],
+                        ordinals=tuple(i + 1 for i in remaining),
+                    )
         if len(runtime.passed) != len(remaining):
             raise DriverError("remote executor omitted selected gates")
         drv._assert_integration_source(git, request["commit"])

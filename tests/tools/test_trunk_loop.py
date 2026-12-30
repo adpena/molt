@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ from tools.molt_dev_try_run import (
     PhaseObservation,
     PhaseRecord,
     TryPhase,
+    TryPlace,
     TryRunClock,
 )
 
@@ -1121,7 +1123,6 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     2026-11-30: an orphan held a farm worker slot for 90 minutes). A
     preparing run whose starter lease is free and that never tried a launch
     is abandoned and retired; a live starter or a tried launch keeps it."""
-    from datetime import UTC, datetime, timedelta
 
     from molt import dx
     from tools import trunk_loop
@@ -1668,6 +1669,70 @@ def test_a_try_spends_its_budget_only_after_the_host_admits_it(
     assert receipt["waits"] == [
         {"run": "candidate farm run 1", "holder": holder, "seconds": waited}
     ]
+
+
+def test_a_serial_base_replay_keeps_its_trys_place_on_the_farm_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The base replay is a second run. A proof that queued during the
+    candidate was older than it, and got the host between the two."""
+    events: list[str] = []
+
+    class Hold:
+        def __init__(self, transport: SimpleNamespace, seconds: float) -> None:
+            assert 0 < seconds <= 5400 + trunk_loop.WORKER_SLOT_WAIT_S
+            events.append(f"hold {transport.host.name}")
+
+        def close(self) -> None:
+            events.append("end")
+
+    reads: list[TryPhase] = []
+
+    def observe(*_args: object, **_kwargs: object) -> trunk_loop.FarmObservation:
+        if not reads:
+            foreign = {"commit": "other", "run_id": "r"}
+            return trunk_loop.FarmObservation(False, foreign, None)
+        phase = reads.pop(0)
+        seen = PhaseObservation(f"{len(reads)}", phase, "")
+        return trunk_loop.FarmObservation(True, None, seen)
+
+    host = SimpleNamespace(name="farm", os=cross_run.HostOS.LINUX)
+    transport = SimpleNamespace(host=host)
+    monkeypatch.setattr(trunk_loop, "FarmHold", Hold)
+    monkeypatch.setattr(trunk_loop, "observe_farm_service", observe)
+    monkeypatch.setattr(
+        trunk_loop, "transfer_for_record", lambda _record: (host, transport)
+    )
+    stage = f"/owned/molt-cross-{'1' * 32}"
+    record = {"run_id": "r", "commit": "c", "stage": stage, "launcher_pid": 1}
+    record_path = tmp_path / "run.json"
+    trunk_loop.write_json(record_path, record)
+    started = datetime(2026, 12, 30, tzinfo=UTC)
+
+    def run(
+        clock: TryRunClock, name: str, created: datetime, *phases: TryPhase
+    ) -> datetime:
+        reads[:] = phases
+        with clock.arm(name) as arm, pytest.raises(trunk_loop.ResultRefused):
+            limit = trunk_loop.RunLimit(arm=arm)
+            arrived = limit.arrive(created)
+            trunk_loop._collect_live(record_path, record, wait=True, limit=limit)
+        return arrived
+
+    waiting, admitted, running = TryPhase
+    with TryPlace() as place:
+        clock = TryRunClock("landing", 5400, lambda: 0.0, place=place)
+        # The wait for a gate lease inside a run is no new place in the queue.
+        first = run(
+            clock, "candidate", started, waiting, admitted, running, waiting, running
+        )
+        assert events == ["hold farm"]
+        # The base's own ticket keeps the order while it queues. A hold there
+        # could stop a job that is ahead of it, and so both.
+        base = run(clock, "base", started + timedelta(minutes=30), waiting, admitted)
+        assert events == ["hold farm", "end", "hold farm"]
+    assert events == ["hold farm", "end", "hold farm", "end"]
+    assert first == base == started
 
 
 def test_the_queue_of_one_arm_hides_no_run_of_another() -> None:

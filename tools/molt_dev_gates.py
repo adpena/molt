@@ -570,6 +570,10 @@ class GateRuntime:
     work_class: HostWorkClass | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
     try_run: TryRunClock | None = None
+    # The host-queue place of a try that has more parts than this run. Its
+    # owner closes it. ``arm_follows``: a base replay may run here next.
+    place: QueuePlace | None = None
+    arm_follows: bool = False
     # Where this run's owner learns that it waits, and for whom.
     report_phase: ReportPhase = ignore_phase
     admission_timeout: float | None = None
@@ -1909,9 +1913,12 @@ def _run_selected_phases(
 
     # A try keeps its place from its first batch to its last. Postsubmit and
     # worker proofs yield the host between their batches.
-    holds_place = _batch_work_class(runtime) is HostWorkClass.TRY_RUN
+    if runtime.place is None and _batch_work_class(runtime) is HostWorkClass.TRY_RUN:
+        own_place = QueuePlace()
+    else:
+        own_place = nullcontext(runtime.place)
     try:
-        with QueuePlace() if holds_place else nullcontext() as place:
+        with own_place as place:
             _run_heavy_batches(
                 heavy,
                 runtime,
@@ -2150,7 +2157,7 @@ def _run_heavy_batches(
                         if gate not in runtime.passed
                         and display(gate.command) not in failed
                     ]
-            if place is not None and pending:
+            if place is not None and (pending or runtime.arm_follows):
                 try:
                     place.reserve()
                 except OSError as exc:

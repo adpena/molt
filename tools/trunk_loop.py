@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
@@ -98,6 +99,66 @@ class RunLimit:
     def report(self, phase: TryPhase, holder: str = "") -> None:
         if self.arm is not None:
             self.arm.report(phase, holder)
+
+    def arrive(self, now: datetime) -> datetime:
+        """The run's arrival time: that of its try's first run."""
+        place = self.arm.clock.place if self.arm is not None else None
+        return now if place is None else place.arrive(now)
+
+    def keep_place(self, transport: cross_run.SSHTransport, phase: TryPhase) -> None:
+        """Keep the try's place on the host that reported ``phase``."""
+        arm = self.arm
+        if arm is not None and (place := arm.clock.place) is not None:
+            place.observe(
+                arm,
+                transport.host.name,
+                phase,
+                lambda: FarmHold(transport, arm.clock.bound_left()),
+            )
+
+
+class FarmHold:
+    """One try's hold on a Linux farm host, beside the runs of its arms.
+
+    A session on the host shares the lock that a live precheck service holds,
+    so worker admission refuses development work and admits another try. The
+    session ends when its input closes: by ``close``, or by the death of the
+    landing's process. It also ends after ``seconds``, the try's own bound.
+    """
+
+    def __init__(self, transport: cross_run.SSHTransport, seconds: float) -> None:
+        self.host = transport.host.name
+        lock = shlex.quote(
+            str(PurePosixPath(transport.host.remote_dir, PRECHECK_RUN_LOCK))
+        )
+        self._process = _COMMANDS.start_owned(
+            transport.input_shell_argv(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            bufsize=0,
+        )
+        assert self._process.stdin is not None
+        # A session that is already gone shows in ``close``.
+        with contextlib.suppress(BrokenPipeError):
+            self._process.stdin.write(
+                f"exec 9>>{lock} && flock -s 9 && "
+                f"exec timeout {math.ceil(seconds)} cat >/dev/null\n".encode()
+            )
+
+    def close(self) -> None:
+        if (ended := self._process.poll()) is not None:
+            print(
+                f"farm: the try's hold on {self.host} ended early (exit {ended}); "
+                "development work could enter between its runs",
+                flush=True,
+            )
+        assert self._process.stdin is not None
+        self._process.stdin.close()
+        try:
+            self._process.wait(timeout=authorities().SSH_CONNECT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
 
 
 class RunState(StrEnum):
@@ -2009,6 +2070,7 @@ def start(
         (owner if owner is not None else starter).enter_context(
             collector_lease(run_root / "run.json", lease=STARTER_LEASE)
         )
+        created = datetime.now(UTC)
         record = {
             "schema": SCHEMA,
             "commit": subject,
@@ -2021,7 +2083,10 @@ def start(
             "controller": control,
             "cells": args.cell,
             "run_id": run_id,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": created.isoformat(),
+            "arrived_at": getattr(args, "limit", RunLimit())
+            .arrive(created)
+            .isoformat(),
             "state": RunState.PREPARING,
         }
         if (estimate := getattr(args, "expected_seconds", None)) is not None:
@@ -2279,6 +2344,12 @@ def _prepare_launch(
         pushed.append(launch)
     transport.push(pushed)
     return script
+
+
+def arrival_ns(record: Mapping[str, str]) -> int:
+    """When the run's work asked for the host. A base replay of a try asked
+    when its candidate did."""
+    return int(datetime.fromisoformat(record["arrived_at"]).timestamp() * 1e9)
 
 
 def record_host(record: dict):
@@ -3020,6 +3091,7 @@ def _collect_live(
                     if seen is not None and seen != phase:
                         phase = seen
                         limit.report(phase.phase, phase.holder)
+                        limit.keep_place(transport, phase.phase)
                         print(
                             f"trunk-loop: {farm_service(record['stage'])} "
                             f"{phase.phase}"
@@ -4916,9 +4988,7 @@ def worker(record_path: Path) -> int:
             numbered=demand.shared or not inherited_slot,
             cost_seconds=cost_seconds,
             purpose=purpose,
-            arrival_ns=int(
-                datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
-            ),
+            arrival_ns=arrival_ns(record),
             retire_idle=retire_resident if inherited_slot else lambda _index: None,
             report_phase=phases.report,
         )

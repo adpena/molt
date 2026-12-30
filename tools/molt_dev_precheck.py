@@ -1052,6 +1052,8 @@ def precheck_landing(
             cancel_reason=CancelReason.PRECHECK_BUDGET,
         ),
         try_run=clock,
+        place=clock.place.local() if clock.place is not None else None,
+        arm_follows=mode.collect_all and not isinstance(request, Replay),
         retry_failures=not mode.collect_all,
     )
     refusal = None

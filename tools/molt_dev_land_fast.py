@@ -51,7 +51,7 @@ from tools.molt_dev_common import (
     _warn,
 )
 
-from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S
+from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S, TryPlace, TryRunClock
 
 if TYPE_CHECKING:
     from tools.molt_dev import Git
@@ -781,7 +781,7 @@ def _land_fast(
                 Path(sys.executable).resolve(),
             )
 
-    def try_once(attempt: Attempt) -> int | Landed | LostRace:
+    def try_once(attempt: Attempt, place: TryPlace) -> int | Landed | LostRace:
         """One attempt on the main it reads: the commit it published, the race
         it lost, or the exit code of one that ends without a push."""
         prior = attempt.tested
@@ -911,6 +911,11 @@ def _land_fast(
                             upstream=base,
                             session_id=session_id,
                             budget=FAST_LANDING_BUDGET,
+                            clock=TryRunClock(
+                                f"landing try run ({git.short(head)})",
+                                FAST_LANDING_BUDGET.seconds,
+                                place=place,
+                            ),
                             upstream_advanced=advanced.is_set,
                             carry_prior=carry_prior,
                             request=request,
@@ -1030,6 +1035,7 @@ def _land_fast(
                     # The base replay ended with main's move, not with a verdict.
                     return lost_during_try()
                 red = decision.red
+            place.close()  # The last arm ended. Publication needs no host.
             if approval and not decision.forced:
                 return progress.stop(
                     StopReason.RED_MAIN,
@@ -1119,9 +1125,10 @@ def _land_fast(
         with (
             drv.integration_lease(repo, wait=True, limit_s=INTEGRATION_LOCK_WAIT_S)
             if landing and attempt.lease is TryLease.WHOLE_TRY
-            else nullcontext()
+            else nullcontext(),
+            TryPlace() as place,
         ):
-            ended = try_once(attempt)
+            ended = try_once(attempt, place)
         if isinstance(ended, Landed):
             # Each step below holds the lease of the state it moves, so the
             # next publication need not wait for it.
