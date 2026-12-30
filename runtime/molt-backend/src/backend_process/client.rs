@@ -97,11 +97,12 @@ impl ClientRequests {
 
 /// End this worker if its parent goes while the job it streamed is compiled.
 /// The parent holds stdin open, and writes nothing more, until it has read the
-/// receipt.
+/// receipt. `read_exact` retries an interrupted read, so a signal does not look
+/// like a parent that has gone.
 #[cfg(feature = "native-backend")]
 pub(super) fn end_with_parent() -> io::Result<()> {
     watch(|| {
-        let _ = io::Read::read(&mut io::stdin().lock(), &mut [0]);
+        let _ = io::Read::read_exact(&mut io::stdin().lock(), &mut [0]);
         end_unanswered()
     })
 }
