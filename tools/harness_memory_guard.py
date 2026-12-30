@@ -2696,7 +2696,7 @@ class HarnessExecutionContext:
             running_summary_json=running_summary_json,
             running_summary_environ=running_summary_environ,
             sampling_scope=sampling_scope,
-            **memory_guard.deadline_clock_argument(deadline_clock),
+            deadline_clock=deadline_clock,
         )
 
     def process_group_kwargs(self) -> ProcessGroupKwargs:

@@ -2328,7 +2328,7 @@ def _run_subprocess(
         cmd,
         cwd=Path(_repo_root()),
         timeout=timeout,
-        **memory_guard.deadline_clock_argument(deadline_clock),
+        deadline_clock=deadline_clock,
         capture_output=True,
         pipe_output=os.name == "posix",
         text=False,
@@ -2379,7 +2379,7 @@ def _run_with_optional_time(
         run_cmd,
         env=env,
         timeout=timeout,
-        **memory_guard.deadline_clock_argument(deadline_clock),
+        deadline_clock=deadline_clock,
     )
 
 
@@ -2497,7 +2497,7 @@ def _batch_compile_server_client(
         response = client.request(
             "ping",
             timeout=request_timeout,
-            **budget.child_clock(),
+            deadline_clock=budget.clock,
         )
         if not bool(response.get("ok")) or not bool(response.get("pong")):
             raise RuntimeError("batch compile server ping failed")
@@ -2604,7 +2604,7 @@ def _run_batch_compile_build(
             params=params,
             env_overrides=env,
             timeout=request_timeout,
-            **budget.child_clock(),
+            deadline_clock=budget.clock,
         )
     except Exception as error:
         # Capture the submitted request's outcome before shutdown can change
@@ -2773,7 +2773,7 @@ _molt_diff_execute_script()
         [*python_command, "-S", "-c", bootstrap, file_path],
         env=env,
         timeout=timeout,
-        **budget.child_clock(),
+        deadline_clock=budget.clock,
     )
     outcome = compat_backends.BackendResult.from_process(result)
     child_stderr = outcome.child_stderr or ""
@@ -3073,7 +3073,7 @@ def _run_molt_owned(
             env=compat_backends.compiler_environment(execution_context, env),
             timeout=build_timeout,
             time_path=build_time_path,
-            **budget.child_clock(),
+            deadline_clock=budget.clock,
         )
         if build_time_path is not None:
             build_metrics = _parse_time_metrics(build_time_path)
@@ -3157,7 +3157,7 @@ def _run_molt_owned(
         env=env,
         timeout=timeout,
         time_path=run_time_path,
-        **budget.child_clock(),
+        deadline_clock=budget.clock,
     )
     if run_time_path is not None:
         run_metrics = _parse_time_metrics(run_time_path)

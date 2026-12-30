@@ -1115,7 +1115,9 @@ def test_batch_suite_trip_uses_submitted_request_custody_before_shutdown(
 
     class Client:
         # Same keyword boundary as BatchCompileServerClient.request.
-        def request(self, op, *, params=None, env_overrides=None, timeout):
+        def request(
+            self, op, *, params=None, env_overrides=None, timeout, deadline_clock
+        ):
             requests.append(op)
             submitted_environments.append(env_overrides)
             if case == "malformed":
@@ -1596,7 +1598,7 @@ def test_native_resource_evidence_survives_build_and_run(
         lambda **k: module.compat_backends.BackendResult.from_process(result("build")),
     )
 
-    def run(command, *, env, timeout, time_path):
+    def run(command, *, env, timeout, time_path, deadline_clock):
         active_phase = "build" if "molt.cli" in command else "run"
         if active_phase == "build":
             assert command[0] == selected
@@ -1785,7 +1787,7 @@ def test_native_build_runs_inside_the_frontend_image_and_the_guest_does_not(
     }
     seen = {}
 
-    def run(command, *, env, timeout, time_path):
+    def run(command, *, env, timeout, time_path, deadline_clock):
         phase = "build" if "molt.cli" in command else "run"
         seen[phase] = dict(env)
         if phase == "build":

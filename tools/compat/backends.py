@@ -60,7 +60,6 @@ if TYPE_CHECKING:
     from tools.compat.comparison import Outputs
 
     from tools.compat.admitted_clock import AdmittedClock
-    from tools.memory_guard import DeadlineClockArgument
     from tools.memory_guard_core.process_custody import GuardInfrastructureFailure
 
 from molt.llvm_toolchain import (
@@ -612,12 +611,6 @@ class ItemBudget:
     def _now(self) -> float:
         return time.monotonic() if self.clock is None else self.clock()
 
-    def child_clock(self) -> DeadlineClockArgument:
-        """The guard and batch client keyword that names this budget's clock."""
-        from tools.memory_guard import deadline_clock_argument
-
-        return deadline_clock_argument(self.clock)
-
     def for_backend(self, backend: str, *, build_only: bool = False) -> "ItemBudget":
         """Narrow once to this attempt's existing build/run reservation.
 
@@ -1048,7 +1041,7 @@ def _guarded_run(
         pipe_output=os.name == "posix",
         text=False,
         timeout=timeout,
-        **budget.child_clock(),
+        deadline_clock=budget.clock,
         cancellation_requested=suite_stop_requested,
     )
     return merge_suite_trip_result(

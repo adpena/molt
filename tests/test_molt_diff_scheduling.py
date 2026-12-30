@@ -1440,7 +1440,7 @@ def test_a_test_import_path_reaches_the_native_build_under_an_execution_context(
 
     seen = {}
 
-    def build(command, *, env, timeout, time_path):
+    def build(command, *, env, timeout, time_path, deadline_clock):
         seen.update(env)
         raise BuildStarted
 

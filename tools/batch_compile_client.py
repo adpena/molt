@@ -463,12 +463,7 @@ class BatchCompileServerClient:
                 raise RuntimeError(
                     f"failed to write batch compile request: {exc}"
                 ) from exc
-            # A transport that replaces the reader declares only wall deadlines.
-            raw = self._readline(
-                deadline,
-                allow_closing=allow_closing,
-                **({} if clock is None else {"clock": clock}),
-            )
+            raw = self._readline(deadline, allow_closing=allow_closing, clock=clock)
         except BaseException:
             # Even a failed write can leave a prefix of the line in the server.
             # Reusing that connection would destroy request/response correlation.

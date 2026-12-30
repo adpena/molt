@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 from types import FrameType
-from typing import IO, Any, BinaryIO, TextIO, TypedDict, Unpack, cast
+from typing import IO, Any, BinaryIO, TextIO, Unpack, cast
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1081,17 +1081,6 @@ def _publish_stacks_on_request() -> None:
         faulthandler.register(
             stack_signal, file=sys.__stderr__, all_threads=True, chain=False
         )
-
-
-class DeadlineClockArgument(TypedDict, total=False):
-    deadline_clock: Callable[[], float]
-
-
-def deadline_clock_argument(
-    clock: Callable[[], float] | None,
-) -> DeadlineClockArgument:
-    """The keyword that measures a timeout on ``clock``; none keeps wall time."""
-    return {} if clock is None else {"deadline_clock": clock}
 
 
 def run_guarded(
