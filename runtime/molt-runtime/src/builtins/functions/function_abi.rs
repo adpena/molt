@@ -428,6 +428,23 @@ fn signature_312(
         .filter(|_| !crate::object::ops_sys::runtime_target_at_least(py, 3, 13))
 }
 
+impl runtime_callables::PythonBuiltinFunctionInfo {
+    /// Argument Clinic makes a function with no parameter METH_NOARGS, and one
+    /// with a single required positional-only parameter METH_O.
+    fn fixed_convention(self) -> Option<molt_cpython_abi::api::cfunction::CFunctionConvention> {
+        let only_required_positional = self.pos_or_kw_params.is_empty()
+            && self.kwonly_params.is_empty()
+            && self.vararg.is_none()
+            && self.varkw.is_none()
+            && self.defaults.is_empty()
+            && self.bind_kind.is_none();
+        molt_cpython_abi::api::cfunction::CFunctionConvention::from_fixed_positional_count(
+            self.posonly_params.len() as u64,
+        )
+        .filter(|convention| only_required_positional && convention.arity() == self.arity)
+    }
+}
+
 fn init_python_builtin_function_metadata(
     _py: &crate::PyToken<'_>,
     func_bits: u64,
@@ -438,8 +455,10 @@ fn init_python_builtin_function_metadata(
     };
     let bind_kind_bits = info
         .bind_kind
-        .map(|kind| MoltObject::from_int(kind as i64).bits())
-        .unwrap_or_else(|| MoltObject::none().bits());
+        .map(|kind| kind as i64)
+        .or_else(|| super::native_callable::fixed_bind_kind(info.fixed_convention()?))
+        .map_or(MoltObject::none(), MoltObject::from_int)
+        .bits();
     let result = molt_function_init_metadata_packed_attached_body(
         _py,
         func_bits,

@@ -564,18 +564,13 @@ pub(crate) unsafe fn configure_native_callable(
         // Dictionary callbacks above may have changed the executable. Validate
         // the declaration immediately before the callback-free publication.
         let fixed_kind = if let Some(convention) = spec.fixed_convention {
-            use molt_cpython_abi::api::cfunction::CFunctionConvention;
-            let kind = match convention {
-                CFunctionConvention::NoArgs => BIND_KIND_FIXED_NOARGS,
-                CFunctionConvention::OneObject => BIND_KIND_FIXED_ONE_OBJECT,
-                _ => {
-                    raise_exception::<()>(
-                        py,
-                        BuiltinExc::ValueError,
-                        "expected a fixed calling convention",
-                    );
-                    return false;
-                }
+            let Some(kind) = fixed_bind_kind(convention) else {
+                raise_exception::<()>(
+                    py,
+                    BuiltinExc::ValueError,
+                    "expected a fixed calling convention",
+                );
+                return false;
             };
             let meta =
                 |field: Field| crate::call::function::function_metadata_bits(py, pointer, field);
@@ -776,6 +771,19 @@ unsafe fn native_callable_name(pointer: *mut u8) -> Option<Vec<u8>> {
         Field::Name
             .load(pointer)
             .and_then(|bits| crate::object::ops_format::string_obj_bytes(obj_from_bits(bits)))
+    }
+}
+
+/// The stored tag of a fixed convention, which [`fixed_builtin_convention`]
+/// reads back.
+pub(crate) fn fixed_bind_kind(
+    convention: molt_cpython_abi::api::cfunction::CFunctionConvention,
+) -> Option<i64> {
+    use molt_cpython_abi::api::cfunction::CFunctionConvention;
+    match convention {
+        CFunctionConvention::NoArgs => Some(BIND_KIND_FIXED_NOARGS),
+        CFunctionConvention::OneObject => Some(BIND_KIND_FIXED_ONE_OBJECT),
+        _ => None,
     }
 }
 
@@ -1259,10 +1267,12 @@ pub(crate) unsafe fn admit_native_fixed_method(
     keyword_count: usize,
 ) -> Option<bool> {
     unsafe {
+        use molt_cpython_abi::api::cfunction::CFunctionConvention;
         let slots = function_arity_usize(function)?;
-        if !matches!(slots, 1 | 2)
-            || NativeCallableKind::from_class(py, object_class_bits(function))
-                != Some(NativeCallableKind::MethodDescriptor)
+        let convention =
+            CFunctionConvention::from_fixed_positional_count(slots.checked_sub(1)? as u64)?;
+        if NativeCallableKind::from_class(py, object_class_bits(function))
+            != Some(NativeCallableKind::MethodDescriptor)
         {
             return None;
         }
@@ -1312,26 +1322,20 @@ pub(crate) unsafe fn admit_native_fixed_method(
         };
         message.push(b'.');
         message.extend_from_slice(&name);
-        if keyword_count != 0 {
-            message.extend_from_slice(b"() takes no keyword arguments");
-        } else {
-            message.extend_from_slice(
-                format!(
-                    "() takes {} ({} given)",
-                    if slots == 1 {
-                        "no arguments"
-                    } else {
-                        "exactly one argument"
-                    },
-                    positional.len().saturating_sub(1)
-                )
-                .as_bytes(),
+        let Some(error) =
+            convention.argument_error(positional.len().saturating_sub(1), keyword_count)
+        else {
+            raise_exception::<()>(
+                py,
+                BuiltinExc::SystemError,
+                "native method call admitted no receiver",
             );
-        }
+            return Some(false);
+        };
         crate::builtins::exceptions::raise_exception_bytes::<()>(
             py,
             BuiltinExc::TypeError,
-            &message,
+            &error.message(&message),
         );
         Some(false)
     }
