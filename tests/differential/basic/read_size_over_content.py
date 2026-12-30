@@ -7,9 +7,9 @@ never an allocation that ends the process.
 import io
 import os
 import sys
-import tempfile
+import time
 
-path = os.path.join(tempfile.mkdtemp(), "data")
+path = f"_molt_read_size_{time.time_ns()}.bin"
 with open(path, "wb") as target:
     target.write(b"abc")
 

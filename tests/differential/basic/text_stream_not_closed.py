@@ -6,9 +6,9 @@ stream object can write it. The last one ends with the program.
 
 import io
 import os
-import tempfile
+import time
 
-path = os.path.join(tempfile.mkdtemp(), "data")
+path = f"_molt_not_closed_{time.time_ns()}.txt"
 
 
 def content():
