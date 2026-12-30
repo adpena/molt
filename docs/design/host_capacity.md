@@ -548,7 +548,8 @@ Only a direct plan cell can ask for all CPUs there, and alone it keeps the whole
 host. Each batch of a landing executor (`precheck`, `exec` and `measurement`
 runs of selected gates) asks for half of the CPUs at most
 (`farm_worker_limit`), also with `-n 12` or a Cargo tree. Its limit is thus the
-larger of its declared share and about 37 GiB. The recorded peak of an earlier
+larger of its declared share and about 37 GiB. A batch of a landing try on
+`molt-linux` may ask for 7 CPUs (`batch_cpus`, owner 2026-12-30), about 43 GiB. The recorded peak of an earlier
 passing run raises that share. A gate that needs more and has no such record
 stops, and its replay stops too: a replay never asks for more than the grant
 before it.

@@ -308,6 +308,78 @@ The host reserve and live free-memory check still apply. Release the grant
 at each batch boundary so a waiting build can acquire capacity that later
 gates do not need.
 
+**Gates that share a batch (2026-12-30, HF-1094).** Heavy batches run one after
+another, and each held gates of one demand only. A comparison is bound by
+memory: at 14 GiB per job it leaves CPUs idle. The light pytest gates can use
+them. So in a run that collects its failures, a changed-program comparison
+shares its batch with every pytest gate that meets three conditions:
+
+1. *It states its demand.* It declares its worker memory
+   (`--molt-worker-memory-gb`).
+2. *It has no dependency.* It belongs to no ordered rule, and it is no exact
+   replay.
+3. *It fits at full width.* The comparison takes half of the batch's CPUs. Its
+   jobs' memory, plus the sessions' memory at all the CPUs of the batch, fits
+   the host. It is also less than the comparison alone could ask for, so the
+   place of the try (`widest_batch`) still covers the batch.
+
+The third condition picks the partner. **A pytest session keeps its launch
+width for life:** xdist takes its worker count at the start, and nothing adds a
+worker later. A long session that starts beside a comparison stays narrow after
+the comparison ends. So a session joins only where it could have all the CPUs,
+and its low memory per worker marks it as light. With 7 CPUs on `molt-linux`
+the comparison runs 3 jobs (42 GiB), and gates of up to 2.5 GiB per worker join
+(17.5 GiB). The native bootstrap file (8 GiB per worker, 56 GiB) and the gates
+of 18 GiB per worker do not. The bootstrap file then runs alone on all 7 CPUs.
+The proxy is not exact. A long gate with a small worker would join too, and it
+would start narrow if the comparison still runs.
+
+A model from the receipts of 2026-12-30 compares the partners. Its inputs are
+the 32 light gates of landing 212 (2,563 CPU-seconds), 93 programs at 17.4 s
+each with 60 s for the shared stdlib, and the bootstrap file at 12,000
+worker-seconds. It is no measured landing.
+
+| Plan, 7 CPUs | Seconds |
+| --- | --- |
+| One after another | 2,664 (3,010 with 6 CPUs) |
+| Comparison (1 job) beside the bootstrap file (6 workers) | 2,485 |
+| Comparison (3 jobs) beside the light gates, then the bootstrap file | 2,392 |
+| All work divided by 7 CPUs | 2,320 |
+
+A session that can add workers while it runs would change the answer. The
+bootstrap file could then start beside anything and widen. That is the next
+lever, and it is not built.
+
+The batch asks for its exact size, so it waits for its full width and never
+starts narrower. The comparison starts first. While it runs, its CPUs are
+reserved, and the sessions share the rest. When it ends, later sessions get its
+CPUs. Each compiler of the comparison sizes itself to its part:
+`MOLT_HOST_SHARED_JOBS` is the shares of the batch times the jobs of the
+harness. The pytest sessions do not get the variable. Their worker count already
+is their part, and a test that reads the CPU count of the host must read the
+real one. The second run of a mismatch is still at one job of its gate, but
+sessions can run beside it.
+
+Only one comparison shares a batch: a second one would take CPUs from the
+sessions while it runs. These gates stay alone:
+
+- A pytest gate that declares no worker memory. The split WASM bootstrap test is
+  one. It used 8.3 CPUs, and its 900 s bound has about 9 % left.
+- A Cargo gate. It declares one envelope for its tree, not a demand per worker.
+- The backend prebuild, and every gate of a run that stops at its first failure.
+
+A pytest gate with shared Cargo access waits for the shared builds ordered
+before it. A comparison is no longer such a build. It makes no product that a
+test declares as its input. The backend prebuild keeps its own edge. The old
+edge dates from the time when all gates wrote one Cargo target (`d3cf8e3133`).
+
+*The CPUs of one batch are a fact of the host* (owner, 2026-12-30: 7 of the 12
+farm CPUs for one batch of a landing try). `batch_cpus` in
+[the inventory](../../tools/cross_hosts.toml) states them for `molt-linux`. A
+host that states none keeps half (`farm_worker_limit`), and so does work that is
+not a landing try. The run's record carries the value beside the host's
+snapshot, so placement and the worker read one fact.
+
 **Native corpus (2026-12-16).** The full corpus is a separate keyed action.
 The trunk verdict keeps changed-program comparisons and the selected smoke
 tests. Split out the full run before scheduling their backend producers.
