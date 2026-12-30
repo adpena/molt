@@ -3,9 +3,11 @@
 //! textio.c). Here they are one state, and [`enter`] is its only writer:
 //! `__init__`, `detach`, `close` and the release of the object all use it.
 //!
-//! A chain of native streams has no cycle. An initializer makes its stream
-//! uninitialized first, and [`require_open`] refuses a chain that reaches an
-//! uninitialized stream. So no stream can open above itself.
+//! A chain of native binary streams has no cycle. The initializer of
+//! `BufferedRandom` makes its stream uninitialized first, and [`open_source`]
+//! refuses an uninitialized source. So no such stream can open above itself. A
+//! `TextIOWrapper` takes any object as its buffer and calls the methods of that
+//! object, so text streams can form a cycle. The recursion limit ends it.
 use super::*;
 use crate::BuiltinExc;
 use crate::object::{StreamBacking, StreamLifecycle};
