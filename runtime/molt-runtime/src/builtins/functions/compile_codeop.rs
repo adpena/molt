@@ -856,6 +856,48 @@ fn compile_source_text(py: &PyToken<'_>, source_bits: u64) -> Option<String> {
     Some(text)
 }
 
+/// Argument Clinic's `str` conversion of `mode`.
+fn compile_mode_text(py: &PyToken<'_>, mode_bits: u64) -> Option<String> {
+    let mode = obj_from_bits(mode_bits);
+    if !mode
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING)
+    {
+        let message = format!(
+            "compile() argument 'mode' must be str, not {}",
+            type_name(py, mode)
+        );
+        return raise_exception(py, BuiltinExc::TypeError, &message);
+    }
+    if !crate::object::ops_string::require_strict_utf8(py, mode_bits) {
+        return None;
+    }
+    let mode = string_obj_to_owned(mode)?;
+    if mode.contains('\0') {
+        return raise_exception(py, BuiltinExc::ValueError, "embedded null character");
+    }
+    Some(mode)
+}
+
+/// The bits that `compile` accepts in `flags` (`Include/cpython/compile.h`).
+fn compile_flag_mask(py: &PyToken<'_>) -> i32 {
+    // CO_FUTURE_DIVISION to CO_FUTURE_ANNOTATIONS.
+    const FUTURE: i32 = 0x1fe_0000;
+    // PyCF_MASK_OBSOLETE: CO_NESTED.
+    const OBSOLETE: i32 = 0x10;
+    // DONT_IMPLY_DEDENT, ONLY_AST, TYPE_COMMENTS, ALLOW_TOP_LEVEL_AWAIT and
+    // ALLOW_INCOMPLETE_INPUT.
+    const COMPILE: i32 = 0x200 | 0x400 | 0x1000 | 0x2000 | 0x4000;
+    // PyCF_OPTIMIZED_AST adds a bit of its own in 3.13.
+    const OPTIMIZED_AST: i32 = 0x8000;
+    let added = if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        OPTIMIZED_AST
+    } else {
+        0
+    };
+    FUTURE | OBSOLETE | COMPILE | added
+}
+
 pub(crate) fn molt_compile_builtin_attached_body(
     _py: &crate::PyToken<'_>,
     source_bits: u64,
@@ -878,27 +920,44 @@ pub(crate) fn molt_compile_builtin_attached_body(
                 );
             }
         };
-        let mode = match string_obj_to_owned(obj_from_bits(mode_bits)) {
-            Some(val) => val,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 3 must be a string",
-                );
-            }
+        let Some(mode) = compile_mode_text(_py, mode_bits) else {
+            return MoltObject::none().bits();
         };
-        if to_i64(obj_from_bits(flags_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 4 must be int");
+        // The first pass converts each argument, in the order of the call.
+        use crate::builtins::numbers::index_c_int_from_obj;
+        let none = MoltObject::none().bits();
+        let Some(flags) = index_c_int_from_obj(_py, flags_bits) else {
+            return none;
+        };
+        // CPython takes the truth of `dont_inherit`; no flag is inherited here.
+        is_truthy(_py, obj_from_bits(dont_inherit_bits));
+        if exception_pending(_py) {
+            return none;
         }
-        if to_i64(obj_from_bits(dont_inherit_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 5 must be int");
+        let Some(optimize) = index_c_int_from_obj(_py, optimize_bits) else {
+            return none;
+        };
+        // `_feature_version` acts only with the flag for an AST.
+        if index_c_int_from_obj(_py, feature_version_bits).is_none() {
+            return none;
         }
-        if to_i64(obj_from_bits(optimize_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 6 must be int");
+        // The second pass checks the values.
+        if flags & !compile_flag_mask(_py) != 0 {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::ValueError,
+                "compile(): unrecognised flags",
+            );
+        }
+        if !(-1..=2).contains(&optimize) {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::ValueError,
+                "compile(): invalid optimize value",
+            );
         }
         // `module` names the module for syntax warnings, which `compile` does
-        // not give. `_feature_version` acts only with the flag for an AST.
+        // not give.
         let module = obj_from_bits(module_bits);
         if !module.is_none()
             && !module
@@ -911,12 +970,6 @@ pub(crate) fn molt_compile_builtin_attached_body(
             );
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
         }
-        let feature_version =
-            crate::builtins::numbers::index_from_object(_py, feature_version_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        dec_ref_bits(_py, feature_version);
         if mode != "exec" && mode != "eval" && mode != "single" {
             return raise_exception::<_>(
                 _py,

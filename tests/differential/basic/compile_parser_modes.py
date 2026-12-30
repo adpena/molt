@@ -48,6 +48,7 @@ if __name__ == "__main__":
 
 
 import builtins
+import sys
 
 print(
     "compile-named",
@@ -93,3 +94,28 @@ for kwargs in [
         print("compile-keyword", kwargs, error)
     else:
         print("compile-keyword", kwargs, code.co_name)
+
+# Every argument is converted, in the order of the call, before a value is
+# checked: a range error of `optimize` precedes the type of `module`.
+for kwargs in [
+    {"_feature_version": 2**40},
+    {"_feature_version": "a"},
+    {"flags": 2**40, "_feature_version": "a"},
+    {"flags": 1.5},
+    {"flags": 1 << 30, "optimize": 9},
+    {"optimize": 9, "mode": "zz"},
+    {"optimize": "a", "mode": "zz"},
+    {"dont_inherit": "yes", "mode": "zz"},
+    {"mode": 3, "flags": "a"},
+    {"module": 1, "_feature_version": "a"},
+    {"module": 1, "optimize": 9},
+    {"module": 1, "mode": "zz"},
+]:
+    if "module" in kwargs and sys.version_info < (3, 15):
+        continue
+    try:
+        code = selected("1", "x", **{"mode": "eval", **kwargs})
+    except (TypeError, ValueError, OverflowError) as error:
+        print("compile-order", kwargs, type(error).__name__, error)
+    else:
+        print("compile-order", kwargs, code.co_name)
