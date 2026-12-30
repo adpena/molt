@@ -10158,7 +10158,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_memoryview_index",
         symbol: "molt_memoryview_index",
-        arity: 2,
+        arity: 4,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_memoryview_index),

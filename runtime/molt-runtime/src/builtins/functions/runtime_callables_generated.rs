@@ -3253,7 +3253,7 @@ macro_rules! attached_word_targets {
         MemoryviewCount(a0, a1) -> u64 = "molt_memoryview_count__molt_context_b975588d9db84349",
         MemoryviewFromFlags(a0, a1) -> u64 = "molt_memoryview_from_flags__molt_context_b975588d9db84349",
         MemoryviewHex(a0, a1, a2) -> u64 = "molt_memoryview_hex__molt_context_b975588d9db84349",
-        MemoryviewIndex(a0, a1) -> u64 = "molt_memoryview_index__molt_context_b975588d9db84349",
+        MemoryviewIndex(a0, a1, a2, a3) -> u64 = "molt_memoryview_index__molt_context_b975588d9db84349",
         MemoryviewNew(a0) -> u64 = "molt_memoryview_new__molt_context_b975588d9db84349",
         MemoryviewRelease(a0) -> u64 = "molt_memoryview_release__molt_context_b975588d9db84349",
         MemoryviewTobytes(a0) -> u64 = "molt_memoryview_tobytes__molt_context_b975588d9db84349",

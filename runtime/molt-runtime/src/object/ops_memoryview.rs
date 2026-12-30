@@ -690,6 +690,8 @@ pub(crate) fn molt_memoryview_index_attached_body(
     _py: &crate::PyToken<'_>,
     bits: u64,
     val_bits: u64,
+    start_bits: u64,
+    stop_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let obj = obj_from_bits(bits);
@@ -711,6 +713,22 @@ pub(crate) fn molt_memoryview_index_attached_body(
                     "index expects a memoryview",
                 );
             }
+            let bound = |bits: u64, absent: isize| {
+                if bits == missing_bits(_py) {
+                    return Some(absent);
+                }
+                crate::builtins::numbers::index_ssize_clamped_from_obj(
+                    _py,
+                    bits,
+                    "slice indices must be integers or have an __index__ method",
+                )
+            };
+            let Some(start) = bound(start_bits, 0) else {
+                return MoltObject::none().bits();
+            };
+            let Some(stop) = bound(stop_bits, isize::MAX) else {
+                return MoltObject::none().bits();
+            };
             if memoryview_released(ptr) {
                 return raise_released_memoryview(_py);
             }
@@ -731,7 +749,12 @@ pub(crate) fn molt_memoryview_index_attached_body(
             }
             let len = memoryview_len(ptr);
             let stride = memoryview_stride(ptr);
-            for idx in 0..len {
+            // A negative bound counts from the end; both stay inside the view.
+            let within = |bound: isize| match usize::try_from(bound) {
+                Ok(bound) => bound.min(len),
+                Err(_) => len.saturating_sub(bound.unsigned_abs()),
+            };
+            for idx in within(start)..within(stop) {
                 let Some(format) = memoryview_adjust_format(_py, ptr) else {
                     return MoltObject::none().bits();
                 };
