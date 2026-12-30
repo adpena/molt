@@ -60,7 +60,7 @@ pub use bootstrap_loader::{
 };
 pub use find_spec::molt_importlib_find_spec;
 #[cfg(test)]
-pub(crate) use image_finder::{find_in_image, image_directory};
+pub(crate) use image_finder::{find_in_image, image_directory, image_finder_of, on_disk};
 pub use image_finder::{
     molt_importlib_image_finder_discover, molt_importlib_image_finder_find_children,
     molt_importlib_image_finder_find_spec, molt_importlib_image_finder_invalidate_caches,

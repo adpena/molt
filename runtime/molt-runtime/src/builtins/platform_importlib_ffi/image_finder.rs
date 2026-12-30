@@ -2,11 +2,12 @@
 //! (`docs/design/foundation/import_native_default_finders.md`, 15.5).
 //!
 //! The registry says which modules a directory holds, and the disk says which
-//! files the build did not see. The finder keeps no state but its `path`.
+//! files the build did not see. The finder keeps its `path` and, as `FileFinder`
+//! does, what the directory held at its last change.
 
 use super::path_finder::{
     ImportRootFlavor, attribute, checked, disk_finder, external_global, import_probe,
-    import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute,
+    import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute, truth,
 };
 use super::*;
 use crate::BuiltinExc;
@@ -120,14 +121,73 @@ pub(super) fn image_path_hook(py: &PyToken<'_>, path: u64) -> Result<Option<u64>
     else {
         return Ok(None);
     };
+    image_finder_of(py, &directory).map(Some)
+}
+
+/// A finder of `directory` (owned).
+pub(crate) fn image_finder_of(py: &PyToken<'_>, directory: &str) -> Result<u64, u64> {
     let class = crate::builtins::types::image_finder_class(py);
     if class == 0 {
         return Err(none_bits());
     }
     let finder = checked(py, unsafe { call_callable0(py, class) })?;
-    let directory = ExceptionValue::adopt(py, alloc_str_bits(py, &directory)?);
+    let directory = ExceptionValue::adopt(py, alloc_str_bits(py, directory)?);
     set_attribute(py, finder.bits(), crate::NameId::Path, directory.bits())?;
-    Ok(Some(finder.into_bits()))
+    remember(py, finder.bits(), UNREAD, &[])?;
+    Ok(finder.into_bits())
+}
+
+/// The change time of a directory that is not read yet, or cannot be.
+const UNREAD: f64 = -1.0;
+
+/// Keep what `finder` knows of its directory: the time of the last change, and
+/// each file name up to its first dot. An import asks for `tail` and `tail.*`.
+fn remember(py: &PyToken<'_>, finder: u64, changed: f64, files: &[String]) -> Result<(), u64> {
+    let mut stems = Vec::with_capacity(files.len());
+    for file in files {
+        let stem = file.split('.').next().unwrap_or(file);
+        stems.push(ExceptionValue::adopt(py, alloc_str_bits(py, stem)?));
+    }
+    let entries: Vec<u64> = stems.iter().map(ExceptionValue::bits).collect();
+    let stems = crate::object::builders::alloc_set_with_entries(py, &entries);
+    if stems.is_null() {
+        return Err(none_bits());
+    }
+    let stems = ExceptionValue::adopt(py, MoltObject::from_ptr(stems).bits());
+    set_attribute(py, finder, crate::NameId::PrivatePathCache, stems.bits())?;
+    let changed = MoltObject::from_float(changed).bits();
+    set_attribute(py, finder, crate::NameId::PrivatePathMtime, changed)
+}
+
+/// Whether the directory has a file or a directory `tail`, or `tail.<suffix>`.
+/// It is listed again only after a change, by the rule of `FileFinder`.
+pub(crate) fn on_disk(
+    py: &PyToken<'_>,
+    finder: u64,
+    directory: &str,
+    tail: &str,
+) -> Result<bool, u64> {
+    let metadata = crate::builtins::io::path_metadata(
+        py,
+        std::path::Path::new(directory),
+        true,
+        crate::OperationId::ImportlibReadFile,
+    );
+    let changed = match import_probe(py, metadata, &[BuiltinExc::OSError])? {
+        Some(Ok(metadata)) => metadata.times[1].as_float(),
+        _ => UNREAD,
+    };
+    let known = attribute(py, finder, crate::NameId::PrivatePathMtime)?;
+    if obj_from_bits(known.bits()).as_float() != Some(changed) {
+        remember(py, finder, changed, &listing(py, directory)?)?;
+    }
+    let stems = attribute(py, finder, crate::NameId::PrivatePathCache)?;
+    let tail = ExceptionValue::adopt(py, alloc_str_bits(py, tail)?);
+    let held = checked(
+        py,
+        crate::molt_contains_attached_body(py, stems.bits(), tail.bits()),
+    )?;
+    truth(py, held.bits())
 }
 
 /// The directory of `finder`, as the rows spell it.
@@ -171,6 +231,7 @@ fn listing(py: &PyToken<'_>, directory: &str) -> Result<Vec<String>, u64> {
 pub(crate) fn find_in_image(
     py: &PyToken<'_>,
     registry: &ModuleRegistry,
+    finder: u64,
     directory: &str,
     fullname: u64,
     target: u64,
@@ -196,12 +257,8 @@ pub(crate) fn find_in_image(
         return Ok(spec.into_bits());
     }
     if has_disk_finder(registry) && !registry.is_logical(directory) {
-        // `tail` itself or `tail.<suffix>`. FileFinder decides what it is.
-        let on_disk = listing(py, directory)?.iter().any(|file| {
-            file.strip_prefix(tail)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        });
-        if on_disk {
+        // FileFinder decides what the file is.
+        if on_disk(py, finder, directory, tail)? {
             let path = ExceptionValue::adopt(py, alloc_str_bits(py, directory)?);
             let finder = disk_finder(py, path.bits())?;
             let find_spec = attribute(py, finder.bits(), crate::NameId::FindSpec)?;
@@ -417,7 +474,7 @@ pub(super) fn find_spec(
 ) -> Result<u64, u64> {
     let directory = directory_of(py, finder)?;
     match module_registry() {
-        Some(registry) => find_in_image(py, registry, &directory, fullname, target),
+        Some(registry) => find_in_image(py, registry, finder, &directory, fullname, target),
         None => Ok(none_bits()),
     }
 }
@@ -474,12 +531,16 @@ pub fn molt_importlib_image_finder_find_children_attached_body(
     })
 }
 
-/// Nothing to do: the rows do not change, and each miss reads the disk.
+/// The next miss lists the directory. The rows do not change.
 pub fn molt_importlib_image_finder_invalidate_caches_attached_body(
     _py: &crate::PyToken<'_>,
-    _finder: u64,
+    finder: u64,
 ) -> u64 {
-    none_bits()
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let unread = MoltObject::from_float(UNREAD).bits();
+        set_attribute(py, finder, crate::NameId::PrivatePathMtime, unread)
+            .map_or_else(|error| error, |()| none_bits())
+    })
 }
 
 include!("../../attached_exports_generated/builtins/platform_importlib_ffi/image_finder.rs");

@@ -4112,6 +4112,7 @@ fn image_finder_hides_a_package_of_another_version() {
                 let spec = crate::builtins::platform::find_in_image(
                     py,
                     &registry,
+                    none_bits(),
                     "/__molt__/stdlib",
                     name,
                     none_bits(),

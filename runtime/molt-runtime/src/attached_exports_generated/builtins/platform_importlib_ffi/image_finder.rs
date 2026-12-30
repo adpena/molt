@@ -59,12 +59,12 @@ pub unsafe extern "C" fn molt_importlib_image_finder_find_children(
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_importlib_image_finder_invalidate_caches(
     __context: u64,
-    _finder: u64,
+    finder: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_importlib_image_finder_invalidate_caches,
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_importlib_image_finder_invalidate_caches_attached_body(_py, _finder)
+    molt_importlib_image_finder_invalidate_caches_attached_body(_py, finder)
 }

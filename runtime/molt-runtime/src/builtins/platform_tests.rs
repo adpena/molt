@@ -793,6 +793,52 @@ fn sys_bootstrap_state_ignores_virtual_env_site_packages_when_present() {
     std::fs::remove_dir_all(&tmp).expect("cleanup virtualenv temp dirs");
 }
 
+/// A miss lists the directory once, and again only after a change or after
+/// `invalidate_caches`. The test restores the change time of the directory, so
+/// a finder that lists on each miss fails at `hidden`.
+#[cfg(unix)]
+#[test]
+fn image_finder_lists_a_directory_once_per_change() {
+    with_env_state(&[("MOLT_CAPABILITY_TIER", "full")], || {
+        let directory =
+            std::env::temp_dir().join(format!("molt_image_finder_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create directory");
+        let _remove = std::mem::DropGuard::new(directory.clone(), |directory| {
+            let _ = std::fs::remove_dir_all(directory);
+        });
+        let set_changed = |seconds| {
+            std::fs::File::open(&directory)
+                .and_then(|file| {
+                    file.set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                    )
+                })
+                .expect("set the change time");
+        };
+        let path = directory.to_string_lossy().into_owned();
+        std::fs::write(directory.join("seen.py"), "").expect("write module");
+        set_changed(1_000);
+        crate::with_gil_entry_nopanic!(py, {
+            let finder = image_finder_of(py, &path).expect("finder");
+            let holds = |tail| on_disk(py, finder, &path, tail).expect("no error");
+            assert!(holds("seen") && !holds("see") && !holds("hidden"));
+            std::fs::write(directory.join("hidden.py"), "").expect("write module");
+            set_changed(1_000);
+            assert!(!holds("hidden"));
+            let name = crate::NameId::InvalidateCaches.bits(py);
+            let invalidate = crate::builtins::attributes::get_attr_name(py, finder, name)
+                .expect("invalidate_caches");
+            unsafe { call_callable0(py, invalidate) };
+            dec_ref_bits(py, invalidate);
+            assert!(!exception_pending(py) && holds("hidden"));
+            std::fs::create_dir(directory.join("later")).expect("create package");
+            set_changed(2_000);
+            assert!(holds("later"));
+            dec_ref_bits(py, finder);
+        });
+    });
+}
+
 #[test]
 fn bootstrap_resolve_abspath_uses_bootstrap_pwd_for_relative_paths() {
     let sep = bootstrap_path_sep();

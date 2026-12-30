@@ -1079,8 +1079,9 @@ one each time. It keeps an entry whose finder is the image finder. The test is
   asks it for one name. On a machine without the directory, both give the rows alone. A refused read
   gives the rows alone too, as `FileFinder` treats an unreadable directory.
 - A directory below `/__molt__` is on no disk. There the finder never looks at the disk.
-- The finder has no state but `path`. Each miss makes a new `FileFinder`, so `invalidate_caches()` has
-  nothing to do.
+- The finder keeps `path` and the two caches of `FileFinder`: the change time of the directory and the
+  names in it. So a miss costs one `stat`, and a listing only after a change. `invalidate_caches()`
+  forgets the time. A name that the directory has makes a new `FileFinder`, which decides what it is.
 - **A row without a place.** A linked C extension and an alias have no file, and a few rows have a file
   with another name. No directory holds them. `PathFinder` answers for such a submodule by its name,
   whatever `path` is, until HF-569 gives an extension its file.
