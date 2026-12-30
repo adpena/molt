@@ -2422,11 +2422,26 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_select_devpoll": ("select",),
     "molt_select_epoll": ("select",),
     "molt_select_poll": ("select",),
+    "molt_type_alias": ("typing",),
+    "molt_type_parameter": ("typing",),
     "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
     "template_reduce": ("string.templatelib",),
+    "typing_generic_getitem": ("typing",),
+    "typing_generic_init": ("typing",),
+    "typing_get": ("typing",),
+    "typing_iter": ("typing",),
+    "typing_new": ("typing",),
+    "typing_or": ("typing",),
+    "typing_prepare": ("typing",),
+    "typing_ror": ("typing",),
+    "typing_specialize": ("typing",),
+    "typing_subst": ("typing",),
+    "typing_union_getitem": ("typing",),
+    "union_or": ("typing",),
+    "union_ror": ("typing",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0x5245444ec26218e1
+RUNTIME_ROOTS_FINGERPRINT = 0x4c27e236044c1505
 INTRINSIC_MANIFEST_FINGERPRINT = 0x4f9c259481b40b39
 
 

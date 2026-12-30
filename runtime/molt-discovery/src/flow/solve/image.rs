@@ -2302,8 +2302,10 @@ pub(super) mod tests {
         }
     }
 
-    // The runtime makes these objects itself. Only the implicit base of a
-    // generic class reads typing, as in CPython.
+    // The runtime makes these objects itself. The implicit base of a generic
+    // class reads typing when it is made. A type parameter or an alias reads it
+    // in a later use, which the solver does not follow, so its entry keeps
+    // typing in the image.
     #[test]
     fn syntax_reaches_its_runtime_entry() {
         use crate::flow::extent::SyntaxEntry as E;
@@ -2321,40 +2323,44 @@ pub(super) mod tests {
                 self.0.load(name, usage)
             }
         }
-        let typing = (E::GenericBase.symbol(), RuntimeRoot::Typing.name());
-        for (program, entries, expected) in [
+        for (program, entries, typing) in [
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_template.py"
                 ),
                 &[E::Template][..],
-                None,
+                &[][..],
             ),
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_interpolation.py"
                 ),
                 &[E::Interpolation, E::Template],
-                None,
+                &[],
             ),
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_alias.py"
                 ),
                 &[E::TypeAlias],
-                None,
+                &[E::TypeAlias],
             ),
             (
                 include_str!(
                     "../../../../../tests/harness/corpus/fixtures/discovery/discovery_syntax_type_parameters.py"
                 ),
                 &[E::TypeParameter, E::GenericBase],
-                Some(typing),
+                &[E::GenericBase, E::TypeParameter],
             ),
             (
                 "def head[T](item): return item\n",
                 &[E::TypeParameter],
-                None,
+                &[E::TypeParameter],
+            ),
+            (
+                "def f[T](): return T\nlist[f()][int]\n",
+                &[E::TypeParameter],
+                &[E::TypeParameter],
             ),
         ] {
             let mut sources = Provider(Program(program));
@@ -2370,6 +2376,9 @@ pub(super) mod tests {
                     "{entry:?}"
                 );
             }
+            let expected = typing
+                .iter()
+                .map(|entry| (entry.symbol(), RuntimeRoot::Typing.name()));
             assert!(image.native_imports().eq(expected), "{program}");
         }
     }

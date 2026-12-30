@@ -66,10 +66,10 @@ pub enum CompareOrder {
 macro_rules! syntax_entries {
     ($($entry:ident = $symbol:tt,)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub(super) enum SyntaxEntry { $($entry,)+ }
+        pub(crate) enum SyntaxEntry { $($entry,)+ }
 
         impl SyntaxEntry {
-            pub(super) const fn symbol(self) -> &'static str {
+            pub(crate) const fn symbol(self) -> &'static str {
                 match self { $(Self::$entry => $symbol,)+ }
             }
         }

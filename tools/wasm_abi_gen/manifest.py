@@ -1785,6 +1785,7 @@ def _validate_runtime_callable_rows(data: dict) -> list[dict]:
             "crate",
             "runtime_roots",
             "object_member",
+            "reduction_of",
             "importer",
         }:
             raise WasmAbiManifestError(

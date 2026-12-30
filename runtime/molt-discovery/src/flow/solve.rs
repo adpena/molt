@@ -879,7 +879,6 @@ words! {
     string = Scalar::Str(PythonString::new()).type_name(),
     dunder_name = "__name__", package = "__package__", aiter = "__aiter__", anext = "__anext__",
     result = "result of a constant", list = "list", set_ = "set", all = "__all__", operator = "operator on an open value",
-    template = "molt_template", template_reduce = "template_reduce",
     callee = "call of an open value", descriptor = "open descriptor", constant = "constant",
 }
 
@@ -1009,8 +1008,8 @@ pub struct Solver<'a> {
     runtime_imports: IntMap<u32, Loader>,
     /// Selector to qualified method for a provider-confirmed open receiver.
     rooted_methods: IntMap<u32, u32>,
-    /// Live code makes a template string.
-    makes_template: bool,
+    /// The reductions of the runtime objects that live code makes.
+    reductions: Vec<u32>,
     /// Independent activation witness for the coverage oracle only.
     observed: Option<IntSet<u32>>,
 
@@ -1354,7 +1353,7 @@ impl<'a> Solver<'a> {
             native_dispatch: Incidences::default(),
             runtime_imports: IntMap::default(),
             rooted_methods: IntMap::default(),
-            makes_template: false,
+            reductions: Vec::new(),
             observed: None,
             qualified: IntMap::default(),
             void: 0,

@@ -183,7 +183,8 @@ impl SourceDemands {
                 .iter()
                 .any(|(_, entry)| calls.contains(entry))
         {
-            calls.insert(RuntimeCallable::template_reduce);
+            let maker = crate::flow::extent::SyntaxEntry::Template.symbol();
+            calls.extend(RuntimeCallable::reduction_of(maker).map(|row| row.entry));
         }
         calls
     }

@@ -3096,17 +3096,22 @@ boxed_call = true
 type = 6
 runtime_name = "molt_match_class"
 
+# The new object imports typing in its methods: a substitution, a union, an
+# unpack or a checked bound (the `typing_*` callables). Discovery does not
+# follow calls on it, so its maker names the import.
 [[import]]
 name = "type_parameter"
 boxed_call = true
 type = 10
 runtime_name = "molt_type_parameter"
+runtime_roots = ["typing"]
 
 [[import]]
 name = "type_alias"
 boxed_call = true
 type = 4
 runtime_name = "molt_type_alias"
+runtime_roots = ["typing"]
 
 [[import]]
 name = "interpolation"
@@ -15065,10 +15070,12 @@ path = "crate::builtins::types::sentinel::sentinel_delete"
 [[runtime_callable]]
 name = "union_or"
 path = "crate::builtins::types::union_type::union_or"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "union_ror"
 path = "crate::builtins::types::union_type::union_ror"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "type_expression_repr"
@@ -15098,6 +15105,7 @@ path = "crate::builtins::types::template::template_add"
 name = "template_reduce"
 path = "crate::builtins::types::template::template_reduce"
 runtime_roots = ["string.templatelib"]
+reduction_of = "molt_template"
 
 [[runtime_callable]]
 name = "template_get"
@@ -15122,6 +15130,7 @@ runtime_roots = ["typing"]
 [[runtime_callable]]
 name = "typing_new"
 path = "crate::builtins::types::typing::typing_new"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_repr"
@@ -15134,6 +15143,7 @@ path = "crate::builtins::types::typing::typing_reduce"
 [[runtime_callable]]
 name = "typing_get"
 path = "crate::builtins::types::typing::typing_get"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_set"
@@ -15146,10 +15156,12 @@ path = "crate::builtins::types::typing::typing_delete"
 [[runtime_callable]]
 name = "typing_or"
 path = "crate::builtins::types::typing::typing_or"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_ror"
 path = "crate::builtins::types::typing::typing_ror"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_mro_entries"
@@ -15158,10 +15170,12 @@ path = "crate::builtins::types::typing::typing_mro_entries"
 [[runtime_callable]]
 name = "typing_subst"
 path = "crate::builtins::types::typing::typing_subst"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_prepare"
 path = "crate::builtins::types::typing::typing_prepare"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_has_default"
@@ -15182,6 +15196,7 @@ path = "crate::builtins::types::typing::typing_order"
 [[runtime_callable]]
 name = "typing_iter"
 path = "crate::builtins::types::typing::typing_iter"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_alias_subscript"
@@ -15194,14 +15209,17 @@ path = "crate::builtins::types::typing::typing_evaluate"
 [[runtime_callable]]
 name = "typing_generic_getitem"
 path = "crate::builtins::types::typing::typing_generic_getitem"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_generic_init"
 path = "crate::builtins::types::typing::typing_generic_init"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_union_getitem"
 path = "crate::builtins::types::typing::typing_union_getitem"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "typing_union_mro_entries"
@@ -15210,6 +15228,7 @@ path = "crate::builtins::types::typing::typing_union_mro_entries"
 [[runtime_callable]]
 name = "typing_specialize"
 path = "crate::builtins::types::typing::typing_specialize"
+runtime_roots = ["typing"]
 
 [[runtime_callable]]
 name = "ast_new"
