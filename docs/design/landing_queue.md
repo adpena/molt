@@ -342,7 +342,7 @@ could change it in these ways:
 | A wall-time bound expires while the program waits for a CPU | a failed program | the bound runs on admitted time |
 | Two workers' result rows interleave in the one file | an unreadable row, no verdict | one write per program |
 | A lock wait reaches its bound | a compiler failure | infrastructure, no verdict |
-| A program's own wall-time bound expires under load | a different text in one of the two runs | the program runs once more, alone, and that result decides (HF-1599) |
+| A program's own wall-time bound expires under load | a different text in one of the two runs | a mismatched program runs once more, at one job, and that comparison decides (HF-1599); the gate turns this on with `MOLT_DIFF_RERUN_WITHIN_S` |
 | The guard stops a tree for memory | a typed resource stop | the grant holds the sum of the declared shares, and each compiler sizes its workers to its part of the memory and the CPUs |
 
 The grant is the budget pool. Its owner is the gate, and it ends with the
@@ -366,13 +366,30 @@ memory bandwidth and caches while each thread runs. A job also waits for a
 shared product that another job builds, and that wait is charged to it. Alone,
 the program would build the same product inside the same bound.
 
-*One run alone (owner, 2026-12-30).* No clock of the harness can see a bound
-inside a program. So a mismatch or a timeout from a run with more than one job
-is not yet a verdict. After the parallel jobs end, the same harness runs that
-program again, once, with one job inside the same lease. The second result is
-the verdict. The result row and the summary name the first status, its reason
-and its jobs, so an intermittent defect stays visible. A pass, a failed build
-and a program that already ran alone get no second run.
+*One run at one job (owner, 2026-12-30).* No clock of the harness can see a
+bound inside a program. So a mismatch at more than one job is not yet a
+verdict. A mismatch means that CPython and Molt both finished and their results
+differ. After the parallel jobs end, the same harness runs that program again,
+once, at one job inside the same lease. "One job" counts the jobs of this gate
+only. Nothing else gets a second run: not a pass, a timeout (HF-1600), a memory
+stop, an infrastructure stop, a failed build, two backends that disagree, a
+pinned outcome that did not hold, or a program that already ran at one job.
+
+Only a second `pass` or `fail` replaces the first result. A second run that
+ends as a timeout, a memory stop or an infrastructure stop compared nothing,
+so the first `fail` stands.
+
+`MOLT_DIFF_RERUN_WITHIN_S` is the switch and the bound. The presubmit
+differential gate sets it to its own deadline, or to `inf` where it has none.
+Unset, no program runs again and the row reader hides nothing. The honesty
+calibration, the nightly shards and the postsubmit corpus never set it. A
+second run starts only if its whole reservation fits before the deadline, on
+wall time, because the gate's guard kills on wall time. A program that cannot
+start in time keeps its first verdict.
+
+The second row holds its own jobs and the status, reason and jobs of the first
+run. The gate prints each program that failed at first and then passed, adds
+it to `flakes.json`, and the landing receipt and commit message name it.
 
 `--jobs 1` stays the parity authority. The registry line in
 `tools/REGISTRY.md` changes only after one host runs one program list at one
