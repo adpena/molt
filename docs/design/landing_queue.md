@@ -424,8 +424,17 @@ The first bound reached ends the try and stays. The receipt's `admission`
 block names the phase at the end, whether a bound was reached, the seconds
 waited and run, both limits, and each wait with its run, holder and seconds.
 A try that a bound ends writes a failed receipt. Only a spent run budget
-sets `comparison_refusal: budget`. The landing keeps the integration lock
-while it waits: at most 14,400 s of try per attempt, plus the static gates.
+sets `comparison_refusal: budget`. The first refusal that an approval can
+cite stays in its own `.refusal.json` for that tree and base. A later try
+on the same merge writes `.failed.json` beside it. Main moves when the
+approval is used or withdrawn, so nothing cites the file again, and the
+receipt store's 30-day limit removes it.
+
+One attempt can hold the integration lock for up to 10,800 s of wait plus
+5,400 s of run, 16,200 s in all, and the static gates before them. The
+10,800 s is the worker queue's existing limit (`WORKER_SLOT_WAIT_S`), not a
+new number.
+
 A try that waited 7,200 s and then ran 5,401 s is refused. One that waited
 the same and ran 5,399 s is not.
 

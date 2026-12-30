@@ -541,6 +541,12 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     prior_record["comparison_refusal"] = reason
     lr.write_receipt(common, prior_record)
     decision.forced["prior_receipt_sha256"] = proof()
+    # A later try can end in its wait, fail, or refuse again on this merge.
+    # None of them replaces the refusal that waits for the owner.
+    for later in ({}, {"comparison_refusal": reason}):
+        ended = {k: v for k, v in prior_record.items() if k != "comparison_refusal"}
+        lr.write_receipt(common, {**ended, "failures": ["later try"], **later})
+        assert proof() == decision.forced["prior_receipt_sha256"]
     receipt = lr.build_receipt(
         mode="fast",
         base=base,
@@ -578,7 +584,12 @@ def test_compiler_approval_is_one_exact_change_with_a_closed_pair(
     assert lr.push_refusals(update, cwd=repo)
     lr.write_receipt(common, receipt)
     lr.add_commit(common, tree=tree, base=base, commit=published)
-    lr.write_receipt(common, {**prior_record, "failures": ["different refusal"]})
+    lr.receipt_path(common, tree=tree, base=base).with_suffix(
+        ".refusal.json"
+    ).write_text(
+        json.dumps({**prior_record, "failures": ["different refusal"]}),
+        encoding="utf-8",
+    )
     assert lr.push_refusals(update, cwd=repo)
 
 

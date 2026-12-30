@@ -242,22 +242,27 @@ class OwnerApproval:
         return {**asdict(self), "tests": list(self.tests)}
 
 
+def _qualifies(
+    receipt: Mapping[str, object], *, tree: object, base: object, reason: ApprovalReason
+) -> bool:
+    return bool(
+        receipt.get("tree") == tree
+        and receipt.get("base") == base
+        and receipt.get("mode") == "fast"
+        and receipt.get("deferred") == []
+        and str(receipt.get("controller", "")).startswith("pinned:")
+        and receipt.get("comparison_refusal") == reason
+        and receipt.get("failures")
+    )
+
+
 def refusal_proof(
     common_dir: Path, *, tree: str, base: str, reason: ApprovalReason
 ) -> str:
     """Only a normal comparison on this exact merge can qualify."""
-    path = receipt_path(common_dir, tree=tree, base=base).with_suffix(".failed.json")
+    path = receipt_path(common_dir, tree=tree, base=base).with_suffix(".refusal.json")
     prior = _read_receipt(path, frozenset({ReceiptStatus.FAILED}))
-    if (
-        not prior
-        or prior.get("tree") != tree
-        or prior.get("base") != base
-        or prior.get("mode") != "fast"
-        or prior.get("deferred") != []
-        or not str(prior.get("controller", "")).startswith("pinned:")
-        or prior.get("comparison_refusal") != reason
-        or not prior.get("failures")
-    ):
+    if not prior or not _qualifies(prior, tree=tree, base=base, reason=reason):
         raise ValueError(f"missing {reason} refusal on this tree and base")
     return hashlib.sha256(json.dumps(prior, sort_keys=True).encode()).hexdigest()
 
@@ -516,7 +521,20 @@ def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
         _atomic_write(path, receipt)
         interrupted.unlink(missing_ok=True)
     elif status == ReceiptStatus.FAILED:
-        path = path.with_suffix(".failed.json")
+        # A refusal that an owner's approval can cite has its own file, written
+        # once. Its approval, used or withdrawn, moves main and so the base:
+        # nothing reads the file again, and retire_old ends it.
+        refusal = path.with_suffix(".refusal.json")
+        citable = any(
+            _qualifies(receipt, tree=receipt["tree"], base=receipt["base"], reason=r)
+            for r in ApprovalReason
+        )
+        path = (
+            refusal
+            if citable
+            and _read_receipt(refusal, frozenset({ReceiptStatus.FAILED})) is None
+            else path.with_suffix(".failed.json")
+        )
         _atomic_write(path, receipt)
     elif not path.exists():
         _atomic_write(interrupted, receipt)
