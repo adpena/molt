@@ -4223,7 +4223,9 @@ def molt_pprint_pformat(
 ) -> str: ...
 
 # ── warnings ──────────────────────────────────────────────────────────────────
-def molt_warnings_warn(message: Any, category: Any, stacklevel: Any) -> None: ...
+def molt_warnings_warn(
+    message: Any, category: Any, stacklevel: Any, source: Any
+) -> None: ...
 def molt_warnings_warn_explicit(
     message: Any,
     category: Any,
@@ -4232,6 +4234,7 @@ def molt_warnings_warn_explicit(
     module: Any,
     registry: Any,
     module_globals: Any,
+    source: Any,
 ) -> None: ...
 def molt_warnings_formatwarning(
     message: Any, category: Any, filename: Any, lineno: Any, line: Any

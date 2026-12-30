@@ -1,10 +1,11 @@
 //! `_dealloc_warn`: what a stream says when it ends and nobody closed it.
 //!
 //! The finalizer sets `_finalizing` and calls `close`. That `close` then gives
-//! the warning, with the stream itself as the source. A text stream and a
-//! buffered stream ask the stream below, so a program can replace any answer. At
-//! the end of the chain a `FileIO` warns about its descriptor. No answer fails:
-//! an error of a program is dropped, as in CPython.
+//! the warning. Its source is the stream that ended, so a program that keeps the
+//! record keeps that stream. A text stream and a buffered stream ask the stream
+//! below, so a program can replace any answer. At the end of the chain a `FileIO`
+//! warns about its descriptor. No answer fails: an error of a program is dropped,
+//! as in CPython.
 use super::*;
 use crate::builtins::exceptions::{run_unraisable_with_policy, unraisable_context_repr};
 use crate::object::StreamLifecycle;
@@ -74,11 +75,7 @@ unsafe fn warn_descriptor(py: &PyToken<'_>, pointer: *mut u8, source: u64) {
                 obj_from_bits(source),
             ));
             if !exception_pending(py) {
-                crate::builtins::warnings_ext::emit_runtime_warning(
-                    py,
-                    message,
-                    BuiltinExc::ResourceWarning,
-                );
+                crate::builtins::warnings_ext::emit_resource_warning(py, source, message);
             }
             if exception_pending(py) && !buffered::pending_matches(py, BuiltinExc::Warning) {
                 clear_exception(py);

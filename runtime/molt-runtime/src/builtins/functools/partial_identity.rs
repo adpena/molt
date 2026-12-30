@@ -556,6 +556,7 @@ pub(crate) fn molt_functools_partial_get_attached_body(
                 message.bits(),
                 category,
                 MoltObject::from_int(1).bits(),
+                MoltObject::none().bits(),
             );
             dec_ref_bits(py, result);
             if exception_pending(py) {

@@ -2048,7 +2048,13 @@ fn importlib_warn_legacy_loader(
     let category = crate::builtins::exceptions::exception_class_bits(py, BuiltinExc::ImportWarning);
     if category == 0
         || exception_pending(py)
-        || !crate::builtins::warnings_ext::emit_warning_object(py, message.bits(), category, 1)
+        || !crate::builtins::warnings_ext::emit_warning_object(
+            py,
+            message.bits(),
+            category,
+            1,
+            MoltObject::none().bits(),
+        )
     {
         return Err(MoltObject::none().bits());
     }

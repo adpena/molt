@@ -6,11 +6,18 @@ pub unsafe extern "C" fn molt_warnings_warn(
     message_bits: u64,
     category_bits: u64,
     stacklevel_bits: u64,
+    source_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_warnings_warn);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_warnings_warn_attached_body(_py, message_bits, category_bits, stacklevel_bits)
+    molt_warnings_warn_attached_body(
+        _py,
+        message_bits,
+        category_bits,
+        stacklevel_bits,
+        source_bits,
+    )
 }
 #[unsafe(export_name = "molt_warnings_warn_explicit__molt_context_afedb655e4762d16")]
 #[allow(clippy::missing_safety_doc)]
@@ -23,6 +30,7 @@ pub unsafe extern "C" fn molt_warnings_warn_explicit(
     module_bits: u64,
     registry_bits: u64,
     module_globals_bits: u64,
+    source_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_warnings_warn_explicit,
@@ -38,6 +46,7 @@ pub unsafe extern "C" fn molt_warnings_warn_explicit(
         module_bits,
         registry_bits,
         module_globals_bits,
+        source_bits,
     )
 }
 #[unsafe(export_name = "molt_warnings_formatwarning__molt_context_afedb655e4762d16")]

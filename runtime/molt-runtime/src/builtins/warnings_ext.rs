@@ -812,10 +812,25 @@ fn display_category_name(py: &PyToken<'_>, category: u64) -> String {
 /// is loaded: the formatted warning is written to the `sys.stderr` object, so
 /// a redirected stream receives it. Errors are discarded, as CPython clears
 /// them.
-fn show_warning(py: &PyToken<'_>, filename: u64, lineno: u64, text: u64, category: u64) {
+///
+/// For a warning with a source CPython imports `warnings`, whose display then
+/// names `tracemalloc`. No runtime allocation has a trace here, so that display
+/// is always this one line more.
+fn show_warning(
+    py: &PyToken<'_>,
+    filename: u64,
+    lineno: u64,
+    text: u64,
+    category: u64,
+    source: u64,
+) {
     let category = display_category_name(py, category);
     let none = MoltObject::none().bits();
-    if let Some(formatted) = format_warning(py, text, &category, filename, lineno, none) {
+    if let Some(mut formatted) = format_warning(py, text, &category, filename, lineno, none) {
+        if !obj_from_bits(source).is_none() {
+            formatted.push_str(&category);
+            formatted.push_str(": Enable tracemalloc to get the object allocation traceback\n");
+        }
         write_sys_stderr(py, &formatted);
     }
     if exception_pending(py) {
@@ -871,12 +886,13 @@ fn call_show_warning(
     message: u64,
     filename: u64,
     lineno: u64,
+    source: u64,
 ) -> bool {
     let Ok(show) = warnings_module_attr(py, crate::NameId::PrivateShowwarnmsg) else {
         return false;
     };
     let Some(show) = show else {
-        show_warning(py, filename, lineno, text, category);
+        show_warning(py, filename, lineno, text, category, source);
         return true;
     };
     if !crate::builtins::callable::is_callable_impl(py, show.bits()) {
@@ -897,7 +913,7 @@ fn call_show_warning(
         );
     };
     let none = MoltObject::none().bits();
-    let args = [message, category, filename, lineno, none, none];
+    let args = [message, category, filename, lineno, none, none, source];
     let record = ExceptionValue::adopt(py, unsafe {
         crate::call::bind::call_bind_borrowed(py, message_class.bits(), None, &args, &[], &[])
     });
@@ -910,8 +926,13 @@ fn call_show_warning(
 /// CPython `warn_explicit`: normalize the message,
 /// consult the registry, select the filter action, record the warning, then
 /// display it. `module` is `None` while the interpreter shuts down, which
-/// ignores the warning; `registry` is a dictionary or `None`. `false`: an
-/// exception is pending.
+/// ignores the warning; `registry` is a dictionary or `None`; `source` is the
+/// object that the warning is about, or `None`. `false`: an exception is
+/// pending.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters of CPython's warn_explicit"
+)]
 fn warn_explicit(
     py: &PyToken<'_>,
     category: u64,
@@ -920,6 +941,7 @@ fn warn_explicit(
     lineno: i64,
     module: u64,
     registry: u64,
+    source: u64,
 ) -> bool {
     if obj_from_bits(module).is_none() {
         return true;
@@ -1049,6 +1071,7 @@ fn warn_explicit(
         message.bits(),
         filename,
         lineno_obj.bits(),
+        source,
     )
 }
 
@@ -1098,6 +1121,25 @@ pub(crate) fn emit_runtime_warning(
     message: impl AsRef<[u8]>,
     category: crate::BuiltinExc,
 ) -> bool {
+    emit_warning_text(py, message, category, MoltObject::none().bits())
+}
+
+/// CPython `PyErr_ResourceWarning`: a warning about `source`, which reaches
+/// `WarningMessage.source`.
+pub(crate) fn emit_resource_warning(
+    py: &PyToken<'_>,
+    source: u64,
+    message: impl AsRef<[u8]>,
+) -> bool {
+    emit_warning_text(py, message, BuiltinExc::ResourceWarning, source)
+}
+
+fn emit_warning_text(
+    py: &PyToken<'_>,
+    message: impl AsRef<[u8]>,
+    category: BuiltinExc,
+    source: u64,
+) -> bool {
     let Some(category) = exception_class(py, category) else {
         return false;
     };
@@ -1105,7 +1147,7 @@ pub(crate) fn emit_runtime_warning(
     if exception_pending(py) {
         return false;
     }
-    emit_warning_object(py, message.bits(), category, 1)
+    emit_warning_object(py, message.bits(), category, 1, source)
 }
 
 /// Borrowed message/category emission used by the public C API and runtime
@@ -1117,6 +1159,7 @@ pub(crate) fn emit_warning_object(
     message: u64,
     category: u64,
     stacklevel: i64,
+    source: u64,
 ) -> bool {
     let Some(location) = warning_location(py, stacklevel, 0) else {
         return false;
@@ -1129,6 +1172,7 @@ pub(crate) fn emit_warning_object(
         location.lineno,
         location.module.bits(),
         location.registry.bits(),
+        source,
     )
 }
 
@@ -1141,6 +1185,7 @@ pub(crate) fn molt_warnings_warn_attached_body(
     message_bits: u64,
     category_bits: u64,
     stacklevel_bits: u64,
+    source_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let stacklevel = to_i64(obj_from_bits(stacklevel_bits)).unwrap_or(1);
@@ -1155,6 +1200,7 @@ pub(crate) fn molt_warnings_warn_attached_body(
                 location.lineno,
                 location.module.bits(),
                 location.registry.bits(),
+                source_bits,
             );
         }
         MoltObject::none().bits()
@@ -1178,6 +1224,7 @@ pub(crate) fn molt_warnings_warn_explicit_attached_body(
     module_bits: u64,
     registry_bits: u64,
     module_globals_bits: u64,
+    source_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         if string_from_bits(_py, filename_bits).is_none() {
@@ -1219,6 +1266,7 @@ pub(crate) fn molt_warnings_warn_explicit_attached_body(
             lineno,
             module_bits,
             registry_bits,
+            source_bits,
         );
         MoltObject::none().bits()
     })
@@ -1362,7 +1410,7 @@ mod tests {
     }
 
     /// The fixture's `WarningMessage`: the record is the tuple of the four
-    /// fields `call_show_warning` must pass, with `file` and `line` `None`.
+    /// fields `call_show_warning` must pass, with `file`, `line` and `source` `None`.
     extern "C" fn warning_message(
         __context: u64,
         message: u64,
@@ -1371,6 +1419,7 @@ mod tests {
         lineno: u64,
         file: u64,
         line: u64,
+        source: u64,
     ) -> u64 {
         assert_eq!(
             __context,
@@ -1381,7 +1430,12 @@ mod tests {
 
         {
             let py = __py;
-            assert!(obj_from_bits(file).is_none() && obj_from_bits(line).is_none());
+            assert!(
+                [file, line, source]
+                    .map(obj_from_bits)
+                    .iter()
+                    .all(|value| value.is_none())
+            );
             MoltObject::from_ptr(alloc_tuple(py, &[message, category, filename, lineno])).bits()
         }
     }
@@ -1500,7 +1554,7 @@ mod tests {
                 b"WarningMessage",
                 "warnings_test_message",
                 warning_message as *const (),
-                6,
+                7,
             ),
             (
                 b"_showwarnmsg",
@@ -2064,6 +2118,7 @@ mod tests {
                     MoltObject::from_int(line).bits(),
                     module.bits(),
                     registry,
+                    none,
                     none,
                 );
                 dec_ref_bits(py, result);

@@ -17998,7 +17998,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_warnings_warn",
         symbol: "molt_warnings_warn",
-        arity: 3,
+        arity: 4,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_warn),
@@ -18006,7 +18006,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_warnings_warn_explicit",
         symbol: "molt_warnings_warn_explicit",
-        arity: 7,
+        arity: 8,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_warnings_warn_explicit),

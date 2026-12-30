@@ -51504,8 +51504,8 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         symbol: "molt_warnings_warn",
         linker_symbol: "molt_warnings_warn__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WWW,
+        params: 4,
+        param_types: PARAMS_WWWW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF750773ABB0,
@@ -51521,8 +51521,8 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         symbol: "molt_warnings_warn_explicit",
         linker_symbol: "molt_warnings_warn_explicit__molt_context_afedb655e4762d16",
         context: RuntimeExecutionContext::Attached,
-        params: 7,
-        param_types: PARAMS_WWWWWWW,
+        params: 8,
+        param_types: PARAMS_WWWWWWWW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFCAC1CD5BF4,
@@ -53325,7 +53325,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "dd5189a7deb0945b164da0b89bd12101853822c2b89ce99c27b85e525fa95a67";
+    "65da520d0f3ebcfa3eb4e1a06fda5f6335e4e0902d44df4aee275ce2d235b886";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

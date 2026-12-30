@@ -54,6 +54,7 @@ pub(crate) fn molt_io_text_encoding_attached_body(
                 message.bits(),
                 category,
                 level,
+                MoltObject::none().bits(),
             ) {
                 return MoltObject::none().bits();
             }

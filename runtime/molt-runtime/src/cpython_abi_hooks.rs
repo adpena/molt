@@ -2679,7 +2679,13 @@ unsafe extern "C" fn hook_alloc_module(name_data: *const u8, name_len: usize) ->
 
 unsafe extern "C" fn hook_warning_emit(message: u64, category: u64, stacklevel: i64) -> c_int {
     with_gil(|py| {
-        if crate::builtins::warnings_ext::emit_warning_object(py, message, category, stacklevel) {
+        if crate::builtins::warnings_ext::emit_warning_object(
+            py,
+            message,
+            category,
+            stacklevel,
+            MoltObject::none().bits(),
+        ) {
             0
         } else {
             -1
