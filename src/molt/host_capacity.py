@@ -1517,7 +1517,8 @@ def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
         record.update(cgroup=lease.cgroup, limit_bytes=lease.limit_bytes)
     from molt.file_publication import atomic_write_bytes
 
-    atomic_write_bytes(directory / f"{name}.json", json.dumps(record).encode("utf-8"))
+    beside = directory / f"{name}.json"
+    atomic_write_bytes(beside, json.dumps(record).encode("utf-8"))
     path = directory / f"{name}.grant"
     if os.name == "nt":
         handle = open(path, "a+b")  # noqa: SIM115 - held for the body
@@ -1526,10 +1527,16 @@ def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
         return path, handle
     staging = directory / f"{name}.joining"
     handle = open(staging, "a+b")  # noqa: SIM115 - held for the body
-    if not _try_exclusive(handle):
+    try:
+        if not _try_exclusive(handle):
+            raise OSError(f"host-work grant {staging} is locked by another process")
+        os.replace(staging, path)
+    except BaseException:
+        # Readers find a record only beside its grant, so this one has no reader.
         handle.close()
-        raise OSError(f"host-work grant {staging} is locked by another process")
-    os.replace(staging, path)
+        staging.unlink(missing_ok=True)
+        beside.unlink(missing_ok=True)
+        raise
     return path, handle
 
 
