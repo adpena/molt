@@ -93,6 +93,24 @@ pub(super) unsafe fn prepare_preheader(tp: *mut PyTypeObject) -> std::os::raw::c
     }
 }
 
+/// Whether an offset field of `tp` holds the marker that `prepare_preheader`
+/// writes. A marker says who keeps the storage. It is no distance from the end
+/// of the instance, so no layout check may read it as one.
+///
+/// # Safety
+/// `tp` is a live type that passed `PyType_Ready`.
+pub(super) unsafe fn is_managed_marker(
+    tp: *mut PyTypeObject,
+    member: CTypeSpecOffsetMember,
+) -> bool {
+    let flag = match member {
+        CTypeSpecOffsetMember::Dictionary => Py_TPFLAGS_MANAGED_DICT,
+        CTypeSpecOffsetMember::WeakList => Py_TPFLAGS_MANAGED_WEAKREF,
+        CTypeSpecOffsetMember::Vectorcall => return false,
+    };
+    unsafe { (*tp).tp_flags & flag != 0 }
+}
+
 /// What the instances of a live C type already have.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeStorage {

@@ -2735,7 +2735,7 @@ unsafe fn type_from_spec_impl(
             };
             for kind in CTypeSpecOffsetMember::ALL {
                 let offset = kind.offset_ptr(tp).read();
-                if offset == 0 {
+                if offset == 0 || subtype_layout::is_managed_marker(tp, kind) {
                     continue;
                 }
                 let position = if offset < 0 {
