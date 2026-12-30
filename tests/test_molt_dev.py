@@ -63,7 +63,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Literal
+from typing import Literal, cast
 from tests.process_guard_common import (
     HUNG_CHILD_SOURCE,
     install_module_os_view,
@@ -11842,7 +11842,7 @@ def test_land_fast_lands_during_another_landings_try_which_records_the_lost_race
     slow, quick = work.parent / "lane-slow", work.parent / "lane-quick"
     _lane(work, "slow", {"slow.py": "slow = 1\n"})
     _lane(work, "quick", {"quick.py": "quick = 1\n"})
-    receipt_for: Callable[..., dict] = land_fast._receipt_for
+    receipt_for = cast(Callable[..., dict], land_fast._receipt_for)
     winners: list[str] = []
 
     def land_the_other_lane_first(*args: object, **kwargs: object) -> dict:
@@ -11885,7 +11885,7 @@ def test_land_fast_holds_the_integration_lock_through_its_third_try(
     mains = [_remote_main(work)]
     lane = work.parent / "lane-loser"
     _lane(work, "loser", {"a.py": "a = 1\n"})
-    receipt_for: Callable[..., dict] = land_fast._receipt_for
+    receipt_for = cast(Callable[..., dict], land_fast._receipt_for)
     free: list[bool] = []
 
     def lose_while_the_lock_is_free(*args: object, **kwargs: object) -> dict:
@@ -11936,8 +11936,8 @@ def test_land_fast_compares_again_when_main_moves_during_the_base_replay(
         "_watch_landing_base",
         lambda probe, expected: watched(probe, expected, interval=0.05),
     )
-    compare: Callable[..., landing_verdicts.Decision] = (
-        landing_verdicts.compare_selection
+    compare = cast(
+        Callable[..., landing_verdicts.Decision], landing_verdicts.compare_selection
     )
     moved: list[str] = []
 
