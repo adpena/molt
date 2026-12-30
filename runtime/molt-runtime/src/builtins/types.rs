@@ -2,7 +2,6 @@ use crate::BuiltinExc;
 use crate::RuntimeName;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 use crate::runtime_flags::{self, RuntimeFlag};
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use molt_obj_model::MoltObject;
