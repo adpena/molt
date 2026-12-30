@@ -170,14 +170,18 @@ crate::builtins::methods::native_method_table!(object_method_bits, publish_objec
             1,
         )),
         // CPython 3.12 accepts any arguments (METH_VARARGS); a missing subclass
-        // is the case real code reaches. The body refuses it from 3.13 on.
-        crate::NameId::DunderSubclasshook => Some(builtin_func_bits_with_defaults_tuple(
-            _py,
-            NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).object, crate::NameId::DunderSubclasshook),
-            fn_ref!(molt_object_subclasshook),
-            2,
-            &[missing_bits(_py)],
-        )),
+        // is the case real code reaches. From 3.13 on it is METH_O.
+        crate::NameId::DunderSubclasshook => Some({
+            let absent = [missing_bits(_py)];
+            let one_object = crate::object::ops_sys::runtime_target_at_least(_py, 3, 13);
+            builtin_func_bits_with_defaults_tuple(
+                _py,
+                NativeCallableSpec::declared(NativeCallableKind::ClassMethodDescriptor, builtin_classes(_py).object, crate::NameId::DunderSubclasshook),
+                fn_ref!(molt_object_subclasshook),
+                2,
+                if one_object { &[] } else { &absent },
+            )
+        }),
         crate::NameId::DunderSetattr => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).object, crate::NameId::DunderSetattr).with_text_signature("($self, name, value, /)"),

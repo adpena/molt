@@ -2292,31 +2292,13 @@ pub(crate) fn molt_object_init_subclass_attached_body(
 }
 
 /// `object.__subclasshook__`: abstract base classes override it; the default
-/// defers to the normal subclass algorithm. Through 3.12 it accepts any
-/// arguments (METH_VARARGS); from 3.13 it takes exactly one (METH_O).
+/// defers to the normal subclass algorithm.
 pub(crate) fn molt_object_subclasshook_attached_body(
     _py: &crate::PyToken<'_>,
-    cls_bits: u64,
-    subclass_bits: u64,
+    _cls_bits: u64,
+    _subclass_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        if subclass_bits == missing_bits(py)
-            && crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
-        {
-            use crate::builtins::functions::native_callable::owner_qualname_bytes;
-            if let Ok(mut message) = unsafe { owner_qualname_bytes(py, cls_bits) } {
-                message
-                    .extend_from_slice(b".__subclasshook__() takes exactly one argument (0 given)");
-                crate::builtins::exceptions::raise_exception_bytes::<()>(
-                    py,
-                    BuiltinExc::TypeError,
-                    &message,
-                );
-            }
-            return MoltObject::none().bits();
-        }
-        not_implemented_bits(py)
-    })
+    crate::with_attached_entry_nopanic!(_py, py, { not_implemented_bits(py) })
 }
 
 pub(crate) fn molt_object_getattribute_attached_body(
