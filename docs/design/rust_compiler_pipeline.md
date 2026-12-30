@@ -5989,13 +5989,30 @@ still holds its previous binding on normal and exceptional exit. For
 both co_names and co_varnames. The initializer must issue one module
 store of x, no module write by the loop and a live module read after it.
 
-Deferred namespace annotations use the code layout's ordered map from
-expression identity to target name. Two annotations of one name get
-separate ordinals. A module publishes its evaluator before the body and
-marks each executed statement after its assignment. The evaluator reads
-the live ordinal set for each expression, in order. Classes use the same
-declaration order and still refuse conditional class annotations pending
-support for the shared cell. Earlier targets use eager evaluation and
+Deferred namespace annotations use one plan from the code layout, for a
+module and a class alike. The plan has one entry for each emitted copy of
+an annotation: its expression, its name and its ordinal. Two annotations
+of one name get separate ordinals. A module records every annotation and
+publishes its evaluator before the body. A class records only those inside
+a compound statement and publishes its evaluator after the body. Its set of
+executed ordinals lives in a cell that the body creates and the evaluator
+captures. The body adds an ordinal after the assignment of the statement.
+The evaluator reads the live set before each expression, in entry order.
+An annotation that the plan does not hold is refused (`AnnotationSlot`).
+
+CPython emits a `finally` suite again for each exit through it. The order is
+the copy of each `break` or `continue` at that statement, then the normal
+copy, then the exception copy (Python/codegen.c lines 539–677 and 2364–2470).
+Each copy appends its own entry (Python/compile.c lines 1190–1234). In
+`except*` the `else` suite follows the handlers. No other statement copies a
+suite. The layout names a copy by the copy that holds the `try` statement,
+that statement, and the exit. Lowering finds its copy by the same key, so
+its own order (the exception copy first) and the dead code that it skips do
+not matter. A callable in such a suite has one lowered body. Each copy makes
+its own function object, defaults, closure and decorator calls. A class body
+is code of the enclosing frame, so each copy holds it.
+
+Earlier targets use eager evaluation and
 future annotations keep their string protocol. In both modes even a
 non-simple target requires an initial mapping. CPython 3.12.16 evaluates
 the non-simple annotation last for effects only (Python/compile.c lines
