@@ -304,8 +304,6 @@ extern int          PyObject_Print      (PyObject *op, FILE *fp, int flags);
 extern PyObject    *Py_GenericAlias     (PyObject *origin, PyObject *args);
 extern int          PyObject_AsFileDescriptor(PyObject *op);
 extern PyObject  **_PyObject_GetDictPtr(PyObject *op);
-extern void         _PyObject_ClearManagedDict(PyObject *op);
-extern int          _PyObject_VisitManagedDict(PyObject *op, visitproc visit, void *arg);
 extern int          _PyObject_LookupAttr(PyObject *op, PyObject *name, PyObject **result);
 
 #define Py_VISIT(op) do { if ((op) && visit((PyObject *)(op), arg)) return -1; } while (0)

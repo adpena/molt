@@ -1,14 +1,97 @@
 //! The storage of a Python class whose best base is a C type (HF-1457).
 //!
-//! The instance is one C object: the base's struct, the declared slots, then the
-//! dictionary word. `subtype_layout` is the only computation of that tail. The
-//! runtime seals its rows from it, and the C view of the class publishes it in
-//! the fields that `subtype_traverse`, `subtype_clear` and `subtype_dealloc` read.
+//! The instance is one C object: the base's struct, then the declared slots.
+//! `subtype_layout` is the only computation of that tail. The runtime seals its
+//! rows from it, and the C view of the class publishes it in the fields that
+//! `subtype_traverse`, `subtype_clear` and `subtype_dealloc` read.
+//!
+//! The `__dict__` word is before the head, as in CPython 3.12 and later
+//! (`Py_TPFLAGS_MANAGED_DICT`). It adds nothing to `tp_basicsize`, so the struct
+//! of a C subtype of the class starts where CPython starts it.
 use crate::ErrorIndicatorSet;
 use crate::abi_types::*;
 use crate::api::refcount::OwnedPyObject;
 
 const WORD: usize = std::mem::size_of::<*mut PyObject>();
+
+/// CPython's `MANAGED_WEAKREF_OFFSET`. It is negative, so no code reads a list
+/// there: the runtime registry owns the list.
+const MANAGED_WEAKREF_OFFSET: Py_ssize_t = -4 * WORD as Py_ssize_t;
+
+/// The bytes that the allocator puts before the head of each instance. Two
+/// 64-bit words keep the alignment of `malloc`.
+///
+/// # Safety
+/// `tp` is a live type.
+pub(crate) unsafe fn preheader_size(tp: *mut PyTypeObject) -> usize {
+    if unsafe { (*tp).tp_flags } & Py_TPFLAGS_MANAGED_DICT != 0 {
+        16
+    } else {
+        0
+    }
+}
+
+/// The `__dict__` word before the head of `object`. None for a type that keeps
+/// its dictionary elsewhere.
+///
+/// # Safety
+/// `object` is an allocated instance of `tp`.
+pub(crate) unsafe fn managed_dictionary(
+    object: *mut PyObject,
+    tp: *mut PyTypeObject,
+) -> Option<*mut *mut PyObject> {
+    unsafe {
+        ((*tp).tp_flags & Py_TPFLAGS_MANAGED_DICT != 0)
+            .then(|| object.cast::<*mut PyObject>().sub(1))
+    }
+}
+
+unsafe fn refuse_preheader(
+    tp: *mut PyTypeObject,
+    error: *mut PyTypeObject,
+    flag: &str,
+    fault: &str,
+) -> std::os::raw::c_int {
+    unsafe {
+        let name = std::ffi::CStr::from_ptr((*tp).tp_name).to_string_lossy();
+        let message = format!("type {name} has the {flag} flag but {fault}");
+        let message = std::ffi::CString::new(message).expect("type name has no NUL");
+        crate::api::errors::PyErr_SetString(error.cast(), message.as_ptr());
+    }
+    -1
+}
+
+/// CPython's `type_ready_preheader` and `type_ready_managed_dict`. The memory
+/// before the head has one release function, `PyObject_GC_Del`, so a type
+/// without `Py_TPFLAGS_HAVE_GC` cannot have it.
+pub(super) unsafe fn prepare_preheader(tp: *mut PyTypeObject) -> std::os::raw::c_int {
+    const DICT: &str = "Py_TPFLAGS_MANAGED_DICT";
+    const WEAKREF: &str = "Py_TPFLAGS_MANAGED_WEAKREF";
+    unsafe {
+        let flags = (*tp).tp_flags;
+        let type_error = (&raw mut PyExc_TypeError).cast();
+        let system_error = (&raw mut PyExc_SystemError).cast();
+        if flags & Py_TPFLAGS_MANAGED_DICT != 0 {
+            if !matches!((*tp).tp_dictoffset, -1 | 0) {
+                return refuse_preheader(tp, type_error, DICT, "tp_dictoffset is set");
+            }
+            if flags & Py_TPFLAGS_HEAPTYPE == 0 {
+                return refuse_preheader(tp, system_error, DICT, "not Py_TPFLAGS_HEAPTYPE flag");
+            }
+            if flags & Py_TPFLAGS_HAVE_GC == 0 {
+                return refuse_preheader(tp, system_error, DICT, "not Py_TPFLAGS_HAVE_GC flag");
+            }
+            (*tp).tp_dictoffset = -1;
+        }
+        if flags & Py_TPFLAGS_MANAGED_WEAKREF != 0 {
+            if !matches!((*tp).tp_weaklistoffset, MANAGED_WEAKREF_OFFSET | 0) {
+                return refuse_preheader(tp, type_error, WEAKREF, "tp_weaklistoffset is set");
+            }
+            (*tp).tp_weaklistoffset = MANAGED_WEAKREF_OFFSET;
+        }
+        0
+    }
+}
 
 /// What the instances of a live C type already have.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +114,51 @@ pub unsafe fn native_storage(tp: *mut PyTypeObject) -> NativeStorage {
     }
 }
 
+/// Why a Python class over a C type cannot make C objects, when the C type
+/// itself extends a class of the runtime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageLimit {
+    /// Each instance is a class, and compiled code reads a class from its
+    /// runtime record.
+    Metaclass,
+    /// The exception state of an instance is in the runtime's own record.
+    Exception,
+    /// The C struct of the runtime class is a view, not the storage.
+    RuntimeStorage,
+    /// The C type has no `tp_new`, and the inherited constructor makes a
+    /// runtime object.
+    RuntimeConstructor,
+}
+
+/// The limit of `tp`, whose nearest runtime ancestor is `root`. None for a C
+/// type that makes its own instances over a real C struct, as a C scalar type
+/// over `float` does. The caller admitted `object` and the classes whose
+/// instances are C objects.
+///
+/// # Safety
+/// Both are live types that passed `PyType_Ready`.
+pub unsafe fn storage_limit(
+    tp: *mut PyTypeObject,
+    root: *mut PyTypeObject,
+) -> Option<StorageLimit> {
+    unsafe {
+        let flags = (*tp).tp_flags;
+        if flags & Py_TPFLAGS_TYPE_SUBCLASS != 0 {
+            Some(StorageLimit::Metaclass)
+        } else if flags & Py_TPFLAGS_BASE_EXC_SUBCLASS != 0 {
+            Some(StorageLimit::Exception)
+        } else if crate::bridge::GLOBAL_BRIDGE.type_uses_runtime_slots(root)
+            || super::gc_uses_managed_storage(tp)
+        {
+            Some(StorageLimit::RuntimeStorage)
+        } else if (*tp).tp_new.is_none() && flags & Py_TPFLAGS_DISALLOW_INSTANTIATION == 0 {
+            Some(StorageLimit::RuntimeConstructor)
+        } else {
+            None
+        }
+    }
+}
+
 /// The tail that a class adds to the storage of its best base.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SubtypeLayout {
@@ -38,8 +166,7 @@ pub struct SubtypeLayout {
     pub basicsize: usize,
     /// The offset of the first declared slot. The others follow, one word each.
     first_slot: usize,
-    /// `tp_dictoffset`, or 0 when the class adds no dictionary.
-    dictoffset: Py_ssize_t,
+    adds_dictionary: bool,
     adds_weakrefs: bool,
 }
 
@@ -64,31 +191,17 @@ pub unsafe fn subtype_layout(
 ) -> Option<SubtypeLayout> {
     let has = unsafe { native_storage(base) };
     let inherited = usize::try_from(unsafe { (*base).tp_basicsize }).ok()?;
-    let adds_dictionary = allows_dictionary && !has.dictionary;
-    if slots == 0 && !adds_dictionary {
-        return Some(SubtypeLayout {
-            basicsize: inherited,
-            first_slot: inherited,
-            dictoffset: 0,
-            adds_weakrefs: allows_weakrefs && !has.weakrefs,
-        });
-    }
-    // `Py_TPFLAGS_ITEMS_AT_END` puts the items after the whole struct.
-    let after_items =
-        has.variable_sized && unsafe { (*base).tp_flags } & Py_TPFLAGS_ITEMS_AT_END == 0;
-    let first_slot = inherited.checked_next_multiple_of(WORD)?;
-    let end = first_slot.checked_add(slots.checked_mul(WORD)?)?;
-    let basicsize = end.checked_add(if adds_dictionary { WORD } else { 0 })?;
+    let (first_slot, basicsize) = if slots == 0 {
+        (inherited, inherited)
+    } else {
+        let first = inherited.checked_next_multiple_of(WORD)?;
+        (first, first.checked_add(slots.checked_mul(WORD)?)?)
+    };
     Py_ssize_t::try_from(basicsize).ok()?;
     Some(SubtypeLayout {
         basicsize,
         first_slot,
-        dictoffset: match (adds_dictionary, after_items) {
-            (false, _) => 0,
-            // The last word of the object, wherever its items end.
-            (true, true) => -(WORD as Py_ssize_t),
-            (true, false) => end as Py_ssize_t,
-        },
+        adds_dictionary: allows_dictionary && !has.dictionary,
         adds_weakrefs: allows_weakrefs && !has.weakrefs,
     })
 }
@@ -186,8 +299,10 @@ impl NativeSubtypeProjection {
             (*ty).tp_members = self.members.as_mut_ptr();
             (*ty).ob_base.ob_size = (self.members.len() - 1) as Py_ssize_t;
             (*ty).tp_basicsize = self.layout.basicsize as Py_ssize_t;
-            (*ty).tp_dictoffset = self.layout.dictoffset;
             (*ty).tp_flags |= Py_TPFLAGS_HAVE_GC;
+            if self.layout.adds_dictionary {
+                (*ty).tp_flags |= Py_TPFLAGS_MANAGED_DICT;
+            }
             if self.layout.adds_weakrefs {
                 (*ty).tp_flags |= Py_TPFLAGS_MANAGED_WEAKREF;
             }

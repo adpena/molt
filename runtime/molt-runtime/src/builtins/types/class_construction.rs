@@ -1420,9 +1420,122 @@ mod native_base_tests {
         }
     }
 
+    /// Each class of base that Molt refuses and CPython accepts, by its reason.
+    /// CPython refuses the type without `Py_TPFLAGS_BASETYPE`, with this text.
+    #[test]
+    fn a_c_type_over_a_runtime_class_is_refused_by_what_its_storage_lacks() {
+        use molt_cpython_abi::abi_types::{PyDict_Type, PyFloat_Type, PyLong_Type};
+        use molt_cpython_abi::type_slots as ts;
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            unsafe {
+                let over = |name: &'static std::ffi::CStr, root: *mut PyObject, new, flags| {
+                    let end = || PyType_Slot {
+                        slot: ts::TypeSlotCode::END,
+                        pfunc: std::ptr::null_mut(),
+                    };
+                    let mut slots = [end(), end()];
+                    if new {
+                        slots[0] = PyType_Slot {
+                            slot: ts::Py_tp_new,
+                            pfunc: counter_new as *mut std::ffi::c_void,
+                        };
+                    }
+                    let mut spec = PyType_Spec {
+                        name: name.as_ptr(),
+                        basicsize: 0,
+                        itemsize: 0,
+                        flags: (Py_TPFLAGS_DEFAULT | flags) as u32,
+                        slots: slots.as_mut_ptr(),
+                    };
+                    let class = OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(
+                        &mut spec, root,
+                    ));
+                    assert!(!class.as_ptr().is_null(), "{name:?}");
+                    class
+                };
+                let plain = define(py, &[builtin_classes(py).object], None);
+                let plain_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(plain);
+                let base = Py_TPFLAGS_BASETYPE;
+                for (class, message) in [
+                    (
+                        over(
+                            c"native.OverType",
+                            (&raw mut PyType_Type).cast(),
+                            true,
+                            base,
+                        ),
+                        "C type 'native.OverType' cannot be a base: it is a metaclass over 'type'",
+                    ),
+                    (
+                        over(
+                            c"native.OverError",
+                            (&raw mut PyExc_TypeError).cast(),
+                            true,
+                            base,
+                        ),
+                        "C type 'native.OverError' cannot be a base: \
+                         it is an exception over 'TypeError'",
+                    ),
+                    (
+                        over(
+                            c"native.OverDict",
+                            (&raw mut PyDict_Type).cast(),
+                            true,
+                            base,
+                        ),
+                        "C type 'native.OverDict' cannot be a base: \
+                         Molt owns the storage of 'dict'",
+                    ),
+                    (
+                        over(c"native.OverPlain", plain_view, true, base),
+                        "C type 'native.OverPlain' cannot be a base: \
+                         Molt owns the storage of 'Child'",
+                    ),
+                    (
+                        over(
+                            c"native.OverInt",
+                            (&raw mut PyLong_Type).cast(),
+                            false,
+                            base,
+                        ),
+                        "C type 'native.OverInt' cannot be a base: \
+                         it has no tp_new, and 'int' makes Molt objects",
+                    ),
+                    (
+                        over(c"native.Final", (&raw mut PyDict_Type).cast(), true, 0),
+                        "type 'native.Final' is not an acceptable base type",
+                    ),
+                ] {
+                    let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(class.as_ptr()).unwrap();
+                    assert_eq!(refusal(py, &[bits]), message);
+                    dec_ref_bits(py, bits);
+                }
+                // A C scalar type makes its own instances over the C struct.
+                let scalar = over(
+                    c"native.OverFloat",
+                    (&raw mut PyFloat_Type).cast(),
+                    true,
+                    base,
+                );
+                let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(scalar.as_ptr()).unwrap();
+                let child = define(py, &[bits], None);
+                assert!(!exception_pending(py));
+                assert!(crate::object::native_base::makes_c_objects(
+                    obj_from_bits(child).as_ptr().unwrap()
+                ));
+                for bits in [child, bits, plain] {
+                    dec_ref_bits(py, bits);
+                }
+                assert!(errors::PyErr_Occurred().is_null());
+                assert!(!exception_pending(py));
+            }
+        });
+    }
+
     /// CPython 3.12 to 3.15 agree for a class over `_random.Random` on the slot
-    /// bytes, the cleared weak reference and the conflict text. They differ on
-    /// the dictionary: they keep it before the head, so it adds no size.
+    /// bytes, the dictionary that adds no size, the cleared weak reference and
+    /// the conflict text.
     #[test]
     fn a_class_over_a_c_type_adds_slots_a_dictionary_and_weak_references() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
@@ -1445,8 +1558,48 @@ mod native_base_tests {
                 };
                 assert_eq!(view(slotted).tp_basicsize, struct_size + 16);
                 assert_eq!(view(slotted).tp_dictoffset, 0);
-                assert_eq!(view(open).tp_dictoffset, struct_size + 16);
-                assert_eq!(view(open).tp_basicsize, struct_size + 24);
+                assert_eq!(view(open).tp_dictoffset, -1);
+                assert_eq!(view(open).tp_basicsize, struct_size + 16);
+                // The struct of a C subtype starts at `tp_basicsize`. A write to
+                // its first field must not reach the dictionary of the class.
+                let field = view(open).tp_basicsize as usize;
+                let open_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(open);
+                let mut end = PyType_Slot {
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
+                    pfunc: std::ptr::null_mut(),
+                };
+                let mut spec = PyType_Spec {
+                    name: c"native.Wider".as_ptr(),
+                    basicsize: field as i32 + 8,
+                    itemsize: 0,
+                    flags: (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE) as u32,
+                    slots: &mut end,
+                };
+                let wider = OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(
+                    &mut spec, open_view,
+                ));
+                assert!(!wider.as_ptr().is_null());
+                let instance = OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
+                    wider.as_ptr().cast(),
+                    0,
+                ));
+                let dictionary =
+                    molt_cpython_abi::api::object::_PyObject_GetDictPtr(instance.as_ptr());
+                assert_eq!(dictionary, instance.as_ptr().cast::<*mut PyObject>().sub(1));
+                instance
+                    .as_ptr()
+                    .byte_add(field)
+                    .cast::<u64>()
+                    .write(u64::MAX);
+                assert!((*dictionary).is_null());
+                let set = molt_cpython_abi::api::object::PyObject_SetAttrString;
+                assert_eq!(set(instance.as_ptr(), c"free".as_ptr(), open_view), 0);
+                assert_eq!(
+                    instance.as_ptr().byte_add(field).cast::<u64>().read(),
+                    u64::MAX
+                );
+                drop(instance);
+                drop(wider);
 
                 let ended = || ENDED.load(std::sync::atomic::Ordering::Relaxed);
                 let before = ended();

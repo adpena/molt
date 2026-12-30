@@ -54,14 +54,16 @@ pub(crate) use native_lifecycle::{
 pub(crate) use root_metadata::type_setattro;
 use slot_wrappers::SLOT_WRAPPER_DEFS;
 pub(crate) use slot_wrappers::completes_call_operands as slot_wrapper_completes_call_operands;
+pub(crate) use slot_wrappers::is_sequence_wrapper;
 pub use slot_wrappers::{PyDescr_NewWrapper, PyWrapper_New};
 pub(crate) use slot_wrappers::{
     default_getattribute_wrapper, setter_admitted, setter_type_admitted,
 };
 pub use subtype_layout::{
-    NativeStorage, SubtypeLayout, TypeStorageProjection, native_storage, subtype_layout,
-    subtype_slot,
+    NativeStorage, StorageLimit, SubtypeLayout, TypeStorageProjection, native_storage,
+    storage_limit, subtype_layout, subtype_slot,
 };
+pub(crate) use subtype_layout::{managed_dictionary, preheader_size};
 
 /// Build a real Init wrapper for a runtime integration witness. Runtime-bound
 /// builtin namespaces contain managed semantic descriptors, so reading their
@@ -860,6 +862,9 @@ pub(crate) unsafe fn ready_type(
         }
         native_lifecycle::prepare_heap_defaults(tp, managed);
         inheritance::prepare_layout(tp);
+        if subtype_layout::prepare_preheader(tp) < 0 {
+            return -1;
+        }
         let declares_new = (*tp).tp_new.is_some()
             && (runtime_projection.is_none()
                 || (*tp).tp_base.is_null()

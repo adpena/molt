@@ -353,23 +353,14 @@ pub(crate) unsafe fn real_class_view(
     }
 }
 
-/// Return one owned reference to the object's actual Python type. Foreign
-/// values read the live native type on every call: their wrapper owns the C
-/// object, not a cached managed class edge. No Python identity hooks run.
+/// [`type_of_bits`] as one owned reference. No Python identity hooks run.
 pub(crate) unsafe fn real_type_bits(py: &PyToken<'_>, instance: u64) -> Result<u64, ()> {
-    unsafe {
-        if let Some(class) = native_type_view(instance)? {
-            return molt_cpython_abi::bridge::GLOBAL_BRIDGE
-                .molt_value_for_pyobj(class.cast())
-                .ok_or(());
-        }
-        let class = type_of_bits(py, instance);
-        if class == 0 {
-            return Err(());
-        }
-        inc_ref_bits(py, class);
-        Ok(class)
+    let class = type_of_bits(py, instance);
+    if class == 0 {
+        return Err(());
     }
+    inc_ref_bits(py, class);
+    Ok(class)
 }
 
 unsafe fn foreign_value_view(bits: u64) -> Option<*mut molt_cpython_abi::abi_types::PyObject> {

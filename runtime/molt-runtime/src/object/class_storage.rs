@@ -393,7 +393,7 @@ pub(crate) unsafe fn class_native_protocols(class: *mut u8) -> Option<NativeProt
 // the generated `CLASS_PATTERN_*` bits, apart from C's physical flag positions.
 pub(crate) type PatternFlags = std::os::raw::c_ulong;
 use molt_cpython_abi::abi_types::{
-    _Py_TPFLAGS_MATCH_SELF, Py_TPFLAGS_MAPPING, Py_TPFLAGS_SEQUENCE,
+    _Py_TPFLAGS_MATCH_SELF, Py_TPFLAGS_IMMUTABLETYPE, Py_TPFLAGS_MAPPING, Py_TPFLAGS_SEQUENCE,
 };
 pub(crate) const COLLECTION_FLAGS: PatternFlags = Py_TPFLAGS_MAPPING | Py_TPFLAGS_SEQUENCE;
 
@@ -417,8 +417,13 @@ fn encode_patterns(flags: PatternFlags) -> u64 {
     })
 }
 
+/// The pattern flags of a class: the declaration word of a managed class, or
+/// the live `tp_flags` of a C type.
 #[inline]
 pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
+    if let Some(view) = unsafe { super::native_base::view(class) } {
+        return unsafe { (*view).tp_flags } & (COLLECTION_FLAGS | _Py_TPFLAGS_MATCH_SELF);
+    }
     let word =
         unsafe { &*ClassScalarStorage::declarations(class) }.load(super::AtomicOrdering::Acquire);
     PATTERN_BITS.into_iter().fold(0, |flags, (flag, bit)| {
@@ -435,11 +440,7 @@ pub(crate) unsafe fn class_inherit_pattern_flags(
     ancestors: &[u64],
 ) {
     let flags_of = |base| unsafe {
-        let base = crate::obj_from_bits(base).as_ptr().expect("validated base");
-        match super::native_base::view(base) {
-            Some(view) => (*view).tp_flags & (COLLECTION_FLAGS | _Py_TPFLAGS_MATCH_SELF),
-            None => class_pattern_flags(base),
-        }
+        class_pattern_flags(crate::obj_from_bits(base).as_ptr().expect("validated base"))
     };
     let mut flags = unsafe { class_pattern_flags(class) };
     flags |= flags_of(best.direct) & _Py_TPFLAGS_MATCH_SELF;
@@ -485,10 +486,17 @@ pub(crate) unsafe fn class_register_collection(
         return Ok(());
     }
     let settled = |ptr| unsafe {
-        super::class_has_policy(ptr, super::ClassLayoutPolicyFlag::Immutable)
-            || class_pattern_flags(ptr) & COLLECTION_FLAGS == flags
+        let immutable = match super::native_base::view(ptr) {
+            Some(view) => (*view).tp_flags & Py_TPFLAGS_IMMUTABLETYPE != 0,
+            None => super::class_has_policy(ptr, super::ClassLayoutPolicyFlag::Immutable),
+        };
+        immutable || class_pattern_flags(ptr) & COLLECTION_FLAGS == flags
     };
     let publish = |ptr| unsafe {
+        if let Some(view) = super::native_base::view(ptr) {
+            (*view).tp_flags = ((*view).tp_flags & !COLLECTION_FLAGS) | flags;
+            return Ok(());
+        }
         class_install_pattern_flags(ptr, flags);
         molt_cpython_abi::bridge::GLOBAL_BRIDGE.publish_existing_type_flags(
             MoltObject::from_ptr(ptr).bits(),

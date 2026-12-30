@@ -170,7 +170,7 @@ pub(super) unsafe fn call_type_with_arguments(
             // `type.__call__` semantics.
             let new_class_obj = obj_from_bits(new_class_bits);
             let returned_instance = if let Some(p) = new_class_obj.as_ptr() {
-                let inst_class_bits = object_class_bits(p);
+                let inst_class_bits = type_of_bits(_py, MoltObject::from_ptr(p).bits());
                 inst_class_bits != 0 && issubclass_bits(inst_class_bits, class_bits)
             } else {
                 false

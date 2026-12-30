@@ -11,10 +11,7 @@ enum SuperConstructionMode {
 }
 
 fn super_receiver_class(_py: &PyToken<'_>, type_bits: u64, obj_bits: u64) -> Option<u64> {
-    let obj_is_type = obj_from_bits(obj_bits)
-        .as_ptr()
-        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE });
-    // A C object has no class word: its live `ob_type` names the class.
+    let obj_is_type = crate::object::native_base::is_class(obj_bits);
     let Ok(actual_class) = (unsafe { crate::object::class_layout::real_type_bits(_py, obj_bits) })
     else {
         crate::cpython_abi_hooks::propagate_native_failure(_py, "super receiver type");
@@ -39,9 +36,7 @@ fn super_receiver_class(_py: &PyToken<'_>, type_bits: u64, obj_bits: u64) -> Opt
         dec_ref_bits(_py, claimed_class);
         return None;
     }
-    let claimed_is_type = obj_from_bits(claimed_class)
-        .as_ptr()
-        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE });
+    let claimed_is_type = crate::object::native_base::is_class(claimed_class);
     // The getter can replace the receiver's class and mutate the old class's
     // bases. Compare against the current type, not the pre-callback identity.
     let current_class = type_of_bits(_py, obj_bits);

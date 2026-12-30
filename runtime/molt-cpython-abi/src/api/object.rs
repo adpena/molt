@@ -965,6 +965,9 @@ pub unsafe extern "C" fn _PyObject_GetDictPtr(o: *mut PyObject) -> *mut *mut PyO
     if tp.is_null() {
         return ptr::null_mut();
     }
+    if let Some(word) = unsafe { crate::api::typeobj::managed_dictionary(o, tp) } {
+        return word;
+    }
     let mut offset = unsafe { (*tp).tp_dictoffset };
     if offset == 0 {
         return ptr::null_mut();

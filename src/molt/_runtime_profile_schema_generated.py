@@ -122,6 +122,7 @@ PROCESS_COUNTER_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "guard_dict_shape_layout_fail_non_type_class",
                 "guard_dict_shape_layout_fail_expected_version_invalid",
                 "guard_dict_shape_layout_fail_version_mismatch",
+                "layout_lost_native_storage",
             )
         ),
     }

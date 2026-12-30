@@ -16,15 +16,26 @@
 //! `foreign_release` calls back into the bridge to `Py_DECREF` + drop the identity
 //! mapping when the Molt wrapper is collected.
 
-use crate::BuiltinExc;
-use crate::{PyToken, TYPE_ID_FOREIGN};
+use crate::{BuiltinExc, MoltObject, PyToken, TYPE_ID_FOREIGN, dec_ref_bits, obj_from_bits};
+use molt_cpython_abi::abi_types::PyObject;
 
 use super::{ObjectAuxPreselection, alloc_object_zeroed_unpublished_with_aux, bits_from_ptr};
 
+/// The payload of a `TYPE_ID_FOREIGN` wrapper.
+#[repr(C)]
+struct ForeignPayload {
+    /// The C object. The wrapper owns one strong C reference to it.
+    object: usize,
+    /// The wrapper of the C type that [`class_of`] read last: one strong
+    /// reference, or 0. `ob_type` stays the only authority for the class; this
+    /// word only keeps the borrowed answer alive.
+    class: u64,
+}
+
 /// Allocate a `TYPE_ID_FOREIGN` wrapper around the C `PyObject*` at address
-/// `c_ptr`. The wrapper payload is exactly the pointer value (`usize`); the
-/// strong reference custody (`Py_INCREF`) is the caller's responsibility (the
-/// bridge does it at mint time so cache hits do not double-count).
+/// `c_ptr`. The strong reference custody (`Py_INCREF`) is the caller's
+/// responsibility (the bridge does it at mint time so cache hits do not
+/// double-count).
 ///
 /// Returns the wrapper's NaN-boxed handle bits, or reserved zero on failure.
 pub(crate) fn foreign_new(_py: &PyToken<'_>, c_ptr: usize) -> u64 {
@@ -38,7 +49,7 @@ pub(crate) fn foreign_new(_py: &PyToken<'_>, c_ptr: usize) -> u64 {
         );
         return 0;
     }
-    let total = std::mem::size_of::<crate::MoltHeader>() + std::mem::size_of::<usize>();
+    let total = std::mem::size_of::<crate::MoltHeader>() + std::mem::size_of::<ForeignPayload>();
     let ptr = alloc_object_zeroed_unpublished_with_aux(
         _py,
         total,
@@ -49,7 +60,10 @@ pub(crate) fn foreign_new(_py: &PyToken<'_>, c_ptr: usize) -> u64 {
         return 0;
     }
     unsafe {
-        *(ptr as *mut usize) = c_ptr;
+        ptr.cast::<ForeignPayload>().write(ForeignPayload {
+            object: c_ptr,
+            class: 0,
+        });
         super::gc::gc_publish_initialized(_py, ptr);
     }
     bits_from_ptr(ptr)
@@ -61,14 +75,67 @@ pub(crate) fn foreign_new(_py: &PyToken<'_>, c_ptr: usize) -> u64 {
 /// # Safety
 /// `ptr` must point to a live `TYPE_ID_FOREIGN` object.
 pub(crate) unsafe fn foreign_ptr_from_obj(ptr: *mut u8) -> usize {
-    unsafe { *(ptr as *const usize) }
+    unsafe { (*ptr.cast::<ForeignPayload>()).object }
+}
+
+/// The class of a C object, borrowed: `ob_type` as the runtime sees it. The C
+/// object keeps a managed class alive through its reference to the C view, and
+/// the wrapper keeps the wrapper of a C type. 0 when the type has no runtime
+/// value.
+///
+/// # Safety
+/// `wrapper` must point to a live `TYPE_ID_FOREIGN` object.
+pub(crate) unsafe fn class_of(py: &PyToken<'_>, wrapper: *mut u8) -> u64 {
+    crate::gil_assert();
+    unsafe {
+        let payload = wrapper.cast::<ForeignPayload>();
+        let object = std::ptr::with_exposed_provenance_mut::<PyObject>((*payload).object);
+        if object.is_null() {
+            return 0;
+        }
+        let known = (*payload).class;
+        if let Some(class) = obj_from_bits(known).as_ptr()
+            && foreign_ptr_from_obj(class) == (*object).ob_type.addr()
+        {
+            return known;
+        }
+        let class = molt_cpython_abi::bridge::molt_capi_semantic_type(object);
+        if std::ptr::addr_eq(class, object) {
+            // A metatype that is its own type owns no reference to itself.
+            return MoltObject::from_ptr(wrapper).bits();
+        }
+        let Some(bits) = molt_cpython_abi::bridge::GLOBAL_BRIDGE.molt_value_for_pyobj(class.cast())
+        else {
+            return 0;
+        };
+        let native = obj_from_bits(bits)
+            .as_ptr()
+            .is_some_and(|class| super::object_type_id(class) == TYPE_ID_FOREIGN);
+        // The store comes first: the release can run a C deallocator.
+        let previous = std::mem::replace(&mut (*payload).class, if native { bits } else { 0 });
+        if !native {
+            dec_ref_bits(py, bits);
+        }
+        if previous != 0 {
+            dec_ref_bits(py, previous);
+        }
+        bits
+    }
+}
+
+/// The strong class reference of a wrapper, for the lifecycle authority.
+///
+/// # Safety
+/// `ptr` must point to a `TYPE_ID_FOREIGN` object.
+pub(crate) unsafe fn foreign_class_slot(ptr: *mut u8) -> *mut u64 {
+    unsafe { &raw mut (*ptr.cast::<ForeignPayload>()).class }
 }
 
 /// Drop hook for a `TYPE_ID_FOREIGN` object: release the bridge identity mapping
 /// and the strong reference the wrapper held on the C object. Called from the
 /// object drop dispatch when the wrapper's Molt refcount reaches zero.
 pub(crate) fn foreign_detach(ptr: *mut u8) -> usize {
-    unsafe { (ptr as *mut usize).replace(0) }
+    unsafe { std::mem::replace(&mut (*ptr.cast::<ForeignPayload>()).object, 0) }
 }
 
 pub(crate) fn foreign_release(c_ptr: usize) {

@@ -2862,11 +2862,11 @@ unsafe fn visit_api_referents(
         GcNode::Runtime(ptr) => unsafe {
             if object_type_id(ptr.0) == super::TYPE_ID_FOREIGN {
                 let address = super::foreign::foreign_ptr_from_obj(ptr.0);
-                if native_gc_is_enrolled(address) {
-                    GcNode::Native(address)
-                } else {
-                    node
+                if !native_gc_is_enrolled(address) {
+                    // Its only runtime edge is the private class reference.
+                    return true;
                 }
+                GcNode::Native(address)
             } else {
                 node
             }

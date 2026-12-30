@@ -312,12 +312,16 @@ pub(crate) fn has_mapping_subscript(py: &PyToken<'_>, receiver: u64) -> Result<b
     }
 }
 
-/// Whether the class of a managed object has a sequence table: each heap class
-/// has one, and a native class that declares or inherits a sequence slot.
+/// Whether the class of an object has a sequence table: each heap class has one,
+/// a native class that declares or inherits a sequence slot, and a C type that
+/// sets `tp_as_sequence`.
 pub(crate) fn has_sequence_table(py: &PyToken<'_>, receiver: u64) -> bool {
     let Some(class) = obj_from_bits(type_of_bits(py, receiver)).as_ptr() else {
         return false;
     };
+    if let Some(view) = unsafe { super::native_base::view(class) } {
+        return !unsafe { (*view).tp_as_sequence }.is_null();
+    }
     native_protocols(py, class).is_some_and(NativeProtocolMask::has_sequence)
         || unsafe { crate::object::class_storage::class_is_heap_type(class) }
 }

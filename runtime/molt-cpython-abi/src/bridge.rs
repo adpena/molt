@@ -2155,6 +2155,16 @@ pub unsafe fn foreign_is_method_descriptor(descriptor: usize) -> bool {
     }
 }
 
+/// Whether a foreign member of a class is the wrapper of a sequence slot.
+///
+/// # Safety
+/// `descriptor` is a live foreign object under the runtime GIL.
+pub unsafe fn foreign_is_sequence_wrapper(descriptor: usize) -> bool {
+    unsafe {
+        crate::api::typeobj::is_sequence_wrapper(std::ptr::with_exposed_provenance_mut(descriptor))
+    }
+}
+
 /// Classify a foreign getter wrapper against the selected runtime default.
 /// Both class views use the canonical bridge and remain pinned through native
 /// ancestry inspection. This never projects the receiver or invokes its hooks.

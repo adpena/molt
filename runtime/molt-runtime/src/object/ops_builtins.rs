@@ -2037,7 +2037,16 @@ fn object_getstate_default(_py: &crate::PyToken<'_>, _self_bits: u64, required: 
         return MoltObject::none().bits();
     };
     let type_id = unsafe { object_type_id(ptr) };
-    if required && !matches!(type_id, crate::TYPE_ID_OBJECT) {
+    let native = unsafe { super::native_base::object(ptr) };
+    if required && let Some(object) = native {
+        let slots = unsafe { super::field_storage::slot_state_names(_py, ptr) };
+        let slots = slots.map_or(0, |names| names.len());
+        if exception_pending(_py)
+            || unsafe { super::native_base::require_complete_state(_py, object, slots) }.is_err()
+        {
+            return MoltObject::none().bits();
+        }
+    } else if required && !matches!(type_id, crate::TYPE_ID_OBJECT) {
         return crate::raise_exception::<u64>(
             _py,
             crate::BuiltinExc::TypeError,
@@ -2047,7 +2056,8 @@ fn object_getstate_default(_py: &crate::PyToken<'_>, _self_bits: u64, required: 
             ),
         );
     }
-    if !unsafe { crate::object::object_has_class_shape(ptr) }
+    if native.is_none()
+        && !unsafe { crate::object::object_has_class_shape(ptr) }
         && !unsafe { crate::object::native_instance::has_fields(ptr) }
     {
         return MoltObject::none().bits();
@@ -2056,19 +2066,30 @@ fn object_getstate_default(_py: &crate::PyToken<'_>, _self_bits: u64, required: 
     // 1. Collect __dict__ entries.
     let mut dict_state_bits: Option<u64> = None;
     let dict_bits = unsafe {
-        if super::field_storage::allows_dictionary(_py, ptr) {
-            super::field_storage::materialize(_py, ptr).unwrap_or(0)
-        } else {
-            0
+        match native {
+            // One owned reference, or the error that is now pending.
+            Some(object) if super::native_base::has_dictionary(object) => {
+                super::native_base::dictionary(_py, object).unwrap_or(0)
+            }
+            Some(_) => 0,
+            None if super::field_storage::allows_dictionary(_py, ptr) => {
+                let bits = super::field_storage::materialize(_py, ptr).unwrap_or(0);
+                if bits != 0 {
+                    inc_ref_bits(_py, bits);
+                }
+                bits
+            }
+            None => 0,
         }
     };
-    if dict_bits != 0
-        && let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr()
-        && unsafe { object_type_id(dict_ptr) } == crate::TYPE_ID_DICT
-        && unsafe { crate::dict_len(dict_ptr) } != 0
-    {
-        inc_ref_bits(_py, dict_bits);
-        dict_state_bits = Some(dict_bits);
+    if let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr() {
+        if unsafe {
+            object_type_id(dict_ptr) == crate::TYPE_ID_DICT && crate::dict_len(dict_ptr) != 0
+        } {
+            dict_state_bits = Some(dict_bits);
+        } else {
+            dec_ref_bits(_py, dict_bits);
+        }
     }
 
     if exception_pending(_py) {

@@ -3,6 +3,8 @@
 #ifndef MOLT_TYPEOBJECT_EXPORTS_H
 #define MOLT_TYPEOBJECT_EXPORTS_H
 
+#include <_molt_python_version.generated.h>
+
 extern int PyType_Ready(PyTypeObject *type);
 extern PyObject *PyType_FromSpec(PyType_Spec *spec);
 extern PyObject *PyType_FromSpecWithBases(PyType_Spec *spec, PyObject *bases);
@@ -19,13 +21,22 @@ extern PyObject *PyType_GetModule(PyTypeObject *type);
 extern void *PyType_GetModuleState(PyTypeObject *type);
 extern PyObject *PyType_GetModuleByDef(PyTypeObject *type, PyModuleDef *def);
 
-typedef int (*PyType_WatchCallback)(PyObject *type);
+typedef int (*PyType_WatchCallback)(PyTypeObject *type);
 extern void PyType_Modified(PyTypeObject *type);
 extern int PyType_AddWatcher(PyType_WatchCallback callback);
 extern int PyType_ClearWatcher(int watcher_id);
 extern int PyType_Watch(int watcher_id, PyObject *type);
 extern int PyType_Unwatch(int watcher_id, PyObject *type);
 extern int PyUnstable_Type_AssignVersionTag(PyTypeObject *type);
+
+/* The dictionary of a Py_TPFLAGS_MANAGED_DICT instance. CPython 3.13 made the
+ * two names public. */
+extern void _PyObject_ClearManagedDict(PyObject *op);
+extern int _PyObject_VisitManagedDict(PyObject *op, visitproc visit, void *arg);
+#if PY_VERSION_HEX >= 0x030d0000
+#define PyObject_ClearManagedDict(op) _PyObject_ClearManagedDict(op)
+#define PyObject_VisitManagedDict(op, visit, arg) _PyObject_VisitManagedDict((op), (visit), (arg))
+#endif
 
 /* Host loading resolves this same ABI image. This is transport only; missing
  * symbols fail closed through the existing loader's symbol authority. */
@@ -50,6 +61,8 @@ extern int PyUnstable_Type_AssignVersionTag(PyTypeObject *type);
 #define PyType_Watch ((int (*)(int, PyObject *))_molt_host_abi_symbol("PyType_Watch"))
 #define PyType_Unwatch ((int (*)(int, PyObject *))_molt_host_abi_symbol("PyType_Unwatch"))
 #define PyUnstable_Type_AssignVersionTag ((int (*)(PyTypeObject *))_molt_host_abi_symbol("PyUnstable_Type_AssignVersionTag"))
+#define _PyObject_ClearManagedDict ((void (*)(PyObject *))_molt_host_abi_symbol("_PyObject_ClearManagedDict"))
+#define _PyObject_VisitManagedDict ((int (*)(PyObject *, visitproc, void *))_molt_host_abi_symbol("_PyObject_VisitManagedDict"))
 #endif
 
 #endif /* MOLT_TYPEOBJECT_EXPORTS_H */

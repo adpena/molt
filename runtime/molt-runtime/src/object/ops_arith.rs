@@ -396,7 +396,7 @@ fn dynamic_inplace_sequence(py: &PyToken<'_>, left: u64, right: u64, repeat: boo
             return Some(result);
         }
         if repeat
-            && !native_slots::has_sequence_table(py, left)
+            && !crate::object::sequence_index::has_sequence_table(py, left)
             && let Some(result) = call_sequence_dunder(py, right, left, reflected)
         {
             return Some(result);

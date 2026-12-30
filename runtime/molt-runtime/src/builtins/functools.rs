@@ -1753,8 +1753,10 @@ struct SingleDispatchState {
     registry: Vec<(u64, u64)>,
     /// Exact registrations for fast direct dispatch.
     exact_registry: HashMap<u64, u64>,
-    /// Memoized dispatch results by concrete type bits.
+    /// Memoized dispatch results by concrete class. A key is borrowed, so the
+    /// memo ends when a class is released: `type_version` counts that.
     dispatch_cache: HashMap<u64, u64>,
+    type_version: u64,
     /// Runtime ABC invalidation token used to keep dispatch cache coherent.
     abc_cache_token: u64,
 }
@@ -1805,9 +1807,11 @@ fn singledispatch_resolve_for_type(
     type_bits: u64,
 ) -> u64 {
     let token = singledispatch_abc_cache_token(_py);
-    if state.abc_cache_token != token {
+    let type_version = crate::object::global_type_version();
+    if state.abc_cache_token != token || state.type_version != type_version {
         state.dispatch_cache.clear();
         state.abc_cache_token = token;
+        state.type_version = type_version;
     }
     if let Some(&reg_func) = state.exact_registry.get(&type_bits) {
         return reg_func;
@@ -1825,7 +1829,13 @@ fn singledispatch_resolve_for_type(
             break;
         }
     }
-    state.dispatch_cache.insert(type_bits, resolved);
+    // The end of a C type does not advance the type version.
+    if obj_from_bits(type_bits)
+        .as_ptr()
+        .is_some_and(|class| unsafe { object_type_id(class) } == crate::TYPE_ID_TYPE)
+    {
+        state.dispatch_cache.insert(type_bits, resolved);
+    }
     resolved
 }
 
@@ -1846,6 +1856,7 @@ pub(crate) fn molt_functools_singledispatch_new_attached_body(
             exact_registry: HashMap::new(),
             dispatch_cache: HashMap::new(),
             abc_cache_token: singledispatch_abc_cache_token(_py),
+            type_version: crate::object::global_type_version(),
         };
         singledispatch_registry(_py)
             .lock()

@@ -11,9 +11,11 @@ use crate::{
     BuiltinExc, MoltObject, PyToken, TYPE_ID_FOREIGN, TYPE_ID_TYPE, TypeNameForm, builtin_classes,
     dec_ref_bits, obj_from_bits, object_type_id, raise_exception,
 };
-use molt_cpython_abi::abi_types::{Py_TPFLAGS_BASETYPE, PyBaseObject_Type, PyObject, PyTypeObject};
+use molt_cpython_abi::abi_types::{
+    Py_TPFLAGS_BASETYPE, Py_TPFLAGS_MANAGED_DICT, PyBaseObject_Type, PyObject, PyTypeObject,
+};
 use molt_cpython_abi::api::refcount::ProtectedPyObject;
-use molt_cpython_abi::api::typeobj;
+use molt_cpython_abi::api::typeobj::{self, StorageLimit};
 use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, owned_native_result_to_runtime};
 use molt_cpython_abi::hooks::DecodedHandleResult;
 
@@ -24,9 +26,12 @@ pub(crate) enum BaseRefusal {
     NotAType(u64),
     /// The type does not allow subclasses (`Py_TPFLAGS_BASETYPE`).
     NotAcceptable(u64),
-    /// A C type over a class whose instances are Molt objects: neither side can
-    /// make one object that has both storages.
-    ManagedStorage { base: u64, root: u64 },
+    /// A C type over a class of the runtime that cannot make C objects.
+    ManagedStorage {
+        base: u64,
+        root: u64,
+        limit: StorageLimit,
+    },
     /// Two bases have storages and neither extends the other.
     LayoutConflict,
     /// The C side failed and left its own error.
@@ -46,10 +51,18 @@ impl BaseRefusal {
                 let name = class_type_name(py, TypeNameForm::TpName100, base);
                 format!("type '{name}' is not an acceptable base type")
             }
-            Self::ManagedStorage { base, root } => {
+            Self::ManagedStorage { base, root, limit } => {
                 let base = class_type_name(py, TypeNameForm::TpName100, base);
                 let root = class_type_name(py, TypeNameForm::TpName100, root);
-                format!("C type '{base}' cannot be a base: Molt owns the storage of '{root}'")
+                let why = match limit {
+                    StorageLimit::Metaclass => format!("it is a metaclass over '{root}'"),
+                    StorageLimit::Exception => format!("it is an exception over '{root}'"),
+                    StorageLimit::RuntimeStorage => format!("Molt owns the storage of '{root}'"),
+                    StorageLimit::RuntimeConstructor => {
+                        format!("it has no tp_new, and '{root}' makes Molt objects")
+                    }
+                };
+                format!("C type '{base}' cannot be a base: {why}")
             }
             Self::LayoutConflict => "multiple bases have instance lay-out conflict".to_owned(),
             Self::Native(operation) => {
@@ -83,14 +96,20 @@ impl BaseStorage {
             if typeobj::PyType_Ready(view) < 0 {
                 return Err(BaseRefusal::Native("base readiness"));
             }
+            if (*view).tp_flags & Py_TPFLAGS_BASETYPE == 0 {
+                return Err(BaseRefusal::NotAcceptable(base));
+            }
             let mut ancestor = (*view).tp_base;
             while !ancestor.is_null() {
                 if let Some(root) = managed_handle(ancestor.cast()) {
                     let storage = obj_from_bits(root)
                         .as_ptr()
                         .map(|root| makes_c_objects(root));
-                    if root != builtin_classes(py).object && storage != Some(true) {
-                        return Err(BaseRefusal::ManagedStorage { base, root });
+                    if root != builtin_classes(py).object
+                        && storage != Some(true)
+                        && let Some(limit) = typeobj::storage_limit(view, ancestor)
+                    {
+                        return Err(BaseRefusal::ManagedStorage { base, root, limit });
                     }
                     break;
                 }
@@ -117,12 +136,12 @@ impl BaseStorage {
         }
     }
 
+    /// Whether a Python class can derive from the base. `admit` refused a C type
+    /// without `Py_TPFLAGS_BASETYPE`.
     pub(crate) unsafe fn accepts_subclasses(self, py: &PyToken<'_>) -> bool {
-        unsafe {
-            match self {
-                Self::Managed(class) => !super::class_is_not_base(py, class),
-                Self::Native(view) => (*view).tp_flags & Py_TPFLAGS_BASETYPE != 0,
-            }
+        match self {
+            Self::Managed(class) => unsafe { !super::class_is_not_base(py, class) },
+            Self::Native(_) => true,
         }
     }
 }
@@ -242,6 +261,7 @@ unsafe fn owned_result(
 /// CPython's `object_new` for a class that makes C objects.
 pub(crate) unsafe fn allocate(py: &PyToken<'_>, class: *mut u8) -> u64 {
     unsafe {
+        crate::profile_hit(py, &crate::LAYOUT_LOST_NATIVE_STORAGE_COUNT);
         let Some(view) = class_view(py, class) else {
             return MoltObject::none().bits();
         };
@@ -254,12 +274,82 @@ pub(crate) unsafe fn allocate(py: &PyToken<'_>, class: *mut u8) -> u64 {
     }
 }
 
+/// Whether `bits` is a class: a managed class or a C type.
+pub(crate) fn is_class(bits: u64) -> bool {
+    obj_from_bits(bits).as_ptr().is_some_and(|class| unsafe {
+        object_type_id(class) == TYPE_ID_TYPE || view(class).is_some()
+    })
+}
+
+/// `__qualname__` of a class as one owned reference, read without attribute
+/// lookup.
+pub(crate) unsafe fn qualname(py: &PyToken<'_>, class: *mut u8) -> Result<u64, ()> {
+    unsafe {
+        match view(class) {
+            Some(view) => owned_result(py, typeobj::PyType_GetQualName(view), "type name"),
+            None => {
+                let name = super::layout::class_qualname_bits(class);
+                crate::inc_ref_bits(py, name);
+                Ok(name)
+            }
+        }
+    }
+}
+
 /// The C object behind a wrapper.
 pub(crate) unsafe fn object(value: *mut u8) -> Option<*mut PyObject> {
     unsafe {
         (object_type_id(value) == TYPE_ID_FOREIGN).then(|| {
             std::ptr::with_exposed_provenance_mut(super::foreign::foreign_ptr_from_obj(value))
         })
+    }
+}
+
+/// CPython's admission of a default state in `object_getstate_default`: every
+/// byte of the instance must be the head, the dictionary, the weak reference
+/// list or a declared slot.
+pub(crate) unsafe fn require_complete_state(
+    py: &PyToken<'_>,
+    object: *mut PyObject,
+    slots: usize,
+) -> Result<(), ()> {
+    unsafe {
+        let class = (*object).ob_type;
+        let value = GLOBAL_BRIDGE
+            .molt_value_for_pyobj(object)
+            .ok_or_else(|| crate::cpython_abi_hooks::propagate_native_failure(py, "state"))?;
+        let name = object_type_name(py, TypeNameForm::TpName200, value);
+        dec_ref_bits(py, value);
+        let message = if (*class).tp_itemsize != 0 {
+            format!("cannot pickle {name} objects")
+        } else {
+            let own_dictionary =
+                (*class).tp_dictoffset != 0 && (*class).tp_flags & Py_TPFLAGS_MANAGED_DICT == 0;
+            let words =
+                slots + usize::from(own_dictionary) + usize::from((*class).tp_weaklistoffset > 0);
+            let known = size_of::<PyObject>() + words * size_of::<*mut PyObject>();
+            if usize::try_from((*class).tp_basicsize).is_ok_and(|size| size <= known) {
+                return Ok(());
+            }
+            format!("cannot pickle '{name}' object")
+        };
+        raise_exception::<()>(py, BuiltinExc::TypeError, &message);
+        Err(())
+    }
+}
+
+/// Whether a C object has a constructor (`tp_new`).
+pub(crate) unsafe fn has_constructor(object: *mut PyObject) -> bool {
+    unsafe { (*(*object).ob_type).tp_new.is_some() }
+}
+
+/// Report a compiled site that met a C object. Its storage is the C struct, so
+/// the class gives the site no field offset, no slot offset and no size, and the
+/// site takes the general path.
+#[inline]
+pub(crate) unsafe fn note_lost_layout(py: &PyToken<'_>, receiver: *mut u8) {
+    if unsafe { object_type_id(receiver) } == TYPE_ID_FOREIGN {
+        crate::profile_hit(py, &crate::LAYOUT_LOST_NATIVE_STORAGE_COUNT);
     }
 }
 

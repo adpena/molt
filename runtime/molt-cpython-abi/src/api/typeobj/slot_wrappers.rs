@@ -15,6 +15,25 @@ use std::ptr;
 
 mod adapters;
 
+/// Whether a wrapper descriptor stands for a slot of `PySequenceMethods`. The
+/// binary operators try the number slots of both operands before these.
+///
+/// # Safety
+/// `descriptor` is a live object.
+pub(crate) unsafe fn is_sequence_wrapper(descriptor: *mut PyObject) -> bool {
+    unsafe {
+        if (*descriptor).ob_type != &raw mut PyWrapperDescr_Type {
+            return false;
+        }
+        let base = (*descriptor.cast::<PyWrapperDescrObject>()).d_base;
+        // One heap type offset belongs to one slot.
+        !base.is_null()
+            && SLOT_WRAPPER_DEFS.iter().any(|row| {
+                row.base.offset == (*base).offset && matches!(row.slot, SlotWrapper::Sequence(_))
+            })
+    }
+}
+
 /// Recognize the physical default getter represented by a published wrapper.
 /// CPython update_one_slot requires both the canonical adapter and an admitted
 /// declaring owner before the wrapped implementation can select a direct slot.

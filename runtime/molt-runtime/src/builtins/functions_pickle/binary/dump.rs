@@ -701,7 +701,7 @@ fn pickle_dump_reduce_value(
         );
         dec_ref_bits(_py, module_bits);
         emitted?;
-        let _ = pickle_memo_store_if_absent(state, obj_bits);
+        let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
         return Ok(());
     }
     if reduce_type != TYPE_ID_TUPLE {
@@ -784,7 +784,7 @@ fn pickle_dump_reduce_value(
     pickle_dump_obj_binary(_py, state, args_bits, true)?;
     state.push(PICKLE_OP_REDUCE);
     if let Some(bits) = obj_bits {
-        let _ = pickle_memo_store_if_absent(state, bits);
+        let _ = pickle_memo_store_if_absent(_py, state, bits);
     }
     let state_bits = if fields.len() >= 3 {
         Some(fields[2])
@@ -1016,7 +1016,7 @@ fn pickle_dump_default_instance(
             state.push(PICKLE_OP_NEWOBJ);
         }
 
-        let _ = pickle_memo_store_if_absent(state, obj_bits);
+        let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
         if let Some(state_bits) = pickle_default_instance_state(_py, obj_bits, ptr)? {
             if !obj_from_bits(state_bits).is_none() {
                 pickle_dump_obj_binary(_py, state, state_bits, true)?;
@@ -1102,7 +1102,7 @@ pub(crate) fn pickle_dump_obj_binary(
                 PickleError::Pickling.raise(_py, "pickle.dumps: string conversion failed")
             })?;
             pickle_dump_unicode_binary(_py, state, text.as_str())?;
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == crate::TYPE_ID_BYTES {
@@ -1119,7 +1119,7 @@ pub(crate) fn pickle_dump_obj_binary(
             } else {
                 pickle_dump_bytes_binary(_py, state, raw)?;
             }
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == crate::TYPE_ID_BYTEARRAY {
@@ -1127,7 +1127,7 @@ pub(crate) fn pickle_dump_obj_binary(
                 PickleError::Pickling.raise(_py, "pickle.dumps: bytearray conversion failed")
             })?;
             pickle_dump_bytearray_binary(_py, state, raw)?;
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if let Some((payload_bits, readonly)) = pickle_extract_picklebuffer_payload(_py, obj_bits)?
@@ -1154,7 +1154,7 @@ pub(crate) fn pickle_dump_obj_binary(
             if !obj_from_bits(payload_bits).is_none() {
                 dec_ref_bits(_py, payload_bits);
             }
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == TYPE_ID_TUPLE {
@@ -1188,13 +1188,13 @@ pub(crate) fn pickle_dump_obj_binary(
                     state.push(PICKLE_OP_TUPLE);
                 }
             }
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == TYPE_ID_LIST && unsafe { crate::object::iterable::builtin_receiver(_py, ptr) }
         {
             state.push(PICKLE_OP_EMPTY_LIST);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             let Some(values) = (unsafe {
                 crate::object::seq_access::snapshot(_py, ptr, "sequence snapshot allocation failed")
             }) else {
@@ -1218,7 +1218,7 @@ pub(crate) fn pickle_dump_obj_binary(
         }
         if type_id == TYPE_ID_DICT {
             state.push(PICKLE_OP_EMPTY_DICT);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             let pairs = unsafe {
                 crate::object::ops_dict::dict_snapshot(
                     _py,
@@ -1247,7 +1247,7 @@ pub(crate) fn pickle_dump_obj_binary(
         if type_id == crate::TYPE_ID_SET {
             if state.protocol >= PICKLE_PROTO_4 {
                 state.push(PICKLE_OP_EMPTY_SET);
-                let _ = pickle_memo_store_if_absent(state, obj_bits);
+                let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
                 let values = unsafe { crate::object::ops_set::set_snapshot(_py, ptr) }
                     .ok_or_else(|| MoltObject::none().bits())?;
                 // CPython's save_set: MARK ... ADDITEMS per PICKLE_BATCH_SIZE,
@@ -1266,7 +1266,7 @@ pub(crate) fn pickle_dump_obj_binary(
             state.push(PICKLE_OP_EMPTY_LIST);
             let values = unsafe { crate::object::ops_set::set_snapshot(_py, ptr) }
                 .ok_or_else(|| MoltObject::none().bits())?;
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             if !values.is_empty() {
                 state.push(PICKLE_OP_MARK);
                 for &entry in values.iter() {
@@ -1287,7 +1287,7 @@ pub(crate) fn pickle_dump_obj_binary(
                     pickle_dump_obj_binary(_py, state, entry, true)?;
                 }
                 state.push(PICKLE_OP_FROZENSET);
-                let _ = pickle_memo_store_if_absent(state, obj_bits);
+                let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
                 return Ok(());
             }
             pickle_emit_known_global_opcode(state, PickleGlobal::FrozenSet);
@@ -1303,7 +1303,7 @@ pub(crate) fn pickle_dump_obj_binary(
             }
             state.push(PICKLE_OP_TUPLE1);
             state.push(PICKLE_OP_REDUCE);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == crate::TYPE_ID_SLICE {
@@ -1313,13 +1313,13 @@ pub(crate) fn pickle_dump_obj_binary(
             pickle_dump_obj_binary(_py, state, unsafe { crate::slice_step_bits(ptr) }, true)?;
             state.push(PICKLE_OP_TUPLE3);
             state.push(PICKLE_OP_REDUCE);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
-        if matches!(type_id, crate::TYPE_ID_TYPE | crate::TYPE_ID_FUNCTION)
+        if (type_id == crate::TYPE_ID_FUNCTION || crate::object::native_base::is_class(obj_bits))
             && pickle_emit_global_ref(_py, state, obj_bits)?
         {
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if let Some(reduce_bits) = pickle_reduce_value(_py, state, obj_bits)? {

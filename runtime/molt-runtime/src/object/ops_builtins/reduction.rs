@@ -159,6 +159,12 @@ fn reduce_newobj(py: &PyToken<'_>, obj: u64) -> Result<u64, u64> {
     }
     .map_err(|()| MoltObject::none().bits())?
     .is_some();
+    // A C type can inherit `object.__new__` in its namespace and have no `tp_new`.
+    let constructor_present = constructor_present
+        && obj_from_bits(obj).as_ptr().is_none_or(|ptr| unsafe {
+            crate::object::native_base::object(ptr)
+                .is_none_or(|object| crate::object::native_base::has_constructor(object))
+        });
     if !constructor_present {
         return Err(raise_exception::<u64>(
             py,

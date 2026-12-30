@@ -106,6 +106,7 @@ pub(crate) struct RuntimeProfileSnapshot {
     pub(crate) guard_dict_shape_layout_fail_non_type_class: u64,
     pub(crate) guard_dict_shape_layout_fail_expected_version_invalid: u64,
     pub(crate) guard_dict_shape_layout_fail_version_mismatch: u64,
+    pub(crate) layout_lost_native_storage: u64,
 }
 
 impl RuntimeProfileSnapshot {
@@ -464,6 +465,10 @@ impl RuntimeProfileSnapshot {
                 "guard_dict_shape_layout_fail_version_mismatch".to_owned(),
                 serde_json::Value::from(self.guard_dict_shape_layout_fail_version_mismatch),
             );
+            values.insert(
+                "layout_lost_native_storage".to_owned(),
+                serde_json::Value::from(self.layout_lost_native_storage),
+            );
             root.insert(
                 "deopt_reasons".to_owned(),
                 serde_json::Value::Object(values),
@@ -621,6 +626,9 @@ pub(crate) fn runtime_profile_metric_semantic(
             Some(RuntimeProfileMetricSemantic::Counter)
         }
         ("deopt_reasons", "guard_dict_shape_layout_fail_version_mismatch") => {
+            Some(RuntimeProfileMetricSemantic::Counter)
+        }
+        ("deopt_reasons", "layout_lost_native_storage") => {
             Some(RuntimeProfileMetricSemantic::Counter)
         }
         _ => None,

@@ -260,6 +260,9 @@ pub(super) unsafe fn remember_field_site(
 ) -> Result<(), ()> {
     unsafe {
         let Some(obj_ptr) = plain_instance(obj_bits) else {
+            if let Some(receiver) = maybe_ptr_from_bits(obj_bits) {
+                crate::object::native_base::note_lost_layout(py, receiver);
+            }
             return Ok(());
         };
         let class_bits = object_class_bits(obj_ptr);

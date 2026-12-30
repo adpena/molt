@@ -676,7 +676,8 @@ pub(crate) unsafe fn slot_state_names<'a, 'py>(
         if super::object_shape_is_task(super::object_shape_id(object)) {
             return None;
         }
-        let class = obj_from_bits(object_class_bits(object)).as_ptr()?;
+        let class = crate::type_of_bits(py, MoltObject::from_ptr(object).bits());
+        let class = obj_from_bits(class).as_ptr()?;
         if object_type_id(class) != TYPE_ID_TYPE {
             return None;
         }

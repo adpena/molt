@@ -290,6 +290,28 @@ pub(super) unsafe fn set_bases(tp: *mut PyTypeObject, value: *mut PyObject) -> c
     }
 }
 
+/// CPython's text for a `__class__` assignment that `what` prevents.
+unsafe fn refuse_class(old: *mut PyTypeObject, new: *mut PyTypeObject, what: &str) -> c_int {
+    unsafe {
+        let name = |tp: *mut PyTypeObject| {
+            std::ffi::CStr::from_ptr((*tp).tp_name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let message = format!(
+            "__class__ assignment: '{}' {what} differs from '{}'",
+            name(new),
+            name(old)
+        );
+        let message = std::ffi::CString::new(message).expect("type name has no NUL");
+        crate::api::errors::PyErr_SetString(
+            (&raw mut crate::abi_types::PyExc_TypeError).cast(),
+            message.as_ptr(),
+        );
+    }
+    -1
+}
+
 /// Reassign only equal native storage/deallocation contracts. A managed class
 /// can be a physical ob_type only when its own instances are C objects, and
 /// `subtype_traverse` is what its view then publishes.
@@ -312,9 +334,7 @@ pub(super) unsafe fn assign_class(object: *mut PyObject, target: *mut PyTypeObje
                 )
             })
         {
-            return reject_type_layout(
-                c"__class__ assignment cannot change native storage into managed storage",
-            );
+            return refuse_class(original, target, "object layout");
         }
         if descriptors::pending() {
             return -1;
@@ -325,10 +345,15 @@ pub(super) unsafe fn assign_class(object: *mut PyObject, target: *mut PyTypeObje
                 & crate::abi_types::Py_TPFLAGS_IMMUTABLETYPE
                 != 0
         {
-            return reject_type_layout(c"__class__ assignment requires mutable heap types");
+            return reject_type_layout(
+                c"__class__ assignment only supported for mutable types or ModuleType subclasses",
+            );
         }
         if PyType_Ready(target) < 0 {
             return -1;
+        }
+        if (*original).tp_free.map(|f| f as usize) != (*target).tp_free.map(|f| f as usize) {
+            return refuse_class(original, target, "deallocator");
         }
         let layout_flags = Py_TPFLAGS_HAVE_GC
             | crate::abi_types::Py_TPFLAGS_MANAGED_DICT
@@ -342,12 +367,11 @@ pub(super) unsafe fn assign_class(object: *mut PyObject, target: *mut PyTypeObje
             || ((*original).tp_flags ^ (*target).tp_flags) & layout_flags != 0
             || (*original).tp_dealloc.map(|f| f as usize)
                 != (*target).tp_dealloc.map(|f| f as usize)
-            || (*original).tp_free.map(|f| f as usize) != (*target).tp_free.map(|f| f as usize)
             || (*original).tp_traverse.map(|f| f as usize)
                 != (*target).tp_traverse.map(|f| f as usize)
             || (*original).tp_clear.map(|f| f as usize) != (*target).tp_clear.map(|f| f as usize)
         {
-            return reject_type_layout(c"__class__ assignment has incompatible native layout");
+            return refuse_class(original, target, "object layout");
         }
         let mut owners = HashMap::new();
         let mut pins = Vec::new();
@@ -358,7 +382,7 @@ pub(super) unsafe fn assign_class(object: *mut PyObject, target: *mut PyTypeObje
             return -1;
         };
         if left != right {
-            return reject_type_layout(c"__class__ assignment has different native solid owners");
+            return refuse_class(original, target, "object layout");
         }
         if (*object).ob_type != original {
             return reject_type_readiness(c"object class changed during assignment");

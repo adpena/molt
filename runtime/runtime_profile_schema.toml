@@ -125,4 +125,5 @@ metrics = [
   { name = "guard_dict_shape_layout_fail_non_type_class", semantic = "counter" },
   { name = "guard_dict_shape_layout_fail_expected_version_invalid", semantic = "counter" },
   { name = "guard_dict_shape_layout_fail_version_mismatch", semantic = "counter" },
+  { name = "layout_lost_native_storage", semantic = "counter" },
 ]

@@ -619,6 +619,8 @@ pub(crate) fn runtime_profile_payload(
         GUARD_DICT_SHAPE_LAYOUT_FAIL_EXPECTED_VERSION_INVALID_COUNT.load(AtomicOrdering::Relaxed);
     let guard_dict_shape_layout_fail_version_mismatch =
         GUARD_DICT_SHAPE_LAYOUT_FAIL_VERSION_MISMATCH_COUNT.load(AtomicOrdering::Relaxed);
+    let layout_lost_native_storage =
+        crate::LAYOUT_LOST_NATIVE_STORAGE_COUNT.load(AtomicOrdering::Relaxed);
     let attr_site_name_hit = ATTR_SITE_NAME_CACHE_HIT_COUNT.load(AtomicOrdering::Relaxed);
     let attr_site_name_miss = ATTR_SITE_NAME_CACHE_MISS_COUNT.load(AtomicOrdering::Relaxed);
     let dict_str_int_prehash_hit = DICT_STR_INT_PREHASH_HIT_COUNT.load(AtomicOrdering::Relaxed);
@@ -756,6 +758,7 @@ pub(crate) fn runtime_profile_payload(
         guard_dict_shape_layout_fail_non_type_class,
         guard_dict_shape_layout_fail_expected_version_invalid,
         guard_dict_shape_layout_fail_version_mismatch,
+        layout_lost_native_storage,
     }
     .into_process_payload(runtime_profile_memory_payload(
         memory_snapshot.source,

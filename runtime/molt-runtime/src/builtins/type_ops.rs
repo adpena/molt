@@ -617,6 +617,10 @@ pub(crate) fn class_bases_vec(bits: u64) -> Vec<u64> {
     Vec::new()
 }
 
+/// The type of any value, borrowed from the value: the class word, the builtin
+/// type of classless storage, or the live `ob_type` of a C object. It is the one
+/// authority; `class_layout::real_type_bits` is its owned form. A site that
+/// reads the class word itself must know that its object is no C object.
 pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
     let obj = obj_from_bits(val_bits);
     let Some(ptr) = obj.as_ptr() else {
@@ -664,6 +668,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
             TYPE_ID_NOT_IMPLEMENTED => builtins.not_implemented_type,
             TYPE_ID_ELLIPSIS => builtins.ellipsis_type,
             crate::object::heap_kinds_generated::TYPE_ID_ENCODING_MAP => builtins.encoding_map,
+            crate::TYPE_ID_FOREIGN => crate::object::foreign::class_of(_py, ptr),
             // Every exception owns an explicit common-header class edge.
             // A missing edge is corrupt state, not permission to synthesize
             // type identity from the display name.

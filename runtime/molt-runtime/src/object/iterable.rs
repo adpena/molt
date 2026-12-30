@@ -84,16 +84,19 @@ pub(crate) fn stop_iteration_payload(py: &PyToken<'_>, exception: u64) -> u64 {
 
 /// Whether the runtime implements the receiver's protocols on its own payload.
 /// A weak proxy's payload implements none: its class's methods forward each one
-/// to the target, so every operation must dispatch through them.
+/// to the target, so every operation must dispatch through them. A C object has
+/// no class word, and its payload is the C object: its type implements them.
 pub(crate) unsafe fn builtin_receiver(py: &PyToken<'_>, ptr: *mut u8) -> bool {
     let class = unsafe { object_class_bits(ptr) };
-    class == 0
-        || (is_builtin_class_bits(py, class)
-            && crate::obj_from_bits(class)
-                .as_ptr()
-                .is_some_and(|class| unsafe { crate::object::class_is_immutable(py, class) })
-            && (unsafe { object_type_id(ptr) } != crate::TYPE_ID_WEAKREF
-                || !crate::builtins::classes::builtin_classes(py).is_weak_proxy_class(class)))
+    if class == 0 {
+        return unsafe { object_type_id(ptr) } != crate::TYPE_ID_FOREIGN;
+    }
+    is_builtin_class_bits(py, class)
+        && crate::obj_from_bits(class)
+            .as_ptr()
+            .is_some_and(|class| unsafe { crate::object::class_is_immutable(py, class) })
+        && (unsafe { object_type_id(ptr) } != crate::TYPE_ID_WEAKREF
+            || !crate::builtins::classes::builtin_classes(py).is_weak_proxy_class(class))
 }
 
 /// The two messages of CPython's `_PySequence_IterSearch`.
