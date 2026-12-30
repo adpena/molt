@@ -62,7 +62,12 @@ fn digest_name(
                 if errors::PyErr_Occurred().is_null() {
                     errors::PyErr_Format(
                         objects[2].as_ptr(),
-                        c"Unsupported digestmod %R".as_ptr(),
+                        if rt_target_at_least(py, 3, 15) {
+                            c"unsupported hash algorithm %S"
+                        } else {
+                            c"Unsupported digestmod %R"
+                        }
+                        .as_ptr(),
                         digest,
                     );
                 }
@@ -137,7 +142,12 @@ fn builtin_digest_name(
             }
             errors::PyErr_Format(
                 error.as_ptr(),
-                c"unsupported hash type: %R".as_ptr(),
+                if rt_target_at_least(py, 3, 15) {
+                    c"unsupported hash algorithm %S"
+                } else {
+                    c"unsupported hash type: %R"
+                }
+                .as_ptr(),
                 digest.as_ptr(),
             );
             Err(MoltObject::none().bits())
@@ -162,6 +172,10 @@ fn build_hmac_handle(
     let values: [Option<OwnedRuntimeValue<'_>>; 12] = std::array::from_fn(|_| None);
     let mut inputs = [None, None, None];
     let mut inner = build_hash_handle(py, name, &values, &mut inputs, Some(error_bits))?;
+    if inner.is_xof && rt_target_at_least(py, 3, 15) {
+        let message = format!("unsupported hash algorithm {name}");
+        return Err(molt_runtime_core::rt_raise_class(py, error_bits, &message));
+    }
     if inner.is_xof {
         return Err(raise_exception::<u64>(
             py,

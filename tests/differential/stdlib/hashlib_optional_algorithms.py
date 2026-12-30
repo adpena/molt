@@ -478,3 +478,31 @@ for function in (_hashlib.compare_digest, _hashlib.get_fips_mode):
         function(a=1)
     except TypeError as error:
         show("no-keywords", error)
+
+# 3.15 names the refused algorithm and rewords the range errors.
+for label, operation in (
+    ("new", lambda: _hashlib.new("nope")),
+    ("public-new", lambda: hashlib.new("nope")),
+    ("hmac", lambda: _hashlib.hmac_new(b"k", b"", "nope")),
+    ("hmac-object", lambda: _hashlib.hmac_new(b"k", b"", len)),
+    ("pbkdf2", lambda: _hashlib.pbkdf2_hmac("nope", b"p", b"s", 1)),
+    ("scrypt-n", lambda: _hashlib.scrypt(b"p", salt=b"s", n=3, r=1, p=1)),
+    ("scrypt-r", lambda: _hashlib.scrypt(b"p", salt=b"s", n=2, r=0, p=1)),
+    ("scrypt-maxmem", lambda: _hashlib.scrypt(b"p", salt=b"s", n=2, r=1, p=1, maxmem=-1)),
+    ("scrypt-dklen", lambda: _hashlib.scrypt(b"p", salt=b"s", n=2, r=1, p=1, dklen=0)),
+    ("blake2-size", lambda: _blake2.blake2b(digest_size=65)),
+    ("blake2-key", lambda: _blake2.blake2b(key=bytes(65))),
+    ("blake2-salt", lambda: _blake2.blake2s(salt=bytes(9))),
+    ("blake2-fanout", lambda: _blake2.blake2b(fanout=256)),
+    ("blake2-leaf", lambda: _blake2.blake2b(leaf_size=1 << 40)),
+    ("blake2-inner", lambda: _blake2.blake2b(inner_size=65)),
+):
+    try:
+        operation()
+    except (ValueError, OverflowError) as error:
+        show("text:" + label, (type(error).__name__, str(error)))
+if sys.version_info >= (3, 14):
+    try:
+        _builtin_hmac.new(b"k", digestmod="nope")
+    except ValueError as error:
+        show("text:builtin-hmac", (type(error).__name__, str(error)))

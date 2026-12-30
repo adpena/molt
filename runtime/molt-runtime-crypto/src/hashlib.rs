@@ -439,6 +439,26 @@ struct Blake2Options {
     last_node: bool,
 }
 
+/// An error text that 3.15 changed.
+fn text_315<'a>(py: &PyToken, before: &'a str, since: &'a str) -> &'a str {
+    if rt_target_at_least(py, 3, 15) {
+        since
+    } else {
+        before
+    }
+}
+
+/// The refusal of a digest that the provider does not have. `class` is the
+/// module's own error class. 3.15 names the algorithm.
+pub(crate) fn unsupported_digest(py: &PyToken, class: u64, name: &str) -> u64 {
+    let mut message = "[digital envelope routines] unsupported".to_owned();
+    if rt_target_at_least(py, 3, 15) {
+        message.push_str(" hash algorithm ");
+        message.push_str(name);
+    }
+    molt_runtime_core::rt_raise_class(py, class, &message)
+}
+
 fn parse_blake2_options<'py>(
     py: &'py PyToken,
     values: &[Option<OwnedRuntimeValue<'py>>],
@@ -494,84 +514,71 @@ fn parse_blake2_options<'py>(
             .map(|input| unsafe { input.bytes(py) })
             .unwrap_or(&[])
     };
+    let modern = rt_target_at_least(py, 3, 15);
     if digest_size < 1 || digest_size as usize > max_digest {
-        let message = if rt_target_at_least(py, 3, 14) {
+        let (name, title) = if max_digest == 64 {
+            ("blake2b", "Blake2b")
+        } else {
+            ("blake2s", "Blake2s")
+        };
+        let message = if modern {
             format!(
-                "digest_size for {} must be between 1 and {max_digest} bytes, here it is {digest_size}",
-                if max_digest == 64 {
-                    "Blake2b"
-                } else {
-                    "Blake2s"
-                }
+                "digest_size for {name} must be between 1 and {max_digest} bytes, got {digest_size}"
+            )
+        } else if rt_target_at_least(py, 3, 14) {
+            format!(
+                "digest_size for {title} must be between 1 and {max_digest} bytes, here it is {digest_size}"
             )
         } else {
             format!("digest_size must be between 1 and {max_digest} bytes")
         };
         return Err(raise_exception::<u64>(py, BuiltinExc::ValueError, &message));
     }
-    if bytes(1).len() > max_salt {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::ValueError,
-            &format!("maximum salt length is {max_salt} bytes"),
-        ));
-    }
-    if bytes(2).len() > max_person {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::ValueError,
-            &format!("maximum person length is {max_person} bytes"),
-        ));
-    }
-    if !(0..=255).contains(&fanout) {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::ValueError,
-            "fanout must be between 0 and 255",
-        ));
-    }
-    if !(1..=255).contains(&depth) {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::ValueError,
-            "depth must be between 1 and 255",
-        ));
-    }
+    let check_length = |index: usize, name: &str, limit: usize| {
+        let given = bytes(index).len();
+        if given <= limit {
+            return Ok(());
+        }
+        let mut message = format!("maximum {name} length is {limit} bytes");
+        if modern {
+            message.push_str(&format!(", got {given}"));
+        }
+        Err(raise_exception::<u64>(py, BuiltinExc::ValueError, &message))
+    };
+    // 3.15 quotes the names of the tree parameters.
+    let quote = if modern { "'" } else { "" };
+    let check_range = |name: &str, value: i32, low: i32, high: i32| {
+        if (low..=high).contains(&value) {
+            return Ok(());
+        }
+        let message = format!("{quote}{name}{quote} must be between {low} and {high}");
+        Err(raise_exception::<u64>(py, BuiltinExc::ValueError, &message))
+    };
+    let too_large = |name: &str| {
+        let message = format!("{quote}{name}{quote} is too large");
+        raise_exception::<u64>(py, BuiltinExc::OverflowError, &message)
+    };
+    check_length(1, "salt", max_salt)?;
+    check_length(2, "person", max_person)?;
+    check_range("fanout", fanout, 0, 255)?;
+    check_range("depth", depth, 1, 255)?;
     if leaf_size > u32::MAX as u64 {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::OverflowError,
-            "leaf_size is too large",
-        ));
+        return Err(too_large("leaf_size"));
     }
     if max_digest == 32 && node_offset > 0xffff_ffff_ffff {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::OverflowError,
-            "node_offset is too large",
-        ));
+        return Err(too_large("node_offset"));
     }
-    if !(0..=255).contains(&node_depth) {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::ValueError,
-            "node_depth must be between 0 and 255",
-        ));
-    }
-    if inner_size < 0 || inner_size as usize > max_digest {
+    check_range("node_depth", node_depth, 0, 255)?;
+    if !modern && !(0..=max_digest as i32).contains(&inner_size) {
+        // The text of CPython before 3.15 has this "is".
         return Err(raise_exception::<u64>(
             py,
             BuiltinExc::ValueError,
             &format!("inner_size must be between 0 and is {max_digest}"),
         ));
     }
-    if bytes(0).len() > max_key {
-        return Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::ValueError,
-            &format!("maximum key length is {max_key} bytes"),
-        ));
-    }
+    check_range("inner_size", inner_size, 0, max_digest as i32)?;
+    check_length(0, "key", max_key)?;
     Ok(Blake2Options {
         digest_size: digest_size as usize,
         key: bytes(0).to_vec(),
@@ -767,15 +774,14 @@ pub fn build_hash_handle<'py>(
             })
         }
         _ => Err(match unsupported_class {
-            Some(class) => molt_runtime_core::rt_raise_class(
-                _py,
-                class,
-                "[digital envelope routines] unsupported",
-            ),
+            Some(class) => unsupported_digest(_py, class, name),
             None => raise_exception::<u64>(
                 _py,
                 BuiltinExc::ValueError,
-                &format!("unsupported hash type {name}"),
+                &format!(
+                    "unsupported hash {} {name}",
+                    text_315(_py, "type", "algorithm")
+                ),
             ),
         }),
     }
@@ -981,6 +987,13 @@ pub fn molt_hash_digest_attached_body(
                 Ok(val) => val,
                 Err(bits) => return bits,
             };
+            if val < 0 && rt_target_at_least(_py, 3, 15) {
+                return raise_exception::<u64>(
+                    _py,
+                    BuiltinExc::ValueError,
+                    "length cannot be negative",
+                );
+            }
             if val < 0 {
                 return raise_exception::<u64>(
                     _py,
@@ -1042,12 +1055,17 @@ fn pbkdf2_digest_size(name: &str) -> Option<usize> {
     }
 }
 
-fn checked_input_length(py: &PyToken, input: &ByteInput<'_>, name: &str) -> Result<(), u64> {
+fn checked_input_length(
+    py: &PyToken,
+    input: &ByteInput<'_>,
+    name: &str,
+    stop: &str,
+) -> Result<(), u64> {
     if unsafe { input.bytes(py) }.len() > i32::MAX as usize {
         return Err(raise_exception::<u64>(
             py,
             BuiltinExc::OverflowError,
-            &format!("{name} is too long."),
+            &format!("{name} is too long{stop}"),
         ));
     }
     Ok(())
@@ -1088,11 +1106,7 @@ pub fn molt_pbkdf2_hmac_attached_body(
             Err(bits) => return bits,
         };
         let Some(normalized) = normalize_hash_name(&name) else {
-            return molt_runtime_core::rt_raise_class(
-                _py,
-                unsupported_error.bits(),
-                "[digital envelope routines] unsupported",
-            );
+            return unsupported_digest(_py, unsupported_error.bits(), &name);
         };
         let Some(default_dklen) = pbkdf2_digest_size(normalized) else {
             return raise_exception::<u64>(
@@ -1102,7 +1116,7 @@ pub fn molt_pbkdf2_hmac_attached_body(
             );
         };
         for (input, name) in inputs.iter().zip(["password", "salt"]) {
-            if let Err(bits) = checked_input_length(_py, input.as_ref().unwrap(), name) {
+            if let Err(bits) = checked_input_length(_py, input.as_ref().unwrap(), name, ".") {
                 return bits;
             }
         }
@@ -1274,8 +1288,9 @@ pub fn molt_scrypt_attached_body(
             Ok(value) => value,
             Err(bits) => return bits,
         };
+        let stop = text_315(_py, ".", "");
         for (input, name) in inputs.iter().zip(["password", "salt"]) {
-            if let Err(bits) = checked_input_length(_py, input.as_ref().unwrap(), name) {
+            if let Err(bits) = checked_input_length(_py, input.as_ref().unwrap(), name, stop) {
                 return bits;
             }
         }
@@ -1287,7 +1302,11 @@ pub fn molt_scrypt_attached_body(
         }
         let n = nrp[0];
         if n < 2 || !n.is_power_of_two() {
-            return raise_exception::<u64>(_py, BuiltinExc::ValueError, "n must be a power of 2.");
+            return raise_exception::<u64>(
+                _py,
+                BuiltinExc::ValueError,
+                text_315(_py, "n must be a power of 2.", "n must be a power of 2"),
+            );
         }
         if !modern {
             nrp[1] = match scrypt_legacy_unsigned(_py, r_bits, "r") {
@@ -1304,16 +1323,29 @@ pub fn molt_scrypt_attached_body(
             return raise_exception::<u64>(
                 _py,
                 BuiltinExc::ValueError,
-                "maxmem must be positive and smaller than 2147483647",
+                text_315(
+                    _py,
+                    "maxmem must be positive and smaller than 2147483647",
+                    "maxmem must be positive and at most 2147483647",
+                ),
             );
         }
         if dklen < 1 || dklen > i32::MAX as c_long {
             return raise_exception::<u64>(
                 _py,
                 BuiltinExc::ValueError,
-                "dklen must be greater than 0 and smaller than 2147483647",
+                text_315(
+                    _py,
+                    "dklen must be greater than 0 and smaller than 2147483647",
+                    "dklen must be at least 1 and at most 2147483647",
+                ),
             );
         }
+        let invalid_combination = text_315(
+            _py,
+            "Invalid parameter combination for n, r, p, maxmem.",
+            "invalid parameter combination for n, r, p, and maxmem",
+        );
         if r > u32::MAX as u64 || p > u32::MAX as u64 {
             return raise_exception::<u64>(
                 _py,
@@ -1322,11 +1354,7 @@ pub fn molt_scrypt_attached_body(
             );
         }
         if r == 0 || p == 0 {
-            return raise_exception::<u64>(
-                _py,
-                BuiltinExc::ValueError,
-                "Invalid parameter combination for n, r, p, maxmem.",
-            );
+            return raise_exception::<u64>(_py, BuiltinExc::ValueError, invalid_combination);
         }
         if u128::from(r) * u128::from(p) >= (1u128 << 30) || (r < 4 && n >= (1u64 << (16 * r))) {
             return raise_exception::<u64>(
@@ -1339,11 +1367,7 @@ pub fn molt_scrypt_attached_body(
         let params = match scrypt::Params::new(log_n, r as u32, p as u32) {
             Ok(val) => val,
             Err(_) => {
-                return raise_exception::<u64>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "Invalid parameter combination for n, r, p, maxmem.",
-                );
+                return raise_exception::<u64>(_py, BuiltinExc::ValueError, invalid_combination);
             }
         };
         // OpenSSL's default memory ceiling is 32 MiB. Count in a wider
@@ -1371,11 +1395,7 @@ pub fn molt_scrypt_attached_body(
         let password = unsafe { inputs[0].as_ref().unwrap().bytes(_py) };
         let salt = unsafe { inputs[1].as_ref().unwrap().bytes(_py) };
         if scrypt::scrypt(password, salt, &params, &mut out).is_err() {
-            return raise_exception::<u64>(
-                _py,
-                BuiltinExc::ValueError,
-                "Invalid parameter combination for n, r, p, maxmem.",
-            );
+            return raise_exception::<u64>(_py, BuiltinExc::ValueError, invalid_combination);
         }
         let ptr = alloc_bytes(_py, &out);
         if ptr.is_null() {
