@@ -675,10 +675,14 @@ def landing_tries_lock(common_dir: Path) -> Path:
     return common_dir / "molt" / "landing-tries.lock"
 
 
-def landing_receipts_lock(common_dir: Path) -> Path:
-    """Held for one write of the landing receipt store, or by a publication
-    from its receipt's write to the end of its push."""
-    return common_dir / "molt" / "landing-receipts.lock"
+def landing_receipt_lock(common_dir: Path, *, tree: str, base: str) -> Path:
+    """Held for one write of this tree's landing receipts on this base, or by
+    a publication from its receipt's write to the end of its push. A fixed set
+    of stripes, so no lock file needs an end."""
+    from .default_paths import lock_stripe
+
+    stripe = lock_stripe(f"{tree}.{base}")
+    return common_dir / "molt" / "landing-receipt-locks" / f"{stripe}.lock"
 
 
 def tracking_ref_lock(common_dir: Path) -> Path:

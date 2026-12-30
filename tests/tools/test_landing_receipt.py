@@ -203,6 +203,8 @@ def test_a_landing_of_the_same_tree_waits_for_a_publication_to_end(
     between the publisher's receipt and its push made the hook refuse it."""
     from concurrent.futures import ThreadPoolExecutor
 
+    from molt.custody_layout import landing_receipt_lock
+
     repo, _, base = pushed
     common = repo / ".git"
     published = _out(repo, "rev-parse", "HEAD")
@@ -212,7 +214,7 @@ def test_a_landing_of_the_same_tree_waits_for_a_publication_to_end(
     receipt = json.loads(path.read_bytes())
     update = [f"HEAD {published} refs/heads/main {base}"]
     assert lr.push_refusals(update, cwd=repo)
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         with lr.publication(common, receipt, commit=published):
             writes = [
                 pool.submit(_receipt, repo, base=base, commit=other),
@@ -221,6 +223,15 @@ def test_a_landing_of_the_same_tree_waits_for_a_publication_to_end(
             with pytest.raises(TimeoutError):
                 writes[0].result(timeout=0.5)
             assert not writes[1].done()
+            # A push that hangs stops no landing of another tree.
+            another = next(
+                name
+                for name in (digit * 40 for digit in "0123456789abcdef")
+                if landing_receipt_lock(common, tree=name, base=base)
+                != landing_receipt_lock(common, tree=tree, base=base)
+            )
+            free = pool.submit(lr.write_receipt, common, {**receipt, "tree": another})
+            assert free.result(timeout=60).is_file()
             assert not lr.push_refusals(update, cwd=repo)
         for write in writes:
             write.result(timeout=60)

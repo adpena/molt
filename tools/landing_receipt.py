@@ -482,27 +482,47 @@ def _atomic_write(path: Path, payload: Mapping[str, object]) -> None:
 
 def retire_old(common_dir: Path, *, now: float | None = None) -> None:
     """Receipts older than RETENTION_DAYS leave; a pruned receipt only makes
-    the hook refuse, and the landing re-tests."""
+    the hook refuse, and the landing re-tests. One that a landing writes or
+    publishes now is not old: its lock is held."""
+    from molt.custody_layout import landing_receipt_lock
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
     directory = store_dir(common_dir)
     if not directory.is_dir():
         return
     cutoff = (time.time() if now is None else now) - RETENTION_DAYS * 86400
-    for path in directory.glob("*.json"):
+
+    def old(path: Path) -> bool:
         try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
+            return path.stat().st_mtime < cutoff
         except FileNotFoundError:
+            return False
+
+    for path in filter(old, directory.glob("*.json")):
+        tree, base, *_ = path.name.split(".")
+        handle = _try_acquire_file_lock(
+            landing_receipt_lock(common_dir, tree=tree, base=base)
+        )
+        if handle is None:
             continue
+        try:
+            if old(path):
+                path.unlink()
+        finally:
+            _release_file_lock(handle)
 
 
 @contextmanager
-def _store_lease(common_dir: Path) -> Generator[None]:
-    """One writer at a time in the store that every landing try shares."""
-    from molt.custody_layout import landing_receipts_lock
+def _receipt_lease(common_dir: Path, *, tree: str, base: str) -> Generator[None]:
+    """One writer at a time of the receipts that equal trees on one base share.
+    A push that hangs stops no landing of another tree."""
+    from molt.custody_layout import landing_receipt_lock
     from molt.file_locks import _acquire_file_lock, _release_file_lock
 
     handle = _acquire_file_lock(
-        landing_receipts_lock(common_dir), timeout_s=None, timeout_message=""
+        landing_receipt_lock(common_dir, tree=tree, base=base),
+        timeout_s=None,
+        timeout_message="",
     )
     try:
         yield
@@ -511,7 +531,9 @@ def _store_lease(common_dir: Path) -> Generator[None]:
 
 
 def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
-    with _store_lease(common_dir):
+    retire_old(common_dir)
+    tree, base = str(receipt.get("tree")), str(receipt.get("base"))
+    with _receipt_lease(common_dir, tree=tree, base=base):
         return _write_receipt(common_dir, receipt)
 
 
@@ -541,7 +563,6 @@ def _write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
         common_dir, tree=str(receipt["tree"]), base=str(receipt["base"])
     )
     interrupted = path.with_suffix(".interrupted.json")
-    retire_old(common_dir)
     if status in ADMITTING:
         _atomic_write(path, receipt)
         interrupted.unlink(missing_ok=True)
@@ -618,7 +639,7 @@ def _read_receipt(path: Path, statuses: frozenset[ReceiptStatus]) -> dict | None
 
 def withdraw(common_dir: Path, *, tree: str, base: str) -> None:
     """End this tree's admission on this base before its gates run again."""
-    with _store_lease(common_dir):
+    with _receipt_lease(common_dir, tree=tree, base=base):
         receipt_path(common_dir, tree=tree, base=base).unlink(missing_ok=True)
 
 
@@ -634,13 +655,12 @@ def publication(
     """
     if receipt.get("status") not in ADMITTING:
         raise ValueError("only an admitting receipt can publish")
-    path = receipt_path(
-        common_dir, tree=str(receipt["tree"]), base=str(receipt["base"])
-    )
+    tree, base = str(receipt["tree"]), str(receipt["base"])
+    path = receipt_path(common_dir, tree=tree, base=base)
     commits = [*receipt["commits"]]
     if commit not in commits:
         commits.append(commit)
-    with _store_lease(common_dir):
+    with _receipt_lease(common_dir, tree=tree, base=base):
         _atomic_write(path, {**receipt, "commits": commits})
         yield
 
