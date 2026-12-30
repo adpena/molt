@@ -22,6 +22,11 @@ impl Solver<'_> {
         if self.kind[object as usize] == Kind::Module {
             self.observe_held_globals(object);
         }
+        if self.kind[object as usize] == Kind::Container
+            && let Some(&unknown) = self.derived.get(&Derived::UnknownEntry(object))
+        {
+            self.open(unknown);
+        }
         self.demand_all(object);
         self.reorder(object);
         if object == self.every_locals {

@@ -2224,6 +2224,74 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn sparse_keyword_readers_share_real_fields_and_keep_their_own_effects() {
+        use crate::flow::solve::{Constraint, WorkOrder, effects::Origin};
+        let direct = "def small(x=0,y=0,**kw): pass\ndef wide(a,b,c=0,d=0,e=0,f=0,**kw): pass\nd={'a':1,'b':2}\nsmall(**d)\nwide(**d)\nwide(**d)";
+        let relay = "def one(x,**kw): pass\ndef both(x,a,b): pass\ndef relay(**kw):\n    one(**kw)\n    both(**kw)\nd={'a':1,'b':2}\nrelay(x=0,**d)";
+        for (text, expected) in [
+            (direct, &[true, true, true][..]),
+            (relay, &[false, true][..]),
+        ] {
+            for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+                let mut sources = Program(text);
+                let mut solver =
+                    Solver::new(&mut sources, &[], SolveOptions { order, limit: None });
+                solver.solve(&["__main__".into()]);
+                let (id, object) = solver
+                    .constraints
+                    .iter()
+                    .enumerate()
+                    .find_map(|(id, &(_, row))| match row {
+                        Constraint::Key { space, .. } => Some((id as u32, space)),
+                        _ => None,
+                    })
+                    .unwrap();
+                let module = solver.displays[&object] as usize;
+                let mut fields: Vec<_> = solver
+                    .cell_values(object)
+                    .into_iter()
+                    .filter(|&(name, _)| name != solver.words.rest)
+                    .map(|(name, _)| solver.names.text(name))
+                    .collect();
+                fields.sort_unstable();
+                assert_eq!(fields, ["a", "b"], "{order:?}");
+
+                // Hash and equality can independently open all calls.
+                // Trace a distinct cause through the actual key watcher
+                // to isolate the subscribers to this projection.
+                let row = &solver.modules[module];
+                let calls: Vec<_> = row
+                    .extent
+                    .ops
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(op, row)| {
+                        matches!(row, Op::Call { arguments, .. } if arguments.length == 1)
+                            .then_some((module as u32, op as u32))
+                    })
+                    .collect();
+                assert_eq!(calls.len(), expected.len());
+                let cause = ImportCause::Target;
+                assert!(!solver.effects.sites().any(|(_, c)| c == cause));
+                let outer = solver.origin.replace(Origin::Watch(id));
+                solver.unlistable(cause);
+                solver.origin = outer;
+                solver.settle();
+                for (call, &needs_effect) in calls.into_iter().zip(expected) {
+                    assert_eq!(
+                        solver
+                            .effects
+                            .sites()
+                            .any(|(at, c)| at == Some(call) && c == cause),
+                        needs_effect,
+                        "unexpected effect at {call:?} under {order:?} in {text}"
+                    );
+                }
+            }
+        }
+    }
+
     // A key such as "package" in a forwarded mapping is not itself
     // the package to import. Keep the value and the actual fromlist.
     #[test]
@@ -2232,6 +2300,10 @@ pub(super) mod tests {
         for text in [
             "def load(package, **rest): __import__(package, None, None, ['*'])\ndef forward(**kw):\n    kw['package']='bisect'\n    load(**kw)\nforward(other='bad')",
             "def load(package, **rest): __import__(package, None, None, ['*'])\nd={'package':'bisect','other':'bad'}\nload(**d)",
+            "def choose(a,b,c,d): return c\nleft={'a':'bad','b':'bad'}\nright={'d':'bad'}\nalias=right\nalias['c']='bisect'\n__import__(choose(**left,**right))",
+            "def choose(a,b,c,d): return c\ndef route(**kw): return choose(**kw)\ndef relay(**kw): return route(**kw)\nleft={'a':'bad','b':'bad'}\nright={'d':'bad'}\n__import__(relay(**left,c='bisect',**right))",
+            "def choose(name,*,a=0,b=0,c=0,**rest): return name\ndef relay(**kw): return choose(**kw)\nargs={'a':'bad','c':'bad'}\n__import__(relay(name='bisect',**args))",
+            "def choose(a,b): return b\ndef assign(kw): kw['b']='bisect'\nargs={'a':'bad'}\nassign(args)\n__import__(choose(**args))",
         ] {
             for order in [WorkOrder::Oldest, WorkOrder::Newest] {
                 let mut sources = Program(text);

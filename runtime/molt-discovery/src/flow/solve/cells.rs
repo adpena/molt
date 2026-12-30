@@ -197,6 +197,9 @@ impl Solver<'_> {
         self.cell_rows
             .push((name, value, self.object_cells[object as usize]));
         self.object_cells[object as usize] = self.cell_rows.len() as u32 - 1;
+        if self.kind[object as usize] == Kind::Container && name != self.words.rest {
+            self.publish_keyword(object, name, value);
+        }
         if self.every[object as usize] != NONE {
             let every = self.every[object as usize];
             self.edge(value, every, LOAD);

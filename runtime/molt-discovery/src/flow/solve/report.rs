@@ -205,6 +205,8 @@ impl Solver<'_> {
             + self.spellings.capacity() * (size_of::<(u32, spellings::Row)>() + 1)
             + self.fields.capacity() * (size_of::<(u32, FieldDemand)>() + 1)
             + self.forwarding.bytes()
+            + self.derived.capacity() * (size_of::<(Derived, u32)>() + 1)
+            + self.effects.bytes()
             + self.parent.capacity() * size_of::<u32>()
             + self.queued.capacity() * size_of::<Pending>()
             + self.watchers.capacity() * size_of::<u32>()
