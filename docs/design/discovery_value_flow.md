@@ -1585,6 +1585,36 @@ With 49 builtin callables, the SDK and the pinned library roots,
 only Newest reported `molt_function_set_builtin` for functools.
 That difference led to the following investigation.
 
+### Metaclass method binding (HF-1445)
+
+On 2026-12-30 a class with a method on its metaclass lost the import
+requested by that method when an unknown receiver reached the read first.
+A class attribute can come from the class hierarchy or from its metaclass.
+Both searches and their hook effects now run for the known class in
+either order. A later metaclass or definition reaches the original read.
+The solver keys a bound class method by the function and the singleton
+class receiver. Reading `B.load` no longer adds B to a saved `A.load`
+when the classes share a metaclass. The regression checks the receiver
+of each alias because both have the same public body identifier.
+
+A first implementation also expanded every known type reaching an open
+instance. That duplicated the work of the instance projection and drove
+the oldest-first SQLGlot peak from 801 to 1,543 MB. The solver now uses
+metaclass binding for class receivers and keeps the existing projection
+for open instances. The same peak was 818 MB and reverse order used
+871 MB against 872 MB before. Peaks for functools and JSON rose from
+526–561 MB to 614–645 MB. No timing improvement is established.
+
+With CPython 3.15.2 as the oracle, the two orders matched 2 and 7 of
+17 child module sets before and 10 each after. All five disagreements
+between orders disappeared. Five decorator cases and one formatted
+hook argument still missed a provider. A shadowed decorator admitted
+an extra one. In separate SQLGlot, functools and JSON discovery runs
+both orders kept all loaded names and unresolved sites. They recorded
+251, 125 and 125 additional absent names respectively. Attribute
+spelling alone cannot establish a decorator's identity. The SQLGlot
+loader still needs its retained callable and computed argument.
+
 ### Native calls through open values (HF-1445)
 
 An unknown value rules out specialization. It cannot stand in for

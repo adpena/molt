@@ -2029,6 +2029,63 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn metaclass_methods_keep_the_class_at_each_read() {
+        use crate::flow::solve::WorkOrder;
+
+        // Only one of the two aliases is called. A body ID alone cannot
+        // distinguish its bound class from the other method's receiver.
+        let source = r#"
+class M(type):
+    def load(cls, key): return __import__(f'xml.{key}')
+class A(metaclass=M): pass
+class B(metaclass=M): pass
+first = A.load
+second = B.load
+first('dom')
+"#;
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(source);
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let mut reads = Vec::new();
+            for module in &solver.modules {
+                for &op in &module.extent.ops {
+                    let Op::Attribute { name, dst, .. } = op else {
+                        continue;
+                    };
+                    if solver.names.text(name) != "load" {
+                        continue;
+                    }
+                    let mut receivers = Vec::new();
+                    for bound in solver.sets.full(solver.root(module.value + dst)).objects() {
+                        if solver.kind[bound as usize] != Kind::Bound {
+                            continue;
+                        }
+                        let value = solver.root(solver.b[bound as usize]);
+                        for object in solver.sets.full(value).objects() {
+                            if solver.kind[object as usize] == Kind::Class {
+                                let class = &solver.classes[solver.a[object as usize] as usize];
+                                let owner = &solver.modules[class.module as usize];
+                                let row = &owner.extent.classes[class.local as usize];
+                                receivers.push(solver.names.text(row.name));
+                            }
+                        }
+                    }
+                    reads.push(receivers);
+                }
+            }
+            assert_eq!(reads, [["A"], ["B"]], "{order:?}");
+            assert_eq!(solver.fingerprint().unkeyed, 0);
+            let image = solver.seal().unwrap();
+            assert!(
+                image.modules().any(|id| image.name(id) == "xml.dom"),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_inherited_member_alone_survives_an_open_receiver() {
         use crate::flow::solve::WorkOrder;
         use molt_codegen_abi::RuntimeRoot;

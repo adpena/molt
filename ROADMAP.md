@@ -72,6 +72,9 @@ owns the current work and evidence.
   Require the unchanged SQLGlot driver to reach them through splitting,
   unpacking and stripping. [Demand for formatted strings](docs/design/discovery_value_flow.md#demand-for-formatted-strings-hf-1445)
   now controls when the solver assembles exact names.
+  [Metaclass method binding](docs/design/discovery_value_flow.md#metaclass-method-binding-hf-1445)
+  now keeps the class at each method read. Follow the actual decorator
+  provider and the retained function through the SQLGlot loader.
   [Caller-specific results](docs/design/discovery_value_flow.md#caller-specific-results-hf-1445)
   preserve the selected provider through copies and one-field formats.
   [Copy cycle discovery](docs/design/discovery_value_flow.md#copy-cycles-in-a-region-hf-1445)

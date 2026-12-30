@@ -567,7 +567,7 @@ enum Constraint {
     },
     /// On the metaclasses of `class`: look `name` up for it.
     Meta {
-        class: u32,
+        receiver: u32,
         name: u32,
         dst: u32,
         from: u32,

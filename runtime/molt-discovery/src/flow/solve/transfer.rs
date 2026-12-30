@@ -118,6 +118,11 @@ impl Solver<'_> {
         use Projection::{Absorbed, Transfer};
         let kind = self.kind[object as usize];
         match (kind, row) {
+            // Metaclass lookup binds the actual class, even if the
+            // metaclass set has opened. An open instance has its own
+            // projected attribute read with an unknown receiver below.
+            (Kind::Class | Kind::Native, C::Meta { receiver, .. })
+                if self.kind[receiver as usize] == Kind::Class => Transfer,
             (Kind::Constant | Kind::Text, r)
                 if r.text_use() == TextUse::Always || matches!(r, C::Level { .. }) => Transfer,
             (_, C::Format { .. } | C::PackagePath { .. } | C::PackageContext { .. } | C::ImportPack(..) | C::ImportSpread(_) | C::ImportArgument { .. } | C::Defaults { .. } | C::Rebind(_))
@@ -167,11 +172,6 @@ impl Solver<'_> {
                         from,
                     },
                 );
-                Absorbed
-            }
-            (Kind::Class, C::Attribute { name, dst, from }) => {
-                let found = self.lookup(object, name);
-                self.bind(found, name, NONE, object, dst, from);
                 Absorbed
             }
             // An open receiver covers the unknown result. Its concrete
@@ -995,15 +995,18 @@ impl Solver<'_> {
                 from,
             } => match kind {
                 Kind::Function if receiver != NONE => {
-                    // The method is the function at this binding site.
-                    // A new receiver grows its self argument, never the callee set.
-                    let receivers = if receiver == STAR {
-                        self.only(STAR)
-                    } else {
-                        let receivers = self.derive(Derived::Receivers(object)).0;
-                        self.add(receivers, receiver);
-                        receivers
-                    };
+                    // A class object is a particular receiver. Reading the
+                    // same metaclass method on another class must not add
+                    // that class to an earlier bound method. Instance calls
+                    // still share their abstract receiver set by function.
+                    let receivers =
+                        if matches!(self.kind[receiver as usize], Kind::Star | Kind::Class) {
+                            self.only(receiver)
+                        } else {
+                            let receivers = self.derive(Derived::Receivers(object)).0;
+                            self.add(receivers, receiver);
+                            receivers
+                        };
                     let bound = self.unique(Kind::Bound, object, receivers);
                     self.add(dst, bound).into()
                 }
@@ -1095,21 +1098,21 @@ impl Solver<'_> {
                 }
             }
             Constraint::Meta {
-                class,
+                receiver,
                 name,
                 dst,
                 from,
             } => match kind {
                 Kind::Class => {
                     let found = self.lookup(object, name);
-                    self.bind(found, name, class, object, dst, from).into()
+                    self.bind(found, name, receiver, object, dst, from).into()
                 }
                 Kind::Native => {
-                    (self.member_result(a, name, class, MemberUse::Read, dst, from)).into()
+                    (self.member_result(a, name, receiver, MemberUse::Read, dst, from)).into()
                 }
                 Kind::Star => {
                     let descriptor = self.words.descriptor;
-                    self.native(descriptor, class, Run::default(), dst, from)
+                    self.native(descriptor, receiver, Run::default(), dst, from)
                         .into()
                 }
                 _ => Flow::Raises(Raise::NoType),
