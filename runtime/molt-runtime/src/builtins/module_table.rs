@@ -1375,6 +1375,9 @@ struct ModuleInitialization {
     /// The defining globals of each module of `RuntimeRoot::COMPLETED`, owned
     /// from its first completion until this interpreter retires.
     completed: [AtomicU64; RuntimeRoot::COMPLETED.len()],
+    /// The `__warningregistry__` of each of these modules that warned before it
+    /// completed, owned until the completion moves it into the globals.
+    warned: [AtomicU64; RuntimeRoot::COMPLETED.len()],
 }
 
 pub(crate) fn lazy_import_policy<'a>(py: &'a PyToken<'_>) -> &'a super::deferred::ImportPolicy {
@@ -1404,6 +1407,7 @@ impl ModuleTable {
                 specs: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 keys: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 completed: [const { AtomicU64::new(0) }; RuntimeRoot::COMPLETED.len()],
+                warned: [const { AtomicU64::new(0) }; RuntimeRoot::COMPLETED.len()],
             }
         })
     }
@@ -1918,7 +1922,11 @@ pub(crate) fn take_module_roots_for_shutdown(
                 detached.push(spec);
             }
         }
-        for slot in &initialization.completed {
+        for slot in initialization
+            .completed
+            .iter()
+            .chain(&initialization.warned)
+        {
             let globals = slot.swap(0, Ordering::AcqRel);
             if globals != 0 {
                 detached.push(globals);
@@ -3882,7 +3890,7 @@ fn complete_runtime_module(
             return Err(none_bits());
         }
     }
-    if let Some(slot) = completed_slot(py, root)
+    if let Some((slot, warned)) = completed_slots(py, root)
         && slot.load(Ordering::Acquire) == 0
         && let Some(module) = obj_from_bits(module).as_ptr()
         && unsafe { crate::object_type_id(module) } == crate::TYPE_ID_MODULE
@@ -3890,23 +3898,54 @@ fn complete_runtime_module(
         let globals = unsafe { crate::module_dict_bits(module) };
         inc_ref_bits(py, globals);
         slot.store(globals, Ordering::Release);
+        let registry = ExceptionValue::adopt(py, warned.swap(0, Ordering::AcqRel));
+        if let (true, Some(globals)) = (registry.bits() != 0, obj_from_bits(globals).as_ptr()) {
+            let key = NameId::DunderWarningregistry.bits(py);
+            if key == 0 || !unsafe { crate::dict_set_in_place(py, globals, key, registry.bits()) } {
+                return Err(none_bits());
+            }
+        }
     }
     Ok(())
 }
 
-fn completed_slot<'a>(py: &'a PyToken<'_>, root: RuntimeRoot) -> Option<&'a AtomicU64> {
+/// The slots of a module of `RuntimeRoot::COMPLETED`: its globals, and its
+/// warning registry before it has them.
+fn completed_slots<'a>(
+    py: &'a PyToken<'_>,
+    root: RuntimeRoot,
+) -> Option<(&'a AtomicU64, &'a AtomicU64)> {
     let index = RuntimeRoot::COMPLETED
         .iter()
         .position(|completed| *completed == root)?;
-    module_table(py)?.initialization().completed.get(index)
+    let initialization = module_table(py)?.initialization();
+    Some((
+        &initialization.completed[index],
+        &initialization.warned[index],
+    ))
+}
+
+/// The warning registry (borrowed) of a pinned module that has not completed,
+/// made on the first use. None: no table, or an exception is pending.
+pub(crate) fn early_warning_registry(py: &PyToken<'_>, root: RuntimeRoot) -> Option<u64> {
+    let (_, warned) = completed_slots(py, root)?;
+    let bits = crate::init_atomic_bits(py, warned, || {
+        let ptr = crate::alloc_dict_with_pairs(py, &[]);
+        if ptr.is_null() {
+            0
+        } else {
+            MoltObject::from_ptr(ptr).bits()
+        }
+    });
+    (bits != 0).then_some(bits)
 }
 
 /// The defining globals (borrowed) of a pinned module that has completed.
 /// The runtime reads them where CPython's `_bootstrap` reads its own global
 /// `_bootstrap_external`: a later replacement in `sys.modules` is not seen.
 pub(crate) fn completed_globals(py: &PyToken<'_>, root: RuntimeRoot) -> Option<u64> {
-    completed_slot(py, root)
-        .map(|slot| slot.load(Ordering::Acquire))
+    completed_slots(py, root)
+        .map(|(slot, _)| slot.load(Ordering::Acquire))
         .filter(|globals| *globals != 0)
 }
 

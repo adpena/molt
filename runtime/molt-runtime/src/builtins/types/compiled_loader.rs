@@ -827,7 +827,6 @@ fn exec_row(py: &PyToken<'_>, name: &str, module: u64) -> u64 {
 fn warn_load_module(py: &PyToken<'_>) -> bool {
     let site = crate::builtins::warnings_ext::PinnedWarnSite {
         root: molt_runtime_core::RuntimeRoot::PrivateFrozenImportlib,
-        module: "importlib._bootstrap",
         filename: "<frozen importlib._bootstrap>",
         lineno: if crate::object::ops_sys::runtime_target_minor(py) < 14 {
             530
