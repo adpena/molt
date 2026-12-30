@@ -204,9 +204,10 @@ FrozenImporter, PathFinder]` and `sys.path_hooks` is the archive hook followed
 by the directory hook. For a directory that directly holds a compiled module,
 package or namespace portion, the directory hook returns the finder of the
 image. For another directory it returns a `FileFinder`.
-`PathFinder`, `FileFinder` and both hooks are
-runtime-owned (`_frozen_importlib_external` class origin); `importlib.machinery`
-re-exports them. No later step appends, repairs or cancels these lists, so
+`PathFinder` and both hooks are runtime-owned (`_frozen_importlib_external`
+class origin). `FileFinder` is a class of the pinned `_bootstrap_external`.
+`importlib.machinery` re-exports `PathFinder` and `FileFinder`.
+No later step appends, repairs or cancels these lists, so
 public customization before the first import keeps the defaults. The other file
 loader classes, `FileFinder` and `_NamespacePath` are classes of the pinned
 `_bootstrap_external`. A file that the build did not see, or a namespace result,
