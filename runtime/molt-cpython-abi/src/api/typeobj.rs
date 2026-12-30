@@ -34,7 +34,9 @@ pub unsafe fn buffer_export_memoryview(object: *mut PyObject) -> *mut PyObject {
 mod object_construction;
 mod protocol_storage;
 pub use object_construction::object_repr;
-pub(crate) use object_construction::{object_init, object_new, object_richcompare, object_str};
+pub(crate) use object_construction::{
+    object_init, object_new, object_richcompare, object_str, type_init, type_new,
+};
 pub use protocol_storage::{ExternalStaticType, StructSequenceTypeProjection, TypeProtocolTables};
 pub(crate) mod native_slot_mutation;
 mod root_metadata;
@@ -2007,6 +2009,8 @@ pub unsafe extern "C" fn molt_type_call(
                 );
                 return ptr::null_mut();
             }
+            // The runtime also calls the `__init__` of the metaclass that wins.
+            return crate::api::object::call_managed_callable(callable, args, kwds);
         }
 
         if crate::api::object::runtime_call_authority(callable, true) {
@@ -2470,10 +2474,9 @@ unsafe fn type_from_spec_impl(
             reject_type_layout(c"metaclass storage cannot hold a heap type");
             return ptr::null_mut();
         }
-        if let Some(new) = (*metaclass).tp_new
-            && crate::abi_types::PyType_Type
-                .tp_new
-                .is_none_or(|canonical| !ptr::fn_addr_eq(new, canonical))
+        if (*metaclass)
+            .tp_new
+            .is_some_and(|new| new as *const () != type_new as *const ())
         {
             if !allow_custom_new {
                 reject_type_layout(c"metaclasses with custom tp_new are not supported");

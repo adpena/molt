@@ -284,6 +284,9 @@ def keyword() -> object:
 print("metaclass", type(probe.WithMeta) is probe.Meta)
 print("metaclass", right_metaclass(lambda: type("Called", (probe.WithMeta,), {})))
 print("metaclass", right_metaclass(statement), right_metaclass(keyword))
+print("metaclass", right_metaclass(lambda: probe.Meta("Direct", (), {})))
+print("metaclass", right_metaclass(lambda: type.__new__(probe.Meta, "New", (), {})))
+print("metaclass", outcome(lambda: probe.Meta.__init__(probe.WithMeta)))
 
 
 # A type without Py_TPFLAGS_BASETYPE is refused with this text, whatever its

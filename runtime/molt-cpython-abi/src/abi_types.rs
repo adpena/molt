@@ -1378,6 +1378,9 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         // Runtime-owned root types do not traverse native slot inheritance at
         // readiness. Their C allocation slots must be complete at bootstrap.
         PyType_Type.tp_alloc = Some(crate::api::typeobj::PyType_GenericAlloc);
+        // The constructor of a C metatype chains to these two slots.
+        PyType_Type.tp_new = Some(crate::api::typeobj::type_new);
+        PyType_Type.tp_init = Some(crate::api::typeobj::type_init);
         // CPython `type` inherits `object.__hash__` (identity `_Py_HashPointer`):
         // a class is hashable by identity. Without this slot, hashing any class
         // object raises "unhashable type: 'type'" — numpy.dtypes registration

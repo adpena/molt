@@ -885,12 +885,23 @@ unsafe extern "C" fn new(
     args: *mut PyObject,
     kwargs: *mut PyObject,
 ) -> *mut PyObject {
+    unsafe { call_new_of(tp, tp, args, kwargs) }
+}
+
+/// Call `declaring.__new__(tp, *args, **kwargs)`.
+pub(super) unsafe fn call_new_of(
+    declaring: *mut PyTypeObject,
+    tp: *mut PyTypeObject,
+    args: *mut PyObject,
+    kwargs: *mut PyObject,
+) -> *mut PyObject {
     unsafe {
         let key = name::<{ ts::Py_tp_new.as_abi() }>(0);
         if key.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        let method = OwnedPyObject::from_owned(object::PyObject_GetAttr(tp.cast(), key.as_ptr()));
+        let method =
+            OwnedPyObject::from_owned(object::PyObject_GetAttr(declaring.cast(), key.as_ptr()));
         if method.as_ptr().is_null() {
             return ptr::null_mut();
         }

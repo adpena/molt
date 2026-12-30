@@ -3264,6 +3264,8 @@ toolchains = ["python", "uv", "rustc", "cargo", "clang", "llvm-config", "ld.lld"
 
 # The C-type subclass program has its own extension, so it has its own runtime
 # build and its own row. "native" in its `-k` would select the observer too.
+# It is in the cell of the pending-call extension above, which builds the native
+# backend that both use. The plan has no cell with a minor above 3.12.
 [[command]]
 id = "wasm.test.c-type-subclass-parity.native"
 cargo_native_units = { target = ["c", "c++"] }

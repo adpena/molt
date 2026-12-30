@@ -145,6 +145,47 @@ pub(crate) unsafe extern "C" fn object_new(
     }
 }
 
+/// The `tp_new` of `type`. The runtime makes every class that a call makes, so
+/// the slot is its `type.__new__`. That refuses a metaclass which is a C type.
+pub(crate) unsafe extern "C" fn type_new(
+    metaclass: *mut PyTypeObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> *mut PyObject {
+    unsafe { native_slot_dispatch::call_new_of(&raw mut PyType_Type, metaclass, args, kwds) }
+}
+
+/// The `tp_init` of `type`: it only counts its arguments.
+pub(crate) unsafe extern "C" fn type_init(
+    _class: *mut PyObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> c_int {
+    unsafe {
+        let positional = sequences::PyTuple_Size(args);
+        if positional < 0 {
+            return -1;
+        }
+        let keywords = if positional != 1 || kwds.is_null() {
+            0
+        } else {
+            mapping::PyDict_Size(kwds)
+        };
+        if keywords < 0 {
+            return -1;
+        }
+        if keywords != 0 {
+            descriptors::type_error("type.__init__() takes no keyword arguments");
+            return -1;
+        }
+        if !matches!(positional, 1 | 3) {
+            descriptors::type_error("type.__init__() takes 1 or 3 arguments");
+            return -1;
+        }
+        0
+    }
+}
+
 /// CPython `object_repr` (Objects/typeobject.c).
 ///
 /// # Safety

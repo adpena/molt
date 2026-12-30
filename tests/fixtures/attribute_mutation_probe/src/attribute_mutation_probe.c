@@ -209,10 +209,21 @@ static PyTypeObject Vector_Type = {
 };
 
 /* A C metaclass and a base that it made. */
+/* The constructor of a C metatype chains to the slots of `type`. */
+static PyObject *meta_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    return PyType_Type.tp_new(type, args, kwargs);
+}
+
+static int meta_init(PyObject *type, PyObject *args, PyObject *kwargs) {
+    return PyType_Type.tp_init(type, args, kwargs);
+}
+
 static PyTypeObject Meta_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "attribute_mutation_probe._native.Meta",
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = meta_new,
+    .tp_init = meta_init,
 };
 
 static PyTypeObject WithMeta_Type = {

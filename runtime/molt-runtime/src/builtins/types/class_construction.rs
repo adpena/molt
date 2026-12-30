@@ -1234,7 +1234,7 @@ mod keyword_snapshot_tests {
 mod native_base_tests {
     use super::*;
     use molt_cpython_abi::abi_types::*;
-    use molt_cpython_abi::api::{errors, refcount::OwnedPyObject, strings, typeobj};
+    use molt_cpython_abi::api::{errors, object, refcount::OwnedPyObject, strings, typeobj};
     use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
 
     #[test]
@@ -1570,7 +1570,32 @@ mod native_base_tests {
                 let class = molt_class_finish_statement_attached_body(py, name, bases, prepared);
                 assert!(obj_from_bits(class).is_none());
                 assert_eq!(pending_text(py), message);
-                for bits in [prepared, bases, name, made] {
+                // C code calls the metaclass, or its constructor chains to the
+                // slots of `type`.
+                let empty = MoltObject::from_ptr(alloc_tuple(py, &[])).bits();
+                let namespace = MoltObject::from_ptr(alloc_dict_with_pairs(py, &[])).bits();
+                let operands =
+                    MoltObject::from_ptr(alloc_tuple(py, &[name, empty, namespace])).bits();
+                let arguments = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(operands);
+                let new = (&raw const PyType_Type.tp_new).read().unwrap();
+                let none_given = std::ptr::null_mut();
+                for chained in [false, true] {
+                    let class = if chained {
+                        new(meta.as_ptr().cast(), arguments, none_given)
+                    } else {
+                        object::PyObject_Call(meta.as_ptr(), arguments, none_given)
+                    };
+                    assert!(class.is_null(), "chained: {chained}");
+                    crate::cpython_abi_hooks::propagate_native_failure(py, "metaclass call");
+                    assert_eq!(pending_text(py), message);
+                }
+                let class =
+                    OwnedPyObject::from_owned(new(&raw mut PyType_Type, arguments, none_given));
+                assert!(!class.as_ptr().is_null());
+                let init = (&raw const PyType_Type.tp_init).read().unwrap();
+                assert_eq!(init(class.as_ptr(), arguments, none_given), 0);
+                drop(class);
+                for bits in [operands, namespace, empty, prepared, bases, name, made] {
                     dec_ref_bits(py, bits);
                 }
                 // A C scalar type makes its own instances over the C struct.
