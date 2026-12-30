@@ -10,10 +10,10 @@ import io
 import json
 import os
 import tokenize
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, TYPE_CHECKING
+from typing import Any, BinaryIO, Literal, NamedTuple, TYPE_CHECKING
 
 from molt import file_publication
 from molt.cli.atomic_io import _atomic_write_text
@@ -120,6 +120,19 @@ class PythonSourceSnapshot:
         or without a BOM), so another process can decode the same text."""
         return self._encoding in {"utf-8", "utf-8-sig"}
 
+    @functools.cached_property
+    def text_is_bytes(self) -> bool:
+        """Whether the declared encoding reads the file as its own bytes in
+        UTF-8. Bytes that cannot be decoded have no text."""
+        try:
+            encoding = self._encoding
+            return (
+                encoding == "utf-8"
+                or self.content.decode(encoding).encode("utf-8") == self.content
+            )
+        except (SyntaxError, UnicodeError, LookupError):
+            return False
+
     @property
     def text(self) -> str:
         return self.text_for_filename(str(self.path))
@@ -174,6 +187,13 @@ class PythonSourceSnapshot:
         return _PythonAstDigestAdmission(self.tree)
 
 
+class SourceFileDigest(NamedTuple):
+    """What the program carries of one source file that the build compiled."""
+
+    sha256: bytes
+    text_is_bytes: bool
+
+
 @dataclass(frozen=True)
 class _ModuleSourceLease:
     """Immutable source identity carried from analysis through publication.
@@ -186,6 +206,8 @@ class _ModuleSourceLease:
     path: Path
     source_sha256: str
     source_size: int
+    # `PythonSourceSnapshot.text_is_bytes` of the same bytes.
+    text_is_bytes: bool
     inline_source: str | None = None
 
     def __post_init__(self) -> None:
@@ -196,6 +218,7 @@ class _ModuleSourceLease:
             or any(c not in "0123456789abcdef" for c in self.source_sha256)
             or type(self.source_size) is not int
             or self.source_size < 0
+            or type(self.text_is_bytes) is not bool
         ):
             raise ValueError("invalid source lease generation")
         if self.inline_source is not None:
@@ -216,7 +239,7 @@ class _ModuleSourceLease:
         snapshot = snapshot or PythonSourceSnapshot.capture(path)
         if snapshot.path.resolve() != path.resolve():
             raise ValueError("source lease snapshot lost path custody")
-        return cls(path, snapshot.sha256, len(snapshot.content))
+        return cls(path, snapshot.sha256, len(snapshot.content), snapshot.text_is_bytes)
 
     @classmethod
     def inline(
@@ -225,7 +248,9 @@ class _ModuleSourceLease:
         source: str,
     ) -> "_ModuleSourceLease":
         content = source.encode("utf-8", errors="surrogatepass")
-        return cls(path, hashlib.sha256(content).hexdigest(), len(content), source)
+        return cls(
+            path, hashlib.sha256(content).hexdigest(), len(content), True, source
+        )
 
     @property
     def source_kind(self) -> Literal["path", "inline"]:
@@ -270,6 +295,7 @@ class _ModuleSourceLease:
             "path": str(self.path),
             "source_sha256": self.source_sha256,
             "source_size": self.source_size,
+            "text_is_bytes": self.text_is_bytes,
         }
         if self.inline_source is not None:
             payload["source"] = self.inline_source
@@ -280,7 +306,7 @@ class _ModuleSourceLease:
         if not isinstance(payload, Mapping):
             raise ValueError("missing source lease")
         kind = payload.get("kind")
-        expected = {"kind", "path", "source_sha256", "source_size"}
+        expected = {"kind", "path", "source_sha256", "source_size", "text_is_bytes"}
         if kind == "inline":
             expected.add("source")
         elif kind != "path":
@@ -302,7 +328,7 @@ class _ModuleSourceLease:
             raise ValueError("invalid source lease generation")
         if kind == "inline" and type(source) is not str:
             raise ValueError("inline source lease is missing source text")
-        return cls(Path(path), sha256, size, source)
+        return cls(Path(path), sha256, size, payload["text_is_bytes"], source)
 
 
 @dataclass(frozen=True)
@@ -347,10 +373,12 @@ class _ModuleSourceCatalog:
     def read_source(self, module_name: str, module_path: Path) -> str:
         return self.lease_for(module_name, module_path).read()
 
-    def program_file_digests(self) -> dict[str, bytes]:
-        """The SHA-256 of the raw bytes of each captured source file, by path."""
+    def program_file_digests(self) -> dict[str, SourceFileDigest]:
+        """The digest of the raw bytes of each captured source file, by path."""
         return {
-            os.fspath(lease.path): bytes.fromhex(lease.source_sha256)
+            os.fspath(lease.path): SourceFileDigest(
+                bytes.fromhex(lease.source_sha256), lease.text_is_bytes
+            )
             for lease in self.leases.values()
             if lease.inline_source is None
         }

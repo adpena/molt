@@ -35796,7 +35796,8 @@ MODULE_FLAG_FIXED = 0x20
 MODULE_FLAG_KNOWN_MASK = 0x3f
 
 # The data object of the program's source digests: its symbol, its header
-# (registry digest prefix, count) and one row per module (row id, SHA-256).
+# (registry digest prefix, count) and one row per module (row id, SHA-256,
+# whether the text is the bytes).
 MODULE_SOURCE_DIGESTS_SYMBOL = 'molt_module_source_digests'
 MODULE_SOURCE_DIGESTS_HEADER = Struct('<16sI')
-MODULE_SOURCE_DIGEST_ROW = Struct('<I32s')
+MODULE_SOURCE_DIGEST_ROW = Struct('<I32sB')

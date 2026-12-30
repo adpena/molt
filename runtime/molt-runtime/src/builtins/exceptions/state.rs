@@ -195,6 +195,12 @@ impl ExceptionsRuntimeState {
         !self.source_notice.swap(true, Ordering::AcqRel)
     }
 
+    /// The stream refused the text of the caller that holds the claim: a later
+    /// print gives the notice.
+    pub(crate) fn release_source_notice(&self) {
+        self.source_notice.store(false, Ordering::Release);
+    }
+
     pub(super) fn object_slots(&self) -> [&AtomicU64; EXCEPTIONS_OBJECT_SLOT_COUNT] {
         [&self.unraisable_hook_args_class]
     }

@@ -845,16 +845,14 @@ fn write_sys_stderr(py: &PyToken<'_>, text: &str, sources: &PrintedSources) {
     if obj_from_bits(stream.bits()).is_none() {
         return;
     }
-    let notice = sources.notice(py).unwrap_or_default();
-    let Some(text) = owned_str(py, &(notice + text)) else {
-        return;
-    };
-    drop(call_method1(
-        py,
-        stream.bits(),
-        crate::NameId::Write,
-        text.bits(),
-    ));
+    sources.write_behind_notice(py, text.as_bytes(), |text| {
+        let text = alloc_string(py, text);
+        if text.is_null() {
+            return false;
+        }
+        let text = ExceptionValue::adopt(py, MoltObject::from_ptr(text).bits());
+        call_method1(py, stream.bits(), crate::NameId::Write, text.bits()).is_some()
+    });
 }
 
 /// `getattr(object, name)` without raising for a missing attribute.

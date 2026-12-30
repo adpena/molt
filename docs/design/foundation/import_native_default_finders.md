@@ -622,10 +622,18 @@ size check saves nothing. It also needs no size as a bound: it accepts only a re
 
 **The digests live in one small data object of their own.** The object holds the digest prefix of its
 registry, then one pair for each module that the build took from a source file of the program: the row
-number and the 32 bytes. That is 36 bytes for each module. Bundled library modules, and rows without a
+number, the 32 bytes and one byte for the encoding. That is 37 bytes for each module. Bundled library modules, and rows without a
 file, have no pair. A source that needed the codec authority has none either (`filesystem/image.rs`
 gives `capture: None`). `molt_module_registry_install` receives the object beside the blob and refuses
 one that names another registry.
+
+**The byte for the encoding** says that the build's decoder read the file as its own bytes in UTF-8. A
+file with the cookie `shift_jis` and only ASCII text is such a file. The runtime then shows a line of
+`Same` with no decoder. Else the runtime decodes by the cookie: with the shared source decoder first, and
+with the codec registry for a codec outside its table. A codec that the program does not have gives no
+line. Today those are the 24 East Asian codecs (HF-1542), for a file with other text and for a changed
+file. "ASCII bytes are ASCII text" is no rule for all codecs: `utf-7` reads `+AOk-` as one letter, and
+`shift_jis_2004` reads 0x5C as a yen sign. Only the build's decoder knows it.
 
 | After an edit that moves no code, such as another comment text of the same length | Today | Digest in the registry blob | Digest in its own object |
 | --- | --- | --- | --- |
@@ -644,7 +652,8 @@ one that names another registry.
 
 **One native reader** takes a path and gives a closed Rust type. It opens the file once, reads it once,
 and hashes the bytes that it returns. So the answer and the shown line come from one version of the
-file.
+file. The GIL is free from the open to the end of the hash, so a slow file system stops only the thread
+that prints. The reader holds no other lock then.
 
 | Result | When | What the printer shows |
 | --- | --- | --- |
@@ -708,7 +717,7 @@ frame, chained exceptions included.
 - **Who writes it.** The code that writes the text to `sys.stderr`: `display` in `main_exit.rs`,
   `show_warning` in `warnings_ext.rs`, and the default report in `unraisable.rs`. It puts the notice in
   front of its own text and hands both to one `write` call. The unraisable report makes two writes; the
-  notice goes in front of the first. A partial line that the program wrote before then stays before the
+  notice goes in front of the first that the stream takes. A partial line that the program wrote before then stays before the
   notice. A `StringIO` or a redirected stream gets both together. When `sys.stderr` is None, nothing is
   printed.
 - **Who does not.** A function that returns text (`molt_traceback_format_exception`), a function that
@@ -717,8 +726,9 @@ frame, chained exceptions included.
 - **`log_thread_exception`** (`isolates.rs`, line 455) gives none. It writes to descriptor 2, not to
   `sys.stderr`, and its text is Molt's own diagnostic with its own prefix.
 - **Once in each process.** One atomic flag in the runtime state. A printer swaps it only when it has a
-  "differs" and is about to write. The thread that loses the swap prints its text without the notice,
-  and its text can come first. A child of `fork` copies the flag as it is.
+  "differs" and is about to write. If the stream refuses the text, the printer puts the flag back, and
+  the next print gives the notice: CPython shows nothing of a refused text on that stream either. The
+  thread that loses the swap prints its text without the notice, and its text can come first. A child of `fork` copies the flag as it is.
 - **Only the first changed file** of that print is named.
 - **It stays in front.** `stderr_matches` (`tools/compat/comparison.py`; `tests/molt_diff.py` calls it)
   reads the last line of the form `Name: text` as the exception. The new text has that form too. I ran

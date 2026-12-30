@@ -141,6 +141,7 @@ impl BlobBuilder {
         if let Some((row, _)) = self.source {
             object.extend_from_slice(&row.to_le_bytes());
             object.extend_from_slice(&Sha256::digest(text));
+            object.push(u8::from(std::str::from_utf8(text).is_ok()));
         }
         object
     }

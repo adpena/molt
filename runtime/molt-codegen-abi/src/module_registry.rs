@@ -465,20 +465,17 @@ impl<'a> RegistrySourceDigests<'a> {
         let digests = Self {
             rows: pairs.as_chunks().0,
         };
-        for (row, _) in digests.iter() {
-            if row >= rows {
-                return Err(SourceDigestsError::UnknownRow(row));
+        for pair in digests.iter() {
+            if pair.row >= rows {
+                return Err(SourceDigestsError::UnknownRow(pair.row));
             }
         }
         Ok(digests)
     }
 
-    /// Each registry row that has a program source file, with its SHA-256.
-    pub fn iter(self) -> impl Iterator<Item = (u32, [u8; 32])> + 'a {
-        self.rows.iter().map(|row| {
-            let row = RegistryWireSourceDigest::decode(row);
-            (row.row, row.sha256)
-        })
+    /// One pair for each registry row that has a program source file.
+    pub fn iter(self) -> impl Iterator<Item = RegistryWireSourceDigest> + 'a {
+        self.rows.iter().map(RegistryWireSourceDigest::decode)
     }
 }
 

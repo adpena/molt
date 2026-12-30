@@ -37,8 +37,8 @@ use crate::{
 use molt_codegen_abi::module_registry::{
     AdmittedRegistryRow, GlobalNames, NO_MODULE_ID, RegistryFlag, RegistryImage,
     RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError,
-    RegistrySourceDigests, RegistryWireHeader, RegistryWireNameLength, RegistryWireSourceDigests,
-    SourceDigestsError, phf_hashes, split_name,
+    RegistrySourceDigests, RegistryWireHeader, RegistryWireNameLength, RegistryWireSourceDigest,
+    RegistryWireSourceDigests, SourceDigestsError, phf_hashes, split_name,
 };
 
 #[cfg(test)]
@@ -395,13 +395,13 @@ impl ModuleRegistry {
         Ok(())
     }
 
-    /// The SHA-256 of the bytes that the build compiled from `path`, when a
+    /// What the build recorded of the bytes that it compiled from `path`, when a
     /// module of the program reports that path. The path matches by spelling:
     /// a compiled frame names the origin of its row.
-    pub(crate) fn source_digest(&self, path: &str) -> Option<[u8; 32]> {
+    pub(crate) fn source_digest(&self, path: &str) -> Option<RegistryWireSourceDigest> {
         self.source_digests
             .iter()
-            .find_map(|(row, digest)| (self.origin_of(row) == path).then_some(digest))
+            .find(|pair| self.origin_of(pair.row) == path)
     }
 
     fn parse(blob: *const u8, ready: *const ModuleReadyWord) -> Result<Self, RegistryInstallError> {

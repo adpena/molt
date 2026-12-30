@@ -213,7 +213,7 @@ def test_module_registry_origins_are_the_reported_paths(
     digests = registry.source_digests(catalog.program_file_digests())
     digest = hashlib.sha256(program.read_bytes()).digest()
     assert digests[16:] == struct.pack("<I", 2) + b"".join(
-        struct.pack("<I", row.id) + digest
+        struct.pack("<I", row.id) + digest + b"\x01"
         for row in registry.rows
         if row.origin == str(program)
     )

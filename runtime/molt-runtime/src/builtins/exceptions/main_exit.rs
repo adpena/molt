@@ -257,17 +257,18 @@ fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
     clear_exception(py);
     // Only the stream decides whether stderr is lost. A report that the runtime
     // cannot make, as when memory ends, still names the type.
-    let mut text = sources.notice(py).unwrap_or_default().into_bytes();
-    text.extend(lines.map_or_else(
+    let text = lines.map_or_else(
         || {
             let class = object_type_name(py, TypeNameForm::FullName, value_bits);
             format!("{class}: <exception str() failed>\n").into_bytes()
         },
         |lines| lines.concat(),
-    ));
-    let written = write_stream(py, stream_bits, &text)
-        || (crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
-            && write_stream(py, stream_bits, &text));
+    );
+    let written = sources.write_behind_notice(py, &text, |text| {
+        write_stream(py, stream_bits, text)
+            || (crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
+                && write_stream(py, stream_bits, text))
+    });
     if !written {
         dump_lost_stderr(py, value_bits);
     }

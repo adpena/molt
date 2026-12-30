@@ -41,7 +41,7 @@ from molt._wasm_abi_generated import (
 
 if TYPE_CHECKING:
     from molt.capability_manifest import ResolvedRuntimePolicy
-    from molt.cli.module_source import _ModuleSourceCatalog
+    from molt.cli.module_source import SourceFileDigest, _ModuleSourceCatalog
 
 MODULE_REGISTRY_BLOB_SYMBOL = "molt_module_registry_blob"
 MODULE_READY_SYMBOL = "molt_module_ready"
@@ -289,16 +289,16 @@ class ModuleRegistry:
             or terminal.import_path_probe_observable
         )
 
-    def source_digests(self, file_digests: Mapping[str, bytes]) -> bytes:
+    def source_digests(self, file_digests: Mapping[str, SourceFileDigest]) -> bytes:
         """The data object of the program's source digests: one row for each
         module whose origin is a captured source file.
 
-        ``file_digests`` gives the SHA-256 of each captured file by path. A
+        ``file_digests`` gives the digest of each captured file by path. A
         module of the toolchain reports a fixed virtual path, never its file
         (``molt.logical_source_paths``), so it has no row here.
         """
         rows = [
-            MODULE_SOURCE_DIGEST_ROW.pack(row.id, file_digests[row.origin])
+            MODULE_SOURCE_DIGEST_ROW.pack(row.id, *file_digests[row.origin])
             for row in self.rows
             if row.origin in file_digests
         ]

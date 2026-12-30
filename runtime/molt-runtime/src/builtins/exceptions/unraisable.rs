@@ -631,18 +631,20 @@ fn try_hook(
     }
 }
 
-fn write_stderr_line(_py: &PyToken<'_>, text: &str) {
-    let text_ptr = alloc_string(_py, text.as_bytes());
+/// Whether the stream took the line. Any failure is cleared.
+fn write_stderr_line(_py: &PyToken<'_>, text: &[u8]) -> bool {
+    let text_ptr = alloc_string(_py, text);
     if text_ptr.is_null() {
-        return;
+        return false;
     }
     let text_bits = MoltObject::from_ptr(text_ptr).bits();
     let args_ptr = alloc_tuple(_py, &[text_bits]);
     if args_ptr.is_null() {
         dec_ref_bits(_py, text_bits);
-        return;
+        return false;
     }
     let args_bits = MoltObject::from_ptr(args_ptr).bits();
+    let mut written = false;
     let stderr_bits = sys_attr_bits(_py, crate::NameId::Stderr);
     let stderr_bits = if obj_from_bits(stderr_bits).is_none() {
         molt_sys_stderr_attached_body(_py)
@@ -662,11 +664,13 @@ fn write_stderr_line(_py: &PyToken<'_>, text: &str) {
         if !obj_from_bits(out).is_none() {
             dec_ref_bits(_py, out);
         }
+        written = !exception_pending(_py);
         discard_current_raised(_py);
         dec_ref_bits(_py, stderr_bits);
     }
     dec_ref_bits(_py, args_bits);
     dec_ref_bits(_py, text_bits);
+    written
 }
 
 fn default_unraisable_prefix(
@@ -702,8 +706,8 @@ fn report_unraisable_exception(
 }
 
 /// The heading of a report and its traceback, each in a write of its own. The
-/// notice of a changed program file stands in front of the first. A `sys.stderr`
-/// of None prints nothing.
+/// notice of a changed program file stands in front of the first that the stream
+/// takes. A `sys.stderr` of None prints nothing.
 fn write_unraisable_report(_py: &PyToken<'_>, heading: Option<String>, exc_bits: u64) {
     if let Some(stream) = sys_attr(_py, crate::NameId::Stderr) {
         if obj_from_bits(stream).is_none() {
@@ -716,10 +720,9 @@ fn write_unraisable_report(_py: &PyToken<'_>, heading: Option<String>, exc_bits:
         .as_ptr()
         .map(|ptr| format_exception_with_traceback(_py, ptr, &mut sources))
         .unwrap_or_default();
-    let mut notice = sources.notice(_py);
     for text in heading.into_iter().chain([formatted]) {
         if !text.is_empty() {
-            write_stderr_line(_py, &(notice.take().unwrap_or_default() + &text));
+            sources.write_behind_notice(_py, text.as_bytes(), |text| write_stderr_line(_py, text));
         }
     }
 }

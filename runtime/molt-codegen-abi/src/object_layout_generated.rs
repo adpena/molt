@@ -3498,15 +3498,17 @@ impl RegistryWireSourceDigests {
 pub struct RegistryWireSourceDigest {
     pub row: u32,
     pub sha256: [u8; 32],
+    pub text_is_bytes: u8,
 }
 impl RegistryWireSourceDigest {
-    pub const BYTES: usize = 36;
+    pub const BYTES: usize = 37;
 
     #[inline]
     pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
         Self {
             row: u32::from_le_bytes(bytes[0..4].try_into().expect("fixed wire field")),
             sha256: bytes[4..36].try_into().expect("fixed wire field"),
+            text_is_bytes: u8::from_le_bytes(bytes[36..37].try_into().expect("fixed wire field")),
         }
     }
 
@@ -3514,6 +3516,7 @@ impl RegistryWireSourceDigest {
         let mut bytes = [0; Self::BYTES];
         bytes[0..4].copy_from_slice(&self.row.to_le_bytes());
         bytes[4..36].copy_from_slice(&self.sha256);
+        bytes[36..37].copy_from_slice(&self.text_is_bytes.to_le_bytes());
         bytes
     }
 }

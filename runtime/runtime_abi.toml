@@ -1438,9 +1438,11 @@ name_length = [["length", "u32"]]
 # The digests of the program's source files: a data object of its own, because
 # an edit that changes no code must compile nothing again. The header names the
 # registry by its digest prefix. Each row pairs a registry row with the SHA-256
-# of the bytes that the build compiled.
+# of the bytes that the build compiled. `text_is_bytes` is 1 when the build's
+# decoder read those bytes as themselves in UTF-8: such a file needs no decoder
+# at run time, whatever encoding it declares.
 source_digests = [["registry", "digest"], ["count", "u32"]]
-source_digest = [["row", "u32"], ["sha256", "sha256"]]
+source_digest = [["row", "u32"], ["sha256", "sha256"], ["text_is_bytes", "u8"]]
 
 [module_registry_policy]
 schema = 8

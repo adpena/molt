@@ -223,7 +223,11 @@ pub(crate) fn traceback_frames(
 #[derive(Debug, PartialEq, Eq)]
 enum SourceRead {
     /// The bytes that the build compiled. They need no grant.
-    Same(Vec<u8>),
+    /// `text_is_bytes`: the build read them as themselves in UTF-8.
+    Same {
+        bytes: Vec<u8>,
+        text_is_bytes: bool,
+    },
     /// Other bytes than the build compiled, with the grant.
     Differs(Vec<u8>),
     /// The build recorded no digest for the path, with the grant.
@@ -241,7 +245,8 @@ enum SourceRead {
 
 /// Read `path` once, by the route of `os.stat`. A mounted path needs the grants
 /// of its mount in each case, and a miss there never reaches the host. No
-/// Python exception is left behind.
+/// Python exception is left behind. The GIL is free while the file system
+/// works, and no other lock is held then.
 fn read_source(py: &PyToken<'_>, path: &str) -> SourceRead {
     use sha2::{Digest, Sha256};
     let digest = crate::builtins::module_table::module_registry()
@@ -265,7 +270,7 @@ fn read_source(py: &PyToken<'_>, path: &str) -> SourceRead {
             return SourceRead::NotAllowed;
         }
     }
-    let read = match route {
+    let mounted = match route {
         Some((prefix, backend, path)) => {
             let Ok(mount) = crate::vfs::caps::mount_requirements(&prefix, true, false) else {
                 return SourceRead::ReadFailed;
@@ -277,21 +282,32 @@ fn read_source(py: &PyToken<'_>, path: &str) -> SourceRead {
                     return SourceRead::ReadFailed;
                 }
             }
-            read_mounted_source(&*backend, &path)
+            Some((backend, path))
         }
+        None => None,
+    };
+    let suspended = crate::concurrency::gil::GilReleaseGuard::suspend();
+    let read = match &mounted {
+        Some((backend, path)) => read_mounted_source(&**backend, path),
         None => read_host_source(path),
     };
     let read = read.map_or_else(
         |refused| refused,
         |bytes| match digest {
             None => SourceRead::Unknown(bytes),
-            Some(digest) if Sha256::digest(&bytes).as_slice() == digest => SourceRead::Same(bytes),
+            Some(digest) if Sha256::digest(&bytes).as_slice() == digest.sha256 => {
+                SourceRead::Same {
+                    bytes,
+                    text_is_bytes: digest.text_is_bytes != 0,
+                }
+            }
             Some(_) if granted => SourceRead::Differs(bytes),
             Some(_) => SourceRead::DiffersWithoutGrant,
         },
     );
+    drop(suspended);
     if !granted {
-        audit("compiled-source", matches!(read, SourceRead::Same(_)));
+        audit("compiled-source", matches!(read, SourceRead::Same { .. }));
     }
     read
 }
@@ -340,6 +356,50 @@ fn read_host_source(path: &str) -> Result<Vec<u8>, SourceRead> {
     Ok(bytes)
 }
 
+/// The text of a source file by the encoding that it declares: the shared source
+/// decoder, or the codec registry for a codec outside its table. That lookup can
+/// run Python, as it does in CPython. A codec that the program does not have
+/// gives no text. No Python exception is left behind.
+fn decode_declared(py: &PyToken<'_>, mut bytes: Vec<u8>) -> Option<String> {
+    use molt_stdlib_text::tokenize::{decode_source, detect_source_encoding};
+    match decode_source(&mut bytes) {
+        Ok((text, _)) => return Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {}
+        Err(_) => return None,
+    }
+    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
+    let declared = detect_source_encoding(
+        lines.next().unwrap_or_default(),
+        lines.next().unwrap_or_default(),
+    );
+    let mut text = None;
+    crate::builtins::exceptions::with_saved_raised_exception(py, || {
+        let own = |ptr: *mut u8| {
+            (!ptr.is_null()).then(|| ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
+        };
+        let data = own(alloc_bytes(py, &bytes));
+        let encoding = own(alloc_string(py, declared.encoding.as_bytes()));
+        if let (Some(data), Some(encoding)) = (data, encoding) {
+            let decoded = ExceptionValue::adopt(
+                py,
+                crate::object::ops_bytes::molt_bytes_decode_attached_body(
+                    py,
+                    data.bits(),
+                    encoding.bits(),
+                    missing_bits(py),
+                ),
+            );
+            text = string_obj_bytes(obj_from_bits(decoded.bits()))
+                .and_then(|text| String::from_utf8(text).ok());
+        }
+        if exception_pending(py) {
+            clear_exception(py);
+        }
+        true
+    });
+    text
+}
+
 /// The lines of a source text without their ends: `\n`, `\r\n` and a lone `\r`
 /// end a line, and nothing else does.
 fn source_lines(text: &str) -> impl Iterator<Item = &str> {
@@ -382,13 +442,13 @@ impl PrintedSources {
                 self.changed = Some(path.to_string());
             }
             let text = match read {
-                SourceRead::Same(mut bytes)
-                | SourceRead::Differs(mut bytes)
-                | SourceRead::Unknown(mut bytes) => {
-                    molt_stdlib_text::tokenize::decode_source(&mut bytes)
-                        .ok()
-                        .map(|(text, _)| text)
-                }
+                SourceRead::Same {
+                    bytes,
+                    text_is_bytes: true,
+                } => String::from_utf8(bytes).ok(),
+                SourceRead::Same { bytes, .. }
+                | SourceRead::Differs(bytes)
+                | SourceRead::Unknown(bytes) => decode_declared(py, bytes),
                 SourceRead::DiffersWithoutGrant
                 | SourceRead::NotAllowed
                 | SourceRead::Absent
@@ -401,14 +461,32 @@ impl PrintedSources {
         self.files[path].as_deref()
     }
 
-    /// The line that a writer to `sys.stderr` puts in front of its text, once in
-    /// each process. Ask only when the text is about to be written.
-    pub(crate) fn notice(&self, py: &PyToken<'_>) -> Option<String> {
-        let path = self.changed.as_deref()?;
-        runtime_state(py)
-            .exceptions
-            .claim_source_notice()
-            .then(|| format!("molt: {path} is not the file that this program was built from\n"))
+    /// Hand `text` to a writer of `sys.stderr`, behind the notice of a changed
+    /// file, once in each process. `write` says whether the stream took it. A
+    /// refused text gives the notice back, so the first print that a stream takes
+    /// carries it.
+    pub(crate) fn write_behind_notice(
+        &self,
+        py: &PyToken<'_>,
+        text: &[u8],
+        write: impl FnOnce(&[u8]) -> bool,
+    ) -> bool {
+        let state = &runtime_state(py).exceptions;
+        let Some(path) = self
+            .changed
+            .as_deref()
+            .filter(|_| state.claim_source_notice())
+        else {
+            return write(text);
+        };
+        let mut behind =
+            format!("molt: {path} is not the file that this program was built from\n").into_bytes();
+        behind.extend_from_slice(text);
+        let written = write(&behind);
+        if !written {
+            state.release_source_notice();
+        }
+        written
     }
 
     pub(crate) fn line(&mut self, py: &PyToken<'_>, filename: &[u8], lineno: i64) -> Vec<u8> {
@@ -1138,6 +1216,17 @@ mod printed_source_tests {
         }
     }
 
+    /// What a print of `text` hands to a stream that takes it or refuses it.
+    fn printed(py: &crate::PyToken<'_>, sources: &PrintedSources, takes: bool) -> String {
+        let mut handed = Vec::new();
+        let written = sources.write_behind_notice(py, b"text", |text| {
+            handed = text.to_vec();
+            takes
+        });
+        assert_eq!(written, takes);
+        String::from_utf8(handed).unwrap()
+    }
+
     #[test]
     fn a_line_without_the_grant_needs_the_bytes_of_the_build() {
         let path = test_source_path();
@@ -1148,18 +1237,17 @@ mod printed_source_tests {
                 let _same = SourceFile::with(TEST_SOURCE);
                 let mut sources = PrintedSources::default();
                 assert_eq!(sources.line(py, path.as_bytes(), 2), b"    fail()\n");
-                assert_eq!(sources.notice(py), None);
+                assert_eq!(printed(py, &sources, true), "text");
             }
             let _changed = SourceFile::with(b"def f():\n    changed()\n");
             let mut sources = PrintedSources::default();
             assert_eq!(sources.line(py, path.as_bytes(), 2), b"");
-            assert_eq!(
-                sources.notice(py),
-                Some(format!(
-                    "molt: {path} is not the file that this program was built from\n"
-                ))
-            );
-            assert_eq!(sources.notice(py), None);
+            // A stream that refuses the text leaves the notice for the next.
+            let noticed =
+                format!("molt: {path} is not the file that this program was built from\ntext");
+            assert_eq!(printed(py, &sources, false), noticed);
+            assert_eq!(printed(py, &sources, true), noticed);
+            assert_eq!(printed(py, &sources, true), "text");
             // A file that the build did not compile is not even opened.
             assert!(matches!(
                 read_source(py, &format!("{path}.other")),
@@ -1171,7 +1259,7 @@ mod printed_source_tests {
             let _changed = SourceFile::with(b"def f():\n    changed()\n");
             let mut sources = PrintedSources::default();
             assert_eq!(sources.line(py, path.as_bytes(), 2), b"    changed()\n");
-            assert!(sources.notice(py).is_some());
+            assert!(printed(py, &sources, true).starts_with("molt: "));
         });
     }
 
