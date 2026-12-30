@@ -732,6 +732,30 @@ pub(crate) enum NativeDescriptorContext {
     Call,
 }
 
+/// CPython's texts for a slot wrapper that takes a fixed number of arguments.
+/// `None` for another kind of callable.
+pub(crate) unsafe fn slot_wrapper_argument_error(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+    expected: usize,
+    given: usize,
+    has_keywords: bool,
+) -> Option<Vec<u8>> {
+    if NativeCallableKind::from_class(py, unsafe { object_class_bits(pointer) })
+        != Some(NativeCallableKind::WrapperDescriptor)
+    {
+        return None;
+    }
+    if has_keywords {
+        let mut message = b"wrapper ".to_vec();
+        message.extend_from_slice(&unsafe { native_callable_name(pointer) }?);
+        message.extend_from_slice(b"() takes no keyword arguments");
+        return Some(message);
+    }
+    let plural = if expected == 1 { "" } else { "s" };
+    Some(format!("expected {expected} argument{plural}, got {given}").into_bytes())
+}
+
 /// Public native identity is a typed field, not the qualified binder label.
 unsafe fn native_callable_name(pointer: *mut u8) -> Option<Vec<u8>> {
     unsafe {

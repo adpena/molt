@@ -1,5 +1,5 @@
 use super::arguments::CallArgumentView;
-use super::frame_binding::function_binding_meta;
+use super::frame_binding::{function_binding_meta, positional_default_count};
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
@@ -522,8 +522,19 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
     func_ptr: *mut u8,
     args: &CallArgumentView<'a>,
 ) -> Option<Cow<'a, [u64]>> {
+    use crate::builtins::exceptions::raise_exception_bytes;
+    use crate::builtins::functions::native_callable::slot_wrapper_argument_error;
     unsafe {
+        let wrapper_error = || {
+            let expected = function_arity_usize(func_ptr)?.saturating_sub(1);
+            let given = args.pos.len().saturating_sub(1);
+            let keywords = !args.kw_names.is_empty();
+            slot_wrapper_argument_error(_py, func_ptr, expected, given, keywords)
+        };
         if !args.kw_names.is_empty() {
+            if let Some(message) = wrapper_error() {
+                return raise_exception_bytes(_py, BuiltinExc::TypeError, &message);
+            }
             // A native callable whose parameters are all positional-only
             // refuses keywords as CPython's `_PyArg_NoKwnames` does, naming
             // the declared `owner.name`.
@@ -564,6 +575,11 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
             return None;
         };
         if args.pos.len() > arity {
+            if positional_default_count(_py, func_ptr) == Some(0)
+                && let Some(message) = wrapper_error()
+            {
+                return raise_exception_bytes(_py, BuiltinExc::TypeError, &message);
+            }
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
@@ -600,6 +616,12 @@ pub(super) unsafe fn bind_positional_builtin_call<'a>(
                 out.extend(defaults.iter().skip(start).copied());
                 return Some(Cow::Owned(out));
             }
+        }
+
+        if positional_default_count(_py, func_ptr) == Some(0)
+            && let Some(message) = wrapper_error()
+        {
+            return raise_exception_bytes(_py, BuiltinExc::TypeError, &message);
         }
 
         // Diagnostic: log what function failed to bind
