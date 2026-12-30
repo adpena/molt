@@ -733,7 +733,11 @@ pub(crate) enum NativeDescriptorContext {
 }
 
 /// CPython's texts for a slot wrapper that takes a fixed number of arguments.
-/// `None` for another kind of callable.
+/// `None` for another kind of callable. Call admission has checked the receiver.
+///
+/// `check_num_args` counts for a slot of no or one argument, and it gives no
+/// name. `PyArg_UnpackTuple` counts for a slot of two. It has the name from
+/// 3.14, and an empty name before that.
 pub(crate) unsafe fn slot_wrapper_argument_error(
     py: &PyToken<'_>,
     pointer: *mut u8,
@@ -753,7 +757,16 @@ pub(crate) unsafe fn slot_wrapper_argument_error(
         return Some(message);
     }
     let plural = if expected == 1 { "" } else { "s" };
-    Some(format!("expected {expected} argument{plural}, got {given}").into_bytes())
+    let mut message = Vec::new();
+    if expected == 2 {
+        if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
+            message.extend_from_slice(&unsafe { native_callable_name(pointer) }?);
+        }
+        message.push(b' ');
+    }
+    message
+        .extend_from_slice(format!("expected {expected} argument{plural}, got {given}").as_bytes());
+    Some(message)
 }
 
 /// Public native identity is a typed field, not the qualified binder label.
