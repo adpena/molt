@@ -20,6 +20,7 @@ import pytest
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 from molt.cli import backend_ir, module_graph
+from molt.cli.module_registry import ModuleRegistry
 from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
 from molt.frontend import SimpleTIRGenerator
 from molt.logical_source_paths import TOOLCHAIN_ROOT
@@ -165,7 +166,9 @@ def test_program_ir_reports_its_compiled_file(
     assert TOOLCHAIN_ROOT not in ir_text
 
 
-def _registry(monkeypatch: pytest.MonkeyPatch, first: Path, program: Path):
+def _registry(
+    monkeypatch: pytest.MonkeyPatch, first: Path, program: Path
+) -> tuple[dict[str, Path], list[str], ModuleRegistry]:
     graph = _graph(first, program)
     logical = _logical_paths(monkeypatch, first, program)
     order = ["app", "json", "os"]
