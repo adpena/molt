@@ -197,42 +197,48 @@ pub(crate) fn path_finder_class(py: &PyToken<'_>) -> u64 {
 /// has no such class. It is not a `FileFinder`: `pkgutil` would then list the
 /// disk. The bodies are in `platform_importlib_ffi/image_finder.rs`.
 pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
-    let methods: [(crate::NameId, _, &[&[u8]]); 5] = [
+    let none = MoltObject::none().bits();
+    let optional = [none];
+    // Name, body, parameters, defaults and the first version that has it.
+    let methods: [(crate::NameId, _, &[&[u8]], &[u64], i64); 5] = [
         (
             crate::NameId::FindSpec,
             fn_ref!(molt_importlib_image_finder_find_spec),
             &[b"self", b"fullname", b"target"],
+            &optional,
+            12,
         ),
         (
             crate::NameId::IterModules,
             fn_ref!(molt_importlib_image_finder_iter_modules),
             &[b"self", b"prefix"],
+            &optional,
+            12,
         ),
         (
             crate::NameId::InvalidateCaches,
             fn_ref!(molt_importlib_image_finder_invalidate_caches),
             &[b"self"],
+            &[],
+            12,
         ),
         // PathFinder.discover is new in 3.15.
         (
             crate::NameId::Discover,
             fn_ref!(molt_importlib_image_finder_discover),
             &[b"self", b"parent"],
+            &optional,
+            15,
         ),
         (
             crate::NameId::PrivateFindChildren,
             fn_ref!(molt_importlib_image_finder_find_children),
             &[b"self"],
+            &[],
+            15,
         ),
     ];
-    let of_discover = |name| {
-        matches!(
-            name,
-            crate::NameId::Discover | crate::NameId::PrivateFindChildren
-        )
-    };
-    let has_discover = crate::object::ops_sys::runtime_target_minor(py) >= 15;
-    let none = MoltObject::none().bits();
+    let minor = crate::object::ops_sys::runtime_target_minor(py);
     init_cached_runtime_class_configured(
         py,
         &types_state(py).image_finder_class,
@@ -242,14 +248,8 @@ pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
             loader_class_module(py, dict_ptr, crate::NameId::ImportlibMachinery)
                 && methods
                     .into_iter()
-                    .filter(|&(name, ..)| has_discover || !of_discover(name))
-                    .all(|(name, callable, arguments)| {
-                        // The last argument of each optional one is None.
-                        let optional = match name {
-                            crate::NameId::InvalidateCaches
-                            | crate::NameId::PrivateFindChildren => &[][..],
-                            _ => &[none][..],
-                        };
+                    .filter(|&(.., since)| minor >= since)
+                    .all(|(name, callable, arguments, defaults, _)| {
                         let function = crate::builtins::methods::builtin_func_bits_with_signature(
                             py,
                             NativeCallableSpec::declared(
@@ -259,7 +259,7 @@ pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
                             ),
                             callable,
                             arguments.len() as u64,
-                            optional,
+                            defaults,
                             0,
                             arguments,
                             false,
