@@ -517,8 +517,9 @@ finds an extension by its file name. The cost of a missed import is not measured
 ## 15. The loader of a compiled module (HF-1233, HF-534, HF-1407, 2026-12-29)
 
 **Status.** Design only. No code and no Molt run. It replaces the design of 2026-12-25. Two critics with
-no context read it in turn. Each said: sound with changes. "Probed" means that I ran CPython 3.12.16,
-3.13.18, 3.14.10 and 3.15.2. Every statement about Molt comes from its source, at
+no context read it in turn. Each said: sound with changes. The owner approved the recommendations on
+2026-12-29 (15.9). Text that needs a new yes is marked PROPOSED. "Probed" means that I ran CPython
+3.12.16, 3.13.18, 3.14.10 and 3.15.2. Every statement about Molt comes from its source, at
 `lane/native-typing-ast-3` cf90f0999d.
 
 **The wrong result.** `json.__spec__.loader` is an instance of `BuiltinImporter`. CPython gives
@@ -589,13 +590,58 @@ except where the table says "Molt".
 | `get_filename` | the path; `ImportError` for another name | absent | absent | absent | the path |
 | `create_module` | None | None | the module | a new module with `__file__` | the module |
 | `exec_module` | runs the file. Molt: the compiled body | does nothing | does nothing when initialized | runs the code. Molt: the compiled body | runs the init |
-| `get_source` | the text of the file now | `''` | None | None | None |
+| `get_source` | the text of the file. Molt: only the text that the build compiled | `''` | None | None | None |
 | `get_source`, no file | `ImportError` from `FileNotFoundError` | - | - | - | - |
 | `get_data` | the bytes of the file now; `FileNotFoundError` without it | absent | absent | absent | as for source |
 | `get_code` | a code object. Molt: one fixed refusal | a code object. Molt: open, 15.10 | None | a code object. Molt: the same refusal | None |
 | `get_resource_reader` | a `FileReader`; HF-383 owns its files | a `NamespaceReader` | absent | absent | a `FileReader` |
 
-`get_source` and `get_data` read the file as it is now, not as the build read it. CPython does the same.
+**`get_source` never gives a text that the program does not run.** CPython has this fault. I changed the
+file of an imported module and made its function fail. On the four versions, the traceback and
+`inspect.getsource` show the new text, not the code that ran. A compiled program would have the fault
+more often, because its body never comes from the file.
+
+The rule (PROPOSED, rows P4 and P5 of 15.9; the approval covers the absent file):
+
+- **The identity** is the SHA-256 of the raw bytes of the source. The build has it already:
+  `PythonSourceSnapshot._sha256` in the driver and `SourceCapture::sha256` in the Rust route. The
+  registry row gets it, 32 bytes for each row with a source file. No second authority computes a digest
+  (V1-15). The row has no digest today.
+- **`SourceLoader.get_source`** becomes a native member. It calls `self.get_filename(name)` and
+  `self.get_data(path)`, as the pinned one does. If the image has a row for that path and name, it
+  hashes the bytes that it received and compares. If they are equal, it decodes the same bytes with the
+  pinned `decode_source`. It never reads the file twice, so the file cannot change between the check and
+  the text. If they differ, it raises `ImportError`, as it does for an absent file. A file without a row
+  is not code of this program. For it, the text comes back as in CPython.
+- **Lazy.** An import computes no hash. One call of `get_source` costs one read and one SHA-256 of the
+  file. A program that never asks pays only the 32 bytes.
+- **Raw bytes, not text.** A checkout that rewrites line ends has other bytes, so it shows no source. A
+  second identity over normalized text would show it, and two identities for one source are a worse
+  regret.
+- **`get_data`** stays a plain read of a path, under the capability policy. It says nothing about the
+  module.
+
+**`linecache` does not ask the loader when the file exists.** The pinned `updatecache` calls `os.stat`
+and `tokenize.open` itself. It asks `get_source` only when the file is absent. I gave a module a loader
+whose `get_source` raises `ImportError`: with the file present, `linecache` still returned the text of
+the file (probed on the four versions). So the rule needs one native function, `admitted_source(path)`,
+with three callers: `get_source`, the native traceback (`traceback_source_span_native` opens the file
+today, without a check), and `linecache`. The last one needs a patch at the one `tokenize.open` line of
+each pinned `linecache.py`. For a path without a row, the patch does what CPython does.
+
+What a user then sees for a frame or a function of a compiled module:
+
+| The file on this machine | `get_source` | Traceback, `linecache.getlines` | `inspect.getsource` |
+| --- | --- | --- | --- |
+| absent, and always for the bundled library | `ImportError` | no source line, `[]` | `OSError` |
+| the bytes of the build | the text | the line | the text |
+| other bytes | `ImportError` | no source line, `[]` | `OSError` |
+
+CPython gives the first row too when the file is absent (probed). One traceback reads and hashes each
+file once, not once for each frame.
+
+An option of the build that puts the source text in the binary can come later. It would give the second
+row on each machine. This page does not design it.
 
 **`get_code` refuses in one way, whatever is on the disk.** The pinned body looks for a `.pyc`, then for
 the source. So a compiled program would raise `ValueError` from `marshal`, reach `compile`, or raise
@@ -603,22 +649,20 @@ the source. So a compiled program would raise `ValueError` from `marshal`, reach
 `self.get_filename(fullname)`, so a wrong name still gives CPython's `ImportError`. Then it refuses. It
 opens no file. A subclass that defines its own `get_code` runs its own.
 
-**The exception.** I recommend `ImportError(..., name=fullname)`. The rule of 2026-12-18 says that a
+**The exception** is `ImportError(..., name=fullname)` (approved). The rule of 2026-12-18 says that a
 refusal raises what CPython raises for its nearest refusal. `FrozenImporter.get_code('json')` raises
-`ImportError` (probed). The other candidate is `NotImplementedError`, the exception of a refused `exec`.
-No `except ImportError` hides it.
+`ImportError` (probed).
 
 The pinned caller agrees with `ImportError`. In the whole pinned library, one function calls `get_code`
 of a loader that it did not write: `runpy._get_module_details`. `runpy.run_module`, `pdb -m` and `trace
 --module` reach it. It catches `ImportError` and nothing else. `pkgutil` does not call it (I searched
-3.15, and the likely modules of the other three). Molt also has a native `molt_runpy_run_module`, which
-never asks for the code. I found no binding of it in the bundled library, whose `runpy` is the pinned
-file. The table `simpleir_runtime_qualified_callable` names it. A run must show which one a program
-reaches.
+3.15, and the likely modules of the other three). By reading, a program reaches the pinned
+`runpy.run_module` today. The table `simpleir_runtime_qualified_callable` tags the attribute read with
+`molt_runpy_run_module`, but the tag only admits and links that native function. Nothing calls it.
 
-**The candidate for the end state: the real code object.** `get_code` of a source loader returns the
-code object of the module, and its entry is the compiled body. CPython defines what must hold (probed on
-the four versions):
+**The end state, slice 4: the real code object** (approved; after HF-1546). `get_code` of a source
+loader returns the code object of the module, and its entry is the compiled body. CPython defines what
+must hold (probed on the four versions):
 
 | Program | Result |
 | --- | --- |
@@ -638,16 +682,40 @@ What it needs:
 3. **A body for any namespace.** The body of a text "owns no module, no global slot and no source
    constant" (`module_initializer/text.rs`). The body of a module can own them. So either the module
    body must take its namespace, or the build emits the module a second time in the form of a text. The
-   second way costs up to one more copy of each module whose `get_code` the program can reach. An
-   unknown name reaches all of them.
+   second way costs up to one more copy of a module. The facts below decide which modules pay.
 4. **From the owner:** contract 0216 says "`eval` and `exec` run a source text only if the build
    compiled exactly that text for that call." and "Molt does not make code objects from bytecode." A
    module's own code object breaks neither. But the first sentence speaks of a source text for one call,
-   so it does not allow the code object either. Choice B of 15.9 has the sentence.
+   so it does not allow the code object either. Row P7 of 15.9 has the sentence.
 
-It repairs `runpy.run_module`, `pdb -m` and `trace --module` for compiled modules. With the refusal,
-each of them ends with an `ImportError`. By reading, they end the same way today, because the pinned
-`BuiltinImporter.get_code` raises `ImportError` for a name that is not built in.
+**A known name needs no code object.**
+
+- A program that the build enters as `python -m pkg` (`--module pkg`) has a direct entry now. The row of
+  `__main__` runs the body, and its `alias_target` names the row that gives the spec.
+- `runpy.run_module('pkg')` inside a program has none today. When the solver proves the callee and the
+  name, the call goes straight to the body in a new module, by `execute_compiled_module`. The native
+  `molt_runpy_run_module` already does that work. It must give what the pinned function gives, the
+  `RuntimeWarning` for a module that is already in `sys.modules` included. If it cannot, delete it.
+
+**Which modules get a body for any namespace.** The solver decides, from four facts:
+
+1. A value that can be a source loader reaches a read of `get_code`, or a call of
+   `runpy._get_module_details` stays in the program after the direct entries are taken. Without such a
+   site, no module pays.
+2. The result can reach `exec`, `eval`, `types.FunctionType` or code that the solver cannot see. A
+   result that is only compared with None needs no body.
+3. The set of names that reaches the site. A known set names its modules. An unknown name reaches each
+   linked source module.
+4. Whether the module's own body has global slots or source constants. If it has neither, its one body
+   can serve both uses, and no second copy exists.
+
+The build report names each site that forces a second body, the module and the bytes. An unknown name in
+a large program can double its code, so the report must show it first.
+
+It repairs `runpy.run_module` with an unknown name, `pdb -m` and `trace --module` for compiled modules.
+With the refusal, each of them, and `run_module` with a known name before slice 4, ends with an
+`ImportError`. By reading, they end the same way today, because the pinned `BuiltinImporter.get_code`
+raises `ImportError` for a name that is not built in.
 
 The refusal can be slice 1. The native function, its name check and its rule about the disk are the same
 in both states. Only the last step changes, from the refusal to the code object of the row. A module
@@ -697,28 +765,29 @@ read. A class with its own `__getattribute__` can return another `get_code`, and
 the module body that the row asks for. The program patches the class before the pinned module runs and
 again after it.
 
-### 15.4 The frozen modules: two candidate end states
+### 15.4 The frozen modules
 
-CPython always freezes three modules: `_frozen_importlib`, `_frozen_importlib_external` and `zipimport`.
-By default it also freezes a start-up set, `os` and `codecs` for example. The documented option `-X
-frozen_modules=off` turns the second set off. Nothing turns the three off (probed).
+**The end state is CPython's own state under `-X frozen_modules=off`** (owner, 2026-12-29). Every stdlib
+module with a source file is a source module. Three modules are frozen: `_frozen_importlib`,
+`_frozen_importlib_external` and `zipimport`. CPython freezes these three in each mode, and
+`FrozenImporter.find_spec` answers for them alone under `off` (probed).
 
-A written contract decided this in part.
+The state agrees with a written contract.
 `docs/spec/areas/core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md`, lines 104-108, says: "The stdlib
 keeps a path-shaped name, not `<frozen NAME>`. Molt compiles every stdlib module ahead of time, not only
-CPython's frozen set. One rule keeps `co_filename == __file__ == __spec__.origin`". The first version of
-this section missed it.
+CPython's frozen set. One rule keeps `co_filename == __file__ == __spec__.origin`". Only the three
+modules differ from it. Their origin is `frozen`, and their `co_filename` stays the logical path, where
+CPython has `<frozen importlib._bootstrap>`.
 
-**Both candidates need the same mechanism, because of the three modules (HF-1402).** `Python/frozen.c`
-has three tables: `bootstrap_modules`, `stdlib_modules` and `test_modules`. Candidate 1 reads the first
-table. Candidate 2 reads all three. The mechanism is:
+**The mechanism (HF-1402).**
 
-- **One map** for each release, from the full dotted name to the original name.
-  `frozen_bootstrap_sources` gives only the names with an alias today, so it omits `zipimport`. It must
-  give each row of the table. Its readers move in the same change: the Rust `frozen_sources(minor)`,
-  read by `owner_scans/program/filesystem.rs`; `StdlibIndex.frozen`, read by
-  `tools/check_stdlib_intrinsics.py`; and `_frozen_roots`, which takes its top-level names from the same
-  parse. The two readers that add a second name for a source keep only the rows whose two names differ.
+- **One map** for each release, from the full dotted name to the original name, read from the table
+  `bootstrap_modules` of the pinned `Python/frozen.c`. `frozen_bootstrap_sources` gives only the names
+  with an alias today, so it omits `zipimport`. It must give each row of the table. Its readers move in
+  the same change: the Rust `frozen_sources(minor)`, read by `owner_scans/program/filesystem.rs`, and
+  `StdlibIndex.frozen`, read by `tools/check_stdlib_intrinsics.py`. Both add a second name for a source,
+  so they keep only the rows whose two names differ. `_frozen_roots` answers another question, which
+  names CPython can import before `sys.path`. It takes its names from the same parse.
 - **The flag `Frozen`** and the original name on the registry row. Only the image route writes them.
 - **`FrozenImporter`** answers for the rows with the flag. `loader_state` holds `filename` and
   `origname`. `exec_module` runs the compiled body in the module that it receives.
@@ -736,55 +805,63 @@ table. Candidate 2 reads all three. The mechanism is:
 | `get_frozen_object(name)` | `ImportError`, own text | the refusal of `get_code`; CPython's `ImportError` text for another name |
 | `init_frozen(name)` | None | runs the compiled body for a frozen name, else None |
 
-**What the owner chooses.** "Default" is CPython without an option.
+**What differs from a default CPython.** By default CPython also freezes a start-up set, `os` and
+`codecs` for example. For a module of that set:
 
-| Question | Candidate 1: `-X frozen_modules=off` | Candidate 2: the default of CPython |
+| Question | A compiled program | Default CPython |
 | --- | --- | --- |
-| Frozen here | the three modules | each linked module of the three tables |
-| `os.__spec__.loader` | a `SourceFileLoader`. Default: `FrozenImporter` | as default |
-| `os.__spec__.origin`, `has_location` | the path, True. Default: `frozen`, False | as default |
-| `os.__spec__.loader_state`, `cached` | None, the `.pyc` path. Default: a namespace, None | as default |
-| `os.__cached__` | the `.pyc` path to 3.14; absent on 3.15. Default: absent | as default |
-| `os.walk.__code__.co_filename` | the logical path. Default: `<frozen os>` | `<frozen os>`, in a slice of its own |
-| Traceback through `os` | names the path. Default: `<frozen os>` | names `<frozen os>` |
-| Source line of that frame | none (0025, line 119). CPython shows it under `off`; default: none | none, as default |
-| `_imp.is_frozen('os')`, `FrozenImporter.find_spec('site')` | False, None. Default: True, a spec | as default |
-| Is it a state of CPython? | yes, apart from the source line and the names of the three modules in tracebacks | yes, with the exceptions below |
-| Contract rows | row 9 (15.9) | rows 9 and 10 |
-| Code that is written | the mechanism above | the same, plus `co_filename` |
-| Code that is deleted | the constant answers of `_imp`, the constant `find_spec`, the `PrivateSetup` step | the same |
-| Cost, import of `os` | 3 finders, 1 loader | 2 finders, 1 `loader_state`, no loader |
-| What breaks for a user | a tool that tests `origin == 'frozen'` finds three modules | a traceback gives no path. `os.path.dirname(os.__spec__.origin)` gives `''` |
-| What a veteran team regrets | the tests that read these fields must run CPython with the option | see below |
+| `__spec__.loader` | a `SourceFileLoader` | `FrozenImporter` |
+| `__spec__.origin`, `has_location` | the path, True | `frozen`, False |
+| `__spec__.loader_state`, `cached` | None, the `.pyc` path | a namespace, None |
+| `__cached__` | the `.pyc` path to 3.14; absent on 3.15 | absent |
+| `co_filename`, and the name in a traceback | the logical path | `<frozen os>` |
+| `_imp.is_frozen('os')`, `FrozenImporter.find_spec('site')` | False, None | True, a spec |
 
-Under both candidates the three modules have `origin` `frozen`, as in every CPython mode. So candidate 1
-also changes a contract: lines 276 and 303 of the import contract, and one clause of 0025. The change is
-small, but it is not zero. The three modules keep their logical path as `co_filename` in candidate 1,
-where CPython has `<frozen importlib._bootstrap>`. 0025 decided that already.
+**Not chosen: the default of CPython** (each module of the three tables frozen, `co_filename` `<frozen
+os>`). The set changes by release: `linecache` is frozen on 3.15 only, and `os.path` on 3.12 and 3.13
+only (probed). So a stdlib module would report another file on another target, for no gain to the
+program. CPython freezes modules to start faster, and a compiled program has no such reason. A traceback
+would name no place. Each reader of `co_filename` would change: the text table key, the cache keys, the
+traceback source registry and the warnings filter.
 
-**The readers of `co_filename`**, which candidate 2 must move with it:
+**The oracle runs in the same state.** Each CPython reference that Molt's output is compared with runs
+with `-X frozen_modules=off`, for every program. A choice for each program would hide a loader
+difference in the programs that nobody marked.
 
-- the key of the text table: `find_text` in `text_calls.rs` builds it from the `co_filename` of the
-  caller, and `emit_text_table` writes the same file name at build time;
-- `FunctionIR.source_file`: cache keys and the stdlib batch grouping (0025, line 73);
-- the traceback source registry of the native entry stub, and `traceback_source_span_native`, which
-  opens the file of that name;
-- `is_internal_filename` in `warnings_ext.rs`, which accepts both spellings;
-- deferred compile warnings and the module registry origin that `runpy` reads (0025, line 74).
+| Command | Today | After |
+| --- | --- | --- |
+| Differential corpus, `tests/molt_diff.py`, line 2747 | `-S -c` | `-S -X frozen_modules=off -c` |
+| Compiler fuzzer, `tools/fuzz_compiler_core.py`, line 74 | `-I -S -B` | the option is added |
+| `tests/fuzz/test_fuzz_differential.py`, line 35 | `-c` | the option is added |
+| Benchmarks, `BENCHMARK_PYTHON_ARGUMENTS` in `src/molt/python_interpreter.py`, line 37 | `-I -S -B` | **no change** |
 
-**What a veteran team would regret in candidate 2.** The set changes by release: `linecache` is frozen
-on 3.15 only, and `os.path` on 3.12 and 3.13 only (probed). So one stdlib module changes its reported
-file between two targets, for no gain to the program. CPython freezes modules to start faster. A
-compiled program has no such reason. One body has one `co_filename`, so a program that removes
-`FrozenImporter` still sees `<frozen os>`, where CPython gives the path.
+The benchmarks time a normal CPython. Without its frozen modules CPython starts by another path, and the
+floor that Molt must beat can move. They compare output too, so a benchmark that prints a loader field
+of `os` would differ. I did not search the benchmarks for one. The first two commands take the option
+from one constant beside `BENCHMARK_PYTHON_ARGUMENTS`.
 
-**I recommend candidate 1.** It is one rule, it keeps the sentence of 0025, and a traceback names a real
-place. CPython documents the mode. The probes speak against it in one point only: a program that prints
-`os.__spec__` differs from a default CPython. A differential program that reads these fields declares
-`-X frozen_modules=off` for its CPython run. I found no such option in the tests or the tools, so the
-harness must learn it.
+**The measurement that must come first.** Run the whole differential corpus on CPython alone, with and
+without the option, on the four versions. The two outputs may differ only in loader fields, in the file
+names of frames, and in the source and marker lines of those frames. Each other difference must be read
+before the switch. I know one that a program can see: the option is in `sys._xoptions`, and
+`subprocess._args_from_interpreter_flags()` passes it to a child (probed). The environment variable
+`PYTHON_FROZEN_MODULES=off` leaves `sys._xoptions` empty, but 3.12 ignores it (probed). For a small
+program, the option changes neither the set of loaded modules nor the size of `sys.path_importer_cache`
+(probed).
 
-**`_setup` in both candidates.** Molt calls the pinned `_setup` when a program first needs
+**A traceback, probed on the four versions.**
+
+| Failing call | Default CPython | CPython under `off` | Molt, by reading |
+| --- | --- | --- | --- |
+| `os.makedirs(3)` | `<frozen os>`, `<frozen posixpath>`, no source line | the paths of `os.py` and `posixpath.py`, each with its source line | the logical paths, no source line |
+| `json.loads('{')` | the paths, each with its source line | the same | the logical paths, no source line |
+
+So the 0025 text "as CPython shows none for a frozen module's frame" gives a wrong reason. It was never
+true for `json`. The true reason is that the program does not carry the text of the library. Row P1 of
+15.9 proposes the words. The harness must therefore still accept a missing source line for a frame of a
+toolchain module.
+
+**The completion of `_frozen_importlib`.** Molt calls the pinned `_setup` when a program first needs
 `_frozen_importlib`, after user code. CPython calls it before any user module. I ran the pinned function
 on a new copy of `_bootstrap` under `-X frozen_modules=off`, on the four versions:
 
@@ -796,15 +873,12 @@ on a new copy of `_bootstrap` under `-X frozen_modules=off`, on the four version
 | The program put its own module in `sys.modules['math']` | passes, and writes `__spec__` and `__loader__` into the module of the program |
 
 The last row needs no frozen module, so by reading Molt has that defect today. CPython never does this,
-because its loop has ended before user code. In candidate 2 three more programs fail: one that assigns
-`os.__file__`, one that puts its own module in `sys.modules['os']`, and one that imports `runpy` after
-it removed `FrozenImporter` (probed on the four versions).
+because its loop has ended before user code.
 
-So `_setup` does not run unchanged, in either candidate. Its loop repairs modules that C code made
-without a spec. Molt makes no such module, so the loop has no work. The completion row of
-`_frozen_importlib` states the results as steps: bind `sys`, `_imp`, `_thread`, `_warnings` and
-`_weakref`, and bind `_blocking_on` to a new `_WeakValueDictionary()`. The two step forms are new, and
-discovery reads them as it reads `store`.
+So Molt stops calling `_setup`. Its loop repairs modules that C code made without a spec. Molt makes no
+such module, so the loop has no work. The completion row of `_frozen_importlib` states the results as
+steps: bind `sys`, `_imp`, `_thread`, `_warnings` and `_weakref`, and bind `_blocking_on` to a new
+`_WeakValueDictionary()`. The two step forms are new, and discovery reads them as it reads `store`.
 
 The steps replace pinned code, so the receipts must see each change of that code. The digest covers
 `_setup`, `_install` and `_install_external_importers` of `_bootstrap`, and `_set_bootstrap_module` and
@@ -872,6 +946,14 @@ one each time. It keeps an entry whose finder is the image finder. The test is
 - A directory below `/__molt__` is on no disk. There the finder never looks at the disk.
 - `invalidate_caches()` forwards to the inner `FileFinder` when one exists.
 
+**Package data (HF-383).** `importlib.resources.files(package)` asks the loader of the package for
+`get_resource_reader(name)` and then calls `files()` of that reader. The pinned `FileReader` returns the
+directory of `loader.path`. For `/__molt__/...`, and for a program on another machine, that directory
+does not exist. The end state needs three things: the build puts the data files of a package in the
+image, a table maps the logical directory of the package to them, and `get_resource_reader` of a loader
+from the image returns a reader whose `files()` reads that table. The loader of this page gives what
+that needs, the name and the logical path. HF-383 owns the rest. This page builds nothing for it.
+
 It cannot be a subclass of `FileFinder`. `pkgutil` dispatches on the class, so a subclass would get the
 function that lists the disk.
 
@@ -890,10 +972,16 @@ lists nothing.
 
 - **The writer** is the build. It knows the ordered search roots. It writes those that directly hold a
   linked top-level module of the program. The runtime reads them as constant data.
+- **The words for the owner.** Row 5 of 15.9 is approved and speaks of the directories "from which the
+  build took" a module. P3 proposes "as their `__file__` reports them". Then one projection,
+  `src/molt/logical_source_paths.py`, gives `__file__` and `sys.path`, and relocatable program objects
+  move both. Both texts give the same list today.
 - **`''` goes.** CPython has no `''` for a script. The directory of the script replaces it. The current
   directory holds no compiled module of its own.
 - **What a shipped program shows.** The entries are directories of the build machine, as `__file__`
-  shows them today (0025, line 67). They need not exist. This is owner row 5.
+  shows them today (0025, line 67). They need not exist. A build path in a shipped binary is a regret
+  that Go and Rust now repair with `-trimpath` and `trim-paths` (general knowledge). This design adds no
+  new path. It repeats what `__file__` shows.
 - **The cost of a miss.** `import missing` walks `sys.path` and looks on the disk once for each program
   directory. Today it looks nowhere, or in `''`. A name that the closed-world rule knows to be absent
   makes no walk.
@@ -998,6 +1086,7 @@ which `linecache` imports itself on the four versions.
 | Kind, origin, package flag of a row | the image route, as today |
 | `Frozen` flag and original name of a row | `image_program.rs`, from the stdlib manifest of the release |
 | The program directories of `sys.path` | the build, from its ordered search roots |
+| The source identity of a row | the build, from the captured source |
 | The directory index | the registry, from the rows |
 | `__loader__` of a module | `_init_module_attrs` for a found module; `admit_initialization_spec` for one that the runtime makes |
 | `__loader__` of a script | `publish_script_metadata` |
@@ -1029,9 +1118,9 @@ It deletes:
 
 **Slice 2: the frozen modules. It lands with or after the switch, and only the Rust image route writes
 the flag.** It holds the map, the flag, `FrozenImporter`, the five answers of `_imp`, `sys._stdlib_dir`
-and the completion steps. The candidate of 15.4 decides only which tables of `Python/frozen.c` the map
-reads. `RegistryFlag` has two free bits (its mask is `0x3f`). `src/molt/cli/module_registry.py` gets no
-frozen kind.
+and the completion steps. The option of the oracle commands (15.4) lands before slice 1, after its own
+measurement. `RegistryFlag` has two free bits (its mask is `0x3f`). `src/molt/cli/module_registry.py`
+gets no frozen kind.
 
 It deletes:
 
@@ -1040,10 +1129,14 @@ It deletes:
 - the `call = "PrivateSetup"` step and the loop that it runs;
 - in this page, the `FrozenImporter` paragraph of 3.1.
 
-**Slice 3: `co_filename` of a frozen module.** Only under candidate 2. It moves all the readers that
-15.4 lists, in one change.
+**Slice 3: the source identity (V1-15).** Only if P4 gets a yes. It holds the digest on the row, the
+native `get_source`, `admitted_source`, the check of the native traceback, and the patch of `linecache`
+if P5 gets a yes. Before it, a changed file still shows its new text, as today and as in CPython.
 
-**Slice 4: the code object of a module.** Only if the owner takes it (choice B). It comes after HF-1546.
+It deletes the direct open of a program file in `traceback_source_span_native`.
+
+**Slice 4: the code object of a module.** It comes after HF-1546, and it needs P7. The direct entry for
+a known name of `run_module` needs neither. It can come first.
 
 No slice adds a line to the frozen Python front end.
 
@@ -1061,12 +1154,14 @@ slice, except where the table says green.
 | 5 | `iter_modules`, `walk_packages`, `discover` on 3.15, an edited `__path__`, an emptied hook list | new `pkgutil_compiled_package`, run where the sources are absent. Run it again with an unseen file in the package: `iter_modules` and `find_spec` must both have it | the list is empty |
 | 6 | `__loader__` of `sys`, `builtins`, `_io` | donor `builtin_module_specs` (`loader_donor_builtin_module_specs.py`) | `__loader__` is None |
 | 7 | A patched `get_code`, `get_data` or `source_to_code`, before and after the pinned module runs, and a class with its own `__getattribute__` | the program of HF-1541, extended | the compiled body runs |
-| 8 | The three modules of 15.4, the stand-ins for `zipimport` and `math`, and the finished globals of both bootstrap modules. Candidate 2 adds its three programs | new `importlib_frozen_modules`, slice 2 | `zipimport.__loader__` is not `FrozenImporter`. A mutant that calls `_setup` must raise |
+| 8 | The three modules of 15.4, the stand-ins for `zipimport` and `math`, and the finished globals of both bootstrap modules. | new `importlib_frozen_modules`, slice 2 | `zipimport.__loader__` is not `FrozenImporter`. A mutant that calls `_setup` must raise |
 | 9 | The frozen names of each release | the same program, over the names that it imports | `_imp.is_frozen` is False |
 | 10 | `get_code` refuses alike with no file, a source file and a `.pyc` | a native test with a declared difference from CPython | three different errors |
 | 11 | No line of `_bootstrap_external` runs | a count of its initializer in the program of kill line 1 | green today; a mutant that keeps the read in `code_of_loader` must fail |
 | 12 | A static C extension that starts without a spec keeps its spec, and `load_module` of each importer to 3.14 | new `static_extension_spec`: a program with one linked static extension | green today; a mutant that asks the narrow `BuiltinImporter` must fail |
 | 13 | The Windows spelling | `image_hook_asks_the_exact_spelling` | no image finder exists. A mutant that makes the path absolute first must fail |
+| 14 | A program changes its own source file and then calls `get_source`, prints a traceback and calls `inspect.getsource` | new `importlib_source_identity`, slice 3, with a declared difference from CPython | the new text appears |
+| 15 | `run_module` with a known name builds no code object and no second body | new `runpy_known_module`, slice 4, and the build report | `run_module` ends with `ImportError`, by reading |
 
 Donor program 6 waits for 34 of its 80 C modules (HF-1336). Its other imports report each failure alone.
 `stdlib/importlib_meta_path_member_demand` and the turtle program of HF-1233 must stay or become green.
@@ -1078,18 +1173,31 @@ Donor program 6 waits for 34 of its 80 C modules (HF-1336). Its other imports re
 - `tests/wasm_runtime_heavy_witnesses.py`: `spec`, the same change.
 - `stdlib/importlib_default_finders_subclass`: its line `file hook` asks for the exact class
   `FileFinder` on the program's own directory. The image finder answers there. This is the difference of
-  15.5. The program asks a directory without compiled files instead, if the owner accepts row 4.
+  15.5. The program asks a directory without compiled files instead (row 4).
 - `tests/test_wasm_importlib_smoke.py` stays. It defines its own class `BuiltinImporter`.
 - `compiled_loader/catalog_tests.rs` and `module_table/tests.rs` lose the singleton.
 
 ### 15.9 Owner decisions
 
-I change no contract. "Lines" are of `docs/spec/areas/compat/contracts/import_system_contract.md` on
-this branch, then on `origin/main` at 28d9b5ff19, unless the row names another file.
-`lane/native-typing-ast-3` has the text of this branch. In row 3, `origin/main` names `_MoltLoader` in
-the second sentence, and neither `PathFinder` nor `_LoaderBasics`.
+**Decided.** The owner said on 2026-12-29, at about 21:15 CT: "All of your recommendations are
+approved". That approves:
 
-**Slice 1, needed with each choice.**
+- the contract rows 1 to 9 below, with exactly these sentences;
+- **the frozen modules:** the state of `-X frozen_modules=off` (15.4). A tenth row, for `<frozen NAME>`
+  as `co_filename`, was not approved and is gone;
+- **`get_code`:** it refuses now. The real code object of the module comes after HF-1546 (15.2);
+- **the refusal:** `ImportError`;
+- **`get_source` without the file:** `ImportError`. The binary holds no source text.
+
+At 21:17 the owner asked what a world class team would do and why, and which regrets it would see in
+advance. 15.11 answers. That answer changes some words. Each such place is in the second table and is
+marked PROPOSED. It needs a new yes.
+
+The rows change no contract yet. "Lines" are of
+`docs/spec/areas/compat/contracts/import_system_contract.md` on this branch, then on `origin/main` at
+28d9b5ff19, unless the row names another file. `lane/native-typing-ast-3` has the text of this branch.
+
+**Approved, slice 1.**
 
 | # | Lines here; on `origin/main` | Old sentence | New sentence | Reason | What a user loses |
 | --- | --- | --- | --- | --- | --- |
@@ -1100,29 +1208,31 @@ the second sentence, and neither `PathFinder` nor `_LoaderBasics`.
 | 5 | 451; 430 | "`sys.path` is deterministic for a given build." | The same sentence, then: "It holds the directories from which the build took a top-level module of the program, in the order of the build and with the directory of the script first. Then come the runtime source roots. The last entry is `/__molt__/stdlib`, the logical directory of the stdlib." | `find_spec(name, sys.path)`, `pkgutil.iter_modules()` and `modulefinder` read it (15.5). | The program shows the build directories in `sys.path`. `__file__` shows them today. The entry `''` of the trusted tier goes. |
 | 6 | 207-212, 240-244, 396-397; 187-192, 220-224, 375-376 | "The file loader classes and `_NamespacePath` stay in the machinery body, which declares them to the runtime; a filesystem hit or a namespace result acquires them by running that admitted body, never through a public `sys.modules` spelling." and "`FileFinder` is a native physical lookup leaf over its explicit directory, with no hook reentry, hidden bootstrap path injection, or module-name authorization exception." and "Invalidating a stateless `FileFinder` preserves its identity;" and "The frozen-external facade still requires machinery for its file, source and extension loader classes." | "The other file loader classes, `FileFinder` and `_NamespacePath` are classes of the pinned `_bootstrap_external`. A file that the build did not see, or a namespace result, runs that body." The other three texts go. | The text is wrong today: section 14 and the native class binding changed the code. | Nothing. |
 | 7 | `docs/spec/areas/compat/surfaces/stdlib/stdlib_surface_matrix.md` 174; the same | "BuiltinImporter describes admitted compiled providers without execution. PathFinder owns path-hook selection and the public finder cache; native FileFinder performs exact-directory lookup." | "Each default finder describes its own kind of module without execution. PathFinder owns path-hook selection and the public finder cache; the finder of the image answers for a directory of compiled modules, and the pinned FileFinder for another directory." | It repeats rows 2 and 4. | Nothing. |
-| 8 | `dynamic_execution_policy_contract.md`, not here; 104-106 | "`marshal.dumps` of a code object raises `ValueError`, and so does `marshal.loads` of data that holds one." | The same sentence, then: "`get_code` of a source or frozen loader raises `ImportError`, whatever files the machine holds." | The answer must not depend on a file that is left on the machine. | A tool that calls `get_code` on a compiled module gets an error. Choice B can end this. |
+| 8 | `dynamic_execution_policy_contract.md`, not here; 104-106 | "`marshal.dumps` of a code object raises `ValueError`, and so does `marshal.loads` of data that holds one." | The same sentence, then: "`get_code` of a source or frozen loader raises `ImportError`, whatever files the machine holds." | The answer must not depend on a file that is left on the machine. | A tool that calls `get_code` on a compiled module gets an error. The code object of slice 4 ends this. |
 
-**Slice 2, the frozen modules.**
+**Approved, slice 2.**
 
-| # | Needed under | Lines here; on `origin/main` | Old sentence | New sentence | Reason | What a user loses |
-| --- | --- | --- | --- | --- | --- | --- |
-| 9 | both; the words in brackets only under candidate 2 | 275-276 and 303-304; 255-256 and 283-284. Also 0025, 105-108; the same | "Molt has no frozen bytecode, so `FrozenImporter.find_spec` returns `None`." and "`__file__`, `__spec__.origin`, a package's `__path__` and every `co_filename` report the module's logical source path." and, in 0025, "One rule keeps `co_filename == __file__ == __spec__.origin`, as for CPython's non-frozen stdlib" | "Molt has no frozen bytecode. `FrozenImporter.find_spec` describes `_frozen_importlib`, `_frozen_importlib_external` and `zipimport`, which CPython always freezes [each linked module that the pinned `Python/frozen.c` freezes], and the compiled body runs." The second sentence stays, then: "The origin of a built-in module is `built-in`, and that of a frozen module is `frozen`." 0025 gets the clause: "The origin of a frozen module is `frozen`." | CPython reports it in each mode (probed). HF-1402. | Candidate 1: nothing that a program is likely to read. Candidate 2: `os.__spec__.origin` is no path. |
-| 10 | candidate 2 only | 0025, 104-108; the same | "The stdlib keeps a path-shaped name, not `<frozen NAME>`. Molt compiles every stdlib module ahead of time, not only CPython's frozen set." | "A stdlib module that CPython freezes has the `co_filename` `<frozen NAME>`, as in CPython. Each other stdlib module keeps a path-shaped name." | The default of CPython. | A traceback through `os` names no path. |
+| # | Lines here; on `origin/main` | Old sentence | New sentence | Reason | What a user loses |
+| --- | --- | --- | --- | --- | --- |
+| 9 | 275-276 and 303-304; 255-256 and 283-284. Also 0025, 105-108; the same | "Molt has no frozen bytecode, so `FrozenImporter.find_spec` returns `None`." and "`__file__`, `__spec__.origin`, a package's `__path__` and every `co_filename` report the module's logical source path." and, in 0025, "One rule keeps `co_filename == __file__ == __spec__.origin`, as for CPython's non-frozen stdlib" | "Molt has no frozen bytecode. `FrozenImporter.find_spec` describes `_frozen_importlib`, `_frozen_importlib_external` and `zipimport`, which CPython always freezes, and the compiled body runs." The second sentence stays, then: "The origin of a built-in module is `built-in`, and that of a frozen module is `frozen`." 0025 gets the clause: "The origin of a frozen module is `frozen`." | CPython reports it in each mode (probed). HF-1402. | Nothing that a program is likely to read. |
 
-**Open choices of the owner.**
+**PROPOSED, not approved.** Each row needs a new yes.
 
-- **A. The frozen modules.** Candidate 1 or 2 (15.4). I recommend candidate 1.
-- **B. `get_code`.** The refusal as the end state, or the code object of the module as a later slice
-  (15.2). I recommend the refusal in slice 1 and the code object after HF-1546. The code object needs
-  one more sentence in contract 0216, after "Any other text raises `NotImplementedError`.": "A code
-  object that the build compiled also runs: `get_code` of a source loader returns the code object of its
-  module, and `eval` and `exec` run its body in the namespaces of their call."
-- **C. The exception of the refusal.** `ImportError` or `NotImplementedError`. I recommend `ImportError`
-  (15.2).
-- **D. `get_source` of a bundled module when the file is absent.** It raises `ImportError`, as CPython
-  does without the file. CPython has the file, so `inspect.getsource(json)` works there. The other
-  answer is to put the text of each module in the binary. I recommend `ImportError` and no text in the
-  binary.
+| # | Place | Old sentence | New sentence | Reason | What a user loses |
+| --- | --- | --- | --- | --- | --- |
+| P1 | 0025, 119-120 | "A traceback frame or compile warning of a toolchain module shows no source line, as CPython shows none for a frozen module's frame." | "A traceback frame or compile warning of a toolchain module shows no source line, because the program does not carry the text of the library. CPython shows the line when it has the file." | The old reason is wrong for `json` in each mode, and for `os` under `off` (probed, 15.4). | Nothing. The behaviour stays. |
+| P2 | 0025, 120-121 | "A shipped program must not read files from the machine that built it." | "A shipped program must not need a file from the machine that built it. It shows the text of a program file only if the bytes are those that the build compiled." | Today a traceback opens the file of a program module when it exists (`traceback_source_span_native`). The old sentence forbids that. The need is the fault, not the read. | Nothing. |
+| P3 | import contract 451 on this branch, 430 on `origin/main`. It replaces the second sentence of row 5 | Row 5, approved: "It holds the directories from which the build took a top-level module of the program, in the order of the build and with the directory of the script first." | "It holds the directories of the top-level modules of the program, as their `__file__` reports them, with the directory of the script first and then in the order of the build." | One rule then moves `__file__` and `sys.path` together. Program objects may become relocatable (0025, lines 113-118). The approved words would then still name the build machine. | Nothing. Both give the same list today. |
+| P4 | import contract, after the paragraph of lines 303-306 on this branch, 283-286 on `origin/main` | None. | "`get_source` of a compiled module returns a text only if the bytes of the file are those that the build compiled. Otherwise it raises `ImportError`." | The approval covers a file that is absent, not one that changed. A text that the program does not run is worse than no text (15.2). | A program that edits its own source file and reads it through the loader gets an error. `open()` still gives the text. |
+| P5 | the same paragraph, and one patch of the pinned `linecache` for each release | None. | "A traceback, `linecache` and `inspect` follow the same rule for the file of a compiled module." | `linecache` opens an existing file itself and asks the loader only when the file is absent (probed). So P4 alone does not reach it. | After an edit, a traceback shows no line, where CPython shows the new and wrong line. |
+| P6 | `tools/ecosystem/dynamism_features.json`, D13, `tracking`; its generated matrix and design 24, line 274, repeat it | "doc 24 verified-subset policy boundary (LANE A.5) — permanent exclusion, no conversion arc; AOT binary has no source object. Tracked as a documented design exclusion, not a gap." | "`inspect.getsource` gives the text when the file of the module has the bytes that the build compiled, and raises `OSError` otherwise. HF-383 tracks the gap. The other source and frame reflection stays excluded." | The row excludes `inspect.getsource` for ever. HF-383 calls the same thing a gap, and the approved `get_source` makes it work when the file is there. | Nothing. |
+| P7 | contract 0216, after "Any other text raises `NotImplementedError`." Needed for slice 4 only | None. | "A code object that the build compiled also runs: `get_code` of a source loader returns the code object of its module, and `eval` and `exec` run its body in the namespaces of their call." | The contract speaks only of source texts. | Nothing. |
+
+I recommend all seven. P5 is the one with a price. The patch rules of the stdlib plan
+(`docs/spec/areas/compat/plans/stdlib_source/provider.md`, "Patch format and provenance") admit a patch
+only for a rule of the verified subset. The stale line is CPython's own behaviour, so the patch needs
+the owner's word. Without P5, `linecache` keeps CPython's fault and the native traceback does not, so
+the two can disagree.
 
 Row 4 is the one new difference from CPython that the core design makes. The other design leaves
 `pkgutil` wrong.
@@ -1137,10 +1247,12 @@ Row 4 is the one new difference from CPython that the core design makes. The oth
 - HF-1336: 34 C modules that do not load, so donor program 6 is not complete.
 - HF-1402: open until slice 2. After slice 1 the three modules have a `SourceFileLoader`. No mode of
   CPython does that for them.
-- HF-1233 and HF-1407: under candidate 1 they close with slice 1, because `site` and `os` then have
-  their end state. Under candidate 2 they stay open until slice 2.
+- HF-1233 and HF-1407: they close with slice 1, because `site` and `os` then have their end state.
 - HF-1541: closes with slice 1, if the owner of the row accepts 15.3.
-- HF-1546: choice B needs it.
+- HF-1546: slice 4 needs it.
+- V1-15: slice 3 puts the source identity on the registry row. The row also asks for a check before
+  execution when a loader supplies the bytes itself. ZIP archives and loaders with their own `get_data`
+  are that case. The identity of slice 3 serves it, and V1-15 keeps the work.
 
 **Text for the integrator. The ledger has no row that names `iter_modules` or `walk_packages`.**
 
@@ -1194,5 +1306,31 @@ Correction of HF-1407. Replace "CPython returns None there and finds site with t
 
 **Not checked.** Any Molt run, instruction count, size or WASM result. Any Windows machine. Whether the
 global slots of a module body allow a second run in another namespace while the first module lives. What
-Molt's `compile` returns to a pinned caller. Whether a call of `runpy.run_module` enters the pinned
-function or the native `molt_runpy_run_module` (15.2).
+Molt's `compile` returns to a pinned caller. Which benchmarks print a loader field. The practice of
+other tools in 15.11.
+
+### 15.11 What a veteran team would do, and where this page follows it
+
+Statements about other tools are general knowledge. I did not check them.
+
+1. **A path-entry finder, not one more meta-path finder.** `pkgutil`, `importlib.resources` and an
+   edited `__path__` then work through CPython's own code. `zipimport` has this form, and PyInstaller
+   changed to it. Followed (15.5).
+2. **A path-shaped `__file__`, and one projection for each path that the program reports.** Go
+   (`-trimpath`) and Rust (`trim-paths`) learned that a build path in a shipped binary is a regret. This
+   design adds no new path: `sys.path` repeats what `__file__` shows. When `__file__` becomes
+   relocatable, `sys.path` must move with it. Followed if P3 gets a yes.
+3. **No text that differs from the running code.** A wrong line in a traceback costs more hours than a
+   missing one. A program must also not change its answers between the build machine and the customer's
+   machine, except from a text to no text. Followed if P4 and P5 get a yes.
+4. **A code object only on demand.** GraalVM Native Image asks the build which reflection it must keep.
+   Here the flow solver answers, and the build report names the site that forced a second body. Followed
+   (15.2).
+5. **One state for the oracle.** A test that picks its own CPython mode proves its own choice. Followed
+   (15.4).
+6. **Measure before the first slice, and state the number that stops it.** Followed (15.6).
+7. **The contrarian question: why does a compiled program have loaders at all?** Because `inspect`,
+   `pkgutil`, `resources` and test tools ask them. So the objects are real, and the import itself does
+   not walk through them when nobody changed them. That is the direct call of 15.6.
+8. **What the next team inherits.** One table of rows answers the finder, the loader, the listing, the
+   source identity and later the package data. A new question gets a new column, not a new mechanism.
