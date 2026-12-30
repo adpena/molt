@@ -23,7 +23,7 @@ import sys
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from types import TracebackType
 from typing import Literal, Sequence, TypeVar
 
@@ -1717,33 +1717,33 @@ _GENERATED_OBJECT_ABI_SYMBOL = re.compile(
 
 
 def generated_object_abi_mismatch(
-    linker_output: str, runtime: Path, *, target_triple: str | None
+    references: str,
+    runtime: Path,
+    *,
+    target_triple: str | None,
+    provided: Collection[str] | None = None,
 ) -> str | None:
-    """Name both sides of a link that the generated-object ABI refused.
+    """Name both ABI witnesses when the runtime lacks one that code needs.
 
-    A linker names only the witness it misses, which is the one the compiled
-    code imports. The runtime's own symbols name the one it provides.
+    ``references`` is the text that names the needed witness: a linker's
+    refusal, or the code's own undefined symbols. ``provided`` is the runtime's
+    symbol names; without it they are read from ``runtime``.
     """
-    needed = set(_GENERATED_OBJECT_ABI_SYMBOL.findall(linker_output))
+    needed = set(_GENERATED_OBJECT_ABI_SYMBOL.findall(references))
     if not needed:
         return None
-    try:
-        facts = _read_native_global_symbol_facts(runtime, target_triple=target_triple)
-    except OSError as error:
-        provided = f"unreadable symbols ({error})"
-    else:
-        names = {
-            name
-            for name in facts.defined
-            if _GENERATED_OBJECT_ABI_SYMBOL.fullmatch(name)
-        }
-        needed -= names
-        if not needed:
-            return None
-        provided = ", ".join(sorted(names)) or "no such symbol"
+    if provided is None:
+        provided = _read_native_global_symbol_facts(
+            runtime, target_triple=target_triple
+        ).defined
+    needed.difference_update(provided)
+    if not needed:
+        return None
+    witnesses = sorted(filter(_GENERATED_OBJECT_ABI_SYMBOL.fullmatch, provided))
     return (
         "Generated-object ABI mismatch: the compiled code needs "
-        f"{', '.join(sorted(needed))}; the runtime {runtime} provides {provided}"
+        f"{', '.join(sorted(needed))}; the runtime {runtime} provides "
+        f"{', '.join(witnesses) or 'no such symbol'}"
     )
 
 

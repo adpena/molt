@@ -12,6 +12,7 @@ import molt.cli.app_export_contract as app_export_contract
 from molt._wasm_abi_generated import (
     compiled_execution_symbol,
     ATTACHED_EXECUTION_CONTEXT_ABI_FINGERPRINT,
+    GENERATED_OBJECT_ABI_SYMBOL_PREFIX,
 )
 
 from molt.cli.app_export_contract import (
@@ -323,10 +324,19 @@ def test_each_source_callable_producer_preserves_context_exclusion(
 
 
 @pytest.mark.parametrize(
-    "case", ["rename", "existing", "missing", "wrong_kind", "collision", "foreign"]
+    "case",
+    [
+        "rename",
+        "existing",
+        "missing",
+        "wrong_kind",
+        "collision",
+        "foreign",
+        "stale_abi",
+    ],
 )
 def test_side_module_publication_uses_one_export_and_import_admission(
-    tmp_path: Path, case: str
+    tmp_path: Path, case: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from molt.wasm_artifact import (
         _build_wasm_sections,
@@ -334,8 +344,20 @@ def test_side_module_publication_uses_one_export_and_import_admission(
         parse_wasm_sections,
         read_wasm_exports,
     )
-    from tools.wasm_object_link import _publish_app_exports
+    from tools.wasm_object_link import (
+        _publish_app_exports,
+        _validate_side_module_imports,
+    )
 
+    needed, provided = (
+        GENERATED_OBJECT_ABI_SYMBOL_PREFIX + side for side in ("app", "runtime")
+    )
+    runtime = tmp_path / "runtime.wasm"
+    runtime.write_bytes(
+        _build_wasm_sections(
+            [(7, b"\x01" + _write_wasm_string(provided) + b"\x03\x00")]
+        )
+    )
     _, contract = _frontend_ir_and_contract(
         "pass" if case == "existing" else "def alpha(value): return value"
     )
@@ -349,8 +371,11 @@ def test_side_module_publication_uses_one_export_and_import_admission(
     contract_path.write_text(json.dumps(contract), encoding="utf-8")
     app = tmp_path / "linked.wasm"
     marker = b"unchanged code body"
-    namespace = "unknown_host" if case == "foreign" else "molt_runtime"
-    imports = b"\x01" + _write_wasm_string(namespace) + _write_wasm_string("hook")
+    namespace, hook = {
+        "foreign": ("unknown_host", "hook"),
+        "stale_abi": ("GOT.mem", needed),
+    }.get(case, ("molt_runtime", "hook"))
+    imports = b"\x01" + _write_wasm_string(namespace) + _write_wasm_string(hook)
     imports += b"\x00\x00"
     names = []
     if case not in ("missing", "existing"):
@@ -375,8 +400,13 @@ def test_side_module_publication_uses_one_export_and_import_admission(
     original = app.read_bytes()
     original_stat = app.stat()
     assert _publish_app_exports(
-        app, contract_path, strip_debug=True, side_module=True
+        app,
+        contract_path,
+        strip_debug=True,
+        validate_imports=partial(_validate_side_module_imports, runtime=runtime),
     ) == (case in ("rename", "existing"))
+    errors = capsys.readouterr().err
+    assert (needed in errors and provided in errors) == (case == "stale_abi")
     if case == "rename":
         assert [export.name for export in read_wasm_exports(app)] == [public]
         assert tuple(parse_wasm_sections(app.read_bytes()))[2:] == ((10, marker),)

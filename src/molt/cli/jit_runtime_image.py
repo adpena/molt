@@ -43,6 +43,7 @@ from molt.cli.native_link_plan import (
 from molt.cli.native_symbol_inspection import (
     _native_archive_global_symbol_facts,
     _native_object_global_symbol_facts,
+    generated_object_abi_mismatch,
 )
 from molt.cli.native_link_tool_identity import native_link_cache_tool_facts
 from molt.cli.product_store import ProductStore
@@ -110,6 +111,7 @@ def ensure_shared_stdlib_image(
     program_artifact: Path,
     program_kind: NativeArtifactKind,
     runtime_image: Path,
+    runtime_lib: Path,
     target: NativeTargetSpec,
     sysroot_path: Path | None,
     profile: str,
@@ -144,6 +146,19 @@ def ensure_shared_stdlib_image(
                 f"Shared stdlib archive has no admitted digest: {stdlib_archive}"
             )
         program_data = tuple(sorted(imports))
+
+        def admit_runtime() -> None:
+            # An ELF shared link leaves an undefined witness to the loader, so
+            # the archive's own imports decide on every platform. The image key
+            # binds both sides: a published image has passed.
+            mismatch = generated_object_abi_mismatch(
+                "\n".join(stdlib.undefined | program.undefined),
+                runtime_lib,
+                target_triple=target.triple,
+            )
+            if mismatch is not None:
+                raise ValueError(mismatch)
+
         store = ProductStore(runtime_image.parent.parent)
         path = _ensure_image(
             store.for_program(),
@@ -167,6 +182,7 @@ def ensure_shared_stdlib_image(
                 sysroot_path=sysroot_path,
                 profile=profile,
             ),
+            admit=admit_runtime,
         )
         return SharedStdlibImage(path, program_data)
 
@@ -238,7 +254,10 @@ def _ensure_image(
     archive: Path,
     link_timeout: float | None,
     plan_for: Callable[[Path], NativeLinkPlan],
+    admit: Callable[[], None] | None = None,
 ) -> Path:
+    """Return the image for ``identity``. ``admit`` runs before a real link."""
+
     def image_path(key: str) -> Path:
         return store.entry(key) / f"{stem}_{key}{suffix}"
 
@@ -262,6 +281,8 @@ def _ensure_image(
     image = image_path(key)
 
     def build() -> Path:
+        if admit is not None:
+            admit()
         _link_image(
             _image_plan_with_witness(plan_for(image), image), image, image, link_timeout
         )

@@ -223,21 +223,15 @@ def _prepare_native_link(
                 program_artifact=output_obj,
                 program_kind=NativeArtifactKind.ARCHIVE,
                 runtime_image=runtime_image,
+                runtime_lib=runtime_codegen_binding.runtime_lib,
                 target=target,
                 sysroot_path=sysroot_path,
                 profile=profile,
                 link_timeout=link_timeout,
             )
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
-            mismatch = generated_object_abi_mismatch(
-                str(exc),
-                runtime_codegen_binding.runtime_lib,
-                target_triple=target.triple,
-            )
             return None, _fail(
-                f"Shared stdlib image: {exc}" + (f"\n{mismatch}" if mismatch else ""),
-                json_output,
-                command="build",
+                f"Shared stdlib image: {exc}", json_output, command="build"
             )
         link_stdlib_obj = None
     try:
@@ -691,11 +685,14 @@ def _prepare_native_link(
         finally:
             archive_use.close()
         if link_process.returncode != 0:
-            mismatch = generated_object_abi_mismatch(
-                f"{link_process.stdout or ''}\n{link_process.stderr or ''}",
-                resolved_runtime_lib,
-                target_triple=target.triple,
-            )
+            try:
+                mismatch = generated_object_abi_mismatch(
+                    f"{link_process.stdout or ''}\n{link_process.stderr or ''}",
+                    resolved_runtime_lib,
+                    target_triple=target.triple,
+                )
+            except OSError as exc:
+                mismatch = f"Cannot read the runtime's symbols: {exc}"
             if mismatch is not None:
                 link_process.stderr = f"{link_process.stderr or ''}\n{mismatch}\n"
             with contextlib.suppress(OSError):
