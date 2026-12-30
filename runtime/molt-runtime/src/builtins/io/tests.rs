@@ -2091,7 +2091,7 @@ fn host_descriptor_state_releases_without_closing_the_descriptor() {
     let path = temp_path("host_descriptor");
     let mut owner = File::create(&path).expect("create temp file");
     let fd = owner.as_raw_fd();
-    // A second wrapper of one descriptor, as WASI standard streams hold.
+    // A second wrapper of one descriptor, as standard streams hold.
     let borrowed = unsafe { File::from_raw_fd(fd) };
     drop(MoltFileState {
         backend: Mutex::new(Some(MoltFileBackend::File(borrowed))),

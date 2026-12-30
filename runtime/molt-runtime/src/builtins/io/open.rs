@@ -1015,23 +1015,10 @@ fn alloc_stdio_handle(
     errors: &str,
 ) -> u64 {
     let trace_stdio = runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_STDIO_BUILD);
-    // Native hosts give each stream a private duplicate that the handle owns
-    // and closes. WASI has no `dup`: the stream borrows the host descriptor and
-    // must never close it, or host output after runtime teardown is lost.
-    let borrows_host_fd = cfg!(target_arch = "wasm32");
-    let effective_fd = if borrows_host_fd {
-        fd
-    } else {
-        match dup_fd(fd) {
-            Some(val) => val,
-            None => return MoltObject::none().bits(),
-        }
-    };
-    let Some(file) = file_from_fd(effective_fd) else {
-        #[cfg(windows)]
-        unsafe {
-            libc::close(effective_fd as libc::c_int);
-        }
+    // The stream borrows the descriptor of the process and never closes it, as
+    // CPython's `create_stdio` opens it with `closefd=False`. So `fileno` is
+    // 0, 1 or 2, and the stream follows an `os.dup2` onto that descriptor.
+    let Some(file) = file_from_fd(fd) else {
         return MoltObject::none().bits();
     };
     let mode = if readable && writable {
@@ -1052,8 +1039,8 @@ fn alloc_stdio_handle(
     let state = Arc::new(MoltFileState {
         backend: Mutex::new(Some(MoltFileBackend::File(file))),
         #[cfg(windows)]
-        crt_fd: Mutex::new(Some(effective_fd)),
-        host_descriptor: borrows_host_fd,
+        crt_fd: Mutex::new(Some(fd)),
+        host_descriptor: true,
         seekable: Default::default(),
     });
     let position = super::buffer::first_position(&state);
@@ -1074,7 +1061,7 @@ fn alloc_stdio_handle(
             readable,
             writable,
             false, // closefd: closing a standard stream never closes its fd
-            !borrows_host_fd,
+            false, // owns_fd
             super::file_buffer_size(_py, block),
             MoltObject::from_ptr(name).bits(),
             mode.to_owned(),

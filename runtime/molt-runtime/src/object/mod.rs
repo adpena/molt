@@ -982,9 +982,8 @@ pub(crate) struct MoltFileState {
     pub(crate) backend: Mutex<Option<MoltFileBackend>>,
     #[cfg(windows)]
     pub(crate) crt_fd: Mutex<Option<i64>>,
-    /// The backend wraps a descriptor that this state borrows: a WASI
-    /// standard stream (WASI has no `dup`, so it wraps the host's fds 0-2) or
-    /// a descriptor passed to `open(fd, closefd=False)`. Releasing the state
+    /// The backend wraps a descriptor that this state borrows: 0, 1 or 2 of a
+    /// standard stream, or one passed to `open(fd, closefd=False)`. Releasing the state
     /// leaves the descriptor open, as CPython's `FileIO` does.
     pub(crate) host_descriptor: bool,
     /// Whether the file has a position. The first position request answers it,
