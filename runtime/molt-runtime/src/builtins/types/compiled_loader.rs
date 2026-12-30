@@ -1032,17 +1032,6 @@ mod tests {
             )
             .expect("runtime spec");
             set_attr(py, module, b"__spec__", spec);
-            let resources_name = crate::molt_importlib_resources_module_name_attached_body(
-                py,
-                module,
-                MoltObject::none().bits(),
-            );
-            assert!(!exception_pending(py), "{}", pending_exception_summary(py));
-            assert_eq!(
-                string_obj_to_owned(obj_from_bits(resources_name)).as_deref(),
-                Some("from.spec")
-            );
-            dec_ref_bits(py, resources_name);
             assert_eq!(
                 observed_name(py, module, loader).as_deref(),
                 Some("from.spec")

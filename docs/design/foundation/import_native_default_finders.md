@@ -505,8 +505,8 @@ implementation of these rules also had seven differences from the first.
 | The extension check | The load (`importlib_require_extension_metadata`) and the boundary check of a spec whose origin is an extension |
 | Archives | `zipimport`, through `zip_hook` |
 
-**Still open here.** `importlib_find_in_path` has one caller left, the native resources payload, which
-no program is known to reach. It ends with that payload. The boundary check
+**Still open here.** The second search is gone: `importlib_find_in_path` ended with its last caller,
+the native resources payload. The boundary check
 finds an extension by its file name. The cost of a missed import is not measured.
 
 **Programs.** `importlib_filefinder_custom_loader_details`, `importlib_default_finders_identity`,

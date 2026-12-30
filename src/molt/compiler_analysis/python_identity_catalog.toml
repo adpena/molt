@@ -369,7 +369,6 @@ BUILTIN_WARNING = 186
 BUILTIN_ZERODIVISIONERROR = 187
 BUILTIN_BUILD_CLASS = 188
 INTRINSIC_NAMESPACE_ENTRY_GET = 189
-INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH = 191
 INTRINSIC_GETFRAME = 192
 INTRINSIC_ITERTOOLS_BATCHED_TYPE = 193
 ITERTOOLS_BATCHED = 194
@@ -568,11 +567,6 @@ result_identity = "CURRENT_FRAME"
 name = "molt_sys_platform"
 identity = "INTRINSIC_SYS_PLATFORM"
 target_property = "SYS_PLATFORM"
-
-[[intrinsic_callable]]
-name = "molt_importlib_zip_archive_path"
-identity = "INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH"
-none_without_feature = "stdlib_archive"
 
 [[intrinsic_callable]]
 name = "molt_dataclasses_init_globals"

@@ -236,22 +236,6 @@ name = "process.asyncio"
 capabilities = ["process.asyncio"]
 
 [[operation]]
-name = "shutil.make_archive"
-capabilities = ["fs.read", "fs.write"]
-
-[[operation]]
-name = "shutil.make_archive.external"
-requires = ["shutil.make_archive", "process.exec"]
-
-[[operation]]
-name = "shutil.unpack_archive"
-capabilities = ["fs.read", "fs.write"]
-
-[[operation]]
-name = "shutil.unpack_archive.external"
-requires = ["shutil.unpack_archive", "process.exec"]
-
-[[operation]]
 name = "fcntl.fcntl"
 capabilities = ["fcntl.fcntl"]
 
@@ -548,83 +532,7 @@ name = "importlib.read_file"
 capabilities = ["fs.read"]
 
 [[operation]]
-name = "importlib.resources.contents_from_package"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.contents_from_package_parts"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.files_payload"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.is_resource_from_package"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.is_resource_from_package_parts"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.open_resource_bytes_from_package"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.open_resource_bytes_from_package_parts"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.package_info"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.path_payload"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.read_text_from_package"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.read_text_from_package_parts"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.reader.contents_from_roots"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.reader.is_resource_from_roots"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.reader.open_resource_bytes_from_roots"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.reader.resource_path_from_roots"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.resource_path_from_package"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.resources.resource_path_from_package_parts"
-capabilities = ["fs.read"]
-
-[[operation]]
 name = "importlib.spec.extension"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.zip.archive_path"
-capabilities = ["fs.read"]
-
-[[operation]]
-name = "importlib.zip.read_entry"
 capabilities = ["fs.read"]
 
 [[operation]]

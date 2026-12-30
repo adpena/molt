@@ -141,7 +141,6 @@ class IntrinsicCallable:
     namespace_entry_read: tuple[int, int, int] | None = None
     class_value_read: str | None = None
     subclass_check: str | None = None
-    none_without_feature: str | None = None
     result_identity: str | None = None
     iterator_payload: IteratorPayload | None = None
 
@@ -682,9 +681,6 @@ def load_schema(
     rows = data["intrinsic_callable"]
     if not isinstance(rows, list) or not rows:
         raise SchemaError("intrinsic_callable must be a nonempty array of tables")
-    runtime_features = tomllib.loads(
-        (ROOT / "runtime/molt-runtime/Cargo.toml").read_text(encoding="utf-8")
-    )["features"]
     public_objects = load_public_objects()
     iterator_classes: set[str] = set()
     for row in rows:
@@ -698,7 +694,6 @@ def load_schema(
             {"name", "identity", "namespace_entry_read"},
             {"name", "identity", "class_value_read"},
             {"name", "identity", "subclass_check"},
-            {"name", "identity", "none_without_feature"},
             {"name", "identity", "native_initializer"},
             {"name", "identity"},
         ):
@@ -770,14 +765,6 @@ def load_schema(
                 raise SchemaError("unknown iterator payload shape") from error
             iterator_payload = IteratorPayload(*slot, shape)
             iterator_classes.add(result_identity)
-        missing_feature = row.get("none_without_feature")
-        if "none_without_feature" in row and (
-            not isinstance(missing_feature, str)
-            or missing_feature not in runtime_features
-        ):
-            raise SchemaError(
-                "conditional normal result requires a runtime Cargo feature"
-            )
         attribute_read = row.get("attribute_read")
         if attribute_read is not None:
             if not isinstance(attribute_read, dict) or set(attribute_read) != {
@@ -898,7 +885,6 @@ def load_schema(
                 namespace_entry_read,
                 class_value_read,
                 subclass_check,
-                missing_feature,
                 result_identity,
                 iterator_payload,
             )
@@ -1383,16 +1369,6 @@ def render_python(schema: Schema) -> str:
             )
             for row in schema.intrinsic_callables
             if row.target_property is not None
-        ],
-    )
-    mapping(
-        "INTRINSIC_NONE_WITHOUT_FEATURE",
-        "IdentityMask",
-        "str",
-        [
-            (f"int(PythonIdentity.{row.identity})", repr(row.none_without_feature))
-            for row in schema.intrinsic_callables
-            if row.none_without_feature is not None
         ],
     )
     mapping(
@@ -2083,14 +2059,6 @@ def render_discovery_rust(schema: Schema) -> str:
     lines.append("        _ => return None,\n    })\n}\n")
     for name, rows in (
         ("ALL_INTRINSIC_CALLABLE_IDENTITIES", schema.intrinsic_callables),
-        (
-            "FEATURE_DEPENDENT_NONE_INTRINSICS",
-            tuple(
-                row
-                for row in schema.intrinsic_callables
-                if row.none_without_feature is not None
-            ),
-        ),
         (
             "INTRINSIC_ACQUISITION_IDENTITIES",
             tuple(row for row in schema.intrinsic_callables if row.acquisition),

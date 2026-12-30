@@ -50,11 +50,10 @@ pub use bootstrap_loader::{
     molt_importlib_extension_loader_exec_module, molt_importlib_extension_loader_payload,
     molt_importlib_package_root_from_origin, molt_importlib_read_file, molt_importlib_source_hash,
     molt_importlib_source_loader_payload, molt_importlib_sourcefileloader_exec_module,
-    molt_importlib_sourceless_loader_exec_module, molt_importlib_zip_archive_path,
-    molt_importlib_zip_read_entry, molt_importlib_zip_source_exec_payload,
-    molt_importlib_zip_source_loader_exec_module, molt_linecache_loader_get_source,
-    molt_sys_bootstrap_include_cwd, molt_sys_bootstrap_module_roots, molt_sys_bootstrap_path,
-    molt_sys_bootstrap_pwd, molt_sys_bootstrap_pythonpath, molt_sys_bootstrap_stdlib_root,
+    molt_importlib_sourceless_loader_exec_module, molt_importlib_zip_source_loader_exec_module,
+    molt_linecache_loader_get_source, molt_sys_bootstrap_include_cwd,
+    molt_sys_bootstrap_module_roots, molt_sys_bootstrap_path, molt_sys_bootstrap_pwd,
+    molt_sys_bootstrap_pythonpath, molt_sys_bootstrap_stdlib_root,
     molt_traceback_exception_suppress_context,
 };
 pub use find_spec::molt_importlib_find_spec;

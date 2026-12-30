@@ -452,8 +452,7 @@ mod tests {
                 "native_support": [],
                 "assessments": [],
                 "canonical_imports": true,
-                "diagnostic_authority": vec![0_u8; 32],
-                "normal_none_intrinsics": [0, 0, 0, 0]
+                "diagnostic_authority": vec![0_u8; 32]
             }
         });
         let mut exchange = |revision: &serde_json::Value| {
