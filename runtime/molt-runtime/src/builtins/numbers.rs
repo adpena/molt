@@ -855,6 +855,25 @@ pub(crate) fn dir_fd_from_obj(py: &PyToken<'_>, bits: u64) -> Option<std::os::ra
     raise_exception::<Option<i32>>(py, BuiltinExc::OverflowError, text)
 }
 
+/// CPython's `path_t` with `allow_fd`: a value with `__index__` that is neither
+/// `str` nor `bytes` is a file descriptor, and `_fd_converter` reads it.
+/// `Ok(None)` says that the value is a path.
+pub(crate) fn descriptor_of_path_argument(
+    py: &PyToken<'_>,
+    bits: u64,
+) -> Result<Option<std::os::raw::c_int>, ()> {
+    let text = obj_from_bits(bits).as_ptr().is_some_and(|pointer| unsafe {
+        matches!(
+            crate::object_type_id(pointer),
+            crate::TYPE_ID_STRING | crate::TYPE_ID_BYTES
+        )
+    });
+    if text || (index_integral_payload_bits(bits).is_none() && !has_index_protocol(py, bits)?) {
+        return Ok(None);
+    }
+    dir_fd_from_obj(py, bits).map(Some).ok_or(())
+}
+
 /// CPython's `Py_off_t` argument converter (Modules/posixmodule.c), after
 /// canonical __index__ dispatch: `PyLong_AsLong` where C long is 64 bits, and
 /// `PyLong_AsLongLong` (HAVE_LARGEFILE_SUPPORT) on Windows and 32-bit targets.

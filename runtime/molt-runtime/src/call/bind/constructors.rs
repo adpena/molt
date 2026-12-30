@@ -57,6 +57,24 @@ fn trace_call_type_builder_enabled() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_CALL_TYPE_BUILDER)
 }
 
+/// Whether `callable` is `type.__init__` itself, bound or not.
+unsafe fn is_type_init(callable: u64) -> bool {
+    unsafe {
+        let Some(mut function) = obj_from_bits(callable).as_ptr() else {
+            return false;
+        };
+        if object_type_id(function) == TYPE_ID_BOUND_METHOD {
+            let Some(inner) = obj_from_bits(bound_method_func_bits(function)).as_ptr() else {
+                return false;
+            };
+            function = inner;
+        }
+        object_type_id(function) == TYPE_ID_FUNCTION
+            && crate::builtins::functions::CallableIdentity::of_function(function)
+                .is(fn_key!(molt_type_init))
+    }
+}
+
 pub(super) unsafe fn is_default_type_call(_py: &PyToken<'_>, call_bits: u64) -> bool {
     unsafe {
         let call_obj = obj_from_bits(call_bits);
@@ -119,10 +137,8 @@ pub(super) unsafe fn call_type_with_arguments(
             let message = "type() takes 1 or 3 arguments";
             return raise_exception::<_>(_py, BuiltinExc::TypeError, message);
         }
-        // `type` or a metaclass with 3 args: Meta(name, bases, namespace).  CPython's `type.__call__` dispatches
-        // to `Meta.__new__(Meta, name, bases, namespace, **kwds)` and then
-        // `Meta.__init__(cls, name, bases, namespace, **kwds)`.  Honor user
-        // overrides of either method.
+        // A call of `type` or of a metaclass. `type.__call__` runs `__new__` of
+        // the called class and then `__init__` of the class of the result.
         if metaclass_call {
             let kwargs_bits = match arguments.keyword_mapping() {
                 Ok(mapping) => mapping,
@@ -176,11 +192,16 @@ pub(super) unsafe fn call_type_with_arguments(
                     }
                 };
                 if let Some(init_bits) = init {
-                    let init_result = match arguments.constructor_child(None, pos_args) {
-                        Ok(init_arguments) => {
-                            call_bind_with_arguments(_py, init_bits, init_arguments)
+                    // `type.__init__` only counts its arguments, and three are right.
+                    let init_result = if pos_args.len() == 3 && is_type_init(init_bits) {
+                        MoltObject::none().bits()
+                    } else {
+                        match arguments.constructor_child(None, pos_args) {
+                            Ok(init_arguments) => {
+                                call_bind_with_arguments(_py, init_bits, init_arguments)
+                            }
+                            Err(err) => err,
                         }
-                        Err(err) => err,
                     };
                     dec_ref_bits(_py, init_bits);
                     // A failed allocation or `__init__` leaves the error pending;
@@ -414,12 +435,19 @@ pub(crate) unsafe fn call_overridden_type_new(
             return failed;
         };
         let new = new?;
-        let function = obj_from_bits(new).as_ptr()?;
-        if object_type_id(function) == TYPE_ID_FUNCTION
+        // Any other value reaches the call, which refuses what is not callable.
+        let function = obj_from_bits(new).as_ptr();
+        if let Some(function) = function
+            && object_type_id(function) == TYPE_ID_FUNCTION
             && function_fn_ptr(function) == fn_key!(molt_type_new)
         {
             return None;
         }
+        // The call can delete the attribute that lent this value.
+        let _new_owner = function.map(|ptr| {
+            inc_ref_bits(py, new);
+            PtrDropGuard::new(py, ptr)
+        });
         let arguments = match CallArguments::capi(py, None, operands, keywords) {
             Ok(arguments) => arguments,
             Err(error) => return Some(error),
