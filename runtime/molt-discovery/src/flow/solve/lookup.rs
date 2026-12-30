@@ -301,6 +301,7 @@ impl Solver<'_> {
             }
             Kind::Any
             | Kind::Constant
+            | Kind::Text
             | Kind::Module
             | Kind::Space
             | Kind::Function

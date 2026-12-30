@@ -27,6 +27,15 @@ impl Solver<'_> {
         Some((module, row.extent.sites[local as usize]))
     }
 
+    /// Positions must remain valid until the unpack reads them.
+    pub(super) fn unpack_items(&self, object: u32) -> Option<(usize, Run)> {
+        let (module, site) = self.display(object)?;
+        match site {
+            Site::Tuple(_, items) | Site::ImmediateList(_, items) => Some((module, items)),
+            _ => None,
+        }
+    }
+
     fn store_field(&mut self, object: u32, key: u32, src: u32) {
         self.watch(
             key,
@@ -92,22 +101,25 @@ impl Solver<'_> {
     /// its effects. Preserve concrete operands that can still resolve an
     /// import. An unknown receiver must not be connected to every escaped
     /// instance sharing its method. The receiver parameter remains open.
-    fn project_operand(&mut self, id: u32, object: u32, row: Constraint) -> Projection {
+    fn project_operand(&mut self, object: u32, row: Constraint) -> Projection {
         use Constraint as C;
         use Projection::{Absorbed, Transfer};
         let kind = self.kind[object as usize];
         match (kind, row) {
-            (Kind::Constant, r)
-                if r.links() || matches!(r, C::Level { .. } | C::Find { .. } | C::Key { .. }) =>
-            {
-                Transfer
-            }
-            (_, C::ImportArgument { .. })
+            (Kind::Constant | Kind::Text, r)
+                if r.text_use() == TextUse::Always || matches!(r, C::Level { .. }) => Transfer,
+            (_, C::Format { .. } | C::ImportArgument { .. })
             | (Kind::Function | Kind::Bound | Kind::Native | Kind::Finder, C::Initializer { .. })
-            | (Kind::Class, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
+            | (_, C::Super { .. } | C::SuperOf { .. })
+            | (Kind::Class | Kind::Native, C::Inherit { .. } | C::InheritAfter { .. } | C::InheritAll { .. })
             | (Kind::Instance, C::Call { .. })
-            | (Kind::Space, C::Item { .. } | C::SetItem { .. })
-            | (Kind::Module, C::Attribute { .. } | C::ImportStar { .. } | C::Submodules { .. })
+            // An open receiver covers the result, but the concrete table
+            // still contributes key protocols, slice identity and writes.
+            | (
+                Kind::Container | Kind::Space,
+                C::Item { .. } | C::SetItem { .. } | C::DeleteItem { .. },
+            )
+            | (Kind::Module, C::ImportStar { .. } | C::Submodules { .. })
             | (
                 Kind::Bound | Kind::Function | Kind::Native | Kind::Finder,
                 C::Call { .. } | C::Bind { .. },
@@ -142,46 +154,117 @@ impl Solver<'_> {
                 );
                 Absorbed
             }
-            (
-                Kind::Native,
-                C::Attribute { .. }
-                | C::Inherit { .. }
-                | C::InheritAfter { .. }
-                | C::InheritAll { .. },
-            ) if self.a[object as usize] == self.words.object => Transfer,
             (Kind::Class, C::Attribute { name, dst, from }) => {
                 let found = self.lookup(object, name);
                 self.bind(found, name, NONE, object, dst, from);
                 Absorbed
             }
+            // An open receiver covers the unknown result. Its concrete
+            // alternatives still bind methods and carry stored callables.
+            (_, C::Attribute { .. } | C::SetAttribute { .. } | C::DeleteAttribute { .. }) => {
+                Transfer
+            }
             (Kind::Container, C::First { .. } | C::Resume { .. } | C::Keyword { .. }) => Transfer,
-            (Kind::Container, C::Iterate { dst, .. }) => {
-                // The opaque arm already covers later writes. Keep the
-                // display operands on this allocation only.
-                if let Some((module, site)) = self.display(object)
-                    && let Some(initial) = site.initial()
-                {
-                    let offset = self.modules[module].value;
-                    for i in initial.range() {
-                        let src = self.modules[module].extent.elements[i];
-                        self.edge(offset + src, dst, LOAD);
-                    }
+            (Kind::Container, C::Unpack { plan, from }) => {
+                if !self.unpack_sequence(object, plan, from, true) {
+                    self.project_initial(object, plan.element());
+                    self.publish_middle(plan, from);
                 }
                 Absorbed
             }
-            (
-                Kind::Container,
-                C::Item { dst, .. } | C::Contents { dst } | C::ExportSequence { dst },
-            ) => {
+            (Kind::Container, C::Iterate { dst, .. }) => {
+                self.project_initial(object, dst);
+                Absorbed
+            }
+            (Kind::Container, C::Contents { dst } | C::ExportSequence { dst }) => {
                 let cell = self.cell(object, self.words.rest);
                 self.edge(cell, dst, LOAD);
                 Absorbed
             }
-            (Kind::Container, C::SetItem { src, key, .. }) => {
-                self.store_item(id, object, key, src);
-                Absorbed
-            }
             _ => Absorbed,
+        }
+    }
+
+    /// The open arm accounts for unknown writes. Keep the initial
+    /// operands of this allocation separate from unrelated held cells.
+    fn project_initial(&mut self, object: u32, dst: u32) {
+        if let Some((module, site)) = self.display(object)
+            && let Some(initial) = site.initial()
+        {
+            let offset = self.modules[module].value;
+            for i in initial.range() {
+                let src = self.modules[module].extent.elements[i];
+                self.edge(offset + src, dst, LOAD);
+            }
+        }
+    }
+
+    /// For a display with stable slots, validate the complete
+    /// alternative before exposing any of them, including an empty pack.
+    fn unpack_sequence(
+        &mut self,
+        object: u32,
+        plan: extent::Unpack,
+        from: u32,
+        projected: bool,
+    ) -> bool {
+        let Some((module, initial)) = self.unpack_items(object) else {
+            return false;
+        };
+        if !projected {
+            self.contents(object);
+        }
+        if plan.accepts(initial.length) {
+            let base = self.modules[module].value;
+            for (position, i) in initial.range().enumerate() {
+                let src = base + self.modules[module].extent.elements[i];
+                self.edge(src, plan.destination(position as u32, initial.length), LOAD);
+            }
+            self.publish_middle(plan, from);
+        }
+        true
+    }
+
+    /// Keep the list's initial operand visible to projected reads.
+    fn publish_middle(&mut self, plan: extent::Unpack, from: u32) {
+        let Some(star) = plan.star else {
+            return;
+        };
+        if self
+            .displays
+            .insert(star.list, self.frame_module[from as usize])
+            .is_none()
+        {
+            let elements = self.cell(star.list, self.words.rest);
+            self.edge(plan.target(star.position), elements, STORE);
+            self.make(star.list, from);
+            self.add(plan.outputs.start + star.position, star.list);
+        }
+    }
+
+    fn iterate(&mut self, object: u32, dst: u32, from: u32) -> Flow {
+        match self.kind[object as usize] {
+            Kind::Star => {
+                let operator = self.words.operator;
+                self.native(operator, NONE, Run::default(), dst, from)
+                    .into()
+            }
+            // The names of a mapping, or the parts of a constant.
+            Kind::Space | Kind::Constant | Kind::Text | Kind::Any => self.add(dst, ANY).into(),
+            Kind::Container => {
+                let contents = self.contents(object);
+                self.edge(contents, dst, LOAD).into()
+            }
+            _ => {
+                let iterator = self.memo(Derived::Iterator(object), |this, iterator| {
+                    this.slot(object, this.words.iter, Run::default(), iterator, NONE);
+                });
+                self.watch(iterator, Constraint::Next { dst, from });
+                let unknown = self.unknown;
+                let rows = self.pass(&[(Pass::Positional, unknown)]);
+                let slot = self.slot(object, self.words.getitem, rows, dst, from);
+                slot.0.into()
+            }
         }
     }
 
@@ -196,10 +279,18 @@ impl Solver<'_> {
         let origin = self.origin.replace(effects::Origin::Watch(id));
         let flow = if projected
             && matches!(
-                self.project_operand(id, object, constraint),
+                self.project_operand(object, constraint),
                 Projection::Absorbed
             ) {
             Flow::Before
+        } else if self.kind[object as usize] == Kind::Text
+            && constraint.text_use() != TextUse::Object
+        {
+            // Register under the original requester. Existing members replay
+            // once, and later spellings reach every interested operation.
+            let members = self.b[object as usize];
+            self.materialize_text(members);
+            self.subscribe(members, id).into()
         } else {
             self.transfer(constraint, object);
             self.apply_one(id, constraint, object)
@@ -222,6 +313,15 @@ impl Solver<'_> {
         let kind = self.kind[object as usize];
         let (a, b) = (self.a[object as usize], self.b[object as usize]);
         match constraint {
+            Constraint::Format {
+                fragments,
+                conversion,
+                dst,
+                usage,
+            } => self
+                .format_field(object, fragments, conversion, usage, dst)
+                .unwrap_or_else(|| self.add(dst, ANY))
+                .into(),
             Constraint::Member {
                 target,
                 access,
@@ -251,9 +351,13 @@ impl Solver<'_> {
             }
             Constraint::Item { key, dst, from } => match kind {
                 Kind::Container => {
-                    let sliced = self.derive(Derived::Sliced(key, dst)).0;
-                    self.add(sliced, object);
-                    self.watch(key, Constraint::Slice { sliced, dst });
+                    // Only sequence subscriptions can return a slice of
+                    // the receiver. A mapping with a slice key returns a value.
+                    if a == self.words.list || a == self.words.tuple || a == self.words.result {
+                        let sliced = self.derive(Derived::Sliced(key, dst)).0;
+                        self.add(sliced, object);
+                        self.watch(key, Constraint::Slice { sliced, dst });
+                    }
                     self.keyed(key, object, from);
                     let contents = self.contents(object);
                     self.edge(contents, dst, LOAD).into()
@@ -475,29 +579,16 @@ impl Solver<'_> {
                     }
                 }
             }
-            Constraint::Iterate { dst, from } => match kind {
-                Kind::Star => {
-                    let operator = self.words.operator;
-                    self.native(operator, NONE, Run::default(), dst, from)
-                        .into()
+            Constraint::Unpack { plan, from } => {
+                if kind == Kind::Container && self.unpack_sequence(object, plan, from, false) {
+                    Flow::Effect
+                } else {
+                    let flow = self.iterate(object, plan.element(), from);
+                    self.publish_middle(plan, from);
+                    flow
                 }
-                // The names of a mapping, or the parts of a constant.
-                Kind::Space | Kind::Constant | Kind::Any => self.add(dst, ANY).into(),
-                Kind::Container => {
-                    let contents = self.contents(object);
-                    self.edge(contents, dst, LOAD).into()
-                }
-                _ => {
-                    let iterator = self.memo(Derived::Iterator(object), |this, iterator| {
-                        this.slot(object, this.words.iter, Run::default(), iterator, NONE);
-                    });
-                    self.watch(iterator, Constraint::Next { dst, from });
-                    let unknown = self.unknown;
-                    let rows = self.pass(&[(Pass::Positional, unknown)]);
-                    let slot = self.slot(object, self.words.getitem, rows, dst, from);
-                    slot.0.into()
-                }
-            },
+            }
+            Constraint::Iterate { dst, from } => self.iterate(object, dst, from),
             Constraint::Next { dst, from } => match kind {
                 Kind::Container => {
                     let contents = self.contents(object);
@@ -546,7 +637,9 @@ impl Solver<'_> {
                 let flow = match operator {
                     Operator::Is { .. } => Flow::Effect,
                     // `Truth` has the rule for two constants.
-                    Operator::Compare { .. } if matches!(kind, Kind::Constant | Kind::Any) => {
+                    Operator::Compare { .. }
+                        if matches!(kind, Kind::Constant | Kind::Text | Kind::Any) =>
+                    {
                         Flow::Effect
                     }
                     Operator::Compare { forward, .. } => {
@@ -591,7 +684,7 @@ impl Solver<'_> {
                 dst,
                 from,
             } => {
-                if compare && matches!(kind, Kind::Constant | Kind::Any) {
+                if compare && matches!(kind, Kind::Constant | Kind::Text | Kind::Any) {
                     self.typed = true;
                     return Flow::Effect;
                 }
@@ -616,6 +709,12 @@ impl Solver<'_> {
             } => {
                 let types = match kind {
                     Kind::Star => {
+                        // The dynamic receiver may be unknown while super()
+                        // still names the class whose bases it searches.
+                        if above != NONE {
+                            let found = self.definitions_after(above, above, name);
+                            self.bind(found, name, STAR, above, dst, from);
+                        }
                         let operator = self.words.operator;
                         return self
                             .native(operator, NONE, Run::default(), dst, from)
@@ -732,7 +831,7 @@ impl Solver<'_> {
                     self.add(dst, object);
                 } else if matches!(
                     kind,
-                    Kind::Constant | Kind::Module | Kind::Space | Kind::Finder
+                    Kind::Constant | Kind::Text | Kind::Module | Kind::Space | Kind::Finder
                 ) || kind == Kind::Native && self.identity(a).is_some_and(import_operand)
                     || kind == Kind::Function && self.functions[a as usize].import.is_some()
                 {
@@ -806,7 +905,7 @@ impl Solver<'_> {
             }
             Constraint::Test { then, other, from } => {
                 let truth = match kind {
-                    Kind::Constant => Some(self.scalars[a as usize].truth()),
+                    Kind::Constant => Some(self.literal(a).truth()),
                     Kind::Module | Kind::Function | Kind::Bound | Kind::Native | Kind::Finder => {
                         Some(true)
                     }
@@ -818,7 +917,7 @@ impl Solver<'_> {
                 if truth != Some(true) {
                     self.enter(other);
                 }
-                if truth.is_none() && !matches!(kind, Kind::Constant | Kind::Any) {
+                if truth.is_none() && !matches!(kind, Kind::Constant | Kind::Text | Kind::Any) {
                     let void = self.void;
                     let mut typed = true;
                     for name in [self.words.bool_, self.words.len] {
@@ -1146,11 +1245,12 @@ impl Solver<'_> {
                 dst,
                 from,
             } => {
-                let level = match (kind, self.scalars.get(a as usize)) {
-                    (Kind::Constant, Some(Scalar::Int(PyInt::Small(level)))) => {
-                        u32::try_from(*level).ok()
-                    }
-                    _ => None,
+                let level = if kind == Kind::Constant
+                    && let Scalar::Int(PyInt::Small(level)) = self.literal(a)
+                {
+                    u32::try_from(*level).ok()
+                } else {
+                    None
                 };
                 let Some(level) = level else {
                     return self.unknown_import(dst, from, NONE).into();
@@ -1271,9 +1371,7 @@ impl Solver<'_> {
                     .into()
                 }
                 // With `None` the import machinery asks `__spec__`.
-                None if kind == Kind::Constant
-                    && !matches!(self.scalars[a as usize], Scalar::None) =>
-                {
+                None if kind == Kind::Constant && !matches!(self.literal(a), Scalar::None) => {
                     Flow::Raises(Raise::NoText)
                 }
                 None => self.unknown_import(dst, from, at).into(),
@@ -1283,10 +1381,7 @@ impl Solver<'_> {
                 match kind {
                     Kind::Module => {
                         self.demand_all(object);
-                        self.star_targets.entry(object).or_default().push(target);
-                        for (name, value) in self.cell_values(object) {
-                            self.star(value, name, target);
-                        }
+                        self.project_globals(object, target);
                     }
                     _ => {
                         let rest = self.cell(target, self.words.rest);
@@ -1349,7 +1444,7 @@ impl Solver<'_> {
                 // Without globals, or with `None`, the code has the caller's.
                 let absent = match kind {
                     Kind::Star | Kind::Any => true,
-                    Kind::Constant => matches!(self.scalars[a as usize], Scalar::None),
+                    Kind::Constant => matches!(self.literal(a), Scalar::None),
                     _ => false,
                 };
                 if absent {
@@ -1358,7 +1453,7 @@ impl Solver<'_> {
                 Flow::Effect
             }
             Constraint::Reached { dst } => {
-                if !matches!(kind, Kind::Constant | Kind::Any) {
+                if !matches!(kind, Kind::Constant | Kind::Text | Kind::Any) {
                     let made = self.unique(Kind::Container, self.words.result, NONE);
                     let cell = self.cell(made, self.words.rest);
                     self.open(cell);
@@ -1379,7 +1474,7 @@ impl Solver<'_> {
         if self.kind[object as usize] != Kind::Constant {
             return None;
         }
-        match &self.scalars[self.a[object as usize] as usize] {
+        match self.literal(self.a[object as usize]) {
             Scalar::Str(text) => text.as_utf8().map(str::to_owned),
             _ => None,
         }
@@ -1494,7 +1589,7 @@ impl Solver<'_> {
 
     /// `is` for two constants, if it is known.
     fn identical(&self, left: u32, right: u32) -> Option<bool> {
-        let scalar = |object: u32| &self.scalars[self.a[object as usize] as usize];
+        let scalar = |object: u32| self.literal(self.a[object as usize]);
         let (left, right) = (scalar(left), scalar(right));
         if !left.same_literal(right) {
             return Some(false);
@@ -1505,7 +1600,7 @@ impl Solver<'_> {
     /// The result of a comparison of two constants, if it is known.
     fn ordered(&self, order: CompareOrder, left: u32, right: u32) -> Option<bool> {
         use std::cmp::Ordering;
-        let scalar = |object: u32| &self.scalars[self.a[object as usize] as usize];
+        let scalar = |object: u32| self.literal(self.a[object as usize]);
         let (left, right) = (scalar(left), scalar(right));
         let compared = || left.py_cmp(right);
         match order {
@@ -1645,7 +1740,12 @@ impl Solver<'_> {
                 let owner = if is_type { a } else { self.words.native };
                 self.member_result(owner, name, NONE, MemberUse::Read, dst, from)
             }
-            Kind::Any | Kind::Constant | Kind::Container | Kind::Space | Kind::Names => {
+            Kind::Any
+            | Kind::Constant
+            | Kind::Text
+            | Kind::Container
+            | Kind::Space
+            | Kind::Names => {
                 let owner = self.native_type(object);
                 self.member_result(owner, name, object, MemberUse::Read, dst, from)
             }
@@ -1699,9 +1799,134 @@ impl Solver<'_> {
         self.call(every, rows, dst, from)
     }
 
+    /// Exact builtin scalars with an empty spec have no Python callback.
+    /// This proof comes from the scalar, never from a missing catalog row.
+    /// Preserve registered runtime providers even if the result widens.
+    fn scalar_format_protocol(
+        &mut self,
+        object: u32,
+        conversion: ConversionFlag,
+        usage: FormatUse,
+    ) -> bool {
+        let owner = self.native_type(object);
+        let converted = match conversion {
+            ConversionFlag::None => owner,
+            _ => self.words.string,
+        };
+        let mut pure = true;
+        let repr = matches!(conversion, ConversionFlag::Repr | ConversionFlag::Ascii);
+        for (ty, name, required) in [
+            (converted, self.words.format, true),
+            (owner, self.words.str_, !repr),
+            (owner, self.words.repr, repr || owner != self.words.string),
+        ] {
+            if !required {
+                continue;
+            }
+            if let Some(&read) = self.natives.get(&(ty, name)) {
+                // The original body owns protocol execution. Callers
+                // require the same decision on whether the value is exact.
+                let FormatUse::Body(from) = usage else {
+                    pure &= matches!(read, NativeRead::Method(_));
+                    continue;
+                };
+                let native = self.member_name(read, name);
+                match read {
+                    NativeRead::Method(_) => self.reach(native),
+                    NativeRead::Descriptor(_) => {
+                        // A converted string can have a different type from
+                        // the operand. Run the descriptor with that uncertainty.
+                        let receiver = if ty == owner { object } else { ANY };
+                        self.native(native, receiver, Run::default(), self.void, from);
+                        pure = false;
+                    }
+                }
+            }
+        }
+        pure
+    }
+
+    /// A conversion may return a str subclass with its own __format__.
+    /// Follow that result, keeping the requesting field as the effect site.
+    fn format_effects(&mut self, object: u32, conversion: ConversionFlag, from: u32, field: u32) {
+        let dst = if conversion == ConversionFlag::None {
+            let spec = self.pass(&[(Pass::Positional, self.unknown)]);
+            self.slot(object, self.words.format, spec, self.void, from);
+            self.void
+        } else {
+            let (converted, new) = self.derive(Derived::Converted(field));
+            if new {
+                self.watch(
+                    converted,
+                    Constraint::Format {
+                        fragments: None,
+                        conversion: ConversionFlag::None,
+                        dst: self.void,
+                        usage: FormatUse::Body(from),
+                    },
+                );
+            }
+            converted
+        };
+        // Default formatting can delegate to str and object.__str__ to repr.
+        if matches!(conversion, ConversionFlag::None | ConversionFlag::Str) {
+            self.slot(object, self.words.str_, Run::default(), dst, from);
+        }
+        self.slot(object, self.words.repr, Run::default(), dst, from);
+    }
+
+    fn format_field(
+        &mut self,
+        object: u32,
+        fragments: Option<spellings::Affixes>,
+        conversion: ConversionFlag,
+        usage: FormatUse,
+        dst: u32,
+    ) -> Option<Given> {
+        use crate::facts::text::formatted_text;
+        use std::borrow::Cow;
+        let at = object as usize;
+        let scalar = self.a[at];
+        let Some(affixes) = fragments.filter(|_| match self.kind[at] {
+            Kind::Text => true,
+            Kind::Constant => matches!(
+                self.literal(scalar),
+                Scalar::Str(_) | Scalar::Int(_) | Scalar::Bool(_) | Scalar::None
+            ),
+            _ => false,
+        }) else {
+            if let FormatUse::Body(from) = usage {
+                self.format_effects(object, conversion, from, dst);
+            }
+            return None;
+        };
+        if !self.scalar_format_protocol(object, conversion, usage) {
+            return None;
+        }
+        let identity = affixes.is_empty(self);
+        if self.kind[at] == Kind::Text || self.b[at] == ScalarOrigin::Terminal as u32 {
+            return (identity && matches!(conversion, ConversionFlag::None | ConversionFlag::Str))
+                .then(|| self.add(dst, object));
+        }
+        let part = formatted_text(self.literal(scalar), conversion, &mut |_| true)?;
+        if identity && matches!(part, Cow::Borrowed(_)) {
+            return Some(self.add(dst, object));
+        }
+        if !affixes.admits(self, &part) {
+            return None;
+        }
+        let fragment = match part {
+            Cow::Borrowed(_) => self.first_constant(scalar),
+            Cow::Owned(text) => self.intern(Scalar::Str(text), ScalarOrigin::Terminal),
+        };
+        Some(self.group_text(dst, affixes, fragment))
+    }
+
     pub(super) fn name_value(&mut self, name: u32) -> u32 {
         let text = self.names.text(name).to_owned();
-        let scalar = self.scalar(Scalar::Str(text.as_str().into()));
+        // A reflected key can be the output of a previous transformation.
+        // Passing through Names must never renew its source capability.
+        let scalar = self.terminal_text(text.into());
         self.only(scalar)
     }
 

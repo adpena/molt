@@ -1504,11 +1504,1412 @@ peak fell from a median 922,816 to 772,080 KiB. Binding still took
 3.03 s of 3.10 s. No change to image precision, flagship qualification
 or guest speed follows from these measurements.
 
+### Import cause storage and order
+
+The [effect solver](../../runtime/molt-discovery/src/flow/solve/effects.rs)
+keeps a byte of causes per source operation in a lazily grown column for
+each module. The first bit schedules one operand hold. Further causes
+update the mask even after that hold runs. The environment has a mask
+and no operands. Only computations can have readers. Each keeps a link
+to its readers and a delta for propagation. A new reader immediately
+receives any known causes, including across a cycle.
+
+[Sealing](../../runtime/molt-discovery/src/flow/solve/image.rs) visits
+the environment first, then modules in name order, operations in source
+index order and set bits in cause order. Count all causes before filtering
+to the requested witnesses. This removes the final trace sort. For
+the same solved facts, the two work orders emit the same ordered
+witnesses.
+
+On 2026-12-28 the release Cranelift backend on arm64 macOS ran against
+`bc500e1a7889` with CPython 3.15.2 inputs and SQLGlot 30.24.0. One warmup
+pair preceded eight pairs per request, alternating which binary went first.
+Each arm used an empty cache followed by an immediate repeat. The table
+uses median cold peak RSS at the reported stages and the median of paired
+wall-time changes through collection of the reply.
+
+| Request | Peak MiB before / after | Cold wall | Repeat wall |
+| --- | ---: | ---: | ---: |
+| ChainMap | 619.66 / 612.04 | −0.77% | +0.25% |
+| SQLGlot | 909.20 / 900.82 | −0.91% | −0.40% |
+| ChainMap with full trace | 639.31 / 635.92 | +0.60% | +2.95% |
+
+The source slot shrank from eight bytes to one. Whole-process savings
+were smaller. All 387,603 ordered trace rows matched. Both compilers
+reported 648 refusals on each of ChainMap, functools and copyreg, and
+675 on SQLGlot.
+These are times to refusal. Binding still dominates the run.
+
+In the first trace sample the two cold wall medians were 1,374 and
+1,511 ms. Large swings between adjacent pairs made that difference
+sensitive to sampling. A separate 12-pair cold trace run split evenly
+on wall time, with a median paired change of −0.11%. Sealing was faster
+in every pair, from a median 24.59 to 17.60 ms. The measurements support
+a smaller working set and faster full-trace sealing. Overall compile
+speed remains unproven.
+
+### Keyed operations on an open receiver (HF-1445)
+
+An unknown receiver can supply an unknown result. A concrete table
+that reaches the same operation still contributes its key protocols.
+Use the ordinary rules for item reads, stores and deletes on containers
+and namespaces in either arrival order. Keep the original store watcher
+so a later named expansion can recover the field. A slice can select a
+sequence result from a list, tuple or an abstract native result that
+could be a sequence. A dictionary can use a slice as a key. The lookup
+returns an entry without making the dictionary itself a possible slice.
+
+On 2026-12-29 the dev-fast discovery example on macOS arm64 compared
+both work orders on 84 small programs and provider configurations.
+CPython 3.15.2 ran each program. With a declared print or len builtin,
+18 comparisons lost a native operation in one order before the change.
+All 84 agreed afterward. The [solver tests](../../runtime/molt-discovery/src/flow/solve/image.rs)
+also require the expected key protocol and exclude an unrelated one.
+
+The first repair of keyed operations still left one difference.
+With 49 builtin callables, the SDK and the pinned library roots,
+only Newest reported `molt_function_set_builtin` for functools.
+That difference led to the following investigation.
+
+### Native calls through open values (HF-1445)
+
+An unknown value rules out specialization. It cannot stand in for
+the effects of each concrete call. The old join kept all targets that
+arrived first, then filtered later arrivals by object kind and native
+identity. Reversing the work order could erase a call. For example,
+`x = {1}` followed by `x.add(2)` lost `set.add` in Oldest with just
+that method declared. A late float could also lose its descriptor in
+both orders. Equality between two answers alone missed this defect.
+
+Every join now takes the same union of sparse words. The first unknown
+alternative still exposes earlier objects to the escape sink. Each
+constraint decides which alternatives matter. Attribute lookup and
+mutation keep concrete methods and stored callables even beside an
+unknown receiver. A zero-argument `super()` can preserve its lexical
+class when the receiver is unknown. Its bases contribute possible
+methods. The open alternative stays live because a subclass can alter
+the search order. Saving a method can activate its runtime roots.
+Only a call executes its method body.
+
+On 2026-12-29 the dev-fast example compared both orders on macOS arm64.
+CPython 3.15.2 call traces confirmed that one order omitted a builtin
+that actually ran in 36 of 135 cases and a bound method in 40 of 126.
+Both groups now agree in every case. All 30 additional receiver and
+descriptor cases agree, up from 20. The original 84 keyed controls
+still agree. The [solver tests](../../runtime/molt-discovery/src/flow/solve/image.rs)
+also check presence on real calls, absence on saved methods and late
+descriptor delivery before and after reader registration.
+
+Both orders now agree on the complete image comparison for functools
+(419 modules, 12,677 live bodies, 387,591 causes) and SQLGlot
+(503 modules, 16,009 live bodies, 534,390 causes). These observations
+use the same 49 callable facts and source roots as the earlier run.
+
+The Oldest run now lists 586 unmodelled native names on each workload,
+including `molt_function_set_builtin`, up from 10 and 6 respectively.
+The module sets and cause counts stayed fixed. Both workloads report
+three additional absent names, `">>> "`, `"built-in"` and `"frozen"`.
+The number of stores that may reach every namespace rose from one
+to three. These are conservative possibilities. A guest trace is
+still needed to measure coverage and distinguish spurious demands.
+
+The more complete solve costs time and space. On the same host, two
+pairs per order alternated which binary ran first. The table gives
+the median process time and largest peak in the example's counting
+allocator across four processes per binary. The two other columns
+use a separate Oldest run with solver counters at seal.
+
+| Input | Wall seconds before / after | Peak MiB before / after | Joined words before / after | Distinct invocations before / after |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.458 / 4.473 | 587.86 / 734.14 | 16,854,226 / 19,801,157 | 248,633 / 258,850 |
+| SQLGlot | 5.246 / 5.837 | 969.83 / 974.00 | 27,780,134 / 29,177,178 | 342,113 / 354,371 |
+
+The host was shared. The word counts include repeated inputs.
+On functools the space reserved for set rows and their pool at seal
+grew by 96 MiB in Oldest. On SQLGlot it stayed fixed. Reduce retained
+capacity and repeated work while preserving the call evidence. These
+comparisons establish neither a frontend switch nor a linked guest result.
+
+### Space for the complete union (HF-1445)
+
+The pool for functools in Oldest grew past 8,388,608 slots by 69,892.
+Doubling both columns left 95 MiB of spare capacity. This was separate
+from the 2,973,481 free slots available for reuse by row size. Keep the
+row classes and their free lists. Grow the index and bit columns together
+by half, or to the required end for a larger batch. Apply the same rule
+to the full and pending row tables. The smaller actual capacity governs
+growth. Both allocations must fit the row address space and the byte
+limit of the wider column.
+
+Before the first delivery the full run is the delta. Insert directly
+from the ordered input, skipping zero words in both directions. After
+delivery, record only new bits in borrowed scratch space. A word can
+gain bits without opening a gap. A duplicate leaves any pending delivery
+intact. Of 7,429,814 joins on functools in Oldest, 1,649,080 preceded
+first delivery and 5,928,625 added nothing. These groups can overlap.
+
+The paired measurement used the complete union on both sides and the
+`dev-fast` discovery example. Two pairs per order reversed which
+executable ran first. The first two measures show median
+process time and highest allocator peak across both orders. The last
+two show the capacities of the four columns at seal in separate runs,
+excluding scratch and free lists. All sizes are MiB.
+
+| Input | Wall seconds before / after | Peak before / after | Oldest at seal | Newest at seal |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.229 / 3.207 | 734.14 / 660.49 | 215.82 / 151.62 | 119.82 / 106.00 |
+| SQLGlot | 5.455 / 5.308 | 974.00 / 907.23 | 228.63 / 161.86 | 228.63 / 161.86 |
+
+The pool grew eight more times above 4,096 slots on every comparison.
+Peak allocation fell in all four cases. Timing was mixed on the shared
+host. Oldest functools rose from 3.177 to 3.198 seconds and one Newest
+SQLGlot control took 7.778 seconds. These samples establish no general
+speedup. Joined word counts, row classes and all 586 unmodelled native
+names matched the control in each order. Both full images still agree
+across orders. Native effect coverage remains open.
+
+### Allocation and delivery (HF-1445)
+
+A transfer has two obligations. Publish a concrete allocation even
+if its result is discarded. Also deliver the result to its destination.
+Before the first process escape, the allocation inventory and the set
+held by unseen code are distinct. Escape drains that inventory once.
+Later allocations go directly to the held set. Publication identifies
+which sink already accounts for the object. A queued Hold can still
+have work to do. Only delivery to its reader sets the processed bit.
+
+At the destination, opening an already open value adds nothing.
+A new concrete operand can still require a call, a store or an import.
+Resolve the representative first. The sparse union reports whether
+this offer added nothing, added members or opened the value. Its
+answer is independent of earlier facts awaiting delivery. On first
+opening, expose the whole row to an incomplete sink before promoting
+a queued copy to escape. On later growth of an open row, expose the
+incoming batch. Preserve the independent cycle check on unchanged
+edges and schedule a merged row from its reconciled history. New copy
+edges still receive the full source immediately. Delaying pending
+members there would change what an intervening lookup can see.
+
+On 2026-12-29, paired macOS arm64 measurements used the same
+`dev-fast` discovery example and complete union on both sides.
+Each pair ran the two binaries in fresh processes. Two pairs per
+order reversed which ran first. The table gives median process
+seconds across the four runs per binary. Separate counter builds
+measured calls to the sparse union.
+
+| Input | Wall seconds before / after | Oldest joins before / after | Newest joins before / after |
+| --- | ---: | ---: | ---: |
+| functools | 3.345 / 2.919 | 7,429,814 / 3,749,497 | 7,944,134 / 4,265,491 |
+| SQLGlot | 5.540 / 4.752 | 12,342,519 / 6,273,452 | 14,417,159 / 8,348,011 |
+
+All eight pairs favored the change on this shared host. Highest
+allocator peaks stayed at 660.49 and 907.23 MiB respectively.
+Attempts to enqueue fell by 41–49%. Actual queue insertions,
+promotions, cycle probes, merges and solver steps matched for
+each order. The ordered import diagnostics matched byte for byte,
+including 387,591 causes on functools and 534,390 on SQLGlot.
+Each image retained the same 586 unmodelled native names. These
+measurements cover discovery only.
+
+### Computed module names (HF-1445)
+
+Order agreement can hide a missing module. On 2026-12-29 the SQLGlot
+30.24.0 pipeline on CPython 3.15.2 emitted the expected 58,110 bytes.
+Import audit events, calls to `_find_and_load` and new module keys
+all included `spark` and `spark2` under each of `sqlglot.dialects`,
+`sqlglot.generators`, `sqlglot.parsers` and `sqlglot.typing`. The
+first demand was for the Spark dialect. Seven ordinary imports
+followed. Both Rust work orders still admit 503 modules on the
+unchanged driver and omit those eight providers.
+
+To isolate the cause, keep the same search roots and 49 startup
+callable facts. A literal call to `importlib.import_module` for
+the dialect admits 511 modules including all eight. Assign the leaf
+to a variable and build the name with one f-string field. Before
+this change both orders admitted 419 and missed all eight. They now
+admit the same 511 as the literal control, with one additional
+unresolved target. A known alternative does not close an open site.
+
+#### One producer, many readers
+
+The extent recognizes literal fragments around one field without a
+format specification. A literal-only join supplies its own constant.
+Every field and specification still runs in source order when the
+join cannot be evaluated. Scalar conversion and concatenation share
+the existing fact rules, byte limits and Python code point handling.
+Without target Unicode tables the shared evaluator now leaves non-ASCII
+string `!r` unknown. It cannot safely guess which characters need
+escapes. A plain string identity preserves the incoming fact.
+
+A source scalar can produce a new exact string once. That string is
+terminal. Imports and other readers can still see its spelling.
+A second transformation that can change the text widens to an unknown
+constant. The same spelling can reach a join as both a literal and
+a terminal result. Keep both origins. Reconstructing an attribute
+key or module name must not renew the ability to grow text in a
+cycle. This finite rule loses some acyclic compositions too.
+
+A field publishes one group when the first exact spelling arrives.
+The group points to a private set of terminal strings keyed by the
+original field. A copy, call or type lookup moves or observes one
+group. An operation that reads the text subscribes its existing
+reader to that set. Its original receiver still decides how to
+interpret an open value. Resolve that receiver again for each
+delivery because a merge can open it after subscription. A second
+reader of the same spellings can remain closed. The final image
+and bottom checks inspect the full payload. A namespace writer
+has one key when every alternative has the same exact spelling.
+
+The formatting protocol retains registered runtime providers.
+Opaque descriptors and custom callbacks keep their effects.
+Conversion can return a string subclass with its own
+`__format__`. Its result flows to the formatting step, and an
+unsupported result still leaves the import target unresolved.
+Custom format specifications currently supply unknown arguments to
+the protocol. Multiple flowing fields have no relational result.
+
+#### Evidence and limits
+
+The discovery example ran on macOS arm64 with `dev-fast`. Sixteen
+small programs declared only the builtin importer. The count missing
+at least one CPython-requested leaf fell from ten to four in both
+orders. Addition, split, strip and the combined split and strip case
+still missed. Four controls with the startup inventory, including
+`importlib`, improved from two misses to zero. A separate sequence
+changed the key, removed its provider, restored the provider and
+restored the key. Both orders in fresh processes agreed with CPython
+on the requested or absent leaf at each step. This does not measure
+retained invalidation or execution of a linked guest.
+
+Publishing each formatted result as a separate object increased
+the SQLGlot allocation peak to 1,189 MiB. In a diagnostic comparison
+on the newest-first order, producing new strings instead of only
+passing through identity formats added 46,575 terminal objects and
+17.1 million deliveries to readers. Grouping kept the observable
+image summaries of the eager experiment, including absent names
+and cause counts. It also kept the original projection for open
+operands. Expanding all possible member names on an open receiver
+reached 5.12 GiB of process RSS in a separate experiment that we
+stopped.
+
+Each input ran in four pairs of fresh processes, twice per work
+order with the starting binary reversed. The control is the preceding
+allocation and delivery change. The table reports median wall time
+and highest allocator peak. All eight pairs were slower with the
+additional coverage. This is a correctness improvement with a measured
+discovery cost on the shared host.
+
+| Input | Seconds before / after | MiB before / after | Import causes before / after |
+| --- | ---: | ---: | ---: |
+| functools | 3.059 / 3.342 | 660.49 / 665.40 | 387,591 / 379,017 |
+| SQLGlot | 4.864 / 5.121 | 907.23 / 914.03 | 534,390 / 517,156 |
+
+The full comparisons still agree across work orders on modules,
+providers, requests, live bodies, causes, reads, writers and native
+roots. More exact strings also reach unrelated calls through shared
+values. The absent-name counts rose from 1,329 to 2,390 and from
+1,393 to 4,487 respectively. Some are message text. Measure request
+provenance and the cost of constructing unused spellings before
+increasing the precision of more producers.
+
+The next SQLGlot proof must follow the argument through splitting,
+unpacking and stripping into the dynamic import. Keep the actual
+request trace and require all eight providers on the unchanged
+driver. Seven of nine separate stress probes still miss at least one
+requested leaf, including repeated fields, mixed inputs, specifications
+and recursive formatting. An unresolved site identifies the gap.
+It does not establish provider coverage.
+
+### Demand for formatted strings (HF-1445)
+
+On 2026-12-29 we measured which operations actually requested the
+spellings of grouped fields. The private sets had the following sizes
+at `d38c2420cecd`. Both orders gave the same counts. A group without
+a live subscriber can still be inspected by a final read or a fingerprint.
+
+| Input | Groups with a live subscriber | Groups without one | Members without a live subscriber | Bytes of those members |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 9 | 241 | 41,101 | 2,425,779 |
+| SQLGlot | 13 | 592 | 47,631 | 2,713,568 |
+
+Each member counts once per group. The bytes sum the lengths of its
+possible outputs, including any shared strings. They measure how much
+text a producer would construct, independent of allocator reuse.
+
+#### Admit before publishing, assemble on demand
+
+Conversion effects, unknown alternatives and the limit on the
+surrogatepass length are decided at the field. A reader cannot change
+admission. Each field has fixed literal ends, so equal middle strings
+give equal spellings and distinct middle strings stay distinct.
+The private set can therefore hold the exact converted fragments.
+One indexed literal table gives the scalar and its first constant
+object. Even if the same text can be a source and a terminal, only
+one object represents its bytes inside that set. Public values still
+keep the two origins separate.
+
+The first live spelling reader turns the private set into terminal
+constants. The queue already distinguishes observations delivered
+from those pending. Keep the same position and relabel the two sets
+separately. Otherwise a late reader could miss a key when its receiver
+opens before the next delivery. A subsequent reader uses the same
+terminal set. A read-only query can inspect a spelling without
+subscribing or changing that history. Final key checks, bottom proofs
+and the fingerprint see the same strings in either representation.
+
+The discovery example used fresh `dev-fast` processes on the shared
+macOS arm64 host with the same roots and startup inventory. Four pairs
+per workload covered both orders and reversed which executable ran
+first. Times are medians and memory is the maximum counted allocation
+peak. The candidate was faster and used less peak memory in all
+eight pairs. SQLGlot controls ranged from 4.689 to 8.010 seconds.
+The time differences need confirmation on a quiet host.
+
+| Input | Seconds before / after | MiB before / after | Modules | Absent names |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.608 / 3.512 | 665.40 / 654.48 | 419 | 2,390 |
+| SQLGlot | 5.508 / 5.238 | 914.03 / 899.39 | 503 | 4,487 |
+
+In a separate diagnostic build the before and after fixed-point
+fingerprints matched, including every module part, in both orders.
+There were no unkeyed rows. The live group counts, member counts,
+delivery counts and steps matched for each order. The solver had
+73,579 objects instead of 110,636 on functools. SQLGlot fell from
+137,593 to 94,469 in oldest-first order and 94,470 in newest-first
+order. The one-object difference is in terminal constants. Both
+orders interned 47,417 literals. These counts describe physical work.
+The number of words joined rose by up to 0.14% on functools and fell
+by up to 0.78% on SQLGlot. Fingerprints were off in all timing runs.
+All 437 ordering controls still agreed.
+
+#### Which caller asked for the name?
+
+Three import receivers in `sysconfig`, `unittest.loader` and `doctest`
+subscribed to groups on both workloads. On SQLGlot each saw 2,460
+terminal object identities across thirteen groups. Of the 3,094
+additional absent names from the previous experiment, 2,205 reached
+the source loader and 1,888 also matched a grouped spelling at those
+receivers. On functools those counts were 702 and 628 of 1,061.
+A single loader call may consult several files or none. A name match
+alone cannot identify the caller that caused a lookup.
+
+A separate experiment has two providers, each with a distinct imported
+child. Two calls return names and only one result goes to an import.
+With distinct callees the selected provider and child match CPython
+3.15.2. When the calls share a callee, the image also admits the other
+provider and child. This happens with plain names and with formatting
+inside, before and after the shared function. Swapping the arguments,
+reversing the calls and changing work order preserve the discrepancy.
+The grouped and deferred solvers each fail exact set equality on 32
+of the 40 observations. Extra modules in an image do not establish
+that the guest executes them.
+
+A second comparison varies the head and trailing setting independently,
+with two choices each and two work orders per case. A single function
+receiving both arguments and returning the first is precise. Importing
+both results of a shared helper is also precise. Returning through a
+second helper, capturing a parameter in a closure and using a shared
+function that imports during evaluation each admit the unrelated
+provider and child. In the last case both calls' own imports are
+required, even when only one return is used.
+
+Ordinary and starred unpacking also admit the setting as a provider
+when the input sequence is already explicit. Splitting, stripping and
+the combined selector instead miss the requested provider and child
+and leave an unresolved target. Across these 80 observations, 16
+matched the exact provider set, 40 admitted extras and 24 missed
+providers. This is a comparison of fresh discovery images against
+CPython imports, independent of the timing runs.
+
+These measurements preceded the change below. They exposed a loss
+of caller identity even when the result was a plain string.
+
+### Caller-specific results (HF-1445)
+
+Suppose `route(name)` returns `name`. Two calls supply different
+providers. Only the second result reaches an import. Routing the
+union of both arguments to both callers admits an extra provider
+and its child. Deleting the first call would lose imports it performs.
+
+For a copy or a fixed one-field format, the transfer on a set of
+alternatives is pointwise. If `F(S) = {f(x) | x in S}`, then
+`F(A union B) = F(A) union F(B)`. The shared body can see the union
+while each result receives its own image. This only factors the
+value transfer. The body owns evaluation and effects, including
+protocol calls on open inputs. Replaying those effects at each
+consumer would put diagnostics at the wrong site.
+
+At extent completion, index producers by value using the same
+operation results that identify unresolved outputs at settlement.
+Walk backward from the return within its region, with the region's
+operation count as the bound. Retain a run of operation indices only
+when it leads through unique copies or formats to one formal owned
+by that function. Ambiguous frame names, multiple writes, joins,
+cycles, captures, calls and generators keep the shared result.
+
+One binding decision feeds both the body and the projected value.
+Key the projection by location and destination. The destination
+can receive several callees and must never feed their parameters.
+An uncertain argument leaves the default possible. Prove a
+required argument missing at the individual call, including implicit
+receivers and expansions. A store through the frame joins the path
+at the written location. A later alias cannot rewrite an earlier one.
+
+#### What the comparison establishes
+
+Fresh CPython 3.15.2 imports give the expected provider and child
+sets. Each count includes both solver work orders.
+
+| Comparison | Exact before | Exact after | Remaining mismatch |
+| --- | ---: | ---: | --- |
+| Call results | 8 / 40 | 40 / 40 | None observed |
+| Arguments and frame writes | 8 / 112 | 96 / 112 | 16 extra from overwritten and nonlocal bindings |
+| Selection | 16 / 80 | 24 / 80 | 32 extra from relays, captures and both unpacking forms, 24 missing from split, strip and the combined selector |
+
+The controls include reading both results and importing during a
+call whose result is discarded. Provider equality alone leaves
+24 unresolved target observations in the binding comparison.
+The full SQLGlot driver still admits 503 modules and omits all eight
+Spark providers. The isolated one-field driver admits 511. Trace the
+ordered relation between a selected element and its input before
+extending the set of transformations.
+
+#### Storage and work
+
+The function record grew from 104 to 112 bytes on arm64. Of 12,265
+functions on functools, 186 have a plan using 188 operation indices
+in total. SQLGlot has 264 plans and 266 indices for 15,513 functions.
+The two solves create 234 and 400 projected values respectively.
+Neither driver exercised a projected formatting operand. The small
+comparisons supply that coverage.
+
+Read arguments from their existing run with a separate implicit
+receiver. Copy one operand before a mutation can move the backing
+array. Compared with materializing each nonempty argument vector on
+the same call trace, this avoids 540,168 to 540,169 temporary vectors
+on functools and 688,897 to 688,900 on SQLGlot. At 12 bytes per row
+that saves about 7.71 and 9.91 MB of cumulative payload copies.
+These counts measure neither simultaneous memory nor cache misses.
+
+A census with the newest work first found a single reader on 834,963 of 843,624
+watchers for functools and 1,278,448 of 1,291,611 for SQLGlot.
+Store that reader inline with the known and pending cause masks.
+A second distinct reader moves both into the flat link arena in
+subscription order. Work still visits the newest reader first.
+A late subscriber receives known causes immediately. Each cause
+enters a computation at most once, including in cycles. Use dense
+indices for watchers and dispatches. Only 71,155 of 717,795 and
+125,289 of 1,043,421 possible shared value rows were active, so
+shared computations use an integer map with no traversal order.
+
+With the newest work first, the number of 16-byte links is exactly
+the incidence count less the singleton count. On functools it fell
+from 1,823,848 to 714,354 and on SQLGlot from 2,805,517 to 1,138,064.
+Each notice grew from 8 to 16 bytes. The shared maps had capacity
+for 114,688 and 229,376 entries. The change to reader storage alone
+preserved the whole-image and per-module fingerprints, operation
+counts and all 232 comparison outcomes.
+
+The intermediate implementation with a separate link for every
+reader raised peak allocation on functools in both orders. After
+changing reader storage, both wall time and peak fell in all eight
+paired comparisons against the predecessor with demand-driven
+strings. Each driver used four pairs of fresh processes, reversing
+execution order within each work order, on the same shared arm64
+host with the `dev-fast` build of `value_flow`. Fingerprints ran
+separately.
+
+| Driver | Median elapsed before and after | Maximum live allocation before and after |
+| --- | ---: | ---: |
+| functools | 2.940 to 2.865 s | 654.48 to 635.83 MiB |
+| SQLGlot | 4.885 to 4.596 s | 899.39 to 832.20 MiB |
+
+The full drivers kept their module sets, import causes and unresolved
+names. All 437 ordering controls agreed. These short measurements
+cover discovery only. They do not establish a speedup for a linked
+program or qualify the frontend switch.
+
+### Indexed global writes (HF-1445)
+
+A write to an arbitrary frame's globals can affect every module.
+A read through that frame can also see a value written privately in
+one module. Let `W[k]` join only the arbitrary writes to name `k`.
+Each module cell takes its private inputs and `W[k]`. The arbitrary
+read joins the cells. Feeding that read back into the cells would
+copy one module's private values into every other module.
+
+Allocate one source when the first writer arrives. Connect existing
+cells then and subscribe later cells as they appear. New writers add
+one input each, even when their values arrive later. Keep counting
+every store event. For a name with *w* writes and *d* distinct cell
+destinations, at most *w + d* edges connect the sources, write join
+and destinations. Enumeration and downstream propagation add their
+own edges. A wildcard still needs a cell in every module because
+sealing checks it there.
+
+Some operations observe a name without reading its cell directly.
+
+- Materialize cells in publishers such as `builtins` and `sys`, and in
+  escaped exporters with private star importers. Replay
+  earlier names when a module becomes observable.
+- Keep a held module as a witness for unseen stores. Refuse to prove
+  absence from a missing cell alone when writes can reach it.
+- Module enumeration shares a sink. Connect the write sources directly
+  in either arrival order. Creating a cell in whichever module happened
+  to enumerate first made the fingerprint depend on work order.
+
+The two reverse indexes use dense name and module IDs. A tail column
+selects a circular list of row indices. Separate successor and value
+columns preserve registration order. Only unseen writes need the
+module owner column. A cursor saves the first and last rows before a
+callback. Appends can move the columns and change the old tail link,
+but traversal stops at that tail. This removes the need to copy each
+target list. The sparse set of written names keeps an ordered index
+so new observers can replay it without scanning the entire symbol table.
+
+In an isolated solve, each of 512 names had three writes and one
+private reader across 513 modules. Half the readers subscribed before
+the writes. The third input grew later. Every reader saw all three
+values. New cells fell from 263,170 to 1,538 and edges from 1,052,687
+to 5,647. The same trace at 64 and 256 names added 194 and 770 cells
+respectively with the index. This measures the sparse case.
+
+The two full drivers each had only three events for two names.
+Comparing the two registration layouts with indexed writes held
+fixed, the columns removed over 35,000 nonempty list copies per
+functools run and over 46,000 per SQLGlot run. Full and per-module
+fingerprints and operation counts matched between layouts within
+each work order. Counts can differ between orders.
+
+Four fresh process pairs per driver compared both changes together
+against the preceding solver on the same arm64 host with `dev-fast`.
+Each work order ran twice with process order reversed. All eight
+pairs used less peak allocation. Seven finished sooner. An earlier build with a different private
+type name finished sooner in five of eight pairs.
+
+| Discovery driver | Median elapsed before and after | Maximum live allocation before and after |
+| --- | ---: | ---: |
+| functools | 3.052 to 2.966 s | 635.83 to 635.68 MiB |
+| SQLGlot | 4.634 to 4.584 s | 832.20 to 831.92 MiB |
+
+Module sets, absent names and import causes matched the predecessor.
+All 437 ordering controls agreed. Caller results still matched CPython
+in 40 of 40 cases, bindings in 96 of 112 and combined caller and
+selector probes in 24 of 80. The provider gaps remain open. These
+runs give little evidence of a general wall time improvement.
+
+A separate diagnostic on the Flask compatibility driver stopped at
+the first work boundary past 210 million offered words. It refused
+the unfinished image. The 38 stores used two write sources. Set
+storage already accounted for 2,479,294,400 bytes. Compare both
+the word indices and bits after stopping. Count each full row and
+each separately allocated pending row once. The first delivery
+already shares its full row. Of 1,981,878,816 bytes in live row
+capacity, 1,861,864,740 repeated an identical run beyond its first
+copy. Runs of at least 256 words accounted for 1,818,667,008 of
+those repeated bytes. Capacity includes unused space in each size
+class. The rest of the reported storage covers free runs, spare
+column capacity and row headers.
+
+This snapshot bounds the opportunity to share immutable runs.
+It says nothing about their lifetime or the cost of finding a
+match. Keep delivery state per value. Measure divergence after
+joins and the cost of copying a shared run on its next write.
+Only the measurement build stopped early and compared contents.
+
+### Ordered tuple assignment (HF-1445)
+
+If two sequences differ only in order, their element unions are
+equal. No selector can recover a position from that union. Keep the
+existing tuple operands and project each alternative before joining
+results. A fixed `Site::Tuple` proves all positions. The later
+[ordered operand rule](#ordered-operands-in-sequence-displays-hf-1445)
+also covers fresh expansions and immediately unpacked lists.
+
+Before the change, functools reached 2,206 unpack operations with
+5,456 positions. SQLGlot reached 2,495 with 6,060 positions. Only
+208 and 251 had exclusively exact tuples. However, 732 and 796
+included at least one such alternative. Rejecting every mixed input
+would discard those known positions. The census counted 1,993 and
+2,238 open inputs. It did not establish how often a possible item
+store succeeds or which escaped lists actually change.
+
+Use one watcher per unpack. Reserve a contiguous run of target
+values, a separate iterator result for imprecise alternatives and
+an optional payload for the starred list. No position needs a
+separate watcher or its own vector. The producer and missing-result
+checks share the output run. The iterator result and middle payload
+can be empty. Neither is a required output.
+
+For *p* leading and *q* trailing targets, an unstarred pattern
+requires the exact arity. With a star, require at least *p + q*
+operands. Deliver indices below *p* directly, indices from *p* up to
+but excluding *n − q* to the middle, and the rest by distance from
+the end. Use the source module's value base and the target module's
+allocation site. Publish the list only after accepting an alternative.
+A valid empty middle supplies a list. An impossible arity supplies
+no assignments. A zero-target pattern still tests arity.
+
+Keep the initial middle payload available through the list display
+when a reader also sees unknown input. Other alternatives use the
+existing iteration protocol and its effects. At settlement, check
+missing positions together. A tuple can already have an allocation
+when one of its operands raised. Check readiness before requiring
+its assignment results. The original operand retains its diagnostic.
+Both a missing name and a raising call exposed a secondary refusal
+before this check. The handlers now remain reachable in both orders.
+
+The combined selection controls improved from 24 to 32 exact
+provider sets in 80 CPython comparisons. All eight new matches
+come from ordinary tuple unpacking. On a separate matrix, 136 of
+144 comparisons matched, up from 24. The 40 caller results and
+96 of 112 binding matches held. Exact and starred tuples, nested
+assignment, wrong lengths, empty middles and iterator effects have
+direct and provider-only image tests.
+
+The eight mutable-alias comparisons still produce extra providers
+and an unresolved import target. Four also miss the stored provider
+when the oldest work runs first. The newest work finds it. Joining
+the complete mutable cell on every projected iteration exceeded the
+50-second functools limit. Routing writes to open readers through
+a separate per-object value recovered the provider but added 3,016
+absent names on SQLGlot compared with the prior solver. Neither
+experiment established an accurate mutable sequence model. Track
+which writes reach a particular sequence and position before using
+a list as evidence of order.
+
+Four fresh process pairs per driver compared the two solvers on
+the same shared arm64 host using the `dev-fast` discovery example.
+Both work orders reversed which process went first. Loaded modules
+and import cause counts agreed with the preceding solver. The absent
+sets shrank by 109 and 113 names respectively. Full and per-module
+fingerprints matched between orders for the revised solver.
+
+| Driver | Median elapsed before and after | Maximum live allocation before and after |
+| --- | ---: | ---: |
+| functools | 3.349 to 3.637 s | 635.68 to 644.14 MiB |
+| SQLGlot | 6.358 to 5.828 s | 831.92 to 832.33 MiB |
+
+The revised solver finished sooner in three of four pairs for each
+driver. The elapsed medians moved in opposite directions and all
+eight pairs used more peak allocation. This change buys precision.
+The operation, constraint and site widths stayed at 28, 32 and 16
+bytes. The extra local values still require storage.
+
+### Mutable reads between writes (HF-1445)
+
+A second matrix compared 96 programs against CPython 3.15.2 in both
+work orders. It varied the stored and selected index, the assigned
+name, aliases, ordinary indexing and unpacking before, between and
+after stores. All 192 observations included extra providers and
+reported an unresolved target. Thirty-two also missed the required
+provider and its import effect. A read between two writes to the
+same position lost the prior provider in all 16 observations of
+that position across both orders.
+
+In 24 traced executions every store reached the allocation's cell.
+All eight index reads and six unpacks used the aggregate cell. Ten
+unpacks projected just the initial operands because the receiver
+was already open. Neither source distinguishes the value at a
+particular program point. In particular, a later store can pollute
+an earlier index read.
+
+Any precise rule needs the producer at operand evaluation, including
+when a later argument rebinds a fast local. The operation stream
+alone omits some handler boundaries and name deletions. Preserve
+those cuts, check releases and reentrancy, and test opaque calls
+with and without mutation before claiming exact positions. No list
+semantics changed in the cycle work.
+
+### Copy cycles in a region (HF-1445)
+
+A copy reads one local value and writes another. Consider the last
+edge of any directed cycle through at least two different values.
+Its source already has an incoming edge and its destination already
+has an outgoing edge. If no copy meets both conditions, the region
+cannot merge any values. A singleton with a self loop needs no
+merge either. Meeting the test is insufficient to infer a cycle.
+
+Check those two facts while indexing the sorted operations. Each
+local value has a pair of 32-bit stamps for the last region that
+read and wrote it. Zero means unseen. The one-based region number
+distinguishes adjacent and empty regions. No clearing pass or extra
+edge vector is required. If an edge qualifies, replay the entire
+borrowed region in its original order through petgraph 0.6.5
+`DiGraphMap` and `TarjanScc::run`. Only the resulting components
+authorize merges. Retaining the order preserves representatives.
+The online solver still owns cycles created by later loads and calls.
+
+The stamp table lives only during region indexing. It takes eight
+bytes per local value independent of repeated copies. The two
+largest tables requested 80,752 and 217,000 bytes. Building the
+remaining graphs has expected linear cost. The dependency still
+uses recursive search on candidates, so a long chain can exhaust
+the stack even when no cycle is ultimately found.
+
+On the shared arm64 host, 49 of 40,263 nonempty copy graphs on
+functools and 87 of 54,744 on SQLGlot needed adjacency. The original
+search emitted 55 and 95 merge pairs. Four rotations of the same
+source builds compared the alternatives. Every variant had to
+match all offsets and ordered merges. Mean milliseconds for region
+indexing and cycle discovery in the dev-fast probe were
+
+| Driver | Original | Replay to clear roles | Buffer copy pairs | Region stamps |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 115.50 | 2.55 | 2.35 | 1.56 |
+| SQLGlot | 155.84 | 3.56 | 3.29 | 2.23 |
+
+This probe excludes sorting and final scratch destruction. Buffering
+every copy duplicates space for repeated assignments. Replaying
+regions to clear byte flags adds another scan. The stamp design
+uses the existing operation storage and visits only candidate
+regions twice.
+
+The final implementation ran beside the old algorithm on the same
+sorted inputs. All 183,309 region intervals and 150 ordered merge
+pairs agreed in each work order. The separate full fingerprints,
+per-module fingerprints, constraint counts and delivery counts also
+matched the preceding revision. A test checks all 6,561 streams of
+four edges on three values against transitive closure.
+
+The table below measures separate processes running the full
+`value_flow` discovery example on that host. Four pairs per driver
+cover both work orders and reverse which executable runs first.
+
+| Driver | Median before | Median after | Maximum live allocation, both |
+| --- | ---: | ---: | ---: |
+| functools | 3.003 s | 2.882 s | 644.14 MiB |
+| SQLGlot | 4.350 s | 4.274 s | 832.33 MiB |
+
+Seven of eight pairs finished sooner. All eight matched peak bytes
+exactly after allocating the region boundaries at their known length.
+A separate repeated-assignment control with 65,536 copies peaked at
+62,522,219 bytes for each executable. The times are host observations
+of one compiler stage. Product compile time and the Rust switch
+require separate qualification.
+
+### Sharing repeated set deliveries (HF-1445)
+
+The solver still sees an ordered batch A for each edge. For a full
+set F the new members are A minus F. Before first delivery the entire
+result is pending. Afterward only new members join the previous
+pending set. Two equal full sets can therefore require different
+pending results. Keep the delivery tag and both rows per reader.
+Count every offer, including a hit, and preserve the first opening
+signal that exposes earlier members to the held sink.
+
+The initial implementation retained one successful transition
+per solver. Both old runs, the offer and the delivery tag had to
+match. [Independent delivery histories](#independent-delivery-histories-hf-1445)
+now separate the two transitions. In both designs wide runs
+share their two column ranges. A separate column counts extra owners.
+Two live allocations of at least 16 slots cannot start in the same
+16-slot block. Shorter runs never consult that counter. The first
+delivery borrows the full run without another owner. A duplicate offer
+can leave a shared run intact. A write first detaches its own copy.
+Dequeue, drain, cycle contraction and eviction release their own
+handles. The last owner returns each range to its physical free list.
+
+A narrow offer must never repeatedly copy a growing history. Consider
+two recipients appending the same word in lockstep. If each append
+splits the original and then rejoins both readers, copying becomes
+quadratic. For a wide run longer than the offer, require identity
+with the saved input and leave a logical owner behind. Check full
+and pending separately. Evict a missed transition before counting
+remaining owners. A saved result alone cannot justify another copy.
+
+To see the amortized bound, charge a run of length L with r logical
+owners L times max(r − 1, 0). A split spends L of this credit. Moving
+a reader to the result while leaving a predecessor increases total
+credit by at most the offer length per run. Comparing or copying a
+shorter input costs at most the offer length or one block. This bounds
+the additional sharing work. Inserting an early index can still shift
+the rest of a sorted run.
+
+#### Sizing the columns
+
+Use two bits of the row length for the physical size class. The
+32-bit object space has at most 2^26 word indices. A one-based
+allocation offset leaves zero available for the first-delivery tag.
+Both row headers measured eight bytes each, down from eight and
+twelve. The class records a discount from the next power of two U
+in quanta of min(U, max(16, U/8)). Every capacity exceeds U/2, so
+in-place growth preserves the band. Growth that adds at least as
+many positions as the old length chooses the closest adequate free
+class in the band, or buys the smallest fit. Smaller increments
+reserve through U. Up to four moves per band suffice within one
+private growth interval. A detach starts another interval with its
+own copy cost. When growing the backing columns, move the larger
+current allocation first to reduce overlap between old and new
+buffers.
+
+The common price in [water-filling](https://web.stanford.edu/~boyd/cvxbook/bv_cvxbook.pdf#page=259)
+suggested pricing each extra word moved against pool slots. The
+[four classes per doubling in jemalloc](https://jemalloc.net/jemalloc.3.html)
+gave one comparison point. The trace experiment used discrete choices.
+It also enumerated undominated combinations of one, two, four, eight
+or sixteen classes per band with exact-class reuse. With up to 10%
+more words moved for growth, the best such plan used 97,067,432
+slots on a Flask prefix and saved only 512 of 8,825,825 on SQLGlot
+in Newest. This is an offline comparison for those fixed choices.
+The online rule uses available spans and the observed growth of
+each row. It has no workload-specific cut points.
+
+#### Observations
+
+The bounded Flask compatibility run stopped at the same work boundary
+on both sides. Both refused an unfinished image after 2,019,778
+steps, 210,188,503 offered words and 44,430,735 members fed. The
+measurement counts the allocated capacities of the index and bit
+columns, row tables, ownership counts, free lists and scratch buffers.
+The physical movement count includes copies on detach and shifts on
+insertion. It excludes internal allocator moves.
+
+| Flask prefix | Before | After |
+| --- | ---: | ---: |
+| Pool slots in use or on free lists | 203,534,200 | 99,002,952 |
+| Physical word positions moved | 439,553,619 | 333,749,781 |
+| Set storage in bytes | 2,494,067,976 | 1,698,080,484 |
+
+Across 421,018 reuses the stored input matched 39,656,577 offered
+words. Recording successful transitions copied 33,444,265 offered
+words. Detaching shared runs copied 32,876,480 positions, included
+in physical movement above. The guarded prefix is diagnostic only.
+
+In separate dev-fast discovery processes, four pairs per driver
+covered both schedules and reversed the executable order. Six of
+eight pairs ran faster. The medians on SQLGlot were effectively
+unchanged. Peak deltas are candidate minus control.
+The process-wide allocator measures the peak during image binding
+relative to the live bytes on entry.
+
+| Driver | Median before | Median after | Oldest peak delta | Newest peak delta |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 2.703 s | 2.664 s | −123,908,312 B | +4,656,558 B |
+| SQLGlot | 4.278 s | 4.279 s | −50,487,904 B | +5,101,522 B |
+
+All four driver and schedule combinations retained their prior
+whole-image and per-module fingerprints, causes and work counters.
+An independent ordered-set model checked 13,373 offers across
+4,096 events including merges, drains and delivery. The results
+do not establish faster product compilation or a frontend switch.
+
+A separate 76-comparison suite against CPython 3.15.2 covers operand
+rebinding, deletion, dead handlers, evaluation order, calls, finalizers,
+indexing and unpacking in both solver orders. The four literal controls
+were exact. The other 72 included extra providers and 68 reported an
+open target. In Oldest, four comparisons missed the selected provider and its
+effect module on unpack after a call, including when the callee did
+nothing. The earlier 336 comparisons
+and these observations retained their prior results and diagnostics.
+Proving which mutable value reaches a read remains open.
+
+### Ranked insertion in sparse sets (HF-1445)
+
+A gap is a missing word index in a sorted offer. Save its rank in the
+old run and its position in the offer during the membership probe.
+Use those positions only with that same offer. A pending row has a
+separate probe over the fresh bits. A zero word and a match may both
+disappear between probes. Empty rows need no ranks. The solver reuses
+one flat vector of pairs of 32-bit offsets.
+
+With h gaps, gap i lands at rank[i] + i, counting from zero. The old
+words form h + 1 spans separated by the ranks. Equal ranks leave an
+empty span. On growth, scatter directly to the new allocation. This
+removes the reverse search and the second copy of the shifted suffix.
+
+Within one allocation, moving the start left by k leaves span k in
+place and shifts each span j by j − k. With f free positions before
+the row and t after, the feasible stationary spans have indices from
+max(0, h − t) through min(f, h). Choose the longest, breaking ties
+toward the smaller index. Move leftward spans in ascending order and
+rightward spans in reverse. Fill the gaps last.
+
+A purely local choice can be quadratic even if all insertions come
+just before one final key. When the best feasible span is shorter
+than span zero, spend all remaining front space at once. Even the
+last span moves left when f exceeds h. No front space remains until
+a new allocation. This bounds the extra cost over shifting the suffix
+to one full move per private allocation. Repeated inserts near the
+front can still cost quadratic time.
+
+Start each new run near the middle of its allocation. One bit in the
+packed row reports whether there is room before the live keys. If
+so, the last unused index there stores the distance back to the
+physical base. Ownership counts and free lists use that base. The
+logical start can cross a block boundary. Readers still take the two
+contiguous slices directly. A shared row stays immutable until a
+writer detaches. Write the new boundary only after moving old spans.
+
+#### Cost of the alternatives
+
+Record the solver's top-level set mutations and replay each trace in
+all six orders of the three implementations. Check each external join
+result, the offered word count and every final full and pending run.
+These dev-fast medians in milliseconds include trace reads. They
+exclude the solver producing the offers and its intervening reads.
+
+| Driver and order | Reverse search | Ranks, fixed start | Ranks, movable start |
+| --- | ---: | ---: | ---: |
+| functools Oldest | 267.5 | 240.6 | 238.5 |
+| functools Newest | 381.8 | 318.7 | 326.2 |
+| SQLGlot Oldest | 487.3 | 423.8 | 434.4 |
+| SQLGlot Newest | 832.2 | 622.6 | 601.7 |
+
+The fixed start won two traces. Choose the movable start for the
+lower movement on all four traces and the lower cost on the largest
+one. SQLGlot Newest moved 53,313,080 word positions, down from
+105,699,657 with reverse search. On the same unfinished Flask prefix
+as above, shifts fell from 291,553,980 to 188,677,900 positions.
+Including growth and copies, movement fell from 333,749,781 to
+230,873,701 positions. The pool still used 99,002,952 slots. Rank
+scratch added 8,192 bytes. Neither solver completed Flask.
+
+For the same allocation and detach decisions, a fixed start with
+direct growth would move 327,301,309 positions on the Flask prefix.
+To bound what placement alone can save, let every in-place insertion
+keep its largest span still, ignoring available space and the effect
+on the next insertion. This optimistic bound is 221,559,647 moves.
+The online rule captured 91.2% of the difference from the fixed start.
+Eliminating much more movement would require changing which words
+are delivered or how a run is represented.
+
+The uninstrumented dev-fast discovery comparison rotated launch
+order across three executables, then ran fresh pairs of the original
+and selected executable. Both rounds used identical binary hashes for
+those two builds. Each driver has six comparisons from the first
+round and four from the second, evenly split across both schedules.
+Take the median of the within-comparison wall time changes.
+
+| Driver | Faster runs | Median change | Observed range |
+| --- | ---: | ---: | ---: |
+| functools | 7 of 10 | −1.29% | −22.15% to +9.49% |
+| SQLGlot | 9 of 10 | −4.50% | −30.11% to +18.61% |
+
+In the four fresh pairs alone, the median of the absolute times
+rose from 3.174 to 3.250 s on functools and fell from 4.989 to
+4.928 s on SQLGlot. Timing was noisy. The peak during binding
+increased by 4,096 bytes in every comparison. Both orders preserved
+the module lists, solver work, whole-image and per-module hashes.
+The 412 provider comparisons retained their earlier outcomes,
+including the missing providers. These discovery measurements leave
+product compilation time and the frontend switch open.
+
+### Ordered copy destinations (HF-1445)
+
+When a value grows, send the new bits to its subscribers. A copy
+that transfers nothing on registration may carry a later write.
+In SQLGlot Oldest, only 369 of 801,757 registrations for reads of
+the fallback cell changed the destination immediately. Skipping the
+other registrations would lose that dependency.
+
+Group destinations by source. The shape of the graph matters in
+both directions. In that same run, 1,028,716 of 1,042,484 live
+representatives had fewer than 16 destinations, including empty
+rows. Yet rows of degree 16 or greater held 1,526,780 of the
+2,552,293 live edges. A global hash set duplicated all keys.
+Linearly scanning every row would make building a large row quadratic.
+
+Each source now indexes two 32-bit fields, a slot and a length.
+A nonempty row uses the smallest power of two C covering its length.
+Rows of the same capacity share a flat pool. The first C words in
+each slot hold destination IDs in insertion order. A delivery or a
+depth-first search reads them backwards to visit the newest first.
+Retiring a row returns its slot to that pool. The first free word
+links to the next available slot. Watchers keep their own links.
+
+Up to 16 destinations fit in 64 bytes of payload and need no
+directory. Larger slots have 2C buckets after the payload. Each
+bucket encodes zero for empty or a one-based position in the row.
+Use 8, 16 or 32 bits, enough for every valid one-based position.
+Triangular probing visits every bucket modulo 2C. There are at
+least C empty buckets. A full row checks membership before growing. Growth
+rebuilds the directory in the next pool and preserves the old order.
+The directory is cleared on reuse. Even at low occupancy,
+adversarial collisions can make a probe expensive. Growing each
+backing vector by half limits retained slack across pools with
+different peak lifetimes.
+
+During contraction, keep the side with more subscribers, counting
+both copies and watchers. The first wins a tie. Snapshot the recipients
+of both differences before freeing the retired row. Push the survivor's
+subscribers with the retired side's difference first. The stack delivers
+the other difference first. A transfer uses the current representative
+for both membership and storage. Leave existing IDs alone until traversal
+resolves them. Two old destinations can now have the same root.
+Collapsing them on read could change the delivery sequence. Transfers
+do not replay initial registration.
+
+#### Evidence and limits
+
+An independent pair set checked 14,825,992 admission attempts across
+both orders of functools and SQLGlot and the same unfinished Flask
+prefix. Ordered reference rows agreed at retirement and at the end.
+Each slot belonged to exactly one live row or one free list. The
+four completed runs kept the earlier whole-image and per-module
+hashes, causes and work counts. Tests exercise collisions, directory
+width changes, slot reuse and two contractions before both differences
+are drained.
+
+Each dev-fast discovery median covers four pairs of uninstrumented
+processes on a shared host. Both executable orders ran in both work
+orders. The last two columns show the change in peak live bytes
+during binding.
+
+| Driver | Median before | Median after | Oldest delta | Newest delta |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 3.950 s | 3.914 s | −24,479,916 B | −24,074,760 B |
+| SQLGlot | 5.879 s | 5.615 s | −19,632,148 B | −26,298,398 B |
+
+Six of eight pairs ran faster. The changes ranged from 10.04% faster
+to 39.17% slower. All eight peaks fell by the same amounts as in the
+previous build, which computed the same directory sizes by division.
+
+On the unfinished Flask prefix, 142,901,940 of 230,873,701 word
+moves came from later deliveries along edges for writes through
+arbitrary frames' locals. The graph preserves this work. Both builds
+refused the unfinished image after 2,019,778 steps. All 412 provider
+comparisons retained their prior outcomes, including 272 strict
+mismatches and 40 comparisons with missing providers.
+
+The dev-fast `molt-backend --image` comparison used the SQLGlot
+30.24.0 pipeline and a fresh store per launch on the same shared
+host. Four pairs alternated executable order.
+
+| Median | Before | After |
+| --- | ---: | ---: |
+| Peak resident memory | 980,264 KiB | 941,968 KiB |
+| Wall time | 9.986 s | 10.487 s |
+| CPU time | 9.828 s | 10.295 s |
+| Binding time | 5.014 s | 5.315 s |
+
+All four peaks fell. Wall time rose in two pairs and CPU time rose
+in three. The earlier build also lowered all four peaks and raised
+median wall time from 11.363 to 12.142 s. These development
+builds optimize the graph and backend at level 1.
+
+Each request attempted 503 sources and returned the same 675
+unlistable imports, comprising 553 anchor, 78 export and 44 target
+refusals. A separate pair with import tracing also agreed. No object
+was produced. Linked performance and the frontend switch remain open.
+
+#### What the layout changes
+
+Let d be the number of destinations for one source. Reading a row
+takes Θ(d) work in both layouts. The old list needed the previous
+link to locate the next one. The new row computes one base address
+and reads 4d contiguous bytes. For line size L and byte offset r
+within the first line, a nonempty row spans ⌈(r + 4d) / L⌉ lines.
+Cache misses depend on reuse and competing accesses. Target
+lookups and the set operations they trigger can still dominate.
+
+A short lookup examines at most 16 IDs. A long lookup takes expected
+constant time under well-distributed hashes but can take Θ(d) probes.
+At every growth from capacity C, at most C old IDs move. Summing the
+powers of two gives fewer than 2d moves to build a row. Directory
+rebuilds add a geometric series of insertions. With bounded expected
+probe cost, admission is amortized constant time. Collisions can still
+make a build quadratic. Sum this bound over the admissions themselves,
+including transfers. A final row size hides earlier admissions
+on representatives retired by merges. Subscriptions can
+also be walked repeatedly as new values arrive.
+
+Replay allocation, admission, retirement and delivery events from
+both discovery orders. For each threshold, compare every insertion,
+delivery and retired or surviving row against a pair set and ordered
+vectors. The separate timed Rust replay rotates all five thresholds
+through each launch position in both directions. These medians in
+milliseconds cover ten replays per threshold with the trace in memory.
+They exclude downstream joins, watcher work and cycle searches.
+
+| Driver and order | Scan up to 8 | 16 | 32 | 64 | 128 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| functools Oldest | 20.93 | 20.65 | 20.52 | 20.90 | 20.93 |
+| functools Newest | 23.49 | 23.20 | 23.40 | 23.45 | 24.00 |
+| SQLGlot Oldest | 34.02 | 36.78 | 35.92 | 36.40 | 36.77 |
+| SQLGlot Newest | 40.44 | 40.40 | 41.31 | 41.44 | 42.43 |
+
+On SQLGlot Oldest, indexing above 16 moved 2,881,311 IDs on growth
+for 2,580,333 admissions. The longest probe visited 18 buckets.
+The 747,390 nonempty delivery scans spanned 759,371 lines counting
+each scan separately. The largest row grew to 62,157 destinations.
+Raising the limit to 32 saved 425,152 bytes of retained graph capacity
+but more than doubled the short-row comparisons from 3,348,040 to
+6,964,844. Lowering it to 8 cost 477,916 bytes. The fastest threshold
+varied across inputs. Keep 16 until a different choice improves the
+backend on representative programs.
+
+#### Optimized backend comparison
+
+The same SQLGlot request ran under `release-fast`, which optimizes
+both the solver and backend at level 3. The shared arm64 host
+reported 128-byte cache lines, six cores in one performance class
+and twelve in the other. Use fresh stores and compare two successive
+pairs in opposite launch orders. This gives six blocks of four runs.
+Compare medians over all twelve untraced runs of each build.
+
+| Measure | Before | After | Lower in |
+| --- | ---: | ---: | ---: |
+| Wall time | 3.851 s | 3.552 s | 9 of 12 |
+| CPU time | 3.823 s | 3.531 s | 9 of 12 |
+| Binding | 2.013 s | 1.782 s | 9 of 12 |
+| Lowering | 1.734 s | 1.700 s | 7 of 12 |
+| Peak resident memory | 973,176 KiB | 922,248 KiB | 12 of 12 |
+
+The median wall time fell 7.75% and CPU time fell 7.64%. For a
+check on drift, let A be the old compiler and B the new one. In
+each A B B A block, compare √(B₂ B₃ / (A₁ A₄)) for each measure.
+This cancels a linear drift in log cost within that block. All six
+blocks improved on wall time, CPU, binding time and peak memory.
+The binding to lowering time ratio also fell in all six. The phases
+share memory and run at different times, so this last comparison
+cannot isolate a hardware cause.
+
+The development build's slowdown did not carry over to the optimized
+build. All 26 optimized responses, including a separate traced pair,
+agreed with their development counterparts on sources, refusals and
+import diagnostics. The timing ends at refusal. There is no linked
+runtime result or evidence here for switching frontends.
+
+### Independent delivery histories (HF-1445)
+
+Two readers can have identical membership even after one drains
+its pending updates. Different sets can also need exactly the
+same update. Requiring both rows to match loses both kinds of
+sharing.
+
+Write F for membership, P for the pending subset and A for an
+ordered offer. The update is
+
+    (F, A) → (F ∪ A, D)     where D = A ∖ F
+    (P, D) → P ∪ D
+
+Keep one reusable input and result per transition. A first
+delivery borrows the full row. Later deliveries own a pending row.
+Do not share storage between the two roles. Retain D with the
+first transition even if the original reader needs only the full
+result. A later reader can reuse the new full row and still need D.
+A private merge uses separate scratch to preserve the difference.
+
+Since P is a subset of F, D is disjoint from P. It introduces
+the open marker into P exactly when it introduces it into F.
+A duplicate changes neither. Each reader still gets its own
+notification and can drain independently. Exact comparisons
+establish reuse. There is no hash table or search over readers.
+
+#### Work and space bounds
+
+Apply the [sharing bound](#sharing-repeated-set-deliveries-hf-1445)
+to each stream separately. Only the number of changed words in D
+pays for comparing pending rows. That count cannot exceed the
+number of words in A. The two witnesses together retain at most
+four row handles. Saved offers, differences and scratch grow with
+the largest batch, independently of the number of readers.
+
+For a nonempty offer of m words against n stored words, let gᵢ be
+the number of old positions skipped by search i. The cursor only
+advances, so Σgᵢ ≤ n. Doubling and then binary search cost
+O(1 + log(1 + gᵢ)) per probe. Concavity of log bounds the sum
+by O(m + m log(1 + n/m)). That is a search bound. Moving a span
+of k positions still costs O(k). A hit avoids the merge and its
+shifts entirely, while an insertion in the middle of a private
+contiguous run can still move Θ(n) positions.
+
+#### Matched work
+
+Count old positions copied on detachment, growth or insertion.
+Each position carries a four-byte index and eight bytes of bits
+in separate columns. This count excludes allocator moves, new
+words and scratch writes. Capacity includes the row tables, pool,
+owner counts, free lists and scratch. It differs from process RSS.
+
+| Driver and order | Moves before | Moves after | Set bytes before | Set bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| functools Oldest | 5,856,708 | 5,613,482 | 77,422,516 | 77,421,332 |
+| functools Newest | 16,015,811 | 15,562,024 | 110,692,440 | 109,303,160 |
+| SQLGlot Oldest | 15,579,346 | 15,353,693 | 118,404,296 | 118,401,416 |
+| SQLGlot Newest | 53,313,080 | 51,153,892 | 168,621,036 | 166,240,220 |
+| Flask prefix | 230,873,701 | 207,469,337 | 1,698,088,676 | 1,153,179,660 |
+
+Both diagnostic Flask runs stopped at the first work boundary
+past 210 million offered words. They refused the image after
+2,019,778 steps and 210,188,503 offered words. Physical slots
+fell from 99,002,952 to 84,218,416.
+Column capacity grows in steps. Staying below a growth boundary
+can save more bytes than the reduction in used slots suggests.
+The 23,404,364 moves avoided account for 280,852,368
+bytes of logical copies. This does not measure cache misses or
+memory bus traffic.
+
+The two histories also write more temporary data. Count 12 bytes
+for each new or relocated position, eight for each updated mask or
+insertion rank with its source index, and 16 for each scratch or
+saved offer tuple including padding. On the Flask prefix the scratch
+and saved offer buffers together wrote an extra 240,854,080 bytes.
+The total across these six categories fell from 5,024,163,664
+to 4,755,533,548 bytes, a 5.35% decrease. The four complete solves
+also wrote less by this measure, with reductions from 2.69% to
+4.92%. This model excludes reads, owner counts, row headers,
+allocator copies and initial clearing of newly reserved capacity.
+
+#### Costs outside the pool
+
+The first implementation passed both scratch buffers to the same
+operation and returned a borrowed slice. The optimized SQLGlot
+comparison showed 2.77% higher median wall time and 2.20% higher
+median CPU time. The retained implementation lets the history handle
+only hits and admissions. A private merge uses its own scratch.
+The merge clears its output even on a duplicate.
+
+The same SQLGlot backend request ran in 12 fresh pairs with the
+launch order reversed on alternate pairs. These are separate runs
+against the original compiler. The paired column is the median of
+the changes within pairs. The block column gives the median change across
+six groups of four launches using the geometric ratio above.
+
+| Measure | Control median | New median | Paired | Block | Lower in |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wall time | 4.552 s | 4.660 s | −3.06% | −1.69% | 7 of 12 |
+| CPU time | 4.431 s | 4.544 s | −0.65% | −0.22% | 7 of 12 |
+| Binding | 2.336 s | 2.362 s | −0.62% | −1.77% | 6 of 12 |
+| Peak resident memory | 936,984 KiB | 932,520 KiB | −0.57% | −0.33% | 8 of 12 |
+| Peak during binding | 810,360 KiB | 808,456 KiB | −0.62% | −0.38% | 10 of 12 |
+
+Timing was mixed on this shared machine. The ratio of the two
+wall medians increased 2.37%, while the median paired ratio fell.
+The six block changes ranged from −7.76% to +11.76%. Neither
+summary establishes a speedup. All 26 responses including the
+separate traced pair agreed on 503 sources and 675 import refusals.
+No object was produced.
+
+The development driver repeated each schedule twice per input
+in opposite launch orders. Median wall time fell from 3.767 to
+3.684 seconds for functools and from 5.690 to 5.576 seconds for
+SQLGlot. Five of the eight pairs ran faster. Peak live allocation
+during binding moved by the following amounts. The held-out json
+case and functools Newest spent more bytes at peak.
+
+| Change in peak bytes | Oldest | Newest |
+| --- | ---: | ---: |
+| functools | −1,184 | +244,054 |
+| SQLGlot | −2,880 | −1,134,551 |
+| json | +9,472 | +1,124,300 |
+
+Both schedules preserved the named modules, causes and counters.
+The completed functools and SQLGlot solves matched the previous
+whole-image and per-module fingerprints. The same 272 of 412
+strict provider checks still failed, including 40 with missing
+providers.
+The optimized Flask driver also ran without the diagnostic
+work cutoff. Both schedules refused the unfinished image under
+the 65-second solve limit.
+
+### Ordered operands in sequence displays (HF-1445)
+
+For `a, b, c = (*[x, *(y, z)],)`, the value demanded by `b` is
+the second operand. Joining all three values first loses that fact.
+The builder now walks the starred edges of fresh list and tuple
+displays in source order. It emits each ordinary operand once, even
+if that operand is itself a display. Empty expansions contribute no
+positions. Iteration of anything else keeps the original starred
+node and its protocol effects. The first such iteration ends the
+proof of fixed arity. A known tuple prefix can still prove the head.
+
+Call construction uses the same cursor. A syntax pass establishes
+whether the entire expansion has fixed arity before evaluating
+anything. If an inner spread is opaque, the builder evaluates the
+outer display with its normal iteration sites and passes it to the
+call as a spread. No operand runs twice. A call can observe the
+effects of preparing arguments even when its result goes unused.
+
+A tuple keeps its positions through aliases. A fresh list has
+a shorter proof. Its only consumer must be a single destructuring
+target of the assignment that created it. The unpack reads the
+outer positions before any target store can expose the list.
+A name, a chained target or a nested list lacks this guarantee.
+`Site::ImmediateList` records the evidence on the existing operand
+run, including an empty run. Both transfer paths and the checks
+for failure use the same positions. General list reads retain their
+mutation and iteration rules. A position still refers to an abstract
+value, which can include several assignments to one local.
+
+For *n* syntax nodes, *k* resulting operands and maximum expanded
+depth *d*, the cursor visits each edge at most once per pass. Its
+extra storage is O(*d*) pending suffixes, with no heap storage for
+a flat walk. Traversal takes O(*n*) work. The builder reserves
+space for the *m* top-level operands before expansion. Temporary
+capacity is O(*m* + *k*), even when every expansion is empty.
+The retained run holds *k* operand IDs. Wrapping two values
+in *d* fresh spreads creates no intermediate iteration
+operations or container sites for those wrappers. The syntax tree
+and the work of evaluating the two operands remain.
+
+In 64 programs, CPython 3.15.2 imported a named provider and its
+effect module. Reversing two names changed both imports. Across
+both work orders, exact comparisons rose from 16 to 80 of 128.
+All 64 tuple and 16 direct list observations matched. All 48 list
+reads through names or aliases retained extra providers without
+an unresolved target. Neither schedule missed a provider on this
+matrix. A separate set of 16 programs covered effects, errors,
+rebinding, mutation, calls and empty expansions. Exact comparisons
+rose from 8 to 20 of 32. Three oldest-first observations still lost
+a provider and its effect module after iteration or a list store.
+The preceding 412 comparisons were unchanged, including 272
+mismatches and 40 with a missing provider.
+
+A permutation check varied all six orders of three names, every
+selected position, two spread shapes and four consumers. Tuple
+reads, immediate list reads, call binding and starred assignment
+matched all 288 observations. Nine further programs exercised
+aliases, releases, callbacks and intervening stores. Three of
+18 observations missed an import on both revisions. Reading an
+attribute and releasing a local lost the required provider in
+oldest-first order. Unpacking before and after an aliased store
+lost the second provider in newest-first order. A finalizer on an
+earlier target can change the list before a chained unpack.
+The proof must therefore reach the individual read.
+
+The following stress test isolated depth. Each file contained
+128 two-target assignments followed by imports of the first
+target. Both operands named the same provider, so both solvers
+loaded exactly the same modules and import effects. Each level
+wrapped the pair in another starred list or tuple. Medians cover
+four fresh `dev-fast` discovery processes per revision per depth on
+a shared arm64 host, reversing launch order within each schedule.
+Peak means live allocated bytes, including the source trees.
+
+| Depth | Solver ms before → after | Process ms before → after | Peak bytes before → after |
+| ---: | ---: | ---: | ---: |
+| 0 | 2.19 → 2.15 | 6.90 → 7.43 | 1,245,149 → 1,245,149 |
+| 1 | 2.42 → 2.16 | 7.45 → 7.01 | 1,338,437 → 1,250,141 |
+| 8 | 3.68 → 2.15 | 9.97 → 7.97 | 2,144,485 → 1,555,933 |
+| 32 | 8.33 → 2.28 | 18.50 → 12.03 | 6,286,230 → 3,849,157 |
+| 96 | 20.32 → 2.65 | 40.11 → 22.05 | 12,753,188 → 7,940,391 |
+| 180 | 36.83 → 3.12 | 69.32 → 35.22 | 24,626,288 → 15,239,147 |
+
+Depth 180 is a synthetic limit test. Flat process time rose in
+this sample. In four development pairs each on functools and
+SQLGlot, modules, cause counts and peak allocations agreed. Median
+paired wall time rose 1.06% and 9.62% respectively. The held-out
+json import kept 419 modules and the same peak allocations.
+
+Twelve alternating pairs through the optimized SQLGlot backend
+used fresh stores. Median wall time fell from 4.696 to 4.260 s
+and CPU time from 4.175 to 3.865 s. Median peak resident memory
+rose from 953,248 to 954,872 KiB. Ten pairs finished sooner.
+However, median lowering time fell 13.50% as binding fell 14.17%,
+and two of six balanced blocks were slower. These timings do
+not isolate a benefit from operand traversal. All 26 requests,
+including the separate traced pair, agreed on 503 sources and
+675 import refusals. None produced an object. Both optimized
+Flask work orders again refused the unfinished image under the
+65-second solve limit.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence
-displays expose positions directly. Nested expansions retain their own
-source sites and protocol effects. A dictionary display with literal
+displays expose positions directly. Opaque nested expansions retain
+their own source sites and protocol effects. A dictionary display with literal
 string keys exposes named fields. Repeated keys retain their original
 position and final value, and overwritten value expressions still run.
 For an expansion that can call user code, preserve the iteration or
@@ -1947,7 +3348,9 @@ fell from 894 to 892. The two removed native effects were signed defaults
 in the builtins facade. There are still 682 observations in `sys`. With the
 current startup inventory the bound, aliased, replacement-writer and
 computed-selector guests still fail on missing `copyreg`. Explicit
-`copyreg` and `functools` each reach 419 modules and 649 refusals.
+`copyreg` and `functools` each reached 419 modules and 649 refusals in
+that run. The [December 28 replay](#import-cause-storage-and-order)
+measured 648 refusals in both after the keyword binding correction.
 
 ## Sources
 

@@ -16,8 +16,9 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use super::{Derived, IntMap, Kind, NONE, Pass, STAR, Solver};
+use super::{Derived, IntMap, Kind, NONE, Pass, STAR, ScalarOrigin, Solver};
 use crate::flow::Literal;
+use crate::value::Scalar;
 
 /// What made a value that is no value of a source.
 #[derive(Clone, Copy)]
@@ -33,6 +34,7 @@ enum Maker {
     Metas(u32),
     Prepared(u32),
     Written(u32),
+    GlobalWrite(u32),
 }
 
 /// The parts of the hash, and the part of each module by name.
@@ -54,6 +56,11 @@ fn mix(value: &impl Hash) -> u64 {
     let mut state = DefaultHasher::new();
     value.hash(&mut state);
     state.finish()
+}
+
+fn constant(value: Scalar, origin: u32) -> u64 {
+    let rest = mix(&(value.type_name(), Literal(value), origin));
+    mix(&(Kind::Constant as u8, rest))
 }
 
 struct Keys<'s, 'a> {
@@ -104,9 +111,11 @@ impl Keys<'_, '_> {
         let rest = match kind {
             Kind::Star | Kind::Any => 0,
             Kind::Constant => {
-                let value = &solver.scalars[a as usize];
-                mix(&(value.type_name(), Literal(value.clone())))
+                let key = constant(solver.literal(a).clone(), b);
+                self.objects[object as usize] = Some(key);
+                return key;
             }
+            Kind::Text => self.value(a),
             Kind::Module => mix(&self.module(a)),
             Kind::Function | Kind::Finder => {
                 let row = &solver.functions[a as usize];
@@ -192,6 +201,7 @@ impl Keys<'_, '_> {
             Maker::Metas(class) => mix(&(7u8, self.object(class))),
             Maker::Prepared(class) => mix(&(8u8, self.object(class))),
             Maker::Written(name) => mix(&(9u8, self.text(name))),
+            Maker::GlobalWrite(name) => mix(&(10u8, self.text(name))),
         }
     }
 
@@ -232,6 +242,11 @@ impl Keys<'_, '_> {
             D::Waiter(object) => (14, self.object(object), 0, 0),
             D::Namespace(object) => (15, self.object(object), 0, 0),
             D::Raw(object, name) => (16, self.object(object), mix(&self.text(name)), 0),
+            D::FrameStores(value) => (36, self.value(value), 0, 0),
+            D::Returned(value, dst) => (37, self.value(value), self.value(dst), 0),
+            D::ReturnOperand(value, dst) => (38, self.value(value), self.value(dst), 0),
+            D::Spellings(dst) => (35, self.value(dst), 0, 0),
+            D::Converted(dst) => (34, self.value(dst), 0, 0),
             D::Element(value) => (17, self.value(value), 0, 0),
             D::Entries(value, frame) => (18, self.value(value), self.frame(frame), 0),
             D::Sliced(key, dst) => (19, self.value(key), self.value(dst), 0),
@@ -306,6 +321,12 @@ impl Solver<'_> {
                 .map(|(&object, &value)| (value, Maker::Only(object))),
         );
         makers.extend(
+            self.broadcasts
+                .sources
+                .iter()
+                .map(|(&name, &value)| (value, Maker::GlobalWrite(name))),
+        );
+        makers.extend(
             self.local_writes
                 .iter()
                 .map(|(&name, &value)| (value, Maker::Written(name))),
@@ -336,11 +357,30 @@ impl Solver<'_> {
             if self.sets.is_empty(root) {
                 continue;
             }
-            if let Some(
-                Maker::Derived(_) | Maker::Lookup(..) | Maker::Special(..) | Maker::Only(_),
-            ) = keys.makers.get(&value)
-            {
-                continue;
+            match keys.makers.get(&value) {
+                // A text group has a stable field identity. Include the
+                // payload too, even if all of its readers are open.
+                Some(Maker::Derived(Derived::Spellings(_))) => {
+                    let key = keys.value(value);
+                    if key == 0 {
+                        unkeyed += 1;
+                        continue;
+                    }
+                    let mut sum = 0u64;
+                    self.spelling_set(value, |text| {
+                        sum = sum.wrapping_add(constant(
+                            Scalar::Str(text.clone()),
+                            ScalarOrigin::Terminal as u32,
+                        ));
+                        true
+                    });
+                    of_state = of_state.wrapping_add(mix(&(key, sum)));
+                    continue;
+                }
+                Some(
+                    Maker::Derived(_) | Maker::Lookup(..) | Maker::Special(..) | Maker::Only(_),
+                ) => continue,
+                _ => {}
             }
             let key = keys.value(value);
             if key == 0 {
