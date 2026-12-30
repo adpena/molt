@@ -1869,7 +1869,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             return;
         };
         let exports = evaluate(provider).initializer;
-        if let SourceAllExports::Known(names) = &exports.all_exports {
+        if let Some(names) = &exports.initializer_exports {
             let unicode = provider.source.target().unicode();
             for member in names.iter().filter(|name| {
                 name.split('.')
@@ -4183,6 +4183,31 @@ f(getattr)()",
                 );
             }
         }
+    }
+
+    /// A computed name that other code writes hides the proof of `__all__`. The
+    /// list that the package itself leaves still names files of the program.
+    #[test]
+    fn a_star_needs_the_children_that_the_package_lists_under_foreign_writes() {
+        let callback = CallbackWritable::from_premise(None, None, Some(&[]));
+        let policy = premise_policy(&callback);
+        let entry = "from pkg import *\n";
+        let sources = [entry, "__all__ = ['child']\n", ""]
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()));
+        let modules = [("entry", 0), ("pkg", 1), ("pkg.child", 2)].map(|(name, i)| ProgramModule {
+            identity: SourceIdentity::Module(name),
+            source: &sources[i],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: i == 1,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let answer = discover_program(&modules, &[ENTRY]).unwrap();
+        assert!(answer.contains_key(&ModuleId(2)));
+        let package = answer[&ModuleId(1)].initializer.scan();
+        assert!(matches!(package.all_exports, SourceAllExports::Unknown(_)));
     }
 
     #[test]
