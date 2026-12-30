@@ -38,6 +38,7 @@ from tools.driver_errors import (
     EXIT_OK,
     CandidateFailure,
     DriverError,
+    GateStopped,
     StopReason,
 )
 from tools.molt_dev_common import (
@@ -50,6 +51,8 @@ from tools.molt_dev_common import (
     _warn,
 )
 
+from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S
+
 if TYPE_CHECKING:
     from tools.molt_dev import Git
     from tools.molt_dev_policy import SelectedGate
@@ -58,6 +61,9 @@ if TYPE_CHECKING:
 # A move of main between test and publication costs one more full test. The
 # last attempt holds the integration lock, so no local landing can move it.
 MAX_ATTEMPTS = 3
+# The integration lock's queue is not fair, so its wait needs its own end: the
+# one bound of a try's wait. A whole try or a queue batch can hold the lock.
+INTEGRATION_LOCK_WAIT_S = WORKER_SLOT_WAIT_S
 MAIN_REF = "refs/heads/main"
 
 
@@ -110,6 +116,13 @@ class LostRace:
     main: str
     stage: FastStage
     receipt: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Landed:
+    """An attempt published ``commit``. What follows needs no integration lock."""
+
+    commit: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +192,8 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             reason = (
                 StopReason.CANDIDATE
                 if isinstance(exc, CandidateFailure)
+                else exc.reason
+                if isinstance(exc, GateStopped)
                 else StopReason.REFUSED
             )
             _record_stop(Path(args.repo), progress, reason, str(exc))
@@ -541,6 +556,8 @@ def split_carried(
 
 def _moved_main(git: Git, remote: str, branch: str, base: str) -> str | None:
     """The remote's main, fetched, when it is no longer ``base``."""
+    if git.remote_head(remote, branch) == base:
+        return None
     current = git.fetch_commit(remote, branch)
     if current == base:
         return None
@@ -764,9 +781,9 @@ def _land_fast(
                 Path(sys.executable).resolve(),
             )
 
-    def try_once(attempt: Attempt) -> int | LostRace:
-        """One attempt on the main it reads: the landing's exit code, or the
-        race it lost."""
+    def try_once(attempt: Attempt) -> int | Landed | LostRace:
+        """One attempt on the main it reads: the commit it published, the race
+        it lost, or the exit code of one that ends without a push."""
         prior = attempt.tested
         _step(
             f"land --fast attempt {attempt.number} of {MAX_ATTEMPTS} [{controller}]"
@@ -1076,7 +1093,11 @@ def _land_fast(
         ):
             # Already lost: do not wait behind the lock's holder to learn it.
             return LostRace(base, moved, FastStage.PUBLISH, receipt)
-        with nullcontext() if whole_try else drv.integration_lease(repo, wait=True):
+        with (
+            nullcontext()
+            if whole_try
+            else drv.integration_lease(repo, wait=True, limit_s=INTEGRATION_LOCK_WAIT_S)
+        ):
             landed = _publish(
                 git,
                 remote=args.remote,
@@ -1088,14 +1109,7 @@ def _land_fast(
                 subject=subject,
                 common_dir=common_dir,
             )
-            if isinstance(landed, LostRace):
-                return landed
-            _ok(f"landed in {time.monotonic() - started:.0f} s")
-            follow_main(git, landed, remote=args.remote, branch=args.branch)
-            _start_postsubmit(git, args)
-            checkout.close()  # Retirement may delete this checkout.
-            _retire_landed(repo, lane, args, tip=landed)
-            return EXIT_OK
+        return landed if isinstance(landed, LostRace) else Landed(landed)
 
     lost: list[LostRace] = []
     while len(lost) < MAX_ATTEMPTS:
@@ -1103,11 +1117,20 @@ def _land_fast(
             lost, one_base=getattr(args, "owner_approval", None) is not None
         )
         with (
-            drv.integration_lease(repo, wait=True)
+            drv.integration_lease(repo, wait=True, limit_s=INTEGRATION_LOCK_WAIT_S)
             if landing and attempt.lease is TryLease.WHOLE_TRY
             else nullcontext()
         ):
             ended = try_once(attempt)
+        if isinstance(ended, Landed):
+            # Each step below holds the lease of the state it moves, so the
+            # next publication need not wait for it.
+            _ok(f"landed in {time.monotonic() - started:.0f} s")
+            follow_main(git, ended.commit, remote=args.remote, branch=args.branch)
+            _start_postsubmit(git, args)
+            checkout.close()  # Retirement may delete this checkout.
+            _retire_landed(repo, lane, args, tip=ended.commit)
+            return EXIT_OK
         if not isinstance(ended, LostRace):
             return ended
         lost.append(ended)

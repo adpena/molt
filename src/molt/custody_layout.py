@@ -687,6 +687,12 @@ def tracking_ref_lock(common_dir: Path) -> Path:
     return common_dir / "molt" / "tracking-ref.lock"
 
 
+def primary_checkout_lock(common_dir: Path) -> Path:
+    """Held while the driver moves the primary checkout to the published main
+    (``molt_dev_queue.follow_main``)."""
+    return common_dir / "molt" / "primary-checkout.lock"
+
+
 def landing_checkout_lock(git_dir: Path) -> Path:
     """Held exclusively by the one landing that works in this checkout. It
     lives in the worktree's own admin directory and leaves with it."""

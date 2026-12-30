@@ -455,23 +455,6 @@ def place_when_free(
 _Result = TypeVar("_Result")
 
 
-def _volume_holders(lock: Path) -> str:
-    """Observe only the contended lock. The kernel decides admission."""
-    from tools.linux_vm import LocalHost, _lsof_processes
-
-    try:
-        result = LocalHost(os.environ).run(
-            ["lsof", "-nP", "-Fpc", str(lock)], timeout=5
-        )
-        names = [
-            f"{process.command} pid {process.pid}"
-            for process in _lsof_processes(result.stdout)
-        ]
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        return f"{lock} (holder observation failed: {exc})"
-    return ", ".join(names) or f"{lock} (holder no longer visible)"
-
-
 def wait_for_holder(
     admit: Callable[[], _Result],
     *,
@@ -481,6 +464,7 @@ def wait_for_holder(
 ) -> _Result:
     """Retry only a live holder, never a shortfall or invalid reservation."""
     from molt.disk_capacity import BuildVolumeHeld
+    from tools.linux_vm import lock_holders
 
     notice = clock()
     deadline = notice + FARM_HOLDER_WAIT_SECONDS
@@ -495,7 +479,7 @@ def wait_for_holder(
                 raise
             if now >= notice:
                 holder = (
-                    f"{held.message} ({_volume_holders(held.lock)})"
+                    f"{held.message} ({lock_holders(held.lock)})"
                     if isinstance(held, BuildVolumeHeld)
                     else str(held)
                 )

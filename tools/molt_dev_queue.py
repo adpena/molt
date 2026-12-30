@@ -490,7 +490,14 @@ def follow_main(git: Git, target: str, *, remote: str, branch: str) -> None:
     Only a clean checkout on a detached HEAD or on ``branch``, with no
     commit that ``target`` lacks, moves, and only by fast-forward;
     a dirty, ahead or switched checkout is left untouched, with one line.
+    Landings that follow each other here take the checkout's lease in any
+    order; the older main leaves the newer one in place.
     """
+    with _driver().primary_checkout_lease(git.repo):
+        _follow_main(git, target, remote=remote, branch=branch)
+
+
+def _follow_main(git: Git, target: str, *, remote: str, branch: str) -> None:
     primary = git.worktree_paths()[0]
     mirror = type(git)(primary)
     current = mirror._run(
@@ -503,6 +510,10 @@ def follow_main(git: Git, target: str, *, remote: str, branch: str) -> None:
         reason = "has uncommitted changes"
     elif head == target:
         return
+    elif mirror.is_ancestor(target, head) and mirror.is_ancestor(
+        head, f"refs/remotes/{remote}/{branch}"
+    ):
+        return  # A newer landing already moved it.
     elif not mirror.is_ancestor(head, target):
         reason = f"has commits {remote}/{branch} lacks"
     else:

@@ -140,7 +140,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -200,9 +200,11 @@ from molt.custody_layout import (  # noqa: E402
     git_directories,
     landing_checkout_lock,
     landing_tries_lock,
+    primary_checkout_lock,
     tracking_ref_lock,
 )
 from molt.file_locks import (  # noqa: E402
+    FileLockTimeout,
     _acquire_file_lock,
     _release_file_lock,
     _try_acquire_file_lock,
@@ -1438,34 +1440,42 @@ def gate_environment(
 
 
 @contextmanager
-def tracking_ref_lease(repo: Path) -> Generator[None]:
-    """One driver fetch at a time moves the shared remote-tracking ref."""
+def _repository_lease(
+    repo: Path, lock: Callable[[Path], Path], *, shared: bool = False
+) -> Generator[None]:
+    """Hold a lock of the shared repository. A wait names the holder once."""
     common = _git_common_directory(repo)
     if common is None:
         raise DriverError(f"cannot resolve the Git common directory: {repo}")
-    handle = _acquire_file_lock(
-        tracking_ref_lock(common), timeout_s=None, timeout_message=""
-    )
+    path = lock(common)
+    handle = _try_acquire_file_lock(path, shared=shared)
+    if handle is None:
+        from tools.linux_vm import lock_holders
+
+        _say(f"    waiting for {path.name}: held by {lock_holders(path)}")
+        handle = _acquire_file_lock(
+            path, timeout_s=None, timeout_message="", shared=shared
+        )
     try:
         yield
     finally:
         _release_file_lock(handle)
 
 
-@contextmanager
-def landing_try_lease(repo: Path) -> Generator[None]:
+def tracking_ref_lease(repo: Path) -> AbstractContextManager[None]:
+    """One driver fetch at a time moves the shared remote-tracking ref."""
+    return _repository_lease(repo, tracking_ref_lock)
+
+
+def primary_checkout_lease(repo: Path) -> AbstractContextManager[None]:
+    """One process at a time moves the primary checkout to a new main."""
+    return _repository_lease(repo, primary_checkout_lock)
+
+
+def landing_try_lease(repo: Path) -> AbstractContextManager[None]:
     """Mark a live landing try. Tries share the lease; whatever moves gate
     evidence takes the same lock exclusively, so it refuses under a try."""
-    common = _git_common_directory(repo)
-    if common is None:
-        raise DriverError("cannot resolve the Git common directory for a landing")
-    handle = _acquire_file_lock(
-        landing_tries_lock(common), timeout_s=None, timeout_message="", shared=True
-    )
-    try:
-        yield
-    finally:
-        _release_file_lock(handle)
+    return _repository_lease(repo, landing_tries_lock, shared=True)
 
 
 @contextmanager
@@ -1486,18 +1496,31 @@ def landing_checkout_lease(repo: Path) -> Generator[None]:
 
 
 @contextmanager
-def integration_lease(repo: Path, *, wait: bool) -> Iterator[float]:
+def integration_lease(
+    repo: Path, *, wait: bool, limit_s: float | None = None
+) -> Iterator[float]:
     """Hold the one main writer lease. Every publication runs under it. The
-    queue and a fast landing's last attempt hold it from base selection on."""
+    queue and a fast landing's last attempt hold it from base selection on.
+    A wait past ``limit_s`` ends as ``StopReason.LOCK_HELD``."""
     lock_path = _integration_lock_path(repo)
     acquisition_started = time.monotonic()
     if wait:
         # The landing queue's runner waits out another integrator's
         # landing; an interactive integrate still refuses at once.
         _say("    waiting for the repository integration lock")
-        handle = _acquire_file_lock(
-            lock_path, timeout_s=None, timeout_message="", poll_s=2.0
-        )
+        try:
+            handle = _acquire_file_lock(
+                lock_path, timeout_s=limit_s, timeout_message="", poll_s=2.0
+            )
+        except FileLockTimeout as exc:
+            from tools.linux_vm import lock_holders
+
+            raise GateStopped(
+                f"{limit_s:g} s wait bound reached for the integration lock, held "
+                f"by {lock_holders(lock_path)}; nothing was published. A finished "
+                "try keeps its receipt: run land --fast again.",
+                reason=StopReason.LOCK_HELD,
+            ) from exc
     else:
         handle = _try_acquire_file_lock(lock_path)
     if handle is None:

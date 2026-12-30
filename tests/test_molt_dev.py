@@ -11956,13 +11956,96 @@ def test_land_fast_lands_during_another_landings_try_which_records_the_lost_race
     }
 
 
+def test_land_fast_tries_again_when_its_push_loses_after_the_check(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another repository can move main between the publication check and the
+    push. Git's lease refuses the push, and the landing records a lost race."""
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    base = _remote_main(work)
+    lane = work.parent / "lane-late"
+    _lane(work, "late", {"a.py": "a = 1\n"})
+    run = drv.Git._run
+    moved: list[str] = []
+
+    def move_before_the_first_push(
+        self: molt_dev.Git,
+        args: list[str],
+        *,
+        check: bool = True,
+        input_text: str | None = None,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "push" and not moved:
+            moved.append(_publish_empty_landing(origin))
+        return run(self, args, check=check, input_text=input_text, timeout=timeout)
+
+    monkeypatch.setattr(drv.Git, "_run", move_before_the_first_push)
+    assert _land_fast(drv, lane, "--subject", "Land late") == EXIT_OK
+
+    receipt = _landed_receipt(drv, work)
+    assert receipt["base"] == moved[0]
+    assert receipt["attempt"] == {
+        "number": 2,
+        "lease": "publication",
+        "lost": [{"base": base, "main": moved[0], "stage": "publish"}],
+    }
+
+
+def test_land_fast_ends_its_wait_for_the_integration_lock(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lock's queue is not fair, so a landing could wait without end. The
+    stop is typed and recorded, and the finished try publishes later."""
+    from tools import molt_dev_land_fast as land_fast
+    from tools.driver_errors import StopReason
+    from tools.molt_dev_queue import queue_activity, queue_paths
+
+    _, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    base = _remote_main(work)
+    lane = work.parent / "lane-patient"
+    _lane(work, "patient", {"a.py": "a = 1\n"})
+    monkeypatch.setattr(land_fast, "INTEGRATION_LOCK_WAIT_S", 0)
+    handle = drv._try_acquire_file_lock(drv._integration_lock_path(work))
+    assert handle is not None
+    try:
+        with pytest.raises(GateStopped, match="wait bound reached") as stopped:
+            _land_fast(drv, lane, "--subject", "Land patiently")
+    finally:
+        drv._release_file_lock(handle)
+    assert stopped.value.reason is StopReason.LOCK_HELD
+    assert _remote_main(work) == base
+    [stop] = queue_activity(queue_paths(lane)).recent
+    assert stop["stop"] == {"stage": "publish", "reason": "lock_held"}
+
+    ran = counter.read_text(encoding="utf-8")
+    assert _land_fast(drv, lane, "--subject", "Land patiently") == EXIT_OK
+    assert counter.read_text(encoding="utf-8") == ran
+
+
 def test_land_fast_holds_the_integration_lock_through_its_third_try(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tools import molt_dev_land_fast as land_fast
+    from tools import molt_dev_land_fast as land_fast, molt_dev_queue as queue
 
     origin, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
@@ -11982,10 +12065,20 @@ def test_land_fast_holds_the_integration_lock_through_its_third_try(
             mains.append(_publish_empty_landing(origin))
         return receipt_for(*args, **kwargs)
 
+    follow = cast(Callable[..., None], queue.follow_main)
+
+    def follow_after_the_lock(*args: object, **kwargs: object) -> None:
+        followed.append(_integration_lock_free(drv, work))
+        follow(*args, **kwargs)
+
+    followed: list[bool] = []
+    monkeypatch.setattr(queue, "follow_main", follow_after_the_lock)
     monkeypatch.setattr(land_fast, "_receipt_for", lose_while_the_lock_is_free)
     assert _land_fast(drv, lane, "--subject", "Land the loser") == EXIT_OK
 
     assert free == [True, True, False]
+    # The lock covers the try and its push, not what follows them.
+    assert followed == [True]
     receipt = _landed_receipt(drv, work)
     assert receipt["base"] == mains[2]
     assert receipt["attempt"] == {
@@ -20009,6 +20102,13 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
 
     head = _git(main, "rev-parse", "HEAD").stdout.strip()
     assert head == (published if state in {"clean", "detached"} else base)
+    if state in {"clean", "detached"}:
+        # Two landings follow main in any order; the older one moves nothing back.
+        newer = _commit_file(lane, "a.txt", "3\n", "landed later")
+        _git(main, "update-ref", "refs/remotes/origin/main", newer)
+        for target in (newer, published):
+            follow_main(drv.Git(lane), target, remote="origin", branch="main")
+            assert _git(main, "rev-parse", "HEAD").stdout.strip() == newer
     if state == "dirty":
         assert (main / "a.txt").read_text(encoding="utf-8") == "local edit\n"
 
