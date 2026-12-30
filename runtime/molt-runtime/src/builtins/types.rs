@@ -59,8 +59,8 @@ pub use compiled_loader::*;
 pub use concrete_types::*;
 pub(crate) use concrete_types::{
     capsule_class, cell_class, frame_class_ready, frame_locals_proxy_class, mappingproxy_class,
-    mappingproxy_class_bits, mappingproxy_from_mapping, method_class, method_ptr_from_bits,
-    simplenamespace_class,
+    mappingproxy_class_bits, mappingproxy_from_mapping, mappingproxy_of_checked, method_class,
+    method_ptr_from_bits, simplenamespace_class,
 };
 pub use dataclasses::*;
 pub use descriptor_objects::*;

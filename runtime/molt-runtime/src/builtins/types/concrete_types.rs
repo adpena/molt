@@ -926,20 +926,27 @@ pub(crate) extern "C" fn mappingproxy_new(__context: u64, args: u64, kwargs: u64
         };
         let ([mapping], _owners) = bound.into_parts();
         let mapping = mapping.expect("a required argument");
-        match mappingproxy_admits(py, mapping) {
-            Ok(true) => mappingproxy_from_mapping(py, mapping),
-            Ok(false) => {
-                let actual = crate::builtins::type_names::object_type_name(
-                    py,
-                    crate::TypeNameForm::TpName,
-                    mapping,
-                );
-                let text = format!("mappingproxy() argument must be a mapping, not {actual}");
-                raise_exception(py, BuiltinExc::TypeError, &text)
-            }
-            Err(()) => none,
-        }
+        mappingproxy_of_checked(py, mapping)
     })
+}
+
+/// A proxy of an object that the caller has not proven to be a mapping:
+/// the constructor and `PyDictProxy_New`. CPython's
+/// `mappingproxy_check_mapping` decides for both.
+pub(crate) fn mappingproxy_of_checked(py: &PyToken<'_>, mapping: u64) -> u64 {
+    match mappingproxy_admits(py, mapping) {
+        Ok(true) => mappingproxy_from_mapping(py, mapping),
+        Ok(false) => {
+            let actual = crate::builtins::type_names::object_type_name(
+                py,
+                crate::TypeNameForm::TpName,
+                mapping,
+            );
+            let text = format!("mappingproxy() argument must be a mapping, not {actual}");
+            raise_exception(py, BuiltinExc::TypeError, &text)
+        }
+        Err(()) => MoltObject::none().bits(),
+    }
 }
 
 pub(crate) fn molt_types_mappingproxy_getitem_attached_body(

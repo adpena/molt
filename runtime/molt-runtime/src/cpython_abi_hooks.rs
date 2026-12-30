@@ -1244,9 +1244,7 @@ unsafe extern "C" fn hook_structseq_type_new(
 
 unsafe extern "C" fn hook_mappingproxy_new(mapping: u64) -> OwnedHandleResult {
     with_gil(|py| {
-        owned_result_from_pending(crate::builtins::types::mappingproxy_from_mapping(
-            py, mapping,
-        ))
+        owned_result_from_pending(crate::builtins::types::mappingproxy_of_checked(py, mapping))
     })
 }
 
