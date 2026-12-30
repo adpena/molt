@@ -8,6 +8,7 @@ mod cells;
 mod effects;
 pub mod fingerprint;
 mod imports;
+mod keywords;
 mod lookup;
 mod regions;
 mod report;
@@ -299,6 +300,18 @@ enum Head {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Keywords {
+    One(u32),
+    /// All fields are read by the same call.
+    Arguments(Run),
+    /// Each destination is itself an independently readable pack field.
+    Forwarded {
+        call: u32,
+        projection: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Constraint {
     Format {
         fragments: Option<spellings::Affixes>,
@@ -346,7 +359,7 @@ enum Constraint {
     },
     /// Individual arguments supplied by a spread.
     Keyword {
-        name: u32,
+        keys: Keywords,
         dst: u32,
     },
     First {
@@ -672,8 +685,10 @@ enum Derived {
     Keywords(u32),
     /// Values assigned to keys with no concrete spelling.
     UnknownEntry(u32),
-    /// Source mappings contributing to a keyword pack.
-    Forwarded(u32, u32),
+    /// The values that can supply any non-explicit keyword of this call.
+    KeywordRest(Run),
+    /// A canonical interval of a pack's ordered field projections.
+    KeywordRange(u32, u32),
     /// Ordered first parameter of one run, keyed by allowed keyword.
     FirstArgument(Run, u32),
     FirstPositional(Run),
@@ -734,7 +749,11 @@ type Link = (u32, u32);
 /// watcher ids, then publish to the key cells for all subsequent stores.
 enum FieldDemand {
     Deferred(u32),
-    Observed,
+    /// Readers waiting for newly materialized names, via the link column.
+    Observed {
+        readers: u32,
+        added: u32,
+    },
 }
 
 struct Module {
@@ -970,7 +989,7 @@ pub struct Solver<'a> {
     displays: IntMap<u32, u32>,
     fields: IntMap<u32, FieldDemand>,
     /// Mapping operands and observed names by destination pack.
-    forwarding: calls::Forwarding,
+    forwarding: keywords::Forwarding,
     called: IntMap<Invocation, u32>,
     effects: effects::Effects,
     derived: IntMap<Derived, u32>,
@@ -1335,7 +1354,7 @@ impl<'a> Solver<'a> {
             star_targets: cells::Registrations::default(),
             displays: IntMap::default(),
             fields: IntMap::default(),
-            forwarding: calls::Forwarding::default(),
+            forwarding: keywords::Forwarding::default(),
             called: IntMap::default(),
             effects: effects::Effects::default(),
             derived: IntMap::default(),

@@ -83,23 +83,50 @@ struct CallSite<'a> {
 /// dictionary is known and its unknown entries are provably empty.
 enum Mappings {
     Open,
-    Known(IntSet<u32>),
+    Direct(Option<u32>),
+    Union {
+        remaining: Vec<(u32, u32)>,
+        present: IntSet<u32>,
+    },
 }
 
 impl Mappings {
-    /// Only an open mapping can supply an uninterned finder name.
-    fn missing(&self, solver: &Solver<'_>, name: Option<u32>) -> bool {
-        let Self::Known(dictionaries) = self else {
-            return false;
+    /// Probe a nonempty row directly while paying for at most one more
+    /// cell of its index per query. Retire a dictionary as soon as the
+    /// index covers it. Work per object is bounded by the smaller of the
+    /// requested name count and the number of cells it actually carries.
+    fn missing(&mut self, solver: &Solver<'_>, name: Option<u32>) -> bool {
+        let Some(name) = name else {
+            return !matches!(self, Self::Open);
         };
-        name.is_none_or(|name| {
-            dictionaries.iter().all(|&object| {
-                solver
-                    .cells
-                    .get(&(object, name))
-                    .is_none_or(|&cell| solver.nothing(cell))
-            })
-        })
+        let has = |object| {
+            solver
+                .cells
+                .get(&(object, name))
+                .is_some_and(|&cell| !solver.nothing(cell))
+        };
+        match self {
+            Self::Open => false,
+            Self::Direct(object) => !object.is_some_and(has),
+            Self::Union { remaining, present } => {
+                if present.contains(&name) {
+                    return false;
+                }
+                let mut found = false;
+                remaining.retain_mut(|(object, at)| {
+                    let (key, cell, next) = solver.cell_rows[*at as usize];
+                    if key != solver.words.rest && !solver.nothing(cell) {
+                        present.insert(key);
+                    }
+                    *at = next;
+                    if next != NONE && !found {
+                        found = has(*object);
+                    }
+                    next != NONE
+                });
+                !found && !present.contains(&name)
+            }
+        }
     }
 }
 
@@ -251,7 +278,20 @@ impl Solver<'_> {
                 }
             }
         }
-        Mappings::Known(dictionaries)
+        if dictionaries.len() <= 1 {
+            return Mappings::Direct(dictionaries.into_iter().next());
+        }
+        let remaining = dictionaries
+            .into_iter()
+            .filter_map(|object| {
+                let at = self.object_cells[object as usize];
+                (at != NONE).then_some((object, at))
+            })
+            .collect();
+        Mappings::Union {
+            remaining,
+            present: IntSet::default(),
+        }
     }
 
     fn rejects_arguments(&self, callee: u32, site: CallSite<'_>) -> bool {

@@ -141,6 +141,20 @@ impl Notices {
 }
 
 impl Effects {
+    pub(super) fn bytes(&self) -> usize {
+        self.source.capacity() * size_of::<Vec<Causes>>()
+            + self
+                .source
+                .iter()
+                .map(|row| row.capacity() * size_of::<Causes>())
+                .sum::<usize>()
+            + (self.notices.watch.capacity() + self.notices.dispatch.capacity())
+                * size_of::<Notice>()
+            + self.notices.shared.capacity() * (size_of::<(u32, Notice)>() + 1)
+            + self.links.capacity() * size_of::<(Reader, u32)>()
+            + self.pending.capacity() * size_of::<Work>()
+    }
+
     fn raise(&mut self, reader: Reader, cause: ImportCause) {
         self.join(reader, Causes::of(cause));
     }
@@ -307,6 +321,12 @@ impl Solver<'_> {
     /// Run the shared computation of `value`, or more of it.
     pub(super) fn shared(&mut self, value: u32, body: impl FnOnce(&mut Self)) {
         self.request(value);
+        self.resume_shared(value, body);
+    }
+
+    /// A later producer can supply an earlier request without becoming
+    /// a consumer of that request's effects.
+    pub(super) fn resume_shared(&mut self, value: u32, body: impl FnOnce(&mut Self)) {
         let outer = self.origin.replace(Origin::Shared(value));
         body(self);
         self.origin = outer;
