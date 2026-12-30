@@ -7874,6 +7874,39 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     assert record["status"] == "landed"
 
 
+def test_a_record_without_its_lane_branch_claims_no_slot(tmp_path: Path) -> None:
+    """HF-1104: a lane that ended outside `lane retire` left a running record."""
+    from tools import molt_dev_lanes as lanes
+    from tools.coordination_records import CoordinationRecord
+
+    pool = tmp_path / "worktrees"
+    first, second = (lanes.lane_slot_path(pool, index) for index in (1, 2))
+
+    def claim(path: Path) -> CoordinationRecord:
+        lane = {"branch": "lane/gone", "worktree": str(first)}
+        return CoordinationRecord(
+            "lane-gone", path, {"status": "running", "lane": lane}
+        )
+
+    def chosen(record: CoordinationRecord, branches: frozenset[str]) -> Path:
+        slot, reused = lanes._choose_slot(
+            [],
+            pool,
+            (),
+            preferred_repo=tmp_path,
+            records=[record],
+            lane_branches=branches,
+        )
+        assert not reused
+        return slot
+
+    published = claim(tmp_path / "logs/agents/lane-gone/coordination.json")
+    assert chosen(published, frozenset()) == first
+    assert chosen(published, frozenset({"lane/gone"})) == second
+    # A start that has not created its branch yet keeps the slot it chose.
+    assert chosen(claim(tmp_path / "lane-start/gone.creating"), frozenset()) == second
+
+
 def test_lane_refuses_a_scratch_holder_before_fetch(
     origin_and_clone: tuple[Path, Path], tmp_path: Path
 ) -> None:
