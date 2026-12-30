@@ -480,12 +480,17 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
     else:
 
         def inactive(
-            transport: object, stage: str, *, wait_s: int, fence_nonce: str
-        ) -> tuple[bool, dict | None]:
-            assert wait_s == 0
+            transport: object,
+            stage: str,
+            *,
+            wait_s: int,
+            fence_nonce: str,
+            known: PhaseObservation | None,
+        ) -> trunk_loop.FarmObservation:
+            assert wait_s == 0 and known is None
             assert fence_nonce == nonce and stage == record["stage"]
             if closure in {"corrupt-results", "mismatched-terminal"}:
-                return (
+                return trunk_loop.FarmObservation(
                     False,
                     {
                         "run_id": first if closure == "corrupt-results" else second,
@@ -495,7 +500,7 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
                     },
                     None,
                 )
-            return False, None, None
+            return trunk_loop.FarmObservation(False, None, None)
 
         host = SimpleNamespace(os=cross_run.HostOS.LINUX, name="lima")
         transport = SimpleNamespace(pull=lambda _remote, _local: None)
@@ -1645,7 +1650,8 @@ def test_a_try_spends_its_budget_only_after_the_host_admits_it(
     monkeypatch.setattr(trunk_loop.RunLimit, "report", reported)
     host = SimpleNamespace(name="farm", os=cross_run.HostOS.LINUX)
     monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda _record: (host, None))
-    record = {"run_id": "r", "commit": "c", "stage": "/owned", "launcher_pid": 1}
+    stage = f"/owned/molt-cross-{'1' * 32}"
+    record = {"run_id": "r", "commit": "c", "stage": stage, "launcher_pid": 1}
     record_path = tmp_path / "run.json"
     trunk_loop.write_json(record_path, record)
     # A run that keeps its time reaches its terminal record, which this
