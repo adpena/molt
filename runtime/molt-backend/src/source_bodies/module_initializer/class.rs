@@ -1,9 +1,10 @@
 //! Ordered class statements, and the scopes that run inside an enclosing
 //! activation under a frame of their own: class bodies and type parameters.
 
+use super::declaration::{PublishedBody, RefusedBody};
 use super::{
     BodyRefusal, CodeSite, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, Operand, SourceOp, TypeBinding, location_marker,
+    ModuleCallableEntry, ModuleInitializerInput, Operand, SourceOp, TypeBinding, location_marker,
 };
 use crate::source_bodies::ClassBinding;
 use crate::source_bodies::ClassNamespace;
@@ -16,6 +17,7 @@ use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{FunctionIR, OpIR, OpKind};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Default)]
@@ -23,6 +25,7 @@ pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(in crate::source_bodies) entered: crate::source_bodies::recovery::Entered,
     pub(in crate::source_bodies) refusals: Vec<crate::source_bodies::RefusalSite>,
     pub(super) functions: Vec<FunctionIR>,
+    pub(super) bodies: BTreeMap<ModuleCallableEntry, Result<PublishedBody, RefusedBody>>,
     pub(super) regions: Vec<FrameRegion>,
     pub(super) published: ModuleCallableDeclarations,
     pub(super) entry: Option<super::EntryOrigins>,
@@ -127,9 +130,6 @@ impl<'t> Emitter<'t> {
         if !self.declaration_binding_valid(enclosing, binding_storage) {
             return Err(BodyRefusal::BindingStorage);
         }
-        if layout.class_cells.conditional_annotations {
-            return Err(BodyRefusal::ConditionalAnnotations);
-        }
         // A runtime class has its bases and its type already.
         if pinned.is_some()
             && !(bases.is_empty()
@@ -175,7 +175,7 @@ impl<'t> Emitter<'t> {
             decorators.push((self.expression(decorator)?.name, tree.position(decorator)));
         }
         let mut class = self.in_type_scope(id, parameters, &[], position, |emit, scope| {
-            emit.class_value(source, pinned, &plan, symbol, declaration, scope, position)
+            emit.class_value(source, pinned, plan, symbol, declaration, scope, position)
         })?;
         for (decorator, position) in decorators.into_iter().rev() {
             class = self.emit_value(OpKind::CallFunc, [decorator, class], position);
@@ -191,7 +191,7 @@ impl<'t> Emitter<'t> {
         &mut self,
         source: &'t ProgramSource,
         pinned: Option<&PinnedClass>,
-        plan: &ClassStatementPlan<'t>,
+        plan: ClassStatementPlan<'t>,
         symbol: &str,
         declaration: Vec<u8>,
         type_scope: &TypeScope,
@@ -207,10 +207,11 @@ impl<'t> Emitter<'t> {
             statements: body,
             first_line,
             static_attributes,
+            qualname,
+            code: mut layout,
             ..
-        } = *plan;
-        let layout = &plan.code;
-        let qualname = plan.qualname.as_ref();
+        } = plan;
+        let qualname = qualname.as_ref();
         let scope_start = self.type_names.len();
         self.type_names.extend_from_slice(&type_scope.parameters);
         let generic = type_scope.generic.as_ref();
@@ -327,9 +328,14 @@ impl<'t> Emitter<'t> {
             .class_cells
             .namespace
             .then(|| self.runtime_call(RuntimeFn::CellNew, [namespace.clone()], Some(position)));
+        let annotation_cell = layout.class_cells.conditional_annotations.then(|| {
+            let executed = self.emit_value(OpKind::SetNew, [], Some(position));
+            self.runtime_call(RuntimeFn::CellNew, [executed], Some(position))
+        });
         for (key, cell) in [
             (layout.frame.class_object, &class_cell),
             (layout.frame.class_mapping, &namespace_cell),
+            (layout.frame.conditional_annotations, &annotation_cell),
         ] {
             if let Some(cell) = cell {
                 let key = key.ok_or_else(|| {
@@ -352,7 +358,10 @@ impl<'t> Emitter<'t> {
             scope,
             mapping: namespace.clone(),
             inherited,
+            conditional_annotations: layout.frame.conditional_annotations,
         });
+        let plan = std::mem::take(&mut layout.deferred_annotations);
+        let enclosing_annotations = self.annotations.replace(super::AnnotationSuite::new(plan));
         // A refused suite must not leak its lexical owner to the next statement.
         let suite = (|| -> Lowered<()> {
             let module_name = self.lookup_class_mapping(
@@ -425,9 +434,13 @@ impl<'t> Emitter<'t> {
             for &statement in statements {
                 self.statement(statement)?;
             }
+            // The suite is complete, so its evaluator can own the plan.
+            if let Some(suite) = self.annotations.take() {
+                layout.deferred_annotations = suite.plan;
+            }
             if !layout.deferred_annotations.is_empty() {
                 let evaluator =
-                    self.namespace_annotation_function(owner, Some(qualname), layout)?;
+                    self.namespace_annotation_function(owner, Some(qualname), &layout)?;
                 self.store_mapping_entry(
                     namespace.clone(),
                     molt_discovery::symtable::CLASS_ANNOTATE,
@@ -467,6 +480,7 @@ impl<'t> Emitter<'t> {
             Ok(())
         })();
         self.class_namespace = enclosing_class;
+        self.annotations = enclosing_annotations;
         self.mapping = prior_mapping;
         self.module = enclosing_module;
         self.callable_scope = enclosing_callable;

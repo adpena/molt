@@ -1,11 +1,30 @@
 //! Namespace annotation evaluation and publication in source order.
 
 use super::{BodyRefusal, Emitter, Lowered, Operand};
-use molt_discovery::closed_world::scope::CodeNameLayout;
+use molt_discovery::closed_world::scope::{
+    CodeNameLayout, DeferredAnnotation, DeferredAnnotations, SuiteCopy,
+};
 use molt_discovery::lexical::AnnotationExecution;
+use molt_discovery::symtable::{BindingId, CONDITIONAL_ANNOTATIONS};
 use molt_discovery::{NodeId, Position};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{OpIR, OpKind};
+
+/// The annotations of one namespace, and the copy of its statements that
+/// lowering is in. A copy that holds no annotation has no place in the plan.
+pub(in crate::source_bodies) struct AnnotationSuite<'t> {
+    pub(in crate::source_bodies) plan: DeferredAnnotations<'t>,
+    pub(in crate::source_bodies) copy: Option<SuiteCopy>,
+}
+
+impl<'t> AnnotationSuite<'t> {
+    pub(super) fn new(plan: DeferredAnnotations<'t>) -> Self {
+        Self {
+            plan,
+            copy: Some(SuiteCopy::BODY),
+        }
+    }
+}
 
 impl<'t> Emitter<'t> {
     pub(super) fn namespace_annotation_mapping(
@@ -14,17 +33,17 @@ impl<'t> Emitter<'t> {
         pos: Option<Position>,
     ) -> Lowered<Operand> {
         let result = self.value(OpIR::new(OpKind::DictNew), pos);
-        for (ordinal, (&expr, &name)) in layout.deferred_annotations.iter().enumerate() {
+        for (expr, DeferredAnnotation { name, ordinal }) in layout.deferred_annotations.iter() {
             let pos = self.tree.position(expr);
-            if layout.shared_annotation_state {
+            if let Some(ordinal) = ordinal {
                 // Each expression can run arbitrary code, including changing
-                // the module's executed ordinals before the next read.
-                let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                let state = self.load_module_global(
-                    active,
-                    molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
-                    pos,
-                )?;
+                // the executed ordinals before the next read.
+                let state = if layout.shared_annotation_state {
+                    let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                    self.load_module_global(active, CONDITIONAL_ANNOTATIONS, pos)?
+                } else {
+                    self.executed_class_annotations(layout.frame.conditional_annotations, pos)?
+                };
                 let index = self.int(ordinal as i64);
                 let present = self.emit_value(OpKind::Contains, [state.name, index], pos);
                 self.begin_if(present, pos);
@@ -36,11 +55,24 @@ impl<'t> Emitter<'t> {
                 [result.name.clone(), key, value.name],
                 pos,
             );
-            if layout.shared_annotation_state {
+            if ordinal.is_some() {
                 self.push(OpIR::new(OpKind::EndIf), pos);
             }
         }
         Ok(result)
+    }
+
+    /// The set of ordinals that one class body has executed. The body and
+    /// its `__annotate__` share it through the class's own cell.
+    fn executed_class_annotations(
+        &mut self,
+        key: Option<BindingId>,
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        let cell = key
+            .and_then(|key| self.binding_cell(key, pos))
+            .ok_or(BodyRefusal::MissingCell)?;
+        Ok(self.load_free_cell(CONDITIONAL_ANNOTATIONS, cell, pos))
     }
 
     pub(super) fn setup_annotation_mapping(&mut self, namespace: String, pos: Option<Position>) {
@@ -86,19 +118,25 @@ impl<'t> Emitter<'t> {
             }
             AnnotationExecution::Eager => self.captured_expression(annotation)?.name,
             AnnotationExecution::Deferred => {
-                if self.class_namespace.is_none() {
-                    let ordinal = self
-                        .module_code
-                        .and_then(|layout| layout.deferred_annotations.get_index_of(&annotation))
-                        .ok_or(BodyRefusal::AnnotationSlot)?;
-                    let state = self.load_module_global(
-                        module,
-                        molt_discovery::symtable::CONDITIONAL_ANNOTATIONS,
-                        pos,
-                    )?;
-                    let index = self.int(ordinal as i64);
-                    self.emit_effect(OpKind::SetAdd, [state.name, index], pos);
-                }
+                let class = self
+                    .class_namespace
+                    .as_ref()
+                    .map(|class| class.conditional_annotations);
+                let deferred = self
+                    .annotations
+                    .as_ref()
+                    .and_then(|suite| suite.plan.get(suite.copy?, annotation))
+                    .ok_or(BodyRefusal::AnnotationSlot)?;
+                let Some(ordinal) = deferred.ordinal else {
+                    // Only a class has annotations that always run.
+                    return class.map(drop).ok_or(BodyRefusal::AnnotationSlot);
+                };
+                let state = match class {
+                    Some(key) => self.executed_class_annotations(key, pos)?,
+                    None => self.load_module_global(module, CONDITIONAL_ANNOTATIONS, pos)?,
+                };
+                let index = self.int(ordinal as i64);
+                self.emit_effect(OpKind::SetAdd, [state.name, index], pos);
                 return Ok(());
             }
         };
