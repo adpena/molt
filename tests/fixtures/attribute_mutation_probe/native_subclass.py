@@ -2,9 +2,11 @@
 and layout. Run it against the probe built for the selected CPython."""
 
 import copy
+import contextvars
 import functools
 import gc
 import pickle
+import types
 import weakref
 from collections.abc import Callable
 
@@ -299,3 +301,76 @@ print("base", outcome(lambda: type("Bad", (probe.Final,), {})))
 scaled = Scaled(1.5)
 scaled.own = 2
 print("base", type(scaled) is Scaled, isinstance(scaled, float), vars(scaled))
+
+
+# A C type gives its arguments to the constructor slots of its base. A list has
+# its own C struct. Molt refuses the other two: the runtime makes those values.
+def right_value(make: Callable[[], object], expected: object) -> bool:
+    try:
+        return make() == expected
+    except TypeError:
+        return True
+
+
+class ListedChild(probe.Listed):
+    pass
+
+
+for kind in (probe.Listed, ListedChild):
+    chained = kind("ab")
+    chained.append(3)
+    print("chain", type(chained) is kind, isinstance(chained, list), list(chained))
+    chained.__init__((4,))
+    print("chain", list(chained), len(kind()), outcome(lambda: kind(1)))
+print("chain", right_value(lambda: dict(probe.Mapped({"a": 1}, b=2)), {"a": 1, "b": 2}))
+print("chain", right_value(lambda: float(probe.Measured("1.5")), 1.5))
+
+
+# The constructor slots of a builtin type take the C-API arguments.
+class ListChild(list):
+    pass
+
+
+class NumberOverInt(int):
+    def __new__(cls, value: int):
+        return super().__new__(cls, value + 1)
+
+
+for kind, arguments, keywords in (
+    (bool, (5,), {}),
+    (bytearray, ("a", "utf-8"), {}),
+    (bytes, ((1, 2),), {}),
+    (complex, (1, 2), {}),
+    (contextvars.Context, (), {}),
+    (contextvars.Token, (), {}),
+    (dict, (((1, 2),),), {"a": 3}),
+    (float, ("1.5",), {}),
+    (frozenset, ("a",), {}),
+    (int, ("7",), {"base": 8}),
+    (list, ("ab",), {}),
+    (range, (1, 5, 2), {}),
+    (set, ("a",), {}),
+    (slice, (1, 2), {}),
+    (str, (b"a", "ascii"), {}),
+    (tuple, ("ab",), {}),
+    (type(None), (), {}),
+    (type(NotImplemented), (), {}),
+    (type(...), (), {}),
+    (types.GenericAlias, (list, int), {}),
+    (types.MappingProxyType, ({"a": 1},), {}),
+    (ListChild, ("ab",), {}),
+    (NumberOverInt, (1,), {}),
+    (int, ("x",), {}),
+    (list, (1,), {}),
+    (type(None), (1,), {}),
+):
+    made = outcome(lambda: probe.construct(kind, arguments, keywords))
+    print("slots", kind.__name__, type(made) is kind, outcome(lambda: made == made))
+    if kind is not contextvars.Context:
+        print("slots", made)
+print("slots", probe.construct(contextvars.ContextVar, ("name",)).name)
+print("slots", probe.construct(memoryview, (b"ab",)).tolist())
+print("slots", probe.construct(types.MethodType, (len, "abc"))())
+print("slots", probe.construct(types.ModuleType, ("name", "doc")).__doc__)
+print("slots", probe.construct(staticmethod, (len,)).__func__ is len)
+print("slots", probe.construct(classmethod, (len,)).__func__ is len)

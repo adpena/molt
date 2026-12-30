@@ -13,6 +13,9 @@ determinism = "deterministic"
 python_exports = [
     "attribute_mutation_probe._native.Final",
     "attribute_mutation_probe._native.Joined",
+    "attribute_mutation_probe._native.Listed",
+    "attribute_mutation_probe._native.Mapped",
+    "attribute_mutation_probe._native.Measured",
     "attribute_mutation_probe._native.Meta",
     "attribute_mutation_probe._native.Number",
     "attribute_mutation_probe._native.Plain",
@@ -20,6 +23,7 @@ python_exports = [
     "attribute_mutation_probe._native.Scaled",
     "attribute_mutation_probe._native.Vector",
     "attribute_mutation_probe._native.WithMeta",
+    "attribute_mutation_probe._native.construct",
     "attribute_mutation_probe._native.field_intact",
     "attribute_mutation_probe._native.fill_field",
     "attribute_mutation_probe._native.managed_type",

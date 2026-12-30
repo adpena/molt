@@ -258,6 +258,71 @@ static PyTypeObject Scaled_Type = {
     .tp_new = scaled_new,
 };
 
+/* Subtypes whose constructors chain to the slots of the base: a container, a
+ * mapping and a scalar. */
+static PyObject *listed_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    return PyList_Type.tp_new(type, args, kwargs);
+}
+
+static int listed_init(PyObject *self, PyObject *args, PyObject *kwargs) {
+    return PyList_Type.tp_init(self, args, kwargs);
+}
+
+static PyTypeObject Listed_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.Listed",
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = listed_new,
+    .tp_init = listed_init,
+};
+
+static PyObject *mapped_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    return PyDict_Type.tp_new(type, args, kwargs);
+}
+
+static int mapped_init(PyObject *self, PyObject *args, PyObject *kwargs) {
+    return PyDict_Type.tp_init(self, args, kwargs);
+}
+
+static PyTypeObject Mapped_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.Mapped",
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = mapped_new,
+    .tp_init = mapped_init,
+};
+
+static PyObject *measured_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    return PyFloat_Type.tp_new(type, args, kwargs);
+}
+
+static int measured_init(PyObject *self, PyObject *args, PyObject *kwargs) {
+    return PyFloat_Type.tp_init(self, args, kwargs);
+}
+
+static PyTypeObject Measured_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "attribute_mutation_probe._native.Measured",
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = measured_new,
+    .tp_init = measured_init,
+};
+
+/* Make an instance by the constructor slots of a type, as such a subtype does. */
+static PyObject *construct(PyObject *module, PyObject *operands) {
+    PyTypeObject *type;
+    PyObject *args, *kwargs = NULL;
+    if (!PyArg_ParseTuple(operands, "O!O!|O!", &PyType_Type, &type, &PyTuple_Type, &args,
+                          &PyDict_Type, &kwargs)) {
+        return NULL;
+    }
+    PyObject *self = type->tp_new(type, args, kwargs);
+    if (self && PyObject_TypeCheck(self, type) && type->tp_init(self, args, kwargs) < 0) {
+        Py_CLEAR(self);
+    }
+    return self;
+}
+
 /* A heap type whose instances keep `__dict__` before the head. */
 static int managed_traverse(PyObject *self, visitproc visit, void *arg) {
     Py_VISIT(Py_TYPE(self));
@@ -397,6 +462,7 @@ static PyMethodDef methods[] = {
     {"watch_stop", watch_stop, METH_O, NULL},
     {"slot_type", slot_type, METH_NOARGS, NULL},
     {"managed_type", managed_type, METH_NOARGS, NULL},
+    {"construct", construct, METH_VARARGS, NULL},
     {"widen", widen, METH_O, NULL},
     {"fill_field", fill_field, METH_O, NULL},
     {"field_intact", field_intact, METH_O, NULL},
@@ -416,13 +482,16 @@ PyMODINIT_FUNC PyInit__native(void) {
     Meta_Type.tp_base = &PyType_Type;
     Final_Type.tp_base = &PyDict_Type;
     Scaled_Type.tp_base = &PyFloat_Type;
+    Listed_Type.tp_base = &PyList_Type;
+    Mapped_Type.tp_base = &PyDict_Type;
+    Measured_Type.tp_base = &PyFloat_Type;
     if (PyType_Ready(&Meta_Type) < 0) return NULL;
     Py_SET_TYPE(&WithMeta_Type, &Meta_Type);
     PyObject *module = PyModule_Create(&definition);
     if (!module) return NULL;
     PyTypeObject *types[] = {&Probe_Type, &Plain_Type, &Number_Type, &Joined_Type,
                              &Vector_Type, &Meta_Type, &WithMeta_Type, &Final_Type,
-                             &Scaled_Type};
+                             &Scaled_Type, &Listed_Type, &Mapped_Type, &Measured_Type};
     for (size_t index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
         if (PyModule_AddType(module, types[index]) < 0) {
             Py_DECREF(module);
