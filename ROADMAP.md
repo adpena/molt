@@ -69,10 +69,14 @@ owns the current work and evidence.
   now controls when the solver assembles exact names.
   [Caller-specific results](docs/design/discovery_value_flow.md#caller-specific-results-hf-1445)
   preserve the selected provider through copies and one-field formats.
+  [Copy cycle discovery](docs/design/discovery_value_flow.md#copy-cycles-in-a-region-hf-1445)
+  now checks endpoint order before building a region graph. Measure
+  the cost through the product entry point when it consumes these facts.
   [Ordered tuple assignment](docs/design/discovery_value_flow.md#ordered-tuple-assignment-hf-1445)
-  now preserves immutable positions and starred middles. Prove which
-  writes reach mutable sequences and resolve the order-dependent miss
-  on aliased lists. Extend caller results through helpers and captures.
+  preserves immutable positions and starred middles. Prove which
+  [mutable writes](docs/design/discovery_value_flow.md#mutable-reads-between-writes-hf-1445)
+  reach each read. Unpacking between stores can miss the prior value
+  in both work orders. Extend caller results through helpers and captures.
   Reject extra providers while retaining imports and other effects
   from calls whose results go unused.
   [Indexed global writes](docs/design/discovery_value_flow.md#indexed-global-writes-hf-1445)

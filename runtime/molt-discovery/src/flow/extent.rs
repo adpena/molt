@@ -640,12 +640,66 @@ impl Extent {
     }
 }
 
+/// A region, frame and source node accompany each operation until we
+/// split the sorted rows into the extent's columns.
+type PendingOp = (u32, u32, NodeId, Op);
+
+impl Extent {
+    /// Index the sorted regions and find their copy cycles in the same scan.
+    fn index_regions(&mut self, count: u32, ops: &[PendingOp]) {
+        // A value can participate in several regions. One-based stamps
+        // distinguish their edges without clearing the column each time.
+        #[derive(Clone, Copy, Default)]
+        struct LastCopy {
+            read: u32,
+            written: u32,
+        }
+
+        let mut last = vec![LastCopy::default(); self.values as usize];
+        self.regions = Vec::with_capacity(count as usize + 1);
+        self.regions.push(0);
+        let mut at = 0;
+        for region in 0..count {
+            let start = at;
+            let stamp = region + 1;
+            let mut possible = false;
+            while at < ops.len() && ops[at].0 == region {
+                if let Op::Copy { src, dst } = ops[at].3 {
+                    // On the last edge of any nontrivial cycle the source
+                    // has already been written and the destination read.
+                    let (src, dst) = (src as usize, dst as usize);
+                    possible |= last[src].written == stamp && last[dst].read == stamp;
+                    last[src].read = stamp;
+                    last[dst].written = stamp;
+                }
+                at += 1;
+            }
+            self.regions.push(at as u32);
+            if possible {
+                // Confirm the candidate with every edge in source order
+                // so the solver gets the same merge representatives.
+                let edges = ops[start..at].iter().filter_map(|row| match row.3 {
+                    Op::Copy { src, dst } => Some((src, dst)),
+                    _ => None,
+                });
+                let graph = petgraph::graphmap::DiGraphMap::<u32, ()>::from_edges(edges);
+                petgraph::algo::TarjanScc::new().run(&graph, |component| {
+                    for &value in &component[1..] {
+                        self.cycles.push((component[0], value));
+                    }
+                });
+            }
+        }
+        debug_assert_eq!(at, ops.len());
+    }
+}
+
 struct Builder<'a> {
     tree: &'a Tree,
     scopes: &'a ScopeTree,
     names: &'a mut Names,
     out: Extent,
-    ops: Vec<(u32, u32, NodeId, Op)>,
+    ops: Vec<PendingOp>,
     frame: u32,
     /// The region that evaluates the annotations of the module or class.
     annotations: u32,
@@ -713,27 +767,7 @@ pub(super) fn build(source: &ProgramSource, names: &mut Names) -> Extent {
 impl<'a> Builder<'a> {
     fn finish(mut self) -> Extent {
         self.ops.sort_by_key(|row| row.0);
-        self.out.regions = Vec::with_capacity(self.region_count as usize + 1);
-        let mut at = 0;
-        for region in 0..=self.region_count {
-            while at < self.ops.len() && self.ops[at].0 < region {
-                at += 1;
-            }
-            self.out.regions.push(at as u32);
-        }
-        for pair in self.out.regions.windows(2) {
-            let mut graph = petgraph::graphmap::DiGraphMap::<u32, ()>::new();
-            for (_, _, _, op) in &self.ops[pair[0] as usize..pair[1] as usize] {
-                if let Op::Copy { src, dst } = *op {
-                    graph.add_edge(src, dst, ());
-                }
-            }
-            for component in petgraph::algo::tarjan_scc(&graph) {
-                for &value in &component[1..] {
-                    self.out.cycles.push((component[0], value));
-                }
-            }
-        }
+        self.out.index_regions(self.region_count, &self.ops);
         for frame in &mut self.out.frames {
             frame.locals = self
                 .locals
@@ -2515,5 +2549,65 @@ impl<'a> Builder<'a> {
     fn display(&mut self, kind: &str, elements: &[NodeId]) -> u32 {
         let parts = self.expressions(elements.iter().copied());
         self.container(kind, &parts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_cycles_require_mutual_reachability_within_one_region() {
+        // Exhaust every ordering of four edges on three values, including
+        // duplicate edges, self loops and candidates that are acyclic.
+        for mut code in 0..9_u32.pow(4) {
+            let mut ops = Vec::new();
+            let mut reaches = [1_u8, 2, 4];
+            for _ in 0..4 {
+                let (src, dst) = (code % 3, code / 3 % 3);
+                code /= 9;
+                reaches[src as usize] |= 1 << dst;
+                ops.push((1, 0, Tree::ROOT, Op::Copy { src, dst }));
+            }
+            for k in 0..3 {
+                for i in 0..3 {
+                    if reaches[i] & (1 << k) != 0 {
+                        reaches[i] |= reaches[k];
+                    }
+                }
+            }
+            let mut extent = Extent {
+                values: 3,
+                ..Extent::default()
+            };
+            extent.index_regions(3, &ops);
+            assert_eq!(extent.regions, [0, 0, 4, 4]);
+            let mut merged = [0, 1, 2];
+            for &(a, b) in &extent.cycles {
+                assert_ne!(a, b);
+                merged[b as usize] = a as usize;
+            }
+            for i in 0..3 {
+                for j in 0..3 {
+                    let mutual = reaches[i] & (1 << j) != 0 && reaches[j] & (1 << i) != 0;
+                    assert_eq!(merged[i] == merged[j], mutual, "{ops:?}");
+                }
+            }
+        }
+
+        // Opposite copies in distinct regions do not form a cycle.
+        let mut extent = Extent {
+            values: 2,
+            ..Extent::default()
+        };
+        extent.index_regions(
+            4,
+            &[
+                (0, 0, Tree::ROOT, Op::Copy { src: 0, dst: 1 }),
+                (2, 0, Tree::ROOT, Op::Copy { src: 1, dst: 0 }),
+            ],
+        );
+        assert_eq!(extent.regions, [0, 1, 1, 2, 2]);
+        assert!(extent.cycles.is_empty());
     }
 }

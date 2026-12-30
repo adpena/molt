@@ -2195,6 +2195,98 @@ eight pairs used more peak allocation. This change buys precision.
 The operation, constraint and site widths stayed at 28, 32 and 16
 bytes. The extra local values still require storage.
 
+### Mutable reads between writes (HF-1445)
+
+A second matrix compared 96 programs against CPython 3.15.2 in both
+work orders. It varied the stored and selected index, the assigned
+name, aliases, ordinary indexing and unpacking before, between and
+after stores. All 192 observations included extra providers and
+reported an unresolved target. Thirty-two also missed the required
+provider and its import effect. A read between two writes to the
+same position lost the prior provider in all 16 observations of
+that position across both orders.
+
+In 24 traced executions every store reached the allocation's cell.
+All eight index reads and six unpacks used the aggregate cell. Ten
+unpacks projected just the initial operands because the receiver
+was already open. Neither source distinguishes the value at a
+particular program point. In particular, a later store can pollute
+an earlier index read.
+
+Any precise rule needs the producer at operand evaluation, including
+when a later argument rebinds a fast local. The operation stream
+alone omits some handler boundaries and name deletions. Preserve
+those cuts, check releases and reentrancy, and test opaque calls
+with and without mutation before claiming exact positions. No list
+semantics changed in the cycle work.
+
+### Copy cycles in a region (HF-1445)
+
+A copy reads one local value and writes another. Consider the last
+edge of any directed cycle through at least two different values.
+Its source already has an incoming edge and its destination already
+has an outgoing edge. If no copy meets both conditions, the region
+cannot merge any values. A singleton with a self loop needs no
+merge either. Meeting the test is insufficient to infer a cycle.
+
+Check those two facts while indexing the sorted operations. Each
+local value has a pair of 32-bit stamps for the last region that
+read and wrote it. Zero means unseen. The one-based region number
+distinguishes adjacent and empty regions. No clearing pass or extra
+edge vector is required. If an edge qualifies, replay the entire
+borrowed region in its original order through petgraph 0.6.5
+`DiGraphMap` and `TarjanScc::run`. Only the resulting components
+authorize merges. Retaining the order preserves representatives.
+The online solver still owns cycles created by later loads and calls.
+
+The stamp table lives only during region indexing. It takes eight
+bytes per local value independent of repeated copies. The two
+largest tables requested 80,752 and 217,000 bytes. Building the
+remaining graphs has expected linear cost. The dependency still
+uses recursive search on candidates, so a long chain can exhaust
+the stack even when no cycle is ultimately found.
+
+On the shared arm64 host, 49 of 40,263 nonempty copy graphs on
+functools and 87 of 54,744 on SQLGlot needed adjacency. The original
+search emitted 55 and 95 merge pairs. Four rotations of the same
+source builds compared the alternatives. Every variant had to
+match all offsets and ordered merges. Mean milliseconds for region
+indexing and cycle discovery in the dev-fast probe were
+
+| Driver | Original | Replay to clear roles | Buffer copy pairs | Region stamps |
+| --- | ---: | ---: | ---: | ---: |
+| functools | 115.50 | 2.55 | 2.35 | 1.56 |
+| SQLGlot | 155.84 | 3.56 | 3.29 | 2.23 |
+
+This probe excludes sorting and final scratch destruction. Buffering
+every copy duplicates space for repeated assignments. Replaying
+regions to clear byte flags adds another scan. The stamp design
+uses the existing operation storage and visits only candidate
+regions twice.
+
+The final implementation ran beside the old algorithm on the same
+sorted inputs. All 183,309 region intervals and 150 ordered merge
+pairs agreed in each work order. The separate full fingerprints,
+per-module fingerprints, constraint counts and delivery counts also
+matched the preceding revision. A test checks all 6,561 streams of
+four edges on three values against transitive closure.
+
+The table below measures separate processes running the full
+`value_flow` discovery example on that host. Four pairs per driver
+cover both work orders and reverse which executable runs first.
+
+| Driver | Median before | Median after | Maximum live allocation, both |
+| --- | ---: | ---: | ---: |
+| functools | 3.003 s | 2.882 s | 644.14 MiB |
+| SQLGlot | 4.350 s | 4.274 s | 832.33 MiB |
+
+Seven of eight pairs finished sooner. All eight matched peak bytes
+exactly after allocating the region boundaries at their known length.
+A separate repeated-assignment control with 65,536 copies peaked at
+62,522,219 bytes for each executable. The times are host observations
+of one compiler stage. Product compile time and the Rust switch
+require separate qualification.
+
 ## Call operands and provider demand (HF-981, 2026-12-27)
 
 Construct one ordered argument run for all callees. Fixed-size sequence
