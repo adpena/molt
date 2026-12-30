@@ -231,6 +231,32 @@ pub(crate) fn default_buffer_size(py: &PyToken<'_>) -> i64 {
     }
 }
 
+/// The buffer that `open` and the standard streams take without a size. It
+/// follows the block size of the file (`FileIO._blksize`).
+fn file_buffer_size(py: &PyToken<'_>, block: Option<i64>) -> i64 {
+    let default = default_buffer_size(py);
+    match block.filter(|&block| block > 1) {
+        None => default,
+        Some(block) if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) => {
+            block.min(8 * 1024 * 1024).max(default)
+        }
+        Some(block) => block,
+    }
+}
+
+/// `st_blksize`, on the systems that have it.
+fn block_size(metadata: &std::fs::Metadata) -> Option<i64> {
+    #[cfg(unix)]
+    {
+        i64::try_from(std::os::unix::fs::MetadataExt::blksize(metadata)).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
 pub(crate) struct IoRuntimeState {
     pub(crate) sys_stdin_handle_bits: AtomicU64,
     pub(crate) sys_stdout_handle_bits: AtomicU64,

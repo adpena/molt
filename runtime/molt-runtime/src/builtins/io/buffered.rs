@@ -625,16 +625,8 @@ pub(super) unsafe fn initialize(
     // One existing Vec owns buffered bytes in both raw dispatches. Callback
     // views borrow only while the local pending-buffer owner is alive.
     let mut buffer = Vec::new();
-    if (readable || callback) && buffer.try_reserve_exact(size as usize).is_err() {
-        return raise_exception(
-            py,
-            BuiltinExc::MemoryError,
-            if readable {
-                "cannot allocate buffered reader storage"
-            } else {
-                "cannot allocate buffered writer storage"
-            },
-        );
+    if buffer.try_reserve_exact(size as usize).is_err() {
+        return super::buffer::no_memory(py);
     }
     let (closefd, owns_fd) = if callback {
         (false, false)

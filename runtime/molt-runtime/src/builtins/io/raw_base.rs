@@ -61,6 +61,12 @@ pub(crate) extern "C" fn raw_io_base_read(__context: u64, self_bits: u64, size_b
         if size < 0 {
             return call(py, self_bits, crate::NameId::Readall, None);
         }
+        // From 3.15 the bytearray holds a `bytes`, which has its own limit.
+        if crate::object::ops_sys::runtime_target_at_least(py, 3, 15)
+            && let Err(error) = super::buffer::require_size(py, size as usize)
+        {
+            return error;
+        }
         let pointer = crate::object::builders::alloc_bytearray_with_len(py, size as usize);
         if pointer.is_null() {
             return MoltObject::none().bits();

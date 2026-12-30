@@ -107,7 +107,8 @@ pub(crate) fn molt_file_read_attached_body(
                 return new_bytes(_py, &[]);
             }
             match buffered_read_bytes(_py, handle, backend, size) {
-                Ok((bytes, _)) => new_bytes(_py, &bytes),
+                Ok(Some(bytes)) => new_bytes(_py, &bytes),
+                Ok(None) => MoltObject::none().bits(),
                 Err(error) => error,
             }
         }
@@ -166,7 +167,8 @@ pub(crate) fn molt_file_read1_attached_body(
                 return new_bytes(_py, &[]);
             }
             match file_read1_bytes(_py, handle, backend, size) {
-                Ok((bytes, _)) => new_bytes(_py, &bytes),
+                Ok(Some(bytes)) => new_bytes(_py, &bytes),
+                Ok(None) => MoltObject::none().bits(),
                 Err(error) => error,
             }
         }
@@ -221,7 +223,8 @@ pub(crate) fn molt_file_readall_attached_body(_py: &crate::PyToken<'_>, handle_b
                 return closed::refuse(_py, ptr, crate::NameId::Readall);
             };
             match buffered_read_bytes(_py, handle, backend, None) {
-                Ok((bytes, _)) => new_bytes(_py, &bytes),
+                Ok(Some(bytes)) => new_bytes(_py, &bytes),
+                Ok(None) => MoltObject::none().bits(),
                 Err(error) => error,
             }
         }

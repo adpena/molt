@@ -23,18 +23,47 @@ fn bytes(py: &PyToken<'_>, data: &[u8]) -> u64 {
     }
 }
 
-fn reserve(py: &PyToken<'_>, data: &mut Vec<u8>, additional: usize) -> Result<(), u64> {
-    data.try_reserve(additional).map_err(|_| {
-        raise_exception(
-            py,
-            BuiltinExc::MemoryError,
-            "cannot allocate buffered reader storage",
-        )
-    })
-}
-
 unsafe fn advance_raw(pointer: *mut u8, count: usize) {
     super::buffer::raw_moved(unsafe { &mut *file_handle_ptr(pointer) }, count);
+}
+
+/// Whether a read of `raw` uses its storage, and not a method of a program.
+unsafe fn reads_storage(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> bool {
+    let implicit = unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 }
+        && raw == MoltObject::from_ptr(pointer).bits();
+    implicit
+        || !buffered::raw_callbacks(
+            py,
+            builtin_classes(py).buffered_reader,
+            raw,
+            &[crate::NameId::Readinto],
+        )
+}
+
+/// The size of one raw read of `size` bytes past the buffer. The method of a
+/// program sees the size, so it gets all of it.
+unsafe fn direct_size(
+    py: &PyToken<'_>,
+    pointer: *mut u8,
+    raw: u64,
+    size: usize,
+    once: bool,
+) -> Result<usize, u64> {
+    if size <= super::buffer::READ_STEP || !unsafe { reads_storage(py, pointer, raw) } {
+        return Ok(size);
+    }
+    let handle = unsafe { &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap()) };
+    if file_handle_is_closed(handle) {
+        // The read itself refuses it.
+        return Ok(0);
+    }
+    let state = file_handle_physical_state(py, handle)?.clone();
+    let mut backend = state.backend.lock().unwrap();
+    let memory = unsafe { memory_backend_bits(handle) };
+    match backend.as_mut() {
+        Some(backend) => unsafe { super::buffer::readable_size(py, memory, backend, size, once) },
+        None => Ok(0),
+    }
 }
 
 /// No Rust reference to the destination or to the file payload spans Python.
@@ -47,16 +76,7 @@ unsafe fn raw_read<T: ?Sized>(
     destination: *mut u8,
     length: usize,
 ) -> Result<RawRead, u64> {
-    let implicit = unsafe { (*file_handle_ptr(pointer)).buffer_bits == 0 }
-        && raw == MoltObject::from_ptr(pointer).bits();
-    if implicit
-        || !buffered::raw_callbacks(
-            py,
-            builtin_classes(py).buffered_reader,
-            raw,
-            &[crate::NameId::Readinto],
-        )
-    {
+    if unsafe { reads_storage(py, pointer, raw) } {
         let (state, memory) = unsafe {
             let handle = &*file_handle_ptr(obj_from_bits(raw).as_ptr().unwrap());
             file_handle_require_attached(py, handle)?;
@@ -193,16 +213,16 @@ unsafe fn fill(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> Result<RawRead, 
             size,
         )
     };
+    let start = data.len();
     let mut buffer = FillBuffer {
         pointer,
         data,
         position,
     };
-    let start = buffer.data.len();
-    reserve(py, &mut buffer.data, size - start)?;
-    buffer.data.resize(size, 0);
+    let size = unsafe { direct_size(py, pointer, raw, size - start, false) }?;
+    super::buffer::extend_room(py, &mut buffer.data, size)?;
     let destination = unsafe { buffer.data.as_mut_ptr().add(start) };
-    let result = unsafe { raw_read(py, pointer, raw, &buffer, destination, size - start) };
+    let result = unsafe { raw_read(py, pointer, raw, &buffer, destination, size) };
     match result {
         Ok(RawRead::Count(count)) => {
             buffer.data.truncate(start + count);
@@ -227,8 +247,8 @@ unsafe fn consume(
 ) -> Result<usize, u64> {
     let handle = unsafe { &mut *file_handle_ptr(pointer) };
     let count = unread_bytes(handle).min(limit);
-    reserve(py, output, count)?;
-    output.extend_from_slice(&handle.read_buf[handle.read_pos..handle.read_pos + count]);
+    let unread = &handle.read_buf[handle.read_pos..handle.read_pos + count];
+    super::buffer::append(py, output, unread)?;
     handle.read_pos += count;
     Ok(count)
 }
@@ -305,10 +325,9 @@ unsafe fn read_all(py: &PyToken<'_>, pointer: *mut u8, raw: u64) -> u64 {
         if readall.is_some() && output.is_empty() {
             return result.into_bits();
         }
-        if let Err(error) = reserve(py, &mut output, data.len()) {
+        if let Err(error) = super::buffer::append(py, &mut output, data) {
             return error;
         }
-        output.extend_from_slice(data);
         if readall.is_some() || data.is_empty() {
             return bytes(py, &output);
         }
@@ -391,6 +410,9 @@ pub(super) unsafe fn read(
         }
         return result;
     }
+    if let Err(error) = super::buffer::require_size(py, length) {
+        return error;
+    }
     if let Err(error) = unsafe { buffered::prepare(py, pointer, &[crate::NameId::Readinto], false) }
     {
         return error;
@@ -420,20 +442,22 @@ pub(super) unsafe fn read(
             remaining / buffer_size * buffer_size
         };
         let result = if direct != 0 {
-            if let Err(error) = reserve(py, &mut output, direct) {
-                return error;
+            let room = unsafe { direct_size(py, pointer, raw.bits(), direct, once) }
+                .and_then(|size| super::buffer::read_room(py, size));
+            let mut part = match room {
+                Ok(room) => room,
+                Err(error) => return error,
+            };
+            let (destination, size) = (part.as_mut_ptr(), part.len());
+            let result = unsafe { raw_read(py, pointer, raw.bits(), &part, destination, size) };
+            if let Ok(RawRead::Count(count)) = result {
+                part.truncate(count);
+                if output.is_empty() {
+                    output = part;
+                } else if let Err(error) = super::buffer::append(py, &mut output, &part) {
+                    return error;
+                }
             }
-            let start = output.len();
-            output.resize(start + direct, 0);
-            let destination = unsafe { output.as_mut_ptr().add(start) };
-            let result = unsafe { raw_read(py, pointer, raw.bits(), &output, destination, direct) };
-            output.truncate(
-                start
-                    + match result {
-                        Ok(RawRead::Count(count)) => count,
-                        _ => 0,
-                    },
-            );
             result
         } else {
             let result = unsafe { fill(py, pointer, raw.bits()) };

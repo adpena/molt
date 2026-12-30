@@ -449,6 +449,8 @@ struct Opened<'a> {
     writeback: Option<VfsWritebackEntry>,
     /// The caller gave the descriptor, so a failed open leaves it open.
     of_caller: bool,
+    /// The block size of a file of the host.
+    block: Option<i64>,
 }
 
 impl Opened<'_> {
@@ -474,7 +476,8 @@ impl Opened<'_> {
     }
 
     /// CPython has no stream of a directory.
-    fn refuse_directory(&self, py: &PyToken<'_>, file: u64) -> Result<(), u64> {
+    /// The one `fstat` of an open also tells the block size.
+    fn inspect(&mut self, py: &PyToken<'_>, file: u64) -> Result<(), u64> {
         let metadata = match self.state.backend.lock().unwrap().as_ref() {
             Some(MoltFileBackend::File(file)) => file.metadata(),
             _ => return Ok(()),
@@ -486,7 +489,10 @@ impl Opened<'_> {
             }
             // A file system can fail `fstat` for other reasons (bpo-25717).
             Err(error) if error.errno == libc::EBADF => Err(error.raise_errno(py, None)),
-            _ => Ok(()),
+            metadata => {
+                self.block = metadata.ok().as_ref().and_then(super::block_size);
+                Ok(())
+            }
         }
     }
 
@@ -623,6 +629,7 @@ fn open_mounted<'a>(
         memory: Some(unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), memory) }),
         writeback: access.writable.then_some((backend, path)),
         of_caller: false,
+        block: None,
     })
 }
 
@@ -683,7 +690,7 @@ fn open_resource<'a>(
             })?
         }
     };
-    let opened = Opened {
+    let mut opened = Opened {
         state: Arc::new(MoltFileState {
             backend: Mutex::new(Some(MoltFileBackend::File(host))),
             #[cfg(windows)]
@@ -694,8 +701,9 @@ fn open_resource<'a>(
         memory: None,
         writeback: None,
         of_caller,
+        block: None,
     };
-    if let Err(error) = opened.refuse_directory(py, file) {
+    if let Err(error) = opened.inspect(py, file) {
         opened.disown();
         return Err(error);
     }
@@ -844,7 +852,7 @@ fn open_impl(py: &PyToken<'_>, call: OpenCall) -> Result<u64, u64> {
         _ => StreamClass::BufferedReader,
     };
     let buffer_size = if buffering < 0 || line_buffering {
-        default_buffer_size(py)
+        super::file_buffer_size(py, opened.block)
     } else {
         i64::from(buffering)
     };
@@ -1035,6 +1043,7 @@ fn alloc_stdio_handle(
     };
     // `create_stdio` of Python/pylifecycle.c. Only Windows translates line ends.
     let line_buffering = fd == 2 || stdio_isatty(fd);
+    let block = file.metadata().ok().as_ref().and_then(super::block_size);
     let newline = if cfg!(windows) {
         Newline::Universal
     } else {
@@ -1066,7 +1075,7 @@ fn alloc_stdio_handle(
             writable,
             false, // closefd: closing a standard stream never closes its fd
             !borrows_host_fd,
-            default_buffer_size(_py),
+            super::file_buffer_size(_py, block),
             MoltObject::from_ptr(name).bits(),
             mode.to_owned(),
             0,

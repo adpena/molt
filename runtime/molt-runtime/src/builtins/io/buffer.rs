@@ -98,8 +98,11 @@ pub(super) unsafe fn fill_read_buffer(
     backend: &mut MoltFileBackend,
 ) -> Result<usize, u64> {
     debug_assert_eq!(unread_bytes(handle), 0);
+    let memory = unsafe { memory_backend_bits(handle) };
+    let size = handle.buffer_size.max(1) as usize;
+    let size = unsafe { readable_size(py, memory, backend, size, false) }?;
     let mut buffer = std::mem::take(&mut handle.read_buf);
-    buffer.resize(handle.buffer_size.max(1) as usize, 0);
+    extend_room(py, &mut buffer, size)?;
     let count = unsafe { raw_read_bytes(py, handle, backend, buffer.as_mut_ptr(), buffer.len()) };
     buffer.truncate(*count.as_ref().unwrap_or(&0));
     handle.read_buf = buffer;
@@ -145,38 +148,101 @@ pub(super) unsafe fn backend_read_bytes(
     }
 }
 
+/// What a regular file holds after its position.
 pub(super) fn file_remaining_bytes_hint(file: &mut std::fs::File) -> Option<usize> {
+    let metadata = file.metadata().ok().filter(std::fs::Metadata::is_file)?;
     let pos = file.stream_position().ok()?;
-    let len = file.metadata().ok()?.len();
-    usize::try_from(len.saturating_sub(pos)).ok()
+    usize::try_from(metadata.len().saturating_sub(pos)).ok()
 }
 
-pub(super) unsafe fn buffered_read_reserve_hint(
-    _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
-    backend: &mut MoltFileBackend,
-    size: Option<usize>,
-) -> Option<usize> {
-    unsafe {
-        if let Some(size) = size {
-            return Some(size.saturating_add(unread_bytes(handle)));
-        }
-        let unread = unread_bytes(handle);
-        match backend {
-            MoltFileBackend::File(file) => {
-                file_remaining_bytes_hint(file).map(|n| n.saturating_add(unread))
-            }
-            MoltFileBackend::Memory(mem) => {
-                memory_backend_bytes_from_bits(_py, memory_backend_bits(handle))
-                    .ok()
-                    .map(|data| {
-                        let length = mem.content(data).len();
-                        length.saturating_sub(mem.pos).saturating_add(unread)
-                    })
-            }
-            MoltFileBackend::Text(_) => None,
-        }
+/// What a read may ask the allocator for on the word of its caller alone.
+pub(super) const READ_STEP: usize = 1 << 17;
+
+pub(super) fn no_memory(py: &PyToken<'_>) -> u64 {
+    crate::builtins::exceptions::record_memory_error_without_allocation(py);
+    MoltObject::none().bits()
+}
+
+/// CPython makes the `bytes` of its answer before it reads. So a size that no
+/// object can have is an error, also when the stream holds less.
+pub(super) fn require_size(py: &PyToken<'_>, size: usize) -> Result<(), u64> {
+    // `PyBytesObject` holds four words and the final NUL beside the bytes.
+    const LARGEST: usize = isize::MAX as usize - 4 * size_of::<usize>() - 1;
+    // No process of a supported target has more addresses.
+    const ADDRESS_BITS: u32 = 48;
+    if size > LARGEST {
+        let message = "byte string is too large";
+        return Err(raise_exception(py, BuiltinExc::OverflowError, message));
     }
+    if (size as u64) >> ADDRESS_BITS != 0 {
+        return Err(no_memory(py));
+    }
+    Ok(())
+}
+
+/// Room for one read. The allocator gives fresh pages for a large size, and
+/// they are zero already, so nothing here writes to them.
+pub(super) fn read_room(py: &PyToken<'_>, size: usize) -> Result<Vec<u8>, u64> {
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<u8>(size).map_err(|_| no_memory(py))?;
+    let room = unsafe { std::alloc::alloc_zeroed(layout) };
+    if room.is_null() {
+        return Err(no_memory(py));
+    }
+    Ok(unsafe { Vec::from_raw_parts(room, size, size) })
+}
+
+/// Room for `size` bytes after `data`. A large room is always a new one, because
+/// a second use of old room would have to fill it with zeros. An error leaves
+/// `data` as it was.
+pub(super) fn extend_room(py: &PyToken<'_>, data: &mut Vec<u8>, size: usize) -> Result<(), u64> {
+    let start = data.len();
+    let whole = start.checked_add(size).ok_or_else(|| no_memory(py))?;
+    if size > READ_STEP {
+        let mut room = read_room(py, whole)?;
+        room[..start].copy_from_slice(data);
+        *data = room;
+        return Ok(());
+    }
+    data.try_reserve(size).map_err(|_| no_memory(py))?;
+    data.resize(whole, 0);
+    Ok(())
+}
+
+/// Add bytes to the answer of a read.
+pub(super) fn append(py: &PyToken<'_>, output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), u64> {
+    output.try_reserve(bytes.len()).map_err(|_| no_memory(py))?;
+    output.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// How many bytes one read of `size` can get. A file or a memory with an end
+/// answers itself. A pipe or a device does not know: a read that repeats takes
+/// one step, and a read that is the `whole` operation has to offer it all.
+pub(super) unsafe fn readable_size(
+    py: &PyToken<'_>,
+    memory: u64,
+    backend: &mut MoltFileBackend,
+    size: usize,
+    whole: bool,
+) -> Result<usize, u64> {
+    let rest = match backend {
+        MoltFileBackend::Memory(cursor) => {
+            let content = cursor.content(unsafe { memory_backend_bytes_from_bits(py, memory) }?);
+            return Ok(size.min(content.len().saturating_sub(cursor.pos)));
+        }
+        _ if size <= READ_STEP => return Ok(size),
+        MoltFileBackend::File(file) => file_remaining_bytes_hint(file),
+        MoltFileBackend::Text(_) => None,
+    };
+    Ok(match rest {
+        // The file can grow, and some files of the system claim to be empty.
+        Some(rest) => size.min(rest.max(READ_STEP)),
+        None if whole => size,
+        None => READ_STEP,
+    })
 }
 
 /// Preserve native errno until the consuming IO operation chooses its Clinic
@@ -594,114 +660,100 @@ pub(super) unsafe fn flush_write_buffer(
     }
 }
 
-pub(super) unsafe fn buffered_read_bytes(
-    _py: &PyToken<'_>,
+/// The answer of a read; `None` is a raw file that has no data now.
+pub(super) type ReadAnswer = Result<Option<Vec<u8>>, u64>;
+
+/// `readall` of the file, after the bytes that the stream already holds.
+fn read_to_end(py: &PyToken<'_>, file: &mut std::fs::File, mut output: Vec<u8>) -> ReadAnswer {
+    match file.read_to_end(&mut output) {
+        Ok(_) => Ok(Some(output)),
+        Err(error) if error.kind() == ErrorKind::OutOfMemory => Err(no_memory(py)),
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+            Ok((!output.is_empty()).then_some(output))
+        }
+        Err(error) => Err(BackendReadError::Io(error).raise(py)),
+    }
+}
+
+/// `read` of a stream without a buffer, a `FileIO` or a `BytesIO`: one read.
+unsafe fn unbuffered_read_bytes(
+    py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
     size: Option<usize>,
-) -> Result<(Vec<u8>, bool), u64> {
-    unsafe {
-        if !handle.write_buf.is_empty() {
-            flush_write_buffer(_py, handle, backend)?;
-        }
-        if size.is_none() {
-            let unread = unread_bytes(handle);
-            if let MoltFileBackend::File(file) = backend {
-                let reserve = file_remaining_bytes_hint(file)
-                    .unwrap_or(0)
-                    .saturating_add(unread);
-                let mut out = Vec::with_capacity(reserve);
-                if unread > 0 {
-                    let start = handle.read_pos;
-                    out.extend_from_slice(&handle.read_buf[start..]);
-                    clear_read_buffer(handle);
-                }
-                rewind_read_buffer(_py, handle, backend)?;
-                let MoltFileBackend::File(file) = backend else {
-                    unreachable!("the storage of an open stream does not change");
-                };
-                // CPython calls `raw.readall()` here, and does not count it.
-                match file.read_to_end(&mut out) {
-                    Ok(_) => return Ok((out, true)),
-                    Err(error) => return Err(BackendReadError::Io(error).raise(_py)),
-                }
+) -> ReadAnswer {
+    let memory = unsafe { memory_backend_bits(handle) };
+    let size = match (&mut *backend, size) {
+        (MoltFileBackend::File(file), None) => return read_to_end(py, file, Vec::new()),
+        (MoltFileBackend::File(_), Some(size)) => {
+            // `_PY_READ_MAX`: the most that one system call takes there.
+            if cfg!(any(windows, target_vendor = "apple")) {
+                size.min(i32::MAX as usize)
+            } else {
+                require_size(py, size)?;
+                size
             }
         }
-
-        if handle.buffer_size == 0 {
-            let mut buf = Vec::with_capacity(
-                buffered_read_reserve_hint(_py, handle, backend, size).unwrap_or(0),
-            );
-            let mut tmp = [0u8; 8192];
-            let mut at_eof = false;
-            match size {
-                Some(0) => return Ok((Vec::new(), false)),
-                Some(mut remaining) => {
-                    while remaining > 0 {
-                        let to_read = remaining.min(tmp.len());
-                        let n = raw_read_bytes(_py, handle, backend, tmp.as_mut_ptr(), to_read)?;
-                        if n == 0 {
-                            at_eof = true;
-                            break;
-                        }
-                        buf.extend_from_slice(&tmp[..n]);
-                        remaining -= n;
-                    }
-                }
-                None => loop {
-                    let n = raw_read_bytes(_py, handle, backend, tmp.as_mut_ptr(), tmp.len())?;
-                    if n == 0 {
-                        at_eof = true;
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                },
-            }
-            return Ok((buf, at_eof));
+        (_, size) => size.unwrap_or(usize::MAX),
+    };
+    let size = unsafe { readable_size(py, memory, backend, size, true) }?;
+    let mut output = read_room(py, size)?;
+    match unsafe { backend_read_bytes(py, memory, backend, output.as_mut_ptr(), size) } {
+        Ok(count) => {
+            raw_moved(handle, count);
+            output.truncate(count);
+            Ok(Some(output))
         }
-
-        let mut out =
-            Vec::with_capacity(buffered_read_reserve_hint(_py, handle, backend, size).unwrap_or(0));
-        let mut at_eof = false;
-        let mut remaining = size;
-        let mut rewound = false;
-        if let Some(rem) = remaining
-            && rem == 0
-        {
-            return Ok((out, false));
-        }
-
-        while remaining.map(|r| r > 0).unwrap_or(true) {
-            let avail = unread_bytes(handle);
-            if avail > 0 {
-                let take = remaining.map(|r| r.min(avail)).unwrap_or(avail);
-                let start = handle.read_pos;
-                let end = start + take;
-                out.extend_from_slice(&handle.read_buf[start..end]);
-                handle.read_pos = end;
-                if handle.read_pos >= handle.read_buf.len() {
-                    clear_read_buffer(handle);
-                }
-                if let Some(rem) = remaining {
-                    let new_rem = rem.saturating_sub(take);
-                    remaining = Some(new_rem);
-                    if new_rem == 0 {
-                        break;
-                    }
-                }
-                continue;
-            }
-            if !rewound {
-                rewind_read_buffer(_py, handle, backend)?;
-                rewound = true;
-            }
-            if fill_read_buffer(_py, handle, backend)? == 0 {
-                at_eof = true;
-                break;
-            }
-        }
-        Ok((out, at_eof))
+        Err(BackendReadError::Io(error)) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error.raise(py)),
     }
+}
+
+pub(super) unsafe fn buffered_read_bytes(
+    py: &PyToken<'_>,
+    handle: &mut MoltFileHandle,
+    backend: &mut MoltFileBackend,
+    size: Option<usize>,
+) -> ReadAnswer {
+    if handle.buffer_size == 0 {
+        return unsafe { unbuffered_read_bytes(py, handle, backend, size) };
+    }
+    if let Some(size) = size.filter(|&size| size > unread_bytes(handle)) {
+        require_size(py, size)?;
+    }
+    if !handle.write_buf.is_empty() {
+        unsafe { flush_write_buffer(py, handle, backend) }?;
+    }
+    let mut output = Vec::new();
+    let limit = size.unwrap_or(usize::MAX);
+    let mut rewound = false;
+    while output.len() < limit {
+        let unread = unread_bytes(handle);
+        if unread > 0 {
+            let start = handle.read_pos;
+            let end = start + unread.min(limit - output.len());
+            append(py, &mut output, &handle.read_buf[start..end])?;
+            handle.read_pos = end;
+            if end == handle.read_buf.len() {
+                clear_read_buffer(handle);
+            }
+            continue;
+        }
+        if !rewound {
+            unsafe { rewind_read_buffer(py, handle, backend) }?;
+            rewound = true;
+        }
+        if size.is_none()
+            && let MoltFileBackend::File(file) = backend
+        {
+            // CPython calls `raw.readall()` here, and does not count it.
+            return read_to_end(py, file, output);
+        }
+        if unsafe { fill_read_buffer(py, handle, backend) }? == 0 {
+            break;
+        }
+    }
+    Ok(Some(output))
 }
 
 /// `_buffered_readinto_generic`, and the one read of a stream with no buffer.
@@ -751,44 +803,38 @@ pub(super) unsafe fn buffered_read_into(
 }
 
 pub(super) unsafe fn file_read1_bytes(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
     size: Option<usize>,
-) -> Result<(Vec<u8>, bool), u64> {
-    unsafe {
-        if let Some(0) = size {
-            return Ok((Vec::new(), false));
-        }
-        if !handle.write_buf.is_empty() {
-            flush_write_buffer(_py, handle, backend)?;
-        }
-        let avail = unread_bytes(handle);
-        if avail > 0 {
-            let take = size.unwrap_or(avail).min(avail);
-            let start = handle.read_pos;
-            let end = start + take;
-            let out = handle.read_buf[start..end].to_vec();
-            handle.read_pos = end;
-            if handle.read_pos >= handle.read_buf.len() {
-                clear_read_buffer(handle);
-            }
-            return Ok((out, false));
-        }
-        let read_size = size.unwrap_or({
-            if handle.buffer_size > 0 {
-                handle.buffer_size as usize
-            } else {
-                8192
-            }
-        });
-        if read_size == 0 {
-            return Ok((Vec::new(), false));
-        }
-        rewind_read_buffer(_py, handle, backend)?;
-        let mut buf = vec![0u8; read_size];
-        let n = raw_read_bytes(_py, handle, backend, buf.as_mut_ptr(), buf.len())?;
-        buf.truncate(n);
-        Ok((buf, n == 0))
+) -> ReadAnswer {
+    if handle.buffer_size == 0 {
+        return unsafe { unbuffered_read_bytes(py, handle, backend, size) };
     }
+    let size = size.unwrap_or(handle.buffer_size as usize);
+    let unread = unread_bytes(handle);
+    if unread == 0 {
+        require_size(py, size)?;
+    }
+    if !handle.write_buf.is_empty() {
+        unsafe { flush_write_buffer(py, handle, backend) }?;
+    }
+    if unread > 0 {
+        let start = handle.read_pos;
+        let end = start + size.min(unread);
+        let mut output = Vec::new();
+        append(py, &mut output, &handle.read_buf[start..end])?;
+        handle.read_pos = end;
+        if end == handle.read_buf.len() {
+            clear_read_buffer(handle);
+        }
+        return Ok(Some(output));
+    }
+    unsafe { rewind_read_buffer(py, handle, backend) }?;
+    let memory = unsafe { memory_backend_bits(handle) };
+    let size = unsafe { readable_size(py, memory, backend, size, true) }?;
+    let mut output = read_room(py, size)?;
+    let count = unsafe { raw_read_bytes(py, handle, backend, output.as_mut_ptr(), size) }?;
+    output.truncate(count);
+    Ok(Some(output))
 }
