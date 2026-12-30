@@ -1078,6 +1078,28 @@ def owned_root_group_signal(
     return signal_group
 
 
+class PublishedClock:
+    """The run loop's deadline clock, with its last reading for the enforcer.
+
+    A reading may walk ``/proc``, which can block while the host stalls. Only
+    the run loop pays for it. ``last`` adds the wall time since that reading,
+    so a loop that stalls cannot hold the enforcer's deadline still.
+    """
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._reading = (clock(), time.perf_counter())
+
+    def __call__(self) -> float:
+        value = self._clock()
+        self._reading = (value, time.perf_counter())
+        return value
+
+    def last(self) -> float:
+        value, read_at = self._reading
+        return value + time.perf_counter() - read_at
+
+
 class OwnedTreeEnforcer:
     """Signal an owned child's tree without observing the host (HF-417).
 

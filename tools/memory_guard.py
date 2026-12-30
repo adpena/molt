@@ -254,6 +254,7 @@ from tools.memory_guard_core.process_custody import (  # noqa: E402
     GuardedLaunch as GuardedLaunch,
     MAX_TERMINATION_PID_FANOUT as MAX_TERMINATION_PID_FANOUT,
     OwnedTreeEnforcer as OwnedTreeEnforcer,
+    PublishedClock as PublishedClock,
     StopRequestWatch as StopRequestWatch,
     completed_enforcement_report as completed_enforcement_report,
     owned_root_group_signal as owned_root_group_signal,
@@ -1229,6 +1230,10 @@ def run_guarded(
         max_total_rss_kb=max_total_rss_kb,
     )
     start = time.perf_counter()
+    enforcer_clock: Callable[[], float] = time.perf_counter
+    if deadline_clock is not None:
+        deadline_clock = published = PublishedClock(deadline_clock)
+        enforcer_clock = published.last
     deadline_start = start if deadline_clock is None else deadline_clock()
     observer_cpu_start = time.process_time()
     baseline_pgids: frozenset[int] = frozenset()
@@ -1672,8 +1677,7 @@ def run_guarded(
             slack=ENFORCEMENT_SLACK_SEC,
             deadline=None if timeout is None else deadline_start + timeout,
             deadline_grace=0.25,
-            # The deadline's own clock, which tests may replace.
-            clock=deadline_clock or time.perf_counter,
+            clock=enforcer_clock,
         )
         if cancellation_requested is not None:
             cancellation_watch = StopRequestWatch(

@@ -18,7 +18,6 @@ from collections.abc import Callable, Mapping
 import os
 from pathlib import Path
 import sys
-import threading
 import time
 
 from molt.host_capacity import cpu_count
@@ -80,28 +79,25 @@ class AdmittedClock:
         self._wall = wall
         self._sample = sample or (lambda: _tree_thread_times(root))
         self._cpus = max(1, cpus or cpu_count())
-        # The guard's enforcer thread and its loop read one clock.
-        self._lock = threading.Lock()
         self._times = self._sample()
         self._at = self._now = wall()
 
     def __call__(self) -> float:
-        with self._lock:
-            wall = self._wall()
-            elapsed = wall - self._at
-            if elapsed < _SAMPLE_SECONDS:
-                return self._now
-            times = self._sample()
-            ran = starved = 0.0
-            for thread, (cpu, delay) in times.items():
-                # A thread absent from the last sample started after it.
-                cpu_before, delay_before = self._times.get(thread, (0.0, 0.0))
-                ran += max(0.0, cpu - cpu_before)
-                # The thread that waited longest bounds the tree's lost time:
-                # summing threads would count one wait many times.
-                starved = max(starved, delay - delay_before)
-            charged = max(elapsed - starved, ran / self._cpus)
-            self._now += min(elapsed, max(0.0, charged))
-            self._at = wall
-            self._times = times
+        wall = self._wall()
+        elapsed = wall - self._at
+        if elapsed < _SAMPLE_SECONDS:
             return self._now
+        times = self._sample()
+        ran = starved = 0.0
+        for thread, (cpu, delay) in times.items():
+            # A thread absent from the last sample started after it.
+            cpu_before, delay_before = self._times.get(thread, (0.0, 0.0))
+            ran += max(0.0, cpu - cpu_before)
+            # The thread that waited longest bounds the tree's lost time:
+            # summing threads would count one wait many times.
+            starved = max(starved, delay - delay_before)
+        charged = max(elapsed - starved, ran / self._cpus)
+        self._now += min(elapsed, max(0.0, charged))
+        self._at = wall
+        self._times = times
+        return self._now
