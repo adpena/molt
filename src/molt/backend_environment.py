@@ -30,7 +30,6 @@ DEBUG_ARTIFACT_SCRATCH_PURPOSE = "molt-backend"
 class _EnvironmentGroup:
     request_scoped: bool
     semantic_target: Literal["native", "none"]
-    native_worker: bool
     projection: Literal["raw", "presence"]
     diagnostic_bypass: bool
     request_reuse_only: bool
@@ -109,7 +108,6 @@ def _parse_catalog(catalog: object) -> dict[str, _EnvironmentGroup]:
         groups[name] = _EnvironmentGroup(
             request_scoped=role["request_scoped"],
             semantic_target=cast(Literal["native", "none"], role["semantic_target"]),
-            native_worker=role["native_worker"],
             projection=cast(Literal["raw", "presence"], role["projection"]),
             diagnostic_bypass=role["diagnostic_bypass"],
             request_reuse_only=role["request_reuse_only"],
@@ -219,18 +217,6 @@ def daemon_process_environment_inputs(env: Mapping[str, str]) -> dict[str, str |
             if not role.request_scoped and role is not generation
         ],
     )
-
-
-def native_object_environment_inputs(env: Mapping[str, str]) -> dict[str, str | bool]:
-    """Project the settings one self-contained native object job reads.
-
-    These are the native-worker roles, the values molt-ir's
-    ``NativeCodegenEnvironment`` captures into every batch job. The program's
-    context (entry module, stdlib module set) only chooses which functions
-    form each job; it never reaches the worker. Objects shared across programs
-    bind this projection, so a new import cannot invalidate their machine code.
-    """
-    return _role_inputs(env, [role for role in _CATALOG.values() if role.native_worker])
 
 
 def backend_debug_artifact_dir(env: Mapping[str, str]) -> Path:

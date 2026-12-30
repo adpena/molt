@@ -11,7 +11,7 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
     let options = |root: &std::path::Path, program| {
         let manifest = serde_json::json!({
             "schema":"stdlib-manifest-v2-archive", "artifact_kind":"archive",
-            "cache_key":program, "cache_variant":"profile=test", "compiler_fingerprint":"test",
+            "cache_key":program, "compiler_fingerprint":"test",
             "target_triple":null
         })
         .to_string();
