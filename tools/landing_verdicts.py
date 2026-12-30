@@ -10,9 +10,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import platform
 import re
-import tempfile
 import time
 from contextlib import contextmanager
 from collections.abc import (
@@ -29,6 +29,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+from tools.driver_errors import DriverError
 from tools.landing_receipt import FailureChange
 from tools.molt_dev_policy import (
     FailureKind,
@@ -807,15 +808,123 @@ def independent_replay(
     )
 
 
+def _retire_parent(git: Git, root: Path, owner: Path) -> None:
+    """A dead controller releases its lock. Its readers can still be alive."""
+    from molt.custody_layout import git_directories
+    from molt.exact_json import read_exact, write_exact
+    from tools.memory_guard_core.active_custody import artifact_guard_records
+    from tools.molt_dev import _assert_integration_source
+    from tools.molt_dev_lanes import _worktrees
+
+    record = read_exact(owner, max_bytes=64 * 1024, label="base checkout owner")
+    if not isinstance(record, dict) or record.get("root") != str(root):
+        raise DriverError(f"unrecognized base checkout owner: {owner}")
+    markers = record.get("markers")
+    if (
+        not isinstance(markers, list)
+        or not markers
+        or not all(
+            isinstance(path, str) and Path(path).is_absolute() for path in markers
+        )
+    ):
+        raise DriverError(f"missing base checkout guard coordinates: {owner}")
+    for guard in artifact_guard_records(tuple(map(Path, markers))):
+        scope = guard.record.artifact_scope
+        if scope.checkout in (None, root) or any(
+            path.is_relative_to(root) for path in scope.paths
+        ):
+            raise DriverError(
+                f"base checkout still in use: {root} "
+                f"({guard.reason}, {guard.record.path})"
+            )
+    row = next((item for item in _worktrees(git) if item.path == root), None)
+    directories = git_directories(root)
+    if (
+        not row
+        or not row.detached
+        or row.locked
+        or row.prunable
+        or not row.head
+        or row.head != record.get("base")
+        or not directories
+        or root.resolve() != root
+        or root.stat().st_ino != record.get("checkout_inode")
+        or str(directories[0]) != record.get("admin")
+        or directories[0].stat().st_ino != record.get("inode")
+    ):
+        raise DriverError(f"base checkout changed ownership: {root}")
+    _assert_integration_source(type(git)(root), row.head)
+    # Never retry an interrupted registry mutation as if it were a test.
+    write_exact(owner, {"removing": str(root)})
+    git._run(["worktree", "remove", str(root)])
+    owner.unlink()
+
+
 @contextmanager
-def parent_checkout(git: Git, base: str) -> Generator[Path, None, None]:
-    with tempfile.TemporaryDirectory(prefix="molt-landing-base-") as scratch:
-        root = Path(scratch) / "base"
-        git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
+def parent_checkout(
+    git: Git, base: str, *, env: Mapping[str, str] | None = None
+) -> Generator[Path, None, None]:
+    """Lease a bounded replay path across all local comparisons.
+
+    Concurrent farm groups need separate checkouts. A slot with an abandoned
+    reader must settle before reuse, never spill to another temporary name.
+    """
+    from molt.custody_layout import LANE_SLOT_LIMIT, git_directories
+    from molt.exact_json import write_exact
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+    from molt.memory_guard_paths import active_guard_marker_dir
+    from tools.git_identity import require_git_object_id
+    from tools.molt_dev import _assert_integration_source
+    from tools.molt_dev_queue import queue_paths
+
+    require_git_object_id(base, label="replay base")
+    paths = queue_paths(git.repo)
+    for slot in range(LANE_SLOT_LIMIT):
+        name = f"{paths.sandbox.name}-base-{slot}"
+        lock = _try_acquire_file_lock(paths.root / f"{name}.lock")
+        if lock is None:
+            continue
         try:
-            yield root
+            root = paths.sandbox.with_name(name)
+            owner = paths.root / f"{name}.json"
+            if root.resolve() != root:
+                raise DriverError(f"base checkout path is redirected: {root}")
+            if os.path.lexists(owner):
+                _retire_parent(git, root, owner)
+            if os.path.lexists(root):
+                raise DriverError(f"unowned base checkout: {root}")
+            root.parent.mkdir(parents=True, exist_ok=True)
+            write_exact(owner, {"adding": str(root)}, exclusive=True)
+            git._run(["worktree", "add", "--detach", "--quiet", str(root), base])
+            directories = git_directories(root)
+            if not directories or directories[1] != paths.root.parents[1]:
+                raise DriverError(f"missing base checkout metadata: {root}")
+            _assert_integration_source(type(git)(root), base)
+            # A consumer runs the controller's guard with the base as cwd.
+            # Record its actual marker locations before the first reader.
+            markers = {
+                str(active_guard_marker_dir(source, env))
+                for source in (Path(__file__).resolve().parents[1], git.repo, root)
+            }
+            write_exact(
+                owner,
+                dict(
+                    root=str(root),
+                    checkout_inode=root.stat().st_ino,
+                    base=base,
+                    admin=str(directories[0]),
+                    inode=directories[0].stat().st_ino,
+                    markers=sorted(markers),
+                ),
+            )
+            try:
+                yield root
+            finally:
+                _retire_parent(git, root, owner)
+            return
         finally:
-            git._run(["worktree", "remove", "--force", str(root)])
+            _release_file_lock(lock)
+    raise DriverError("all base comparison slots are in use")
 
 
 def run_parent(
