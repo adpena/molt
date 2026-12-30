@@ -57,6 +57,7 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 from tools.molt_dev_try_run import (  # noqa: E402
     PHASE_RECORD,
     PhaseRecord,
+    WORKER_SLOT_WAIT_S,
     TryPhase,
     ignore_phase,
 )
@@ -368,13 +369,11 @@ def placement_score(
     )
 
 
-class FarmHeld(DriverError):
+class FarmHeld(GateStopped):
     """Every eligible host refused only because a run holds it: the refusal
     ends when that run ends, so the client may wait (``place_when_free``)."""
 
 
-# The longest a client waits for holders to finish: one post-submit run.
-FARM_HOLDER_WAIT_SECONDS = 3600
 FARM_HOLDER_POLL_SECONDS = 30
 # A short network break must not pass as an absent host.
 SILENCE_CONFIRM_SECONDS = 5
@@ -462,12 +461,15 @@ def wait_for_holder(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> _Result:
-    """Retry only a live holder, never a shortfall or invalid reservation."""
+    """Retry only a live holder, never a shortfall or invalid reservation.
+
+    A try's clock bounds its wait and gives the try its typed end. A client
+    without a clock waits as long, and then gets the holder's refusal."""
     from molt.disk_capacity import BuildVolumeHeld
     from tools.linux_vm import lock_holders
 
     notice = clock()
-    deadline = notice + FARM_HOLDER_WAIT_SECONDS
+    deadline = math.inf if limit.arm else notice + WORKER_SLOT_WAIT_S
     while True:
         if limit.stopped():
             raise RemoteGateSuperseded("controller stopped farm admission")

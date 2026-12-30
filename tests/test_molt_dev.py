@@ -14975,7 +14975,7 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
     )
     assert placed == ("molt-linux", {})
     assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
-    from tools.molt_dev_try_run import TryRunClock
+    from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S, TryRunClock
 
     trial = TryRunClock("trial", 60, clock=lambda: now[0], wait_seconds=3)
     limit = trunk_landing.RunLimit(arm=trial.arm("farm run"))
@@ -15007,7 +15007,9 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
             tmp_path, FarmPurpose.EXEC, [], config=config, sleep=sleep
         )
     assert len(slept) == 2
-    outcomes[:] = [trunk_landing.FarmHeld("held")] * 200
+    # Without a try's clock the wait has the same length and the holder's end.
+    waited = now[0]
+    outcomes[:] = [trunk_landing.FarmHeld("held")] * 400
     with pytest.raises(trunk_landing.FarmHeld):
         trunk_landing.place_when_free(
             tmp_path,
@@ -15017,6 +15019,37 @@ def test_farm_client_waits_for_holders_and_refuses_anything_else(
             clock=lambda: now[0],
             sleep=sleep,
         )
+    assert now[0] - waited == WORKER_SLOT_WAIT_S
+
+
+def test_a_held_build_volume_ends_a_try_at_its_one_wait_bound(tmp_path: Path) -> None:
+    """The volume wait ended at 3,600 s as a refusal that no receipt held."""
+    from molt.disk_capacity import BuildVolumeHeld
+    from tools import trunk_landing
+    from tools.molt_dev_try_run import WORKER_SLOT_WAIT_S, TryPhase, TryRunClock
+
+    now = [0.0]
+    trial = TryRunClock("trial", 5400, clock=lambda: now[0])
+
+    def held() -> None:
+        raise BuildVolumeHeld(7, tmp_path / "volume.lock")
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    with trial.arm("candidate farm run 1") as arm:
+        with pytest.raises(trunk_landing.RemoteGateSuperseded):
+            trunk_landing.wait_for_holder(
+                held,
+                limit=trunk_landing.RunLimit(arm=arm),
+                clock=lambda: now[0],
+                sleep=sleep,
+            )
+    assert now[0] == WORKER_SLOT_WAIT_S
+    assert trial.ended() is TryPhase.WAITING
+    record = trial.record()
+    assert record is not None and record["ran_seconds"] == 0
+    assert "volume.lock" in trial.limit_text()
 
 
 def test_a_farm_share_goes_only_to_a_host_that_admits_it_whole(

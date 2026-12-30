@@ -633,7 +633,9 @@ capacity check remains in force.
 A local build shares a lock with Lima admission only when it uses the
 same backing device. On the Mac the Vertigo target now has a different
 device from the Lima image. On a shared device the queue names a live
-holder each minute, waits up to 3,600 s and rechecks under the lock.
+holder each minute and rechecks under the lock. This is part of a try's one
+wait: its clock ends it at 10,800 s and the receipt names the holder. A client
+without a clock waits as long.
 
 **Direct proof cells (2026-12-15).** At 19:29:51 Lima had both numbered
 locks held. Only 0ab292ca held a development grant (1 CPU, 8,589,934,592
