@@ -15,6 +15,7 @@ use crate::runtime_flags::{self, RuntimeFlag};
 use crate::state::recursion::RecursionGuard;
 use crate::*;
 use molt_obj_model::MoltObject;
+use molt_runtime_core::OwnedRuntimeValue;
 use num_integer::Integer;
 use num_traits::{Signed, Zero};
 
@@ -3017,65 +3018,61 @@ pub(crate) fn molt_input_builtin_attached_body(_py: &crate::PyToken<'_>, prompt_
             return raise_exception::<_>(_py, BuiltinExc::RuntimeError, "sys.stdin unavailable");
         }
 
-        let mut stdin_is_handle = false;
-        if let Some(ptr) = obj_from_bits(stdin_bits).as_ptr() {
-            unsafe {
-                stdin_is_handle = object_type_id(ptr) == TYPE_ID_FILE_HANDLE;
-            }
-        }
-        let line_bits = if stdin_is_handle {
-            molt_file_readline_attached_body(_py, stdin_bits, MoltObject::from_int(-1).bits())
-        } else {
-            let readline_name_bits = crate::NameId::Readline.bits(_py);
-            let method_bits = molt_get_attr_name_attached_body(_py, stdin_bits, readline_name_bits);
-            if exception_pending(_py) {
-                dec_ref_bits(_py, stdin_bits);
-                return MoltObject::none().bits();
-            }
-            let out_bits = unsafe { call_callable0(_py, method_bits) };
-            dec_ref_bits(_py, method_bits);
-            out_bits
-        };
-        dec_ref_bits(_py, stdin_bits);
+        // `PyFile_GetLine(stdin, -1)`: the line of its method, without one `\n`.
+        let stdin = unsafe { OwnedRuntimeValue::from_owned_bits(_py.core_token(), stdin_bits) };
+        let readline_name_bits = crate::NameId::Readline.bits(_py);
+        let method = molt_get_attr_name_attached_body(_py, stdin.bits(), readline_name_bits);
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
-
-        let Some(line_ptr) = obj_from_bits(line_bits).as_ptr() else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "input() returned non-string");
-        };
-        unsafe {
-            if object_type_id(line_ptr) != TYPE_ID_STRING {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "input() returned non-string",
-                );
-            }
-            let bytes = std::slice::from_raw_parts(string_bytes(line_ptr), string_len(line_ptr));
-            if bytes.is_empty() {
-                dec_ref_bits(_py, line_bits);
-                return raise_exception::<_>(_py, BuiltinExc::EOFError, "");
-            }
-            let mut end = bytes.len();
-            if bytes[end - 1] == b'\n' {
-                end -= 1;
-                if end > 0 && bytes[end - 1] == b'\r' {
-                    end -= 1;
-                }
-            } else if bytes[end - 1] == b'\r' {
-                end -= 1;
-            }
-            if end == bytes.len() {
-                return line_bits;
-            }
-            let out_ptr = alloc_string(_py, &bytes[..end]);
-            dec_ref_bits(_py, line_bits);
-            if out_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            MoltObject::from_ptr(out_ptr).bits()
+        let method = unsafe { OwnedRuntimeValue::from_owned_bits(_py.core_token(), method) };
+        let line = unsafe { call_callable0(_py, method.bits()) };
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
         }
+        let line = unsafe { OwnedRuntimeValue::from_owned_bits(_py.core_token(), line) };
+        let found = obj_from_bits(line.bits())
+            .as_ptr()
+            .and_then(|pointer| unsafe {
+                match object_type_id(pointer) {
+                    TYPE_ID_STRING => Some((
+                        std::slice::from_raw_parts(string_bytes(pointer), string_len(pointer)),
+                        true,
+                    )),
+                    TYPE_ID_BYTES => Some((
+                        std::slice::from_raw_parts(bytes_data(pointer), bytes_len(pointer)),
+                        false,
+                    )),
+                    _ => None,
+                }
+            });
+        let Some((text, is_text)) = found else {
+            use crate::TypeNameForm::TpName200;
+            use crate::builtins::type_names::object_type_name;
+            let message = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+                let stream = object_type_name(_py, TpName200, stdin.bits());
+                let line = object_type_name(_py, TpName200, line.bits());
+                format!("{stream}.readline() must return a str, not {line}")
+            } else {
+                "object.readline() returned non-string".to_owned()
+            };
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, &message);
+        };
+        let Some((&last, rest)) = text.split_last() else {
+            return raise_exception::<_>(_py, BuiltinExc::EOFError, "EOF when reading a line");
+        };
+        if last != b'\n' {
+            return line.into_bits();
+        }
+        let answer = if is_text {
+            alloc_string(_py, rest)
+        } else {
+            alloc_bytes(_py, rest)
+        };
+        if answer.is_null() {
+            return MoltObject::none().bits();
+        }
+        MoltObject::from_ptr(answer).bits()
     })
 }
 
