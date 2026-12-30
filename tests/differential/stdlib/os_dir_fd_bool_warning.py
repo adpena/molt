@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read
+# MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read,os.getpid
 """Purpose: every `dir_fd` reader warns for a bool from 3.13, before the system call.
 
 Each function converts its arguments in the order of its signature.
@@ -6,7 +6,6 @@ Each function converts its arguments in the order of its signature.
 
 import glob
 import os
-import tempfile
 import warnings
 
 CALLS = {
@@ -61,7 +60,7 @@ for name, call in ORDER.items():
     print("order", name, result, len(seen))
 
 # A flag that raises leaves the file as it is.
-name = os.path.join(tempfile.mkdtemp(), "times")
+name = f"_molt_times_{os.getpid()}.txt"
 open(name, "w").close()
 os.utime(name, (5, 7))
 try:
@@ -69,7 +68,6 @@ try:
 except RuntimeError as error:
     print("order utime flag", error, os.stat(name).st_mtime)
 os.unlink(name)
-os.rmdir(os.path.dirname(name))
 
 
 class Index:
