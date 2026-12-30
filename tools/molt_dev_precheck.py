@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import json
+import secrets
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -754,7 +755,9 @@ def precheck_landing(
             environments=prepared.environments,
             progress=drv._IntegrationProgress(),
             toolchains=prepared.fingerprints,
-            receipt_kind=kind,
+            # Two landings can replay one base at once, and the executor reads
+            # its record back: each run owns its file.
+            receipt_kind=f"{kind}-{secrets.token_hex(4)}",
             deferred=tuple(deferred),
             **options,
         )
