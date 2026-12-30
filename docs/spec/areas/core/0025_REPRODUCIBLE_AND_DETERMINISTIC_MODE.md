@@ -71,11 +71,9 @@ assigns it once per module graph.
 Every emitted module location is a projection of that path: `__file__`,
 `__spec__.origin`, the package `__path__`, the module and function
 `co_filename`, `FunctionIR.source_file` (cache keys, stdlib batch grouping,
-fact-graph source sites), deferred compile warnings, the module registry origin
-(`runpy`), and the traceback source registry in the native entry stub. That
-registry lists only files that some module reports as its own path. Stdlib
-type-hint trust selects on the logical stdlib
-prefix, not on a path spelling.
+fact-graph source sites), deferred compile warnings, and the module registry
+origin, which `runpy` and the native traceback printer read. Stdlib type-hint
+trust selects on the logical stdlib prefix, not on a path spelling.
 
 How other toolchains solve it:
 
@@ -117,10 +115,14 @@ Molt's choices, and why:
   the path bound at link time as `_fix_co_filename` binds it at import, are not
   implemented.
 - A traceback frame or compile warning of a toolchain module shows no source
-  line, as CPython shows none for a frozen module's frame. A shipped program
-  must not read files from the machine that built it. For the same reason,
-  `importlib.resources` cannot reach a toolchain package's files through its
-  `__file__`; serving them needs the compiled image to carry them.
+  line, because the program does not carry the text of the library. CPython
+  shows the line when it has the file. A shipped program must not need a file
+  from the machine that built it. When the runtime itself writes a traceback
+  or a warning to `sys.stderr` with a frame in a program file whose bytes are
+  not those that the build compiled, it says so in front of that text, once in
+  each process. For the same reason, `importlib.resources` cannot reach a
+  toolchain package's files through its `__file__`; serving them needs the
+  compiled image to carry them.
 - The native backend emits no DWARF or CodeView yet. When it does, its file
   names must come from these logical paths. The Rust runtime and backend builds
   remap their own source paths separately in release packaging

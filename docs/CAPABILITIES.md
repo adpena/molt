@@ -123,6 +123,10 @@ runtime so the exception can report the complete missing grant set in one call.
 The [filesystem design](design/foundation/19_os-dir-fd-intrinsic-design.md)
 records ownership, costs and the remaining conformance obligations.
 
+The native printer shows a line of the program's own source without an
+`fs.read` grant only if the bytes it read are those that the build compiled.
+Otherwise it needs the grant. An explicit denial of `fs.read` wins.
+
 ## Using Capabilities in Code
 
 In Molt-compiled code (or shims), you check for capabilities using the `molt.capabilities` module:
