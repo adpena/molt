@@ -4239,6 +4239,7 @@ def molt_warnings_warn_explicit(
     registry: Any,
     module_globals: Any,
     source: Any,
+    module_given: Any,
 ) -> None: ...
 def molt_warnings_formatwarning(
     message: Any, category: Any, filename: Any, lineno: Any, line: Any

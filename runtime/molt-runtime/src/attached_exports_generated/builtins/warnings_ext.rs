@@ -33,6 +33,7 @@ pub unsafe extern "C" fn molt_warnings_warn_explicit(
     registry_bits: u64,
     module_globals_bits: u64,
     source_bits: u64,
+    module_given_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_warnings_warn_explicit,
@@ -49,6 +50,7 @@ pub unsafe extern "C" fn molt_warnings_warn_explicit(
         registry_bits,
         module_globals_bits,
         source_bits,
+        module_given_bits,
     )
 }
 #[unsafe(export_name = "molt_warnings_formatwarning__molt_context_afedb655e4762d16")]

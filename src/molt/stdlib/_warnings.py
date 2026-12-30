@@ -45,7 +45,8 @@ def warn_explicit(
     source=None,
 ):
     """Low-level interface to warnings functionality."""
-    if module is _MODULE_FROM_FILENAME:
+    module_given = module is not _MODULE_FROM_FILENAME
+    if not module_given:
         module = filename
         if isinstance(filename, str):
             if not filename:
@@ -53,7 +54,15 @@ def warn_explicit(
             elif filename.endswith(".py"):
                 module = filename[:-3]
     _MOLT_WARNINGS_WARN_EXPLICIT(
-        message, category, filename, lineno, module, registry, module_globals, source
+        message,
+        category,
+        filename,
+        lineno,
+        module,
+        registry,
+        module_globals,
+        source,
+        module_given,
     )
 
 

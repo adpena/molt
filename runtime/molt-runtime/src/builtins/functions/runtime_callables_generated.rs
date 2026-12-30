@@ -4704,7 +4704,7 @@ macro_rules! attached_word_targets {
         WarningsResetwarnings() -> u64 = "molt_warnings_resetwarnings__molt_context_afedb655e4762d16",
         WarningsSimplefilter(a0, a1, a2, a3) -> u64 = "molt_warnings_simplefilter__molt_context_afedb655e4762d16",
         WarningsWarn(a0, a1, a2, a3, a4) -> u64 = "molt_warnings_warn__molt_context_afedb655e4762d16",
-        WarningsWarnExplicit(a0, a1, a2, a3, a4, a5, a6, a7) -> u64 = "molt_warnings_warn_explicit__molt_context_afedb655e4762d16",
+        WarningsWarnExplicit(a0, a1, a2, a3, a4, a5, a6, a7, a8) -> u64 = "molt_warnings_warn_explicit__molt_context_afedb655e4762d16",
         WeakcontainerClear(a0) -> u64 = "molt_weakcontainer_clear__molt_context_afedb655e4762d16",
         WeakcontainerContains(a0, a1, a2) -> u64 = "molt_weakcontainer_contains__molt_context_afedb655e4762d16",
         WeakcontainerDead(a0, a1) -> u64 = "molt_weakcontainer_dead__molt_context_afedb655e4762d16",

@@ -953,6 +953,12 @@ fn warnings_attr_of<'a, 'py>(
 /// would: one line more, because no allocation has a trace here. After it, or
 /// if a loaded module has no `_showwarnmsg`, CPython too uses the display of
 /// the engine, which knows no source.
+///
+/// From 3.15 the message also gets `module`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters of CPython's call_show_warning"
+)]
 fn call_show_warning(
     py: &PyToken<'_>,
     category: u64,
@@ -961,6 +967,7 @@ fn call_show_warning(
     filename: u64,
     lineno: u64,
     source: u64,
+    module: u64,
 ) -> bool {
     let Ok(show) = warnings_module_attr(py, crate::NameId::PrivateShowwarnmsg) else {
         return false;
@@ -995,9 +1002,16 @@ fn call_show_warning(
         );
     };
     let none = MoltObject::none().bits();
-    let args = [message, category, filename, lineno, none, none, source];
+    let args = [
+        message, category, filename, lineno, none, none, source, module,
+    ];
+    let args = if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+        &args[..]
+    } else {
+        &args[..7]
+    };
     let record = ExceptionValue::adopt(py, unsafe {
-        crate::call::bind::call_bind_borrowed(py, message_class.bits(), None, &args, &[], &[])
+        crate::call::bind::call_bind_borrowed(py, message_class.bits(), None, args, &[], &[])
     });
     if exception_pending(py) {
         return false;
@@ -1008,9 +1022,10 @@ fn call_show_warning(
 /// CPython `warn_explicit`: normalize the message,
 /// consult the registry, select the filter action, record the warning, then
 /// display it. `module` is `None` while the interpreter shuts down, which
-/// ignores the warning; `registry` is a dictionary or `None`; `source` is the
-/// object that the warning is about, or `None`. `false`: an exception is
-/// pending.
+/// ignores the warning. `module_given` is false if the caller omitted the
+/// module, and then `module` is the name that the file gives. `registry` is a
+/// dictionary or `None`; `source` is the object that the warning is about, or
+/// `None`. `false`: an exception is pending.
 #[allow(
     clippy::too_many_arguments,
     reason = "the parameters of CPython's warn_explicit"
@@ -1022,6 +1037,7 @@ fn warn_explicit(
     filename: u64,
     lineno: i64,
     module: u64,
+    module_given: bool,
     registry: u64,
     source: u64,
 ) -> bool {
@@ -1154,6 +1170,11 @@ fn warn_explicit(
         filename,
         lineno_obj.bits(),
         source,
+        if module_given {
+            module
+        } else {
+            MoltObject::none().bits()
+        },
     )
 }
 
@@ -1253,6 +1274,7 @@ pub(crate) fn emit_warning_object(
         location.filename.bits(),
         location.lineno,
         location.module.bits(),
+        true,
         location.registry.bits(),
         source,
     )
@@ -1299,6 +1321,7 @@ pub(crate) fn molt_warnings_warn_attached_body(
                 location.filename.bits(),
                 location.lineno,
                 location.module.bits(),
+                true,
                 location.registry.bits(),
                 source_bits,
             );
@@ -1308,7 +1331,8 @@ pub(crate) fn molt_warnings_warn_attached_body(
 }
 
 /// `_warnings.warn_explicit` with CPython's argument checks. The shim names an
-/// omitted `module` after `filename`; an explicit `None` ignores the warning.
+/// omitted `module` after `filename` and says so in `module_given`; an explicit
+/// `None` ignores the warning.
 /// `module_globals` must be a dictionary or `None`; sources are read by file
 /// name, so its loader is not consulted.
 #[allow(
@@ -1325,6 +1349,7 @@ pub(crate) fn molt_warnings_warn_explicit_attached_body(
     registry_bits: u64,
     module_globals_bits: u64,
     source_bits: u64,
+    module_given_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         if string_from_bits(_py, filename_bits).is_none() {
@@ -1365,6 +1390,7 @@ pub(crate) fn molt_warnings_warn_explicit_attached_body(
             filename_bits,
             lineno,
             module_bits,
+            obj_from_bits(module_given_bits).as_bool() == Some(true),
             registry_bits,
             source_bits,
         );
@@ -2228,6 +2254,7 @@ mod tests {
                     registry,
                     none,
                     none,
+                    MoltObject::from_bool(true).bits(),
                 );
                 dec_ref_bits(py, result);
                 exception_pending(py)
