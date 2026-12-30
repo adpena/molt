@@ -280,6 +280,9 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         # Discovery keys the normal-result mask in its namespace premise.
         "cli/runtime_features.py": _BUILD,
         "cli/rust_cpu_policy.py": _BUILD,
+        # Selects the release whose C modules the target may link. Discovery
+        # receives them as fixed provider rows, as for cli/external_native.py.
+        "cli/stdlib_c_archive.py": _BUILD,
         "cli/typecheck.py": _BUILD,
         "compiler_process.py": _BUILD,
         "default_paths.py": _BUILD,
