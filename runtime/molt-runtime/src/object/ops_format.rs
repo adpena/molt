@@ -847,6 +847,20 @@ fn repr_depth_exit() {
 }
 
 fn format_default_object_repr(py: &PyToken<'_>, ptr: *mut u8) -> FormatOutput {
+    use molt_cpython_abi::{api::typeobj, bridge, hooks::DecodedHandleResult};
+    // The C layer names a C object, by the type and the address of the object.
+    if let Some(object) = unsafe { crate::object::native_base::object(ptr) } {
+        let text = unsafe { bridge::owned_native_result_to_runtime(typeobj::object_repr(object)) };
+        let DecodedHandleResult::Ok(text) = text.decode() else {
+            crate::cpython_abi_hooks::propagate_native_failure(py, "object repr");
+            return "".into();
+        };
+        let bytes = string_obj_bytes(obj_from_bits(text)).unwrap_or_default();
+        dec_ref_bits(py, text);
+        let mut out = FormatBuffer::from("");
+        out.push_bytes(&bytes);
+        return out.into();
+    }
     let class_bits = unsafe {
         if object_type_id(ptr) == TYPE_ID_OBJECT {
             object_class_bits(ptr)

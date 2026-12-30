@@ -173,6 +173,22 @@ pub(super) fn calculate_metaclass(py: &PyToken<'_>, metaclass: u64, bases: &[u64
     Some(winner)
 }
 
+/// Refuse a class whose metaclass is a C type, before that type runs. The text
+/// of CPython for a base that it refuses comes first.
+pub(super) fn refuse_native_metaclass(
+    py: &PyToken<'_>,
+    metaclass: u64,
+    bases: &[u64],
+) -> Result<(), ()> {
+    use crate::object::native_base::{BaseRefusal, is_native_metaclass};
+    if !unsafe { is_native_metaclass(metaclass) } {
+        return Ok(());
+    }
+    class_model::prepare_class_base_layout(py, bases, None)?;
+    BaseRefusal::NativeMetaclass(metaclass).raise(py);
+    Err(())
+}
+
 /// `type.__new__` takes real bases only. A value that stands for other bases
 /// goes through `types.new_class` or a class statement first.
 pub(super) fn refuse_unresolved_bases(py: &PyToken<'_>, bases: &[u64]) -> Result<(), ()> {
@@ -826,6 +842,13 @@ fn finish_prepared_class(
             return MoltObject::none().bits();
         }
     }
+    let bases = obj_from_bits(resolved_bases)
+        .as_ptr()
+        .and_then(|bases| unsafe { with_immutable_tuple_slice(bases, |bases| bases.to_vec()) })
+        .unwrap_or_default();
+    if refuse_native_metaclass(py, state.metaclass_bits, &bases).is_err() {
+        return MoltObject::none().bits();
+    }
     call_with_kwargs(
         py,
         state.metaclass_bits,
@@ -1211,7 +1234,7 @@ mod keyword_snapshot_tests {
 mod native_base_tests {
     use super::*;
     use molt_cpython_abi::abi_types::*;
-    use molt_cpython_abi::api::{errors, refcount::OwnedPyObject, strings, typeobj};
+    use molt_cpython_abi::api::{errors, object, refcount::OwnedPyObject, strings, typeobj};
     use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
 
     #[test]
@@ -1311,6 +1334,470 @@ mod native_base_tests {
                     dec_ref_bits(py, child_name);
                     dec_ref_bits(py, bases);
                 }
+            }
+        });
+    }
+
+    /// A C struct with one field after its head.
+    #[repr(C)]
+    struct Counter {
+        head: PyObject,
+        count: isize,
+    }
+
+    static ENDED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    unsafe extern "C" fn counter_new(
+        class: *mut PyTypeObject,
+        _args: *mut PyObject,
+        _kwargs: *mut PyObject,
+    ) -> *mut PyObject {
+        unsafe {
+            let object = (*class).tp_alloc.unwrap()(class, 0);
+            if !object.is_null() {
+                (*object.cast::<Counter>()).count = 7;
+            }
+            object
+        }
+    }
+
+    unsafe extern "C" fn counter_dealloc(object: *mut PyObject) {
+        unsafe {
+            let class = (*object).ob_type;
+            ENDED.fetch_add(
+                (*object.cast::<Counter>()).count,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            (*class).tp_free.unwrap()(object.cast());
+            molt_cpython_abi::api::refcount::Py_DECREF(class.cast());
+        }
+    }
+
+    unsafe fn native_type(name: &'static std::ffi::CStr, base: *mut PyObject) -> OwnedPyObject {
+        use molt_cpython_abi::type_slots as ts;
+        let slot = |slot, pfunc| PyType_Slot { slot, pfunc };
+        let mut slots = [
+            slot(ts::Py_tp_new, counter_new as *mut std::ffi::c_void),
+            slot(ts::Py_tp_dealloc, counter_dealloc as *mut std::ffi::c_void),
+            slot(ts::TypeSlotCode::END, std::ptr::null_mut()),
+        ];
+        let mut spec = PyType_Spec {
+            name: name.as_ptr(),
+            basicsize: std::mem::size_of::<Counter>() as i32,
+            itemsize: 0,
+            flags: (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE) as u32,
+            slots: slots.as_mut_ptr(),
+        };
+        unsafe { OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(&mut spec, base)) }
+    }
+
+    unsafe fn define(py: &PyToken<'_>, bases: &[u64], slots: Option<&[&[u8]]>) -> u64 {
+        unsafe {
+            let namespace = crate::alloc_dict_with_pairs(py, &[]);
+            let namespace_bits = MoltObject::from_ptr(namespace).bits();
+            if let Some(slots) = slots {
+                let slots: Vec<_> = (slots.iter())
+                    .map(|name| dynamic_attr_name_bits(py, name).unwrap())
+                    .collect();
+                let tuple = MoltObject::from_ptr(alloc_tuple(py, &slots)).bits();
+                let key = crate::NameId::DunderSlots.bits(py);
+                assert!(crate::object::ops::dict_set_in_place(
+                    py, namespace, key, tuple
+                ));
+                for bits in slots.into_iter().chain([tuple]) {
+                    dec_ref_bits(py, bits);
+                }
+            }
+            let name = dynamic_attr_name_bits(py, b"Child").unwrap();
+            let bases = MoltObject::from_ptr(alloc_tuple(py, bases)).bits();
+            let class = molt_type_new_attached_body(
+                py,
+                builtin_classes(py).type_obj,
+                name,
+                bases,
+                namespace_bits,
+                MoltObject::none().bits(),
+            );
+            for bits in [name, bases, namespace_bits] {
+                dec_ref_bits(py, bits);
+            }
+            class
+        }
+    }
+
+    unsafe fn refusal(py: &PyToken<'_>, bases: &[u64]) -> String {
+        unsafe {
+            let class = define(py, bases, None);
+            assert!(obj_from_bits(class).is_none());
+            pending_text(py)
+        }
+    }
+
+    /// The text of the pending exception, which this clears.
+    fn pending_text(py: &PyToken<'_>) -> String {
+        assert!(
+            crate::cpython_abi_hooks::transfer_pending_cpython_exception() || exception_pending(py)
+        );
+        let error = crate::molt_exception_last_pending_attached_body(py);
+        crate::clear_exception(py);
+        let text = crate::molt_str_from_obj_attached_body(py, error);
+        let message = crate::string_obj_to_owned(obj_from_bits(text)).unwrap();
+        dec_ref_bits(py, text);
+        dec_ref_bits(py, error);
+        message
+    }
+
+    /// Each class of base that Molt refuses and CPython accepts, by its reason.
+    /// CPython refuses the type without `Py_TPFLAGS_BASETYPE`, with this text.
+    #[test]
+    fn a_c_type_over_a_runtime_class_is_refused_by_what_its_storage_lacks() {
+        use molt_cpython_abi::abi_types::{
+            PyDict_Type, PyFloat_Type, PyList_Type, PyLong_Type, PySet_Type, PyUnicode_Type,
+        };
+        use molt_cpython_abi::api::sequences;
+        use molt_cpython_abi::type_slots as ts;
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            unsafe {
+                let over = |name: &'static std::ffi::CStr, root: *mut PyObject, new, flags| {
+                    let end = || PyType_Slot {
+                        slot: ts::TypeSlotCode::END,
+                        pfunc: std::ptr::null_mut(),
+                    };
+                    let mut slots = [end(), end()];
+                    if new {
+                        slots[0] = PyType_Slot {
+                            slot: ts::Py_tp_new,
+                            pfunc: counter_new as *mut std::ffi::c_void,
+                        };
+                    }
+                    let mut spec = PyType_Spec {
+                        name: name.as_ptr(),
+                        basicsize: 0,
+                        itemsize: 0,
+                        flags: (Py_TPFLAGS_DEFAULT | flags) as u32,
+                        slots: slots.as_mut_ptr(),
+                    };
+                    let class = OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(
+                        &mut spec, root,
+                    ));
+                    assert!(!class.as_ptr().is_null(), "{name:?}");
+                    class
+                };
+                let plain = define(py, &[builtin_classes(py).object], None);
+                let plain_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(plain);
+                let base = Py_TPFLAGS_BASETYPE;
+                for (class, message) in [
+                    (
+                        over(
+                            c"native.OverType",
+                            (&raw mut PyType_Type).cast(),
+                            true,
+                            base,
+                        ),
+                        "C type 'native.OverType' cannot be a base: it is a metaclass over 'type'",
+                    ),
+                    (
+                        over(
+                            c"native.OverError",
+                            (&raw mut PyExc_TypeError).cast(),
+                            true,
+                            base,
+                        ),
+                        "C type 'native.OverError' cannot be a base: \
+                         it is an exception over 'TypeError'",
+                    ),
+                    (
+                        over(
+                            c"native.OverDict",
+                            (&raw mut PyDict_Type).cast(),
+                            true,
+                            base,
+                        ),
+                        "C type 'native.OverDict' cannot be a base: \
+                         Molt owns the storage of 'dict'",
+                    ),
+                    (
+                        over(c"native.OverPlain", plain_view, true, base),
+                        "C type 'native.OverPlain' cannot be a base: \
+                         Molt owns the storage of 'Child'",
+                    ),
+                    (
+                        over(
+                            c"native.OverInt",
+                            (&raw mut PyLong_Type).cast(),
+                            false,
+                            base,
+                        ),
+                        "C type 'native.OverInt' cannot be a base: \
+                         it has no tp_new of its own, and 'int' makes Molt objects",
+                    ),
+                    (
+                        over(c"native.Final", (&raw mut PyDict_Type).cast(), true, 0),
+                        "type 'native.Final' is not an acceptable base type",
+                    ),
+                ] {
+                    let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(class.as_ptr()).unwrap();
+                    assert_eq!(refusal(py, &[bits]), message);
+                    dec_ref_bits(py, bits);
+                }
+                // A C metaclass, through `type(...)` and through the statement.
+                let meta = over(c"native.Meta", (&raw mut PyType_Type).cast(), false, base);
+                let mut end = PyType_Slot {
+                    slot: ts::TypeSlotCode::END,
+                    pfunc: std::ptr::null_mut(),
+                };
+                let mut spec = PyType_Spec {
+                    name: c"native.WithMeta".as_ptr(),
+                    basicsize: 0,
+                    itemsize: 0,
+                    flags: (Py_TPFLAGS_DEFAULT | base) as u32,
+                    slots: &mut end,
+                };
+                let made = OwnedPyObject::from_owned(typeobj::PyType_FromMetaclass(
+                    meta.as_ptr().cast(),
+                    std::ptr::null_mut(),
+                    &mut spec,
+                    std::ptr::null_mut(),
+                ));
+                assert!(!made.as_ptr().is_null());
+                let made = GLOBAL_BRIDGE.molt_value_for_pyobj(made.as_ptr()).unwrap();
+                let message = "C type 'native.Meta' cannot be the metaclass of a Python class: \
+                               Molt owns the storage of a class";
+                assert_eq!(refusal(py, &[made]), message);
+                let name = dynamic_attr_name_bits(py, b"Child").unwrap();
+                let bases = MoltObject::from_ptr(alloc_tuple(py, &[made])).bits();
+                let none = MoltObject::none().bits();
+                let prepared = molt_class_prepare_statement_attached_body(py, name, bases, none);
+                assert!(!exception_pending(py));
+                let class = molt_class_finish_statement_attached_body(py, name, bases, prepared);
+                assert!(obj_from_bits(class).is_none());
+                assert_eq!(pending_text(py), message);
+                // C code calls the metaclass, or its constructor chains to the
+                // slots of `type`.
+                let empty = MoltObject::from_ptr(alloc_tuple(py, &[])).bits();
+                let namespace = MoltObject::from_ptr(alloc_dict_with_pairs(py, &[])).bits();
+                let operands =
+                    MoltObject::from_ptr(alloc_tuple(py, &[name, empty, namespace])).bits();
+                let arguments = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(operands);
+                let new = (&raw const PyType_Type.tp_new).read().unwrap();
+                let none_given = std::ptr::null_mut();
+                for chained in [false, true] {
+                    let class = if chained {
+                        new(meta.as_ptr().cast(), arguments, none_given)
+                    } else {
+                        object::PyObject_Call(meta.as_ptr(), arguments, none_given)
+                    };
+                    assert!(class.is_null(), "chained: {chained}");
+                    crate::cpython_abi_hooks::propagate_native_failure(py, "metaclass call");
+                    assert_eq!(pending_text(py), message);
+                }
+                let class =
+                    OwnedPyObject::from_owned(new(&raw mut PyType_Type, arguments, none_given));
+                assert!(!class.as_ptr().is_null());
+                let init = (&raw const PyType_Type.tp_init).read().unwrap();
+                assert_eq!(init(class.as_ptr(), arguments, none_given), 0);
+                drop(class);
+                for bits in [operands, namespace, empty, prepared, bases, name, made] {
+                    dec_ref_bits(py, bits);
+                }
+                // A C constructor chains to the slots of a builtin base. Only the
+                // struct of a list is a list. The others are refused.
+                let words =
+                    MoltObject::from_ptr(alloc_tuple(py, &[MoltObject::from_int(1).bits()])).bits();
+                let words = MoltObject::from_ptr(alloc_tuple(py, &[words])).bits();
+                let arguments = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(words);
+                for (root, reason) in [
+                    (&raw mut PyList_Type, None),
+                    (
+                        &raw mut PyDict_Type,
+                        Some("Molt owns the storage of 'dict'"),
+                    ),
+                    (&raw mut PySet_Type, Some("Molt owns the storage of 'set'")),
+                    (&raw mut PyFloat_Type, Some("'float' makes Molt objects")),
+                    (&raw mut PyUnicode_Type, Some("'str' makes Molt objects")),
+                ] {
+                    let class = over(c"native.Chained", root.cast(), false, base);
+                    let made = OwnedPyObject::from_owned((*root).tp_new.unwrap()(
+                        class.as_ptr().cast(),
+                        arguments,
+                        none_given,
+                    ));
+                    if let Some(reason) = reason {
+                        assert!(made.as_ptr().is_null());
+                        crate::cpython_abi_hooks::propagate_native_failure(py, "constructor");
+                        let message = format!("cannot create 'native.Chained' instances: {reason}");
+                        assert_eq!(pending_text(py), message);
+                    } else {
+                        let init = (*root).tp_init.unwrap();
+                        assert_eq!((*made.as_ptr()).ob_type, class.as_ptr().cast());
+                        assert_eq!(init(made.as_ptr(), arguments, none_given), 0);
+                        assert_eq!(sequences::PyList_Size(made.as_ptr()), 1);
+                    }
+                }
+                dec_ref_bits(py, words);
+                // A C scalar type makes its own instances over the C struct.
+                let scalar = over(
+                    c"native.OverFloat",
+                    (&raw mut PyFloat_Type).cast(),
+                    true,
+                    base,
+                );
+                let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(scalar.as_ptr()).unwrap();
+                let child = define(py, &[bits], None);
+                assert!(!exception_pending(py));
+                assert!(crate::object::native_base::makes_c_objects(
+                    obj_from_bits(child).as_ptr().unwrap()
+                ));
+                for bits in [child, bits, plain] {
+                    dec_ref_bits(py, bits);
+                }
+                assert!(errors::PyErr_Occurred().is_null());
+                assert!(!exception_pending(py));
+            }
+        });
+    }
+
+    /// CPython 3.12 to 3.15 agree for a class over `_random.Random` on the slot
+    /// bytes, the dictionary that adds no size, the cleared weak reference and
+    /// the conflict text.
+    #[test]
+    fn a_class_over_a_c_type_adds_slots_a_dictionary_and_weak_references() {
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            unsafe {
+                let counter = native_type(c"native.Counter", std::ptr::null_mut());
+                assert!(!counter.as_ptr().is_null());
+                let base = GLOBAL_BRIDGE
+                    .molt_value_for_pyobj(counter.as_ptr())
+                    .unwrap();
+                let slotted = define(py, &[base], Some(&[b"right", b"left"]));
+                assert!(!exception_pending(py));
+                let open = define(py, &[slotted], None);
+                assert!(!exception_pending(py));
+                let struct_size = std::mem::size_of::<Counter>() as isize;
+                let view = |class| {
+                    &*GLOBAL_BRIDGE
+                        .handle_to_borrowed_pyobj(class)
+                        .cast::<PyTypeObject>()
+                };
+                assert_eq!(view(slotted).tp_basicsize, struct_size + 16);
+                assert_eq!(view(slotted).tp_dictoffset, 0);
+                assert_eq!(view(open).tp_dictoffset, -1);
+                assert_eq!(view(open).tp_basicsize, struct_size + 16);
+                // The struct of a C subtype starts at `tp_basicsize`. A write to
+                // its first field must not reach the dictionary of the class.
+                let field = view(open).tp_basicsize as usize;
+                let open_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(open);
+                let mut end = PyType_Slot {
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
+                    pfunc: std::ptr::null_mut(),
+                };
+                let mut spec = PyType_Spec {
+                    name: c"native.Wider".as_ptr(),
+                    basicsize: field as i32 + 8,
+                    itemsize: 0,
+                    flags: (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE) as u32,
+                    slots: &mut end,
+                };
+                let wider = OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(
+                    &mut spec, open_view,
+                ));
+                assert!(!wider.as_ptr().is_null());
+                let instance = OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
+                    wider.as_ptr().cast(),
+                    0,
+                ));
+                let dictionary =
+                    molt_cpython_abi::api::object::_PyObject_GetDictPtr(instance.as_ptr());
+                assert_eq!(dictionary, instance.as_ptr().cast::<*mut PyObject>().sub(1));
+                instance
+                    .as_ptr()
+                    .byte_add(field)
+                    .cast::<u64>()
+                    .write(u64::MAX);
+                assert!((*dictionary).is_null());
+                let set = molt_cpython_abi::api::object::PyObject_SetAttrString;
+                assert_eq!(set(instance.as_ptr(), c"free".as_ptr(), open_view), 0);
+                assert_eq!(
+                    instance.as_ptr().byte_add(field).cast::<u64>().read(),
+                    u64::MAX
+                );
+                drop(instance);
+                drop(wider);
+
+                let ended = || ENDED.load(std::sync::atomic::Ordering::Relaxed);
+                let before = ended();
+                let value = crate::call_callable0(py, open);
+                assert!(!exception_pending(py));
+                let object = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(value);
+                assert_eq!(
+                    (*object).ob_type.cast_const(),
+                    std::ptr::from_ref(view(open))
+                );
+                assert_eq!((*object.cast::<Counter>()).count, 7);
+                let list = MoltObject::from_ptr(crate::alloc_list(py, &[])).bits();
+                let references = || {
+                    (*crate::object::header_from_obj_ptr(obj_from_bits(list).as_ptr().unwrap()))
+                        .ref_count_snapshot()
+                };
+                let held = references();
+                let missing = MoltObject::none().bits();
+                for name in [&b"left"[..], b"right", b"free"] {
+                    let name = dynamic_attr_name_bits(py, name).unwrap();
+                    let empty = crate::molt_getattr_builtin_attached_body(py, value, name, missing);
+                    assert!(obj_from_bits(empty).is_none());
+                    let done = crate::molt_set_attr_name_attached_body(py, value, name, list);
+                    dec_ref_bits(py, done);
+                    assert!(!exception_pending(py));
+                    let read = crate::molt_getattr_builtin_attached_body(py, value, name, missing);
+                    assert_eq!(read, list);
+                    dec_ref_bits(py, read);
+                    dec_ref_bits(py, name);
+                }
+                assert_eq!(
+                    (*object.cast::<Counter>()).count,
+                    7,
+                    "the tail follows the struct"
+                );
+                // A change of the C type reaches the classes below it.
+                let late = dynamic_attr_name_bits(py, b"late").unwrap();
+                let read =
+                    |name| crate::molt_getattr_builtin_attached_body(py, value, name, missing);
+                assert!(obj_from_bits(read(late)).is_none());
+                let list_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(list);
+                let set = molt_cpython_abi::api::object::PyObject_SetAttrString;
+                assert_eq!(set(counter.as_ptr(), c"late".as_ptr(), list_view), 0);
+                let found = read(late);
+                assert_eq!(found, list);
+                dec_ref_bits(py, found);
+                assert_eq!(
+                    set(counter.as_ptr(), c"late".as_ptr(), std::ptr::null_mut()),
+                    0
+                );
+                assert!(obj_from_bits(read(late)).is_none());
+                dec_ref_bits(py, late);
+                use molt_cpython_abi::api::weakref::{PyWeakref_GetObject, PyWeakref_NewRef};
+                let weak =
+                    OwnedPyObject::from_owned(PyWeakref_NewRef(object, std::ptr::null_mut()));
+                assert_eq!(PyWeakref_GetObject(weak.as_ptr()), object);
+                dec_ref_bits(py, value);
+                assert_eq!(ended() - before, 7, "the C destructor runs once");
+                assert_eq!(references(), held, "the slots and the dictionary retire");
+                assert_eq!(PyWeakref_GetObject(weak.as_ptr()), &raw mut Py_None);
+                dec_ref_bits(py, list);
+
+                let other = native_type(c"native.Other", std::ptr::null_mut());
+                let other_bits = GLOBAL_BRIDGE.molt_value_for_pyobj(other.as_ptr()).unwrap();
+                assert_eq!(
+                    refusal(py, &[base, other_bits]),
+                    "multiple bases have instance lay-out conflict"
+                );
+                for bits in [other_bits, open, slotted, base] {
+                    dec_ref_bits(py, bits);
+                }
+                assert!(errors::PyErr_Occurred().is_null());
+                assert!(!exception_pending(py));
             }
         });
     }

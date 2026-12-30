@@ -3,14 +3,14 @@
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_exception_display(
     __context: u64,
-    exc_type: u64,
+    _exc_type: u64,
     value: u64,
     traceback: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_exception_display);
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_exception_display_attached_body(_py, exc_type, value, traceback)
+    molt_exception_display_attached_body(_py, _exc_type, value, traceback)
 }
 #[unsafe(export_name = "molt_thread_excepthook__molt_context_a320e36140524824")]
 #[allow(clippy::missing_safety_doc)]

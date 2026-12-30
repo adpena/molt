@@ -78,11 +78,12 @@ pub(crate) fn molt_pickle_dumps_core_attached_body(
         pickle_emit_proto_header(&mut state);
         state.start_framing();
         if let Err(err_bits) = pickle_dump_obj_binary(_py, &mut state, obj_bits, true) {
+            state.finish(_py);
             return err_bits;
         }
         state.push(PICKLE_OP_STOP);
         state.commit_frame();
-        let out_ptr = crate::alloc_bytes(_py, state.out.as_slice());
+        let out_ptr = crate::alloc_bytes(_py, &state.finish(_py));
         if out_ptr.is_null() {
             MoltObject::none().bits()
         } else {

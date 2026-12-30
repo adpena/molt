@@ -927,7 +927,10 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
             | HeapLifecycleHandler::GlobIter => {}
-            HeapLifecycleHandler::NativeHandle | HeapLifecycleHandler::Foreign => {}
+            HeapLifecycleHandler::NativeHandle => {}
+            HeapLifecycleHandler::Foreign => {
+                visit_bits(*super::foreign::foreign_class_slot(ptr), visit);
+            }
             HeapLifecycleHandler::ListBuilder => {
                 let values = *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u64>);
                 if !values.is_null() {
@@ -2244,8 +2247,10 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
             | HeapLifecycleHandler::NativeHandle
-            | HeapLifecycleHandler::GlobIter
-            | HeapLifecycleHandler::Foreign => {}
+            | HeapLifecycleHandler::GlobIter => {}
+            HeapLifecycleHandler::Foreign => {
+                sink.detach_if_heap(super::foreign::foreign_class_slot(ptr).replace(0));
+            }
         }
 
         sink.detach_if_heap(super::object_detach_class_edge(ptr));

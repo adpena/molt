@@ -2615,10 +2615,13 @@ unsafe fn advance_class_layout_version(ptr: *mut u8) {
 /// A class mutation: the class and every subclass leave their layout version,
 /// as CPython's `PyType_Modified` does, because a subclass's field facts
 /// depend on its whole MRO and its guard reads only its own version (HF-812).
+/// A C type has no version of its own here; its managed subclasses have.
 pub(crate) unsafe fn class_bump_layout_version(ptr: *mut u8) {
     unsafe {
-        advance_class_layout_version(ptr);
-        super::lifecycle_plan::refresh(ptr);
+        if object_type_id(ptr) == crate::TYPE_ID_TYPE {
+            advance_class_layout_version(ptr);
+            super::lifecycle_plan::refresh(ptr);
+        }
         super::class_subclasses::for_each_descendant(ptr, |subclass| {
             advance_class_layout_version(subclass);
             super::lifecycle_plan::refresh(subclass);

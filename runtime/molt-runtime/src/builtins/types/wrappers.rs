@@ -10,11 +10,10 @@ use crate::builtins::attr::clear_attribute_error_if_pending;
 use crate::builtins::native_arguments::{NamedBinding, NativeArguments, NativeKeywords};
 use crate::builtins::type_names::object_type_name;
 use crate::object::layout::{
-    WrapperKind, class_qualname_bits, classmethod_func_bits, classmethod_replace_func_bits,
-    property_doc_bits, property_getter_doc, property_name_bits, property_replace_del_bits,
-    property_replace_doc_bits, property_replace_get_bits, property_replace_name_bits,
-    property_replace_set_bits, property_set_getter_doc, staticmethod_func_bits,
-    staticmethod_replace_func_bits,
+    WrapperKind, classmethod_func_bits, classmethod_replace_func_bits, property_doc_bits,
+    property_getter_doc, property_name_bits, property_replace_del_bits, property_replace_doc_bits,
+    property_replace_get_bits, property_replace_name_bits, property_replace_set_bits,
+    property_set_getter_doc, staticmethod_func_bits, staticmethod_replace_func_bits,
 };
 use crate::{BuiltinExc, NameId, RuntimeName};
 
@@ -444,9 +443,15 @@ unsafe fn property_missing_accessor(
         }
         let class = type_of_bits(py, instance);
         let class_ptr = obj_from_bits(class).as_ptr().expect("instance type");
-        let qualname = class_qualname_bits(class_ptr);
-        let _class = WrapperInputs::new(py, [class, qualname]);
+        let _class = WrapperInputs::new(py, [class]);
+        let Ok(qualname) = crate::object::native_base::qualname(py, class_ptr) else {
+            if let Some(name) = name {
+                dec_ref_bits(py, name);
+            }
+            return MoltObject::none().bits();
+        };
         let qualname_repr = molt_repr_from_obj_attached_body(py, qualname);
+        dec_ref_bits(py, qualname);
         let qualname_text = string_obj_to_owned(obj_from_bits(qualname_repr));
         dec_ref_bits(py, qualname_repr);
         if exception_pending(py) {

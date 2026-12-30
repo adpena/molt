@@ -1378,6 +1378,9 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         // Runtime-owned root types do not traverse native slot inheritance at
         // readiness. Their C allocation slots must be complete at bootstrap.
         PyType_Type.tp_alloc = Some(crate::api::typeobj::PyType_GenericAlloc);
+        // The constructor of a C metatype chains to these two slots.
+        PyType_Type.tp_new = Some(crate::api::typeobj::type_new);
+        PyType_Type.tp_init = Some(crate::api::typeobj::type_init);
         // CPython `type` inherits `object.__hash__` (identity `_Py_HashPointer`):
         // a class is hashable by identity. Without this slot, hashing any class
         // object raises "unhashable type: 'type'" — numpy.dtypes registration
@@ -1651,6 +1654,17 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         );
         init_exception_singleton_types();
 
+        for (object, slots) in type_static_ptrs().zip(RUNTIME_SLOTS) {
+            let tp = object.cast::<PyTypeObject>();
+            if slots.new.is_some() {
+                (*tp).tp_new = slots.new;
+            }
+            record_instance_maker(tp);
+            if slots.init.is_some() {
+                (*tp).tp_init = slots.init;
+            }
+        }
+
         // Process-owned builtin shells may appear in a managed class's MRO
         // before their runtime dictionaries are projected. Publish the inherited
         // object setter now, as an actual C slot. The metatype installs its own
@@ -1676,61 +1690,186 @@ pub(crate) unsafe fn initialize_static_type_storage() {
     }
 }
 
-/// Addresses of every canonical static type object for binding and diagnostics.
-/// Runtime builtin classes are explicitly bound by `register_cpython_hooks`;
-/// other genuine C objects acquire foreign custody lazily on first crossing.
-/// Bootstrap never mints synthetic handles.
-pub fn type_static_ptrs() -> impl Iterator<Item = *mut PyObject> {
-    [
-        &raw mut MoltManaged_Type as *mut PyObject,
-        &raw mut PyBaseObject_Type as *mut PyObject,
-        &raw mut PyBool_Type as *mut PyObject,
-        &raw mut PyByteArray_Type as *mut PyObject,
-        &raw mut PyBytes_Type as *mut PyObject,
-        &raw mut PyCFunction_Type as *mut PyObject,
-        &raw mut PyCMethod_Type as *mut PyObject,
-        &raw mut PyClassMethodDescr_Type as *mut PyObject,
-        &raw mut PyClassMethod_Type as *mut PyObject,
-        &raw mut PyCapsule_Type as *mut PyObject,
-        &raw mut PyComplex_Type as *mut PyObject,
-        &raw mut PyContextVar_Type as *mut PyObject,
-        &raw mut PyContext_Type as *mut PyObject,
-        &raw mut PyContextToken_Type as *mut PyObject,
-        &raw mut PyDateTime_DateTimeType as *mut PyObject,
-        &raw mut PyDateTime_DateType as *mut PyObject,
-        &raw mut PyDateTime_DeltaType as *mut PyObject,
-        &raw mut PyDateTime_TZInfoType as *mut PyObject,
-        &raw mut PyDateTime_TimeType as *mut PyObject,
-        &raw mut PyDictProxy_Type as *mut PyObject,
-        &raw mut PyDict_Type as *mut PyObject,
-        &raw mut PyFloat_Type as *mut PyObject,
-        &raw mut PyFrozenDict_Type as *mut PyObject,
-        &raw mut PyFrozenSet_Type as *mut PyObject,
-        &raw mut PyGetSetDescr_Type as *mut PyObject,
-        &raw mut PyList_Type as *mut PyObject,
-        &raw mut PyRange_Type as *mut PyObject,
-        &raw mut PyLong_Type as *mut PyObject,
-        &raw mut PyMemberDescr_Type as *mut PyObject,
-        &raw mut PyMemoryView_Type as *mut PyObject,
-        &raw mut PyMethodDescr_Type as *mut PyObject,
-        &raw mut PyMethod_Type as *mut PyObject,
-        &raw mut PyModuleDef_Type as *mut PyObject,
-        &raw mut PyModule_Type as *mut PyObject,
-        &raw mut PyNone_Type as *mut PyObject,
-        &raw mut PyNotImplemented_Type as *mut PyObject,
-        &raw mut PyEllipsis_Type as *mut PyObject,
-        &raw mut PySet_Type as *mut PyObject,
-        &raw mut PyStaticMethod_Type as *mut PyObject,
-        &raw mut PySlice_Type as *mut PyObject,
-        &raw mut PyTraceBack_Type as *mut PyObject,
-        &raw mut PyTuple_Type as *mut PyObject,
-        &raw mut PyType_Type as *mut PyObject,
-        &raw mut PyUnicode_Type as *mut PyObject,
-        &raw mut PyWrapperDescr_Type as *mut PyObject,
-        &raw mut _PyMethodWrapper_Type as *mut PyObject,
-        &raw mut Py_GenericAliasType as *mut PyObject,
-    ]
-    .into_iter()
+/// Who makes the instances of a type, by its `tp_new`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InstanceMaker {
+    /// `tp_new` is null.
+    Nobody,
+    /// The runtime class of a static type. `tp_new` is the adapter of that type,
+    /// its own or an inherited one.
+    Runtime,
+    /// A constructor in C.
+    Native,
+}
+
+/// What `tp_new` of a static type does for a C type over it. Such an instance
+/// is a C struct, and the runtime class makes Molt objects.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeSubtype {
+    /// A zeroed struct is an empty value, and the C API works on it.
+    Allocates,
+    Refuses,
+}
+
+type NewSlot =
+    unsafe extern "C" fn(*mut PyTypeObject, *mut PyObject, *mut PyObject) -> *mut PyObject;
+type InitSlot = unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> c_int;
+
+/// The constructor slots that run the runtime class of one static type.
+struct RuntimeSlots {
+    new: Option<NewSlot>,
+    init: Option<InitSlot>,
+}
+
+macro_rules! runtime_new {
+    ($name:ident Runtime $subtype:ident) => {{
+        unsafe extern "C" fn new(
+            tp: *mut PyTypeObject,
+            args: *mut PyObject,
+            kwds: *mut PyObject,
+        ) -> *mut PyObject {
+            let subtype = NativeSubtype::$subtype;
+            unsafe { crate::api::typeobj::runtime_new(&raw mut $name, subtype, tp, args, kwds) }
+        }
+        Some(new)
+    }};
+    ($name:ident $maker:ident) => {
+        None
+    };
+}
+
+macro_rules! runtime_init {
+    ($name:ident own_init) => {{
+        unsafe extern "C" fn init(
+            receiver: *mut PyObject,
+            args: *mut PyObject,
+            kwds: *mut PyObject,
+        ) -> c_int {
+            unsafe { crate::api::typeobj::runtime_init(&raw mut $name, receiver, args, kwds) }
+        }
+        Some(init)
+    }};
+    ($name:ident) => {
+        None
+    };
+}
+
+macro_rules! static_types {
+    ($($name:ident: $maker:ident $(($subtype:ident))? $(, $init:ident)?;)*) => {
+        /// Addresses of every canonical static type object for binding and diagnostics.
+        /// Runtime builtin classes are explicitly bound by `register_cpython_hooks`;
+        /// other genuine C objects acquire foreign custody lazily on first crossing.
+        /// Bootstrap never mints synthetic handles.
+        pub fn type_static_ptrs() -> impl Iterator<Item = *mut PyObject> {
+            [$(&raw mut $name as *mut PyObject),*].into_iter()
+        }
+
+        /// In the order of `type_static_ptrs`.
+        static RUNTIME_SLOTS: &[RuntimeSlots] = &[$(RuntimeSlots {
+            new: runtime_new!($name $maker $($subtype)?),
+            init: runtime_init!($name $($init)?),
+        }),*];
+    };
+}
+
+// The one statement of who makes the instances of each static type. CPython
+// leaves `tp_new` null exactly where `Nobody` stands. `own_init` marks a type
+// that does not inherit the `tp_init` of `object`.
+static_types! {
+    MoltManaged_Type: Nobody;
+    PyBaseObject_Type: Native;
+    PyBool_Type: Runtime(Refuses);
+    PyByteArray_Type: Runtime(Refuses), own_init;
+    PyBytes_Type: Runtime(Refuses);
+    PyCFunction_Type: Nobody;
+    PyCMethod_Type: Nobody;
+    PyClassMethodDescr_Type: Nobody;
+    PyClassMethod_Type: Runtime(Refuses), own_init;
+    PyCapsule_Type: Nobody;
+    PyComplex_Type: Runtime(Refuses);
+    PyContextVar_Type: Runtime(Refuses);
+    PyContext_Type: Runtime(Refuses);
+    PyContextToken_Type: Runtime(Refuses);
+    PyDateTime_DateTimeType: Runtime(Refuses);
+    PyDateTime_DateType: Runtime(Refuses);
+    PyDateTime_DeltaType: Runtime(Refuses);
+    PyDateTime_TZInfoType: Runtime(Refuses);
+    PyDateTime_TimeType: Runtime(Refuses);
+    PyDictProxy_Type: Runtime(Refuses);
+    PyDict_Type: Runtime(Refuses), own_init;
+    PyFloat_Type: Runtime(Refuses);
+    PyFrozenDict_Type: Runtime(Refuses);
+    PyFrozenSet_Type: Runtime(Refuses);
+    PyGetSetDescr_Type: Nobody;
+    PyList_Type: Runtime(Allocates), own_init;
+    PyRange_Type: Runtime(Refuses);
+    PyLong_Type: Runtime(Refuses);
+    PyMemberDescr_Type: Nobody;
+    PyMemoryView_Type: Runtime(Refuses);
+    PyMethodDescr_Type: Nobody;
+    PyMethod_Type: Runtime(Refuses);
+    PyModuleDef_Type: Nobody;
+    PyModule_Type: Runtime(Refuses), own_init;
+    PyNone_Type: Runtime(Refuses);
+    PyNotImplemented_Type: Runtime(Refuses);
+    PyEllipsis_Type: Runtime(Refuses);
+    PySet_Type: Runtime(Refuses), own_init;
+    PyStaticMethod_Type: Runtime(Refuses), own_init;
+    PySlice_Type: Runtime(Refuses);
+    PyTraceBack_Type: Runtime(Refuses);
+    PyTuple_Type: Native;
+    PyType_Type: Native;
+    PyUnicode_Type: Runtime(Refuses);
+    PyWrapperDescr_Type: Nobody;
+    _PyMethodWrapper_Type: Nobody;
+    Py_GenericAliasType: Runtime(Refuses);
+}
+
+/// Who makes the instances of `tp`, from its live `tp_new`.
+///
+/// # Safety
+/// `tp` is a live type.
+pub unsafe fn instance_maker(tp: *mut PyTypeObject) -> InstanceMaker {
+    let Some(new) = (unsafe { (*tp).tp_new }) else {
+        return InstanceMaker::Nobody;
+    };
+    let adapter = |slots: &RuntimeSlots| {
+        (slots.new).is_some_and(|adapter| std::ptr::fn_addr_eq(adapter, new))
+    };
+    if RUNTIME_SLOTS.iter().any(adapter) {
+        InstanceMaker::Runtime
+    } else {
+        InstanceMaker::Native
+    }
+}
+
+/// Record in the type whether its `tp_new` is an adapter, for `call_maker`.
+/// The record is `tp_versions_used`. CPython counts version tags there. Molt
+/// does not limit the tags of a type, so the word is free.
+///
+/// # Safety
+/// `tp` is a live type that no other thread reads yet.
+pub(crate) unsafe fn record_instance_maker(tp: *mut PyTypeObject) {
+    unsafe {
+        (*tp).tp_versions_used = u16::from(instance_maker(tp) == InstanceMaker::Runtime);
+    }
+}
+
+/// `instance_maker` for a class call. A type with a constructor in C pays one
+/// field read. C code can write `tp_new` after `PyType_Ready`, so the slot
+/// confirms a set record. An adapter written that late has a clear record. The
+/// call then runs the adapter, which itself reaches the runtime class.
+///
+/// # Safety
+/// `tp` is a live type.
+pub(crate) unsafe fn call_maker(tp: *mut PyTypeObject) -> InstanceMaker {
+    unsafe {
+        if (*tp).tp_new.is_some() && (*tp).tp_versions_used == 0 {
+            InstanceMaker::Native
+        } else {
+            instance_maker(tp)
+        }
+    }
 }
 
 /// Retire runtime-backed state without destroying canonical builtin C shells.

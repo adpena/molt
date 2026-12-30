@@ -657,7 +657,7 @@ pub unsafe extern "C" fn molt_traceback_exception_chain_payload(
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_traceback_format_exception_only(
     __context: u64,
-    exc_type_bits: u64,
+    _exc_type_bits: u64,
     value_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
@@ -665,13 +665,13 @@ pub unsafe extern "C" fn molt_traceback_format_exception_only(
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_traceback_format_exception_only_attached_body(_py, exc_type_bits, value_bits)
+    molt_traceback_format_exception_only_attached_body(_py, _exc_type_bits, value_bits)
 }
 #[unsafe(export_name = "molt_traceback_format_exception__molt_context_a320e36140524824")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_traceback_format_exception(
     __context: u64,
-    exc_type_bits: u64,
+    _exc_type_bits: u64,
     value_bits: u64,
     tb_bits: u64,
     limit_bits: u64,
@@ -684,7 +684,7 @@ pub unsafe extern "C" fn molt_traceback_format_exception(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_traceback_format_exception_attached_body(
         _py,
-        exc_type_bits,
+        _exc_type_bits,
         value_bits,
         tb_bits,
         limit_bits,

@@ -3891,6 +3891,33 @@ unsafe extern "C" fn hook_type_metadata(
                 }
                 doc
             }
+            TypeMetadataField::NativeSubtype => {
+                if !crate::object::native_base::makes_c_objects(class) {
+                    return OwnedHandleResult::missing();
+                }
+                let policy = crate::object::layout::class_slot_policy(class)
+                    .expect("a class over a C type captured its slots");
+                let names = crate::object::class_layout::storage_slot_names(class);
+                let names = crate::alloc_tuple(py, &names);
+                if names.is_null() {
+                    return OwnedHandleResult::error();
+                }
+                let names = crate::MoltObject::from_ptr(names).bits();
+                let record = crate::alloc_tuple(
+                    py,
+                    &[
+                        names,
+                        crate::MoltObject::from_bool(policy.allows_dict).bits(),
+                        crate::MoltObject::from_bool(policy.allows_weakref).bits(),
+                    ],
+                );
+                crate::dec_ref_bits(py, names);
+                return if record.is_null() {
+                    OwnedHandleResult::error()
+                } else {
+                    OwnedHandleResult::ok(crate::MoltObject::from_ptr(record).bits())
+                };
+            }
             TypeMetadataField::PythonConstructor => {
                 use crate::object::class_storage::ClassConstructor;
                 if ClassConstructor::of(class) != ClassConstructor::Python {
@@ -3949,8 +3976,11 @@ unsafe extern "C" fn hook_type_modified(type_bits: u64) {
     with_gil(|_py| unsafe {
         let class = crate::obj_from_bits(type_bits)
             .as_ptr()
-            .filter(|ptr| object_type_id(*ptr) == crate::TYPE_ID_TYPE)
-            .expect("type invalidation requires a live runtime type");
+            .filter(|&ptr| {
+                object_type_id(ptr) == crate::TYPE_ID_TYPE
+                    || crate::object::native_base::view(ptr).is_some()
+            })
+            .expect("type invalidation requires a live type");
         // Also advances the global MRO dependency epoch, invalidating inherited
         // observations and call/field/protocol caches through the same authority.
         crate::class_bump_layout_version(class);

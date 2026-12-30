@@ -9,6 +9,7 @@ use super::layout::{ClassSlotDeclaration, class_slot_declaration};
 use crate::BuiltinExc;
 use crate::TypeNameForm;
 use crate::builtins::type_names::{class_type_name, object_type_name};
+use crate::object::native_base::{BaseRefusal, BaseStorage};
 use crate::object::ops_compare::string_storage_equal;
 use crate::*;
 use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
@@ -61,6 +62,13 @@ impl NativeLayout {
 
     unsafe fn of(class: *mut u8) -> Self {
         unsafe {
+            if object_type_id(class) != TYPE_ID_TYPE {
+                // An admitted C type: its instances are C objects.
+                return Self {
+                    type_id: TYPE_ID_FOREIGN,
+                    ..Self::PLAIN
+                };
+            }
             Self {
                 type_id: super::class_instance_type_id(class),
                 shape: super::class_instance_shape_id(class),
@@ -87,6 +95,30 @@ pub(crate) struct SlotAdmission<'guard> {
     _pins: Vec<crate::PtrDropGuard<'guard>>,
 }
 
+/// Admit a base and keep it alive while Python code can run.
+unsafe fn pin_base<'guard>(
+    py: &'guard PyToken<'guard>,
+    base: u64,
+) -> Result<crate::PtrDropGuard<'guard>, ()> {
+    unsafe {
+        BaseStorage::admit(py, base).map_err(|why| why.raise(py))?;
+        inc_ref_bits(py, base);
+        Ok(crate::PtrDropGuard::new(py, crate::ptr_from_bits(base)))
+    }
+}
+
+/// The capabilities of one base: the sealed record of a managed class, or the
+/// live type of a C one.
+unsafe fn base_slot_policy(
+    py: &PyToken<'_>,
+    base: u64,
+) -> Result<Option<super::class_storage::ClassSlotPolicy>, ()> {
+    unsafe {
+        let base = BaseStorage::admit(py, base).map_err(|why| why.raise(py))?;
+        Ok(base.slot_policy())
+    }
+}
+
 pub(crate) unsafe fn prepare_slot_admission<'guard>(
     py: &'guard PyToken<'guard>,
     bases: &[u64],
@@ -95,27 +127,13 @@ pub(crate) unsafe fn prepare_slot_admission<'guard>(
     unsafe {
         let mut pins = Vec::with_capacity(bases.len());
         for &base in bases {
-            let Some(class) = obj_from_bits(base)
-                .as_ptr()
-                .filter(|&class| object_type_id(class) == TYPE_ID_TYPE)
-            else {
-                raise_exception::<()>(py, BuiltinExc::TypeError, "base must be a type object");
-                return Err(());
-            };
-            inc_ref_bits(py, base);
-            pins.push(crate::PtrDropGuard::new(py, class));
+            pins.push(pin_base(py, base)?);
         }
         let best = select_best_base(py, bases)?;
         let policy = |base| {
-            super::layout::class_slot_policy(obj_from_bits(base).as_ptr().unwrap()).ok_or_else(
-                || {
-                    raise_exception::<()>(
-                        py,
-                        BuiltinExc::TypeError,
-                        "base has no live slot policy",
-                    );
-                },
-            )
+            base_slot_policy(py, base)?.ok_or_else(|| {
+                raise_exception::<()>(py, BuiltinExc::TypeError, "base has no live slot policy");
+            })
         };
         let inherited = match best {
             Some(base) => policy(base.direct)?,
@@ -335,23 +353,14 @@ pub(crate) unsafe fn real_class_view(
     }
 }
 
-/// Return one owned reference to the object's actual Python type. Foreign
-/// values read the live native type on every call: their wrapper owns the C
-/// object, not a cached managed class edge. No Python identity hooks run.
+/// [`type_of_bits`] as one owned reference. No Python identity hooks run.
 pub(crate) unsafe fn real_type_bits(py: &PyToken<'_>, instance: u64) -> Result<u64, ()> {
-    unsafe {
-        if let Some(class) = native_type_view(instance)? {
-            return molt_cpython_abi::bridge::GLOBAL_BRIDGE
-                .molt_value_for_pyobj(class.cast())
-                .ok_or(());
-        }
-        let class = type_of_bits(py, instance);
-        if class == 0 {
-            return Err(());
-        }
-        inc_ref_bits(py, class);
-        Ok(class)
+    let class = type_of_bits(py, instance);
+    if class == 0 {
+        return Err(());
     }
+    inc_ref_bits(py, class);
+    Ok(class)
 }
 
 unsafe fn foreign_value_view(bits: u64) -> Option<*mut molt_cpython_abi::abi_types::PyObject> {
@@ -393,9 +402,13 @@ unsafe fn managed_subtype_relation(py: &PyToken<'_>, subtype: u64, base: u64) ->
         ) else {
             return Some(false);
         };
-        if object_type_id(class) != TYPE_ID_TYPE || object_type_id(base_ptr) != TYPE_ID_TYPE {
+        if object_type_id(class) != TYPE_ID_TYPE
+            || !matches!(object_type_id(base_ptr), TYPE_ID_TYPE | TYPE_ID_FOREIGN)
+        {
             return None;
         }
+        // The MRO holds the wrapper of each C type in it, so a wrapper has one
+        // identity while such a class lives.
         if subtype == base {
             return Some(true);
         }
@@ -526,7 +539,17 @@ impl BaseSelection {
                 );
                 return Err(());
             }
-            let class = obj_from_bits(bits).as_ptr().expect("validated base");
+            let admitted = BaseStorage::admit(py, bits).map_err(|why| why.raise(py))?;
+            let class = match admitted {
+                BaseStorage::Managed(class) => class,
+                BaseStorage::Native(view) => {
+                    let owner =
+                        super::native_base::solid_owner(py, view).map_err(|why| why.raise(py))?;
+                    self.active.remove(&bits);
+                    self.owners.insert(bits, owner);
+                    return Ok(owner);
+                }
+            };
             inc_ref_bits(py, bits);
             let _class_owner = crate::PtrDropGuard::new(py, class);
             let has_slots = introduces_slots(py, class)?;
@@ -549,16 +572,7 @@ impl BaseSelection {
             // alive before any capture can reenter a mutable construction graph.
             let mut pins = Vec::with_capacity(bases.len());
             for &bits in bases {
-                let Some(class) = obj_from_bits(bits).as_ptr() else {
-                    raise_exception::<()>(py, BuiltinExc::TypeError, "base must be a type object");
-                    return Err(());
-                };
-                if object_type_id(class) != TYPE_ID_TYPE {
-                    raise_exception::<()>(py, BuiltinExc::TypeError, "base must be a type object");
-                    return Err(());
-                }
-                inc_ref_bits(py, bits);
-                pins.push(crate::PtrDropGuard::new(py, class));
+                pins.push(pin_base(py, bits)?);
             }
             let mut best: Option<BestBase> = None;
             for &direct in bases {
@@ -577,11 +591,7 @@ impl BaseSelection {
                     ) {
                         Ok((selected, _)) => selected,
                         Err(_) => {
-                            raise_exception::<()>(
-                                py,
-                                BuiltinExc::TypeError,
-                                "multiple bases have instance lay-out conflict",
-                            );
+                            BaseRefusal::LayoutConflict.raise(py);
                             return Err(());
                         }
                     },
@@ -902,6 +912,109 @@ unsafe fn find_name(rows: &[ClassField], name: u64) -> Option<ClassField> {
     }
 }
 
+/// The declared slots that take storage, in storage order: by name, whatever the
+/// source order. The captured declaration still governs the getstate order.
+pub(crate) unsafe fn storage_slot_names(class: *mut u8) -> Vec<u64> {
+    unsafe {
+        let mut own_slots = match class_slot_declaration(class) {
+            ClassSlotDeclaration::Names(names) => super::seq_access::with_immutable_tuple_slice(
+                obj_from_bits(names).as_ptr().unwrap(),
+                |names| {
+                    names
+                        .iter()
+                        .copied()
+                        .filter(|&name| is_storage_slot(name))
+                        .collect::<Vec<_>>()
+                },
+            )
+            .unwrap(),
+            ClassSlotDeclaration::Absent => Vec::new(),
+            ClassSlotDeclaration::Uninitialized => unreachable!("seal must capture slots first"),
+        };
+        own_slots.sort_by(|&left, &right| {
+            let left = obj_from_bits(left).as_ptr().unwrap();
+            let right = obj_from_bits(right).as_ptr().unwrap();
+            std::slice::from_raw_parts(string_bytes(left), string_len(left)).cmp(
+                std::slice::from_raw_parts(string_bytes(right), string_len(right)),
+            )
+        });
+        own_slots
+    }
+}
+
+/// The rows of a class whose instances are C objects. `subtype_layout` places
+/// the declared slots; the C view of the class publishes the same result.
+/// Attributes that the compiler inferred stay in the instance dictionary: the
+/// receiver has no Molt class word, so no compiled site reads them inline.
+unsafe fn prepare_native<'guard>(
+    py: &'guard PyToken<'guard>,
+    class: *mut u8,
+    namespace: StagedNamespace<'guard>,
+    best: BestBase,
+) -> Result<PreparedLayout<'guard>, ()> {
+    unsafe {
+        let base = crate::ptr_from_bits(best.direct);
+        let failed = |why: BaseRefusal| why.raise(py);
+        let view = real_class_view(best.direct)
+            .ok()
+            .flatten()
+            .ok_or(BaseRefusal::Native("base view"))
+            .map_err(failed)?;
+        let own_slots = storage_slot_names(class);
+        let policy = super::layout::class_slot_policy(class).expect("captured slot policy");
+        let layout = molt_cpython_abi::api::typeobj::subtype_layout(
+            view,
+            own_slots.len(),
+            policy.allows_dict,
+            policy.allows_weakref,
+        )
+        .ok_or_else(|| overflow(py))?;
+        let mut rows = Vec::new();
+        if object_type_id(base) == TYPE_ID_TYPE {
+            with_fields(py, base, |fields| rows.extend(fields));
+        }
+        for (index, &name) in own_slots.iter().enumerate() {
+            rows.push(ClassField {
+                name,
+                offset: layout.slot_offset(index),
+                kind: ClassFieldKind::DeclaredSlot,
+            });
+        }
+        seal_rows(
+            py,
+            class,
+            namespace,
+            Some(best),
+            FieldPlacement {
+                rows,
+                own_slots,
+                map: None,
+                span: None,
+                size: layout.basicsize,
+            },
+        )
+    }
+}
+
+/// The class namespace and the copy that sealing publishes.
+struct StagedNamespace<'guard> {
+    live: *mut u8,
+    staged: *mut u8,
+    owners: Vec<crate::PtrDropGuard<'guard>>,
+}
+
+/// Every row of a class, before the record is made.
+struct FieldPlacement {
+    rows: Vec<ClassField>,
+    own_slots: Vec<u64>,
+    /// The map that the compiler gave, which keeps its identity.
+    map: Option<u64>,
+    /// The bytes that Molt fields may use. None when `subtype_layout` placed
+    /// the rows, whose words have the size of a C pointer.
+    span: Option<std::ops::Range<usize>>,
+    size: usize,
+}
+
 /// Construct concrete storage once. Explicit compiler offsets remain fixed;
 /// inherited inferred fields contribute names and receive placements in this
 /// concrete class. Only the selected structural base supplies fixed slot owners.
@@ -965,6 +1078,20 @@ pub(crate) unsafe fn prepare<'guard>(
         let mut prefix = super::class_reserved_layout_prefix(class);
         let tail = super::class_reserved_layout_tail(py, class);
         let best = class_best_base(py, class)?;
+        if let Some(best) = best
+            && super::native_base::makes_c_objects(class)
+        {
+            return prepare_native(
+                py,
+                class,
+                StagedNamespace {
+                    live: live_namespace,
+                    staged: namespace,
+                    owners,
+                },
+                best,
+            );
+        }
         let shape = super::class_instance_shape_id(class);
         let native_extension = super::native_instance::NativePayload::from_type_id(
             super::class_instance_type_id(class),
@@ -1023,30 +1150,7 @@ pub(crate) unsafe fn prepare<'guard>(
                 kind: ClassFieldKind::Intrinsic(scalar),
             });
         }
-        let mut own_slots = match class_slot_declaration(class) {
-            ClassSlotDeclaration::Names(names) => super::seq_access::with_immutable_tuple_slice(
-                obj_from_bits(names).as_ptr().unwrap(),
-                |names| {
-                    names
-                        .iter()
-                        .copied()
-                        .filter(|&name| is_storage_slot(name))
-                        .collect::<Vec<_>>()
-                },
-            )
-            .unwrap(),
-            ClassSlotDeclaration::Absent => Vec::new(),
-            ClassSlotDeclaration::Uninitialized => unreachable!("seal must capture slots first"),
-        };
-        // Physical slot order follows names, independent of source declaration
-        // order. The captured declaration tuple still governs getstate order.
-        own_slots.sort_by(|&left, &right| {
-            let left = obj_from_bits(left).as_ptr().unwrap();
-            let right = obj_from_bits(right).as_ptr().unwrap();
-            std::slice::from_raw_parts(string_bytes(left), string_len(left)).cmp(
-                std::slice::from_raw_parts(string_bytes(right), string_len(right)),
-            )
-        });
+        let own_slots = storage_slot_names(class);
         let own_slot = |name| {
             own_slots
                 .iter()
@@ -1114,6 +1218,10 @@ pub(crate) unsafe fn prepare<'guard>(
                 break;
             }
             let base = obj_from_bits(bits).as_ptr().expect("class MRO entry");
+            if object_type_id(base) != TYPE_ID_TYPE {
+                // A C type declares no field that the compiler inferred.
+                continue;
+            }
             let mut names = Vec::new();
             with_fields(py, base, |fields| {
                 for field in fields {
@@ -1171,6 +1279,49 @@ pub(crate) unsafe fn prepare<'guard>(
                 size_hint.unwrap_or(0)
             })
             .max(SEQUENCE_STORAGE_WORD_BYTES);
+        seal_rows(
+            py,
+            class,
+            StagedNamespace {
+                live: live_namespace,
+                staged: namespace,
+                owners,
+            },
+            best,
+            FieldPlacement {
+                rows,
+                own_slots,
+                map: original,
+                span: Some(prefix..size - tail),
+                size,
+            },
+        )
+    }
+}
+
+/// Publishable form of a placement: the map, the slot descriptors, the
+/// capability getsets and the record. Nothing is visible before `publish`.
+unsafe fn seal_rows<'guard>(
+    py: &'guard PyToken<'guard>,
+    class: *mut u8,
+    namespace: StagedNamespace<'guard>,
+    best: Option<BestBase>,
+    placement: FieldPlacement,
+) -> Result<PreparedLayout<'guard>, ()> {
+    unsafe {
+        let StagedNamespace {
+            live: live_namespace,
+            staged: namespace,
+            mut owners,
+        } = namespace;
+        let FieldPlacement {
+            mut rows,
+            own_slots,
+            map: original,
+            span,
+            size,
+        } = placement;
+        let original_ptr = original.map(|bits| crate::ptr_from_bits(bits));
         i64::try_from(size).map_err(|_| overflow(py))?;
         // Physical ordering is stable for initialization, GC and assignment.
         // Save visible name choices before sorting: own slots override inherited.
@@ -1223,7 +1374,9 @@ pub(crate) unsafe fn prepare<'guard>(
                     return Err(());
                 }
             }
-            super::validate_class_field_offsets(py, staged, prefix, size - tail)?;
+            if let Some(span) = span {
+                super::validate_class_field_offsets(py, staged, span.start, span.end)?;
+            }
             map_publication = Some((map_ptr, staged));
         }
         // A member descriptor owns the declaring class and resolves only that
@@ -1260,9 +1413,10 @@ pub(crate) unsafe fn prepare<'guard>(
         // CPython's type_new publishes `__dict__` and `__weakref__` getsets
         // only on the class that adds that capability to its best base.
         let policy = super::layout::class_slot_policy(class).expect("captured slot policy");
-        let base_policy = best.and_then(|base| {
-            super::layout::class_slot_policy(obj_from_bits(base.direct).as_ptr().unwrap())
-        });
+        let base_policy = match best {
+            Some(base) => base_slot_policy(py, base.direct)?,
+            None => None,
+        };
         // CPython 3.15's type_new publishes one common getset per capability,
         // declared on `object`, instead of one per heap type.
         let shared_capability_descriptors = super::class_storage::class_is_heap_type(class)
@@ -1341,8 +1495,12 @@ pub(crate) unsafe fn prepare<'guard>(
         let record_owner = crate::PtrDropGuard::new(py, record_ptr);
         // Construction hints are consumed into the private record/cache.
         // They never survive publication as Python class attributes.
-        dict_del_in_place(py, namespace, fields_name)?;
-        dict_del_in_place(py, namespace, size_name)?;
+        for name in [
+            crate::NameId::DunderMoltFieldOffsets,
+            crate::NameId::DunderMoltLayoutSize,
+        ] {
+            dict_del_in_place(py, namespace, name.bits(py))?;
+        }
         Ok(PreparedLayout {
             record: MoltObject::from_ptr(record_ptr).bits(),
             size,

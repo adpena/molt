@@ -704,7 +704,7 @@ fn format_single_exception(
     } else {
         HintFrame::Traceback(trace_bits)
     };
-    let mut line = traceback_format_exception_only_line(_py, 0, bits, Some(hint));
+    let mut line = traceback_format_exception_only_line(_py, bits, Some(hint));
     if line.last() == Some(&b'\n') {
         line.pop();
     }

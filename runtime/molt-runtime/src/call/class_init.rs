@@ -502,13 +502,19 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
             crate::call::discard_owned_call_result(py, instance);
             return MoltObject::none().bits();
         }
-        let actual_bits = type_of_bits(py, instance);
-        if !crate::object::class_layout::is_real_subtype(py, actual_bits, class_bits) {
-            return instance;
-        }
+        // A C object has no class word: its live `ob_type` names the class.
+        let Ok(actual_bits) = crate::object::class_layout::real_type_bits(py, instance) else {
+            crate::cpython_abi_hooks::propagate_native_failure(py, "constructed instance type");
+            dec_ref_bits(py, instance);
+            return MoltObject::none().bits();
+        };
         let actual = obj_from_bits(actual_bits)
             .as_ptr()
             .expect("instance type is a class");
+        let _actual_owner = crate::PtrDropGuard::new(py, actual);
+        if !crate::object::class_layout::is_real_subtype(py, actual_bits, class_bits) {
+            return instance;
+        }
         let raw_init = match class_attr_lookup_raw_mro(py, actual, init_name) {
             Ok(value) => value,
             Err(()) => {

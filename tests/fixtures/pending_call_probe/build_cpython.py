@@ -43,8 +43,9 @@ def build(fixture: Path, output_root: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_root", type=Path)
+    parser.add_argument("--fixture", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
-    build(Path(__file__).resolve().parent, args.output_root)
+    build(args.fixture, args.output_root)
 
 
 if __name__ == "__main__":

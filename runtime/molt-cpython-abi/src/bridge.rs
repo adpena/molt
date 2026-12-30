@@ -863,7 +863,7 @@ enum ManagedView {
     Type {
         object: ManagedTypeAllocation,
         _name: std::ffi::CString,
-        structseq: Option<crate::api::typeobj::StructSequenceTypeProjection>,
+        storage: Option<crate::api::typeobj::TypeStorageProjection>,
     },
     Tuple {
         allocation: TupleAllocation,
@@ -1003,14 +1003,14 @@ impl ManagedView {
                 visit(class, true);
             },
             Self::Type {
-                object, structseq, ..
+                object, storage, ..
             } => unsafe {
                 if detach && !type_cycle {
                     crate::api::typeobj::unregister_type_address(object.get().addr());
                 }
                 let heap = object.heap();
                 let object = object.get();
-                if !type_cycle && let Some(metadata) = structseq {
+                if !type_cycle && let Some(metadata) = storage {
                     if detach {
                         (*object).tp_members = std::ptr::null_mut();
                     }
@@ -2152,6 +2152,16 @@ pub unsafe fn foreign_is_method_descriptor(descriptor: usize) -> bool {
         let descriptor = std::ptr::with_exposed_provenance_mut::<PyObject>(descriptor);
         let kind = (*descriptor).ob_type;
         !kind.is_null() && (*kind).tp_flags & crate::abi_types::Py_TPFLAGS_METHOD_DESCRIPTOR != 0
+    }
+}
+
+/// Whether a foreign member of a class is the wrapper of a sequence slot.
+///
+/// # Safety
+/// `descriptor` is a live foreign object under the runtime GIL.
+pub unsafe fn foreign_is_sequence_wrapper(descriptor: usize) -> bool {
+    unsafe {
+        crate::api::typeobj::is_sequence_wrapper(std::ptr::with_exposed_provenance_mut(descriptor))
     }
 }
 

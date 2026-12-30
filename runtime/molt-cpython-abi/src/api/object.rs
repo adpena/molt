@@ -965,6 +965,9 @@ pub unsafe extern "C" fn _PyObject_GetDictPtr(o: *mut PyObject) -> *mut *mut PyO
     if tp.is_null() {
         return ptr::null_mut();
     }
+    if let Some(word) = unsafe { crate::api::typeobj::managed_dictionary(o, tp) } {
+        return word;
+    }
     let mut offset = unsafe { (*tp).tp_dictoffset };
     if offset == 0 {
         return ptr::null_mut();
@@ -993,6 +996,22 @@ pub unsafe extern "C" fn _PyObject_GetDictPtr(o: *mut PyObject) -> *mut *mut PyO
         offset = computed;
     }
     unsafe { (o.cast::<u8>()).offset(offset) }.cast::<*mut PyObject>()
+}
+
+/// The public name from CPython 3.13.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyObject_ClearManagedDict(o: *mut PyObject) {
+    unsafe { _PyObject_ClearManagedDict(o) }
+}
+
+/// The public name from CPython 3.13.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyObject_VisitManagedDict(
+    o: *mut PyObject,
+    visit: Option<crate::abi_types::PyGcVisitProc>,
+    arg: *mut c_void,
+) -> c_int {
+    unsafe { _PyObject_VisitManagedDict(o, visit, arg) }
 }
 
 #[unsafe(no_mangle)]
@@ -3023,7 +3042,7 @@ pub unsafe extern "C" fn PyObject_Call(
 
 /// Classify call ownership from the physical view, not from the semantic
 /// class's slots. The `type_call` entry additionally admits a bound runtime
-/// class shell when there is no C `tp_new`; native C classes with a real
+/// class shell without a constructor in C; native C classes with a real
 /// constructor continue through the metaclass's slot protocol.
 pub(crate) unsafe fn runtime_call_authority(
     callable: *mut PyObject,
@@ -3044,7 +3063,8 @@ pub(crate) unsafe fn runtime_call_authority(
             && !std::ptr::eq(physical, &raw mut crate::abi_types::PyCMethod_Type);
     }
     type_constructor
-        && unsafe { (*callable.cast::<PyTypeObject>()).tp_new }.is_none()
+        && unsafe { crate::abi_types::call_maker(callable.cast()) }
+            != crate::abi_types::InstanceMaker::Native
         && GLOBAL_BRIDGE.observed_handle_for_pyobj(callable).is_some()
 }
 

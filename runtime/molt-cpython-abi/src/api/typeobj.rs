@@ -1,9 +1,9 @@
 //! Type object API — PyType_Ready, PyType_GenericAlloc, Py_TYPE checks.
 
 use crate::abi_types::{
-    BfGetBuffer, BfReleaseBuffer, CTypeSpecOffsetMember, MemberFlags, MemberType,
+    BfGetBuffer, BfReleaseBuffer, CTypeSpecOffsetMember, InstanceMaker, MemberFlags, MemberType,
     Py_TPFLAGS_HAVE_GC, Py_TPFLAGS_HEAPTYPE, Py_TPFLAGS_READY, Py_hash_t, Py_ssize_t,
-    PyHeapTypeObject, PyObject, PyType_Spec, PyTypeObject,
+    PyHeapTypeObject, PyObject, PyType_Spec, PyTypeObject, instance_maker,
 };
 use crate::bridge::GLOBAL_BRIDGE;
 use molt_codegen_abi::NameId;
@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 mod descriptors;
 pub use descriptors::documentation_bytes;
 mod hierarchy;
+pub use hierarchy::native_solid_owner;
 mod inheritance;
 mod method_descriptors;
 mod native_lifecycle;
@@ -32,14 +33,17 @@ pub unsafe fn buffer_export_memoryview(object: *mut PyObject) -> *mut PyObject {
 
 mod object_construction;
 mod protocol_storage;
+pub use object_construction::object_repr;
 pub(crate) use object_construction::{
-    object_init, object_new, object_repr, object_richcompare, object_str,
+    object_init, object_new, object_richcompare, object_str, runtime_init, runtime_new, type_init,
+    type_new,
 };
 pub use protocol_storage::{ExternalStaticType, StructSequenceTypeProjection, TypeProtocolTables};
 pub(crate) mod native_slot_mutation;
 mod root_metadata;
 pub use root_metadata::{TypeAttributeField, native_type_attribute_get, native_type_attribute_set};
 mod slot_wrappers;
+mod subtype_layout;
 pub use descriptors::{PyDescr_NewGetSet, PyDescr_NewMember};
 pub(crate) use method_descriptors::completes_call_operands as method_descriptor_completes_call_operands;
 pub(crate) use method_descriptors::method_vectorcall as method_descriptor_vectorcall;
@@ -52,10 +56,16 @@ pub(crate) use native_lifecycle::{
 pub(crate) use root_metadata::type_setattro;
 use slot_wrappers::SLOT_WRAPPER_DEFS;
 pub(crate) use slot_wrappers::completes_call_operands as slot_wrapper_completes_call_operands;
+pub(crate) use slot_wrappers::is_sequence_wrapper;
 pub use slot_wrappers::{PyDescr_NewWrapper, PyWrapper_New};
 pub(crate) use slot_wrappers::{
     default_getattribute_wrapper, setter_admitted, setter_type_admitted,
 };
+pub use subtype_layout::{
+    NativeStorage, StorageLimit, SubtypeLayout, TypeStorageProjection, instance_refusal,
+    native_storage, storage_limit, subtype_layout, subtype_slot,
+};
+pub(crate) use subtype_layout::{managed_dictionary, preheader_size};
 
 /// Build a real Init wrapper for a runtime integration witness. Runtime-bound
 /// builtin namespaces contain managed semantic descriptors, so reading their
@@ -854,12 +864,18 @@ pub(crate) unsafe fn ready_type(
         }
         native_lifecycle::prepare_heap_defaults(tp, managed);
         inheritance::prepare_layout(tp);
+        if subtype_layout::prepare_preheader(tp) < 0 {
+            return -1;
+        }
         let declares_new = (*tp).tp_new.is_some()
             && (runtime_projection.is_none()
                 || (*tp).tp_base.is_null()
-                || (*tp).tp_new.map(|f| f as *const ())
-                    != (*(*tp).tp_base).tp_new.map(|f| f as *const ()));
+                // A runtime class publishes its own `__new__`.
+                || instance_maker(tp) != InstanceMaker::Runtime
+                    && (*tp).tp_new.map(|f| f as *const ())
+                        != (*(*tp).tp_base).tp_new.map(|f| f as *const ()));
         inheritance::prepare_new(tp, runtime_projection);
+        crate::abi_types::record_instance_maker(tp);
         // Only this type's declarations introduce entries in its namespace.
         // METH_COEXIST can replace an operator wrapper; ordinary methods cannot.
         if !managed
@@ -1997,6 +2013,8 @@ pub unsafe extern "C" fn molt_type_call(
                 );
                 return ptr::null_mut();
             }
+            // The runtime also calls the `__init__` of the metaclass that wins.
+            return crate::api::object::call_managed_callable(callable, args, kwds);
         }
 
         if crate::api::object::runtime_call_authority(callable, true) {
@@ -2460,10 +2478,9 @@ unsafe fn type_from_spec_impl(
             reject_type_layout(c"metaclass storage cannot hold a heap type");
             return ptr::null_mut();
         }
-        if let Some(new) = (*metaclass).tp_new
-            && crate::abi_types::PyType_Type
-                .tp_new
-                .is_none_or(|canonical| !ptr::fn_addr_eq(new, canonical))
+        if (*metaclass)
+            .tp_new
+            .is_some_and(|new| new as *const () != type_new as *const ())
         {
             if !allow_custom_new {
                 reject_type_layout(c"metaclasses with custom tp_new are not supported");
@@ -3130,6 +3147,11 @@ pub unsafe extern "C" fn PyType_Modified(tp: *mut PyTypeObject) {
             (crate::hooks::hooks_or_stubs().type_modified)(class.bits());
             Some(owner)
         } else {
+            // Runtime classes can inherit from a C type. Each one holds the
+            // wrapper of every C type in its MRO, so no wrapper means no class.
+            if let Some(wrapper) = GLOBAL_BRIDGE.existing_foreign_wrapper(tp.cast()) {
+                (crate::hooks::hooks_or_stubs().type_modified)(wrapper);
+            }
             None
         };
         visit_type_invalidation(std::iter::once(tp), |identity| {
@@ -4626,18 +4648,12 @@ fn decode_c_text(mut bytes: &[u8], cut: bool) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// CPython `type_repr` (Objects/typeobject.c). Unlike `%T`, it shows the module
+/// The name of a type in CPython's `type_repr` and `object_repr`
+/// (Objects/typeobject.c), as one new `str`. Unlike `%T`, it shows the module
 /// `__main__`. A static type, or one of `builtins`, shows its `tp_name`.
-///
-/// # Safety
-/// `op` must be a live type object.
-pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
+unsafe fn repr_type_name(tp: *mut PyTypeObject) -> *mut PyObject {
     use crate::api::{errors, mapping, refcount::OwnedPyObject, strings};
-    let tp = op.cast::<PyTypeObject>();
     unsafe {
-        if (*tp).tp_name.is_null() {
-            return errors::PyUnicode_FromFormat(c"<class at %p>".as_ptr(), tp);
-        }
         if (*tp).tp_flags & Py_TPFLAGS_HEAPTYPE != 0 {
             let name = OwnedPyObject::from_owned(PyType_GetQualName(tp));
             if name.as_ptr().is_null() {
@@ -4662,13 +4678,32 @@ pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
                     != Some(NameId::Builtins.as_c_str().to_bytes())
             {
                 return errors::PyUnicode_FromFormat(
-                    c"<class '%U.%U'>".as_ptr(),
+                    c"%U.%U".as_ptr(),
                     module.as_ptr(),
                     name.as_ptr(),
                 );
             }
         }
-        errors::PyUnicode_FromFormat(c"<class '%s'>".as_ptr(), (*tp).tp_name)
+        errors::PyUnicode_FromFormat(c"%s".as_ptr(), (*tp).tp_name)
+    }
+}
+
+/// CPython `type_repr` (Objects/typeobject.c).
+///
+/// # Safety
+/// `op` must be a live type object.
+pub unsafe extern "C" fn type_repr(op: *mut PyObject) -> *mut PyObject {
+    use crate::api::{errors, refcount::OwnedPyObject};
+    let tp = op.cast::<PyTypeObject>();
+    unsafe {
+        if (*tp).tp_name.is_null() {
+            return errors::PyUnicode_FromFormat(c"<class at %p>".as_ptr(), tp);
+        }
+        let name = OwnedPyObject::from_owned(repr_type_name(tp));
+        if name.as_ptr().is_null() {
+            return ptr::null_mut();
+        }
+        errors::PyUnicode_FromFormat(c"<class '%U'>".as_ptr(), name.as_ptr())
     }
 }
 

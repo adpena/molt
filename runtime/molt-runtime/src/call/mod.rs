@@ -220,15 +220,15 @@ pub(crate) unsafe fn resolve_staticmethod_call_target<'guard, 'py>(
     }
 }
 
-unsafe fn call_class_ptr(obj_ptr: *mut u8) -> Option<*mut u8> {
-    let class_bits = unsafe { object_class_bits(obj_ptr) };
+unsafe fn call_class_ptr(py: &PyToken<'_>, obj_ptr: *mut u8) -> Option<*mut u8> {
+    let class_bits = crate::type_of_bits(py, MoltObject::from_ptr(obj_ptr).bits());
     let class_ptr = obj_from_bits(class_bits).as_ptr()?;
     (unsafe { object_type_id(class_ptr) } == TYPE_ID_TYPE).then_some(class_ptr)
 }
 
 pub(crate) unsafe fn lookup_call_attr(_py: &PyToken<'_>, obj_ptr: *mut u8) -> AttributeLookup {
     unsafe {
-        let Some(class_ptr) = call_class_ptr(obj_ptr) else {
+        let Some(class_ptr) = call_class_ptr(_py, obj_ptr) else {
             return AttributeLookup::Missing;
         };
         let class_bits = MoltObject::from_ptr(class_ptr).bits();
@@ -273,7 +273,7 @@ pub(crate) unsafe fn require_call_attr(
 
 pub(crate) unsafe fn has_type_call_attr(_py: &PyToken<'_>, obj_ptr: *mut u8) -> bool {
     unsafe {
-        let Some(class_ptr) = call_class_ptr(obj_ptr) else {
+        let Some(class_ptr) = call_class_ptr(_py, obj_ptr) else {
             return false;
         };
         // A nonraising inquiry preserves both error channels. Managed classes

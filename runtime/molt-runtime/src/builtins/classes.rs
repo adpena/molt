@@ -1663,6 +1663,11 @@ pub(crate) fn class_fully_qualified_name(py: &PyToken<'_>, class_bits: u64) -> V
         return format_class_name_bytes(class_bits);
     };
     let _class = molt_runtime_core::ProtectedRuntimeValue::retain(py.core_token(), class_bits);
+    // A C type has its own `%T`.
+    if super::type_names::foreign_object(class_bits).is_some() {
+        return super::type_names::class_type_name(py, TypeNameForm::FullName, class_bits)
+            .into_bytes();
+    }
     unsafe {
         if object_type_id(ptr) != TYPE_ID_TYPE
             || !crate::object::class_storage::class_is_heap_type(ptr)

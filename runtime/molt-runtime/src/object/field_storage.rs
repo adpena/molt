@@ -676,14 +676,18 @@ pub(crate) unsafe fn slot_state_names<'a, 'py>(
         if super::object_shape_is_task(super::object_shape_id(object)) {
             return None;
         }
-        let class = obj_from_bits(object_class_bits(object)).as_ptr()?;
+        let class = crate::type_of_bits(py, MoltObject::from_ptr(object).bits());
+        let class = obj_from_bits(class).as_ptr()?;
         if object_type_id(class) != TYPE_ID_TYPE {
             return None;
         }
         let mro = class_mro_view(py, class);
         let visit_declarations = |visit: &mut dyn FnMut(u64)| {
             for &class in mro.iter() {
-                let Some(class) = obj_from_bits(class).as_ptr() else {
+                let Some(class) = obj_from_bits(class)
+                    .as_ptr()
+                    .filter(|&class| object_type_id(class) == TYPE_ID_TYPE)
+                else {
                     continue;
                 };
                 if let super::layout::ClassSlotDeclaration::Names(names) =

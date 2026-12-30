@@ -2792,20 +2792,20 @@ pub(crate) fn molt_traceback_exception_chain_payload_attached_body(
 
 pub(crate) fn molt_traceback_format_exception_only_attached_body(
     _py: &crate::PyToken<'_>,
-    exc_type_bits: u64,
+    _exc_type_bits: u64,
     value_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let line = traceback_format_exception_only_line(_py, exc_type_bits, value_bits, None);
+        let line = traceback_format_exception_only_line(_py, value_bits, None);
         traceback_lines_to_list(_py, &[line])
     })
 }
 
 /// The lines `traceback.print_exception` prints for these arguments, or `None`
-/// with an exception pending. An absent type or traceback is the value's own.
+/// with an exception pending. The type is the value's own, and so is an absent
+/// traceback.
 pub(crate) fn traceback_exception_lines(
     _py: &PyToken<'_>,
-    exc_type_bits: u64,
     value_bits: u64,
     tb_bits: u64,
     limit: Option<usize>,
@@ -2813,11 +2813,6 @@ pub(crate) fn traceback_exception_lines(
     sources: &mut PrintedSources,
 ) -> Option<Vec<Vec<u8>>> {
     let value = ExceptionValue::pin(_py, value_bits);
-    let effective_exc_type = if obj_from_bits(exc_type_bits).is_none() {
-        traceback_exception_type(_py, value.bits())?
-    } else {
-        ExceptionValue::pin(_py, exc_type_bits)
-    };
     let effective_tb = if obj_from_bits(tb_bits).is_none() {
         traceback_exception_trace(_py, value.bits())?
     } else {
@@ -2826,7 +2821,6 @@ pub(crate) fn traceback_exception_lines(
     let mut lines: Vec<Vec<u8>> = Vec::new();
     traceback_append_exception_chain_lines(
         _py,
-        effective_exc_type.bits(),
         value.bits(),
         effective_tb.bits(),
         limit,
@@ -2839,7 +2833,7 @@ pub(crate) fn traceback_exception_lines(
 
 pub(crate) fn molt_traceback_format_exception_attached_body(
     _py: &crate::PyToken<'_>,
-    exc_type_bits: u64,
+    _exc_type_bits: u64,
     value_bits: u64,
     tb_bits: u64,
     limit_bits: u64,
@@ -2856,7 +2850,6 @@ pub(crate) fn molt_traceback_format_exception_attached_body(
         }
         let Some(lines) = traceback_exception_lines(
             _py,
-            exc_type_bits,
             value_bits,
             tb_bits,
             limit,
@@ -2897,16 +2890,12 @@ pub(crate) fn molt_traceback_format_exc_attached_body(
         let value = ExceptionValue::pin(_py, value_bits);
         let mut result = MoltObject::none().bits();
         with_saved_raised_exception(_py, || {
-            let Some(class) = traceback_exception_type(_py, value.bits()) else {
-                return false;
-            };
             let Some(traceback) = traceback_exception_trace(_py, value.bits()) else {
                 return false;
             };
             let mut lines = Vec::new();
             traceback_append_exception_chain_lines(
                 _py,
-                class.bits(),
                 value.bits(),
                 traceback.bits(),
                 limit,

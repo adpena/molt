@@ -61,9 +61,8 @@ pub(super) unsafe fn prepare_layout(tp: *mut PyTypeObject) {
 }
 
 /// CPython's `type_ready_set_new`. A C type states its constructor in `tp_new`.
-/// The runtime sealed whether a runtime type has one, and a static C shell
-/// without `tp_new` says that the runtime makes the instances, so the shell
-/// takes neither the flag nor `object`'s constructor.
+/// The runtime sealed whether a runtime type has one, so the shell of a type
+/// without `tp_new` takes neither the flag nor `object`'s constructor.
 pub(super) unsafe fn prepare_new(
     tp: *mut PyTypeObject,
     projection: Option<crate::bridge::RuntimeTypeProjection>,

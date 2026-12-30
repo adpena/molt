@@ -18,6 +18,7 @@ pub(crate) use crate::object::layout::{
     native_descriptor_flavor, native_descriptor_getter_bits, native_descriptor_name_bits,
     native_descriptor_owner_bits, native_descriptor_setter_bits,
 };
+use crate::object::native_base;
 use crate::{BuiltinExc, NameId};
 use crate::{TYPE_ID_MODULE, call_callable3};
 use molt_codegen_abi::{
@@ -546,11 +547,15 @@ unsafe fn shared_capability_admits(
     let (admitted, message) = match flavor {
         NativeDescriptorFlavor::InstanceDictionary => {
             let class = type_of_bits(py, instance);
-            let admitted = obj_from_bits(class).as_ptr().is_some_and(|class| unsafe {
-                object_type_id(class) == TYPE_ID_TYPE
-                    && crate::builtins::attr::class_slots_info(py, class)
-                        .is_some_and(|info| info.allows_dict)
-            });
+            let object = obj_from_bits(instance).as_ptr();
+            let admitted = match object.and_then(|object| unsafe { native_base::object(object) }) {
+                Some(object) => unsafe { native_base::has_dictionary(object) },
+                None => obj_from_bits(class).as_ptr().is_some_and(|class| unsafe {
+                    object_type_id(class) == TYPE_ID_TYPE
+                        && crate::builtins::attr::class_slots_info(py, class)
+                            .is_some_and(|info| info.allows_dict)
+                }),
+            };
             (admitted, "This object has no __dict__")
         }
         NativeDescriptorFlavor::InstanceWeakref => (
@@ -626,7 +631,12 @@ unsafe fn managed_slot_location(
         let owner = native_descriptor_owner_bits(descriptor);
         let instance_ptr = obj_from_bits(instance).as_ptr();
         let actual = instance_ptr.map_or(0, |ptr| object_class_bits(ptr));
-        if actual == 0 || !crate::object::class_layout::is_real_subtype(py, actual, owner) {
+        let admitted = if instance_ptr.is_some_and(|ptr| native_base::object(ptr).is_some()) {
+            crate::object::class_layout::is_real_instance(py, instance, owner)
+        } else {
+            actual != 0 && crate::object::class_layout::is_real_subtype(py, actual, owner)
+        };
+        if !admitted {
             let (name, owner_name) = descriptor_text(py, descriptor);
             raise_exception::<()>(
                 py,
@@ -673,6 +683,12 @@ unsafe fn managed_slot_get(
 ) -> Result<u64, ()> {
     unsafe {
         let (object, offset) = managed_slot_location(py, descriptor, instance).ok_or(())?;
+        if let Some(object) = native_base::object(object) {
+            let owner = crate::ptr_from_bits(native_descriptor_owner_bits(descriptor));
+            return native_base::slot_get(py, object, owner, offset)?.ok_or_else(|| {
+                managed_slot_missing(py, descriptor, instance);
+            });
+        }
         let value = crate::object_field_get_ptr_raw(py, object, offset)?;
         if crate::is_missing_bits(py, value) {
             dec_ref_bits(py, value);
@@ -692,6 +708,15 @@ unsafe fn managed_slot_mutate(
 ) -> Result<(), ()> {
     unsafe {
         let (object, offset) = managed_slot_location(py, descriptor, instance).ok_or(())?;
+        if let Some(object) = native_base::object(object) {
+            let owner = crate::ptr_from_bits(native_descriptor_owner_bits(descriptor));
+            let held = native_base::slot_replace(py, object, owner, offset, value)?;
+            if value.is_none() && !held {
+                managed_slot_missing(py, descriptor, instance);
+                return Err(());
+            }
+            return Ok(());
+        }
         if let Some(value) = value {
             crate::object_field_set_ptr_raw(py, object, offset, value)
         } else if crate::object::accessors::object_field_delete_ptr_raw(py, object, offset)? {
@@ -755,6 +780,9 @@ pub(crate) unsafe fn native_descriptor_get(
             );
             return Err(());
         };
+        if let Some(object) = unsafe { native_base::object(object) } {
+            return unsafe { native_base::dictionary(py, object) };
+        }
         let value = unsafe { crate::object::field_storage::materialize(py, object) }.ok_or(())?;
         inc_ref_bits(py, value);
         return Ok(value);
@@ -880,6 +908,9 @@ pub(crate) unsafe fn native_descriptor_mutate(
         if unsafe { object_type_id(object) } == TYPE_ID_MODULE {
             raise_exception::<()>(py, BuiltinExc::AttributeError, "readonly attribute");
             return Err(());
+        }
+        if let Some(object) = unsafe { native_base::object(object) } {
+            return unsafe { native_base::replace_dictionary(py, object, value) };
         }
         return unsafe { crate::object::field_storage::replace_dictionary(py, object, value) };
     }

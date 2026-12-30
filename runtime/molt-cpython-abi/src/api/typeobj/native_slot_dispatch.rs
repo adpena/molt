@@ -862,7 +862,15 @@ unsafe extern "C" fn init(
     kwargs: *mut PyObject,
 ) -> c_int {
     unsafe {
-        let result = call_tuple::<{ ts::Py_tp_init.as_abi() }>(receiver, args, kwargs);
+        init_status(call_tuple::<{ ts::Py_tp_init.as_abi() }>(
+            receiver, args, kwargs,
+        ))
+    }
+}
+
+/// The status of `tp_init` for the owned result of `__init__`.
+pub(super) unsafe fn init_status(result: *mut PyObject) -> c_int {
+    unsafe {
         if result.is_null() {
             return -1;
         }
@@ -885,12 +893,24 @@ unsafe extern "C" fn new(
     args: *mut PyObject,
     kwargs: *mut PyObject,
 ) -> *mut PyObject {
+    unsafe { call_declared::<{ ts::Py_tp_new.as_abi() }>(tp, tp.cast(), args, kwargs) }
+}
+
+/// Call the method of `SLOT` that `declaring` has: `declaring.method(first,
+/// *args, **kwargs)`.
+pub(super) unsafe fn call_declared<const SLOT: c_int>(
+    declaring: *mut PyTypeObject,
+    first: *mut PyObject,
+    args: *mut PyObject,
+    kwargs: *mut PyObject,
+) -> *mut PyObject {
     unsafe {
-        let key = name::<{ ts::Py_tp_new.as_abi() }>(0);
+        let key = name::<SLOT>(0);
         if key.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        let method = OwnedPyObject::from_owned(object::PyObject_GetAttr(tp.cast(), key.as_ptr()));
+        let method =
+            OwnedPyObject::from_owned(object::PyObject_GetAttr(declaring.cast(), key.as_ptr()));
         if method.as_ptr().is_null() {
             return ptr::null_mut();
         }
@@ -900,7 +920,7 @@ unsafe extern "C" fn new(
             return ptr::null_mut();
         }
         let mut arguments = Vec::with_capacity(count as usize + 1);
-        arguments.push(tp.cast());
+        arguments.push(first);
         for index in 0..count {
             arguments.push(sequences::PyTuple_GetItem(args, index));
         }

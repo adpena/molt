@@ -7,7 +7,9 @@
 //! `class_bump_layout_version` uses these edges to do the same (HF-812).
 //!
 //! Only heap classes are bases here: static builtin types are immutable, so
-//! no mutation of theirs can reach a subclass. Edges hold no references. A
+//! no mutation of theirs can reach a subclass. A C type is a base through its
+//! wrapper, and its own MRO says whose mutation reaches its subclasses (HF-1457).
+//! Edges hold no references. A
 //! subclass owns its bases tuple, so every base outlives the subclasses
 //! registered under it, and terminal class release removes a class's edges
 //! before its storage is freed. Bases change only through the two base
@@ -17,21 +19,30 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::{TYPE_ID_TUPLE, obj_from_bits, object_type_id};
+use crate::{MoltObject, TYPE_ID_TUPLE, TYPE_ID_TYPE, obj_from_bits, object_type_id};
 use molt_obj_model::address_hash::RegistryAddressHash;
 
 /// Heap base class address -> the addresses of its direct subclasses. Keys are
 /// allocator-chosen addresses, so the GC registry's unkeyed address hash fits.
-type Edges = HashMap<usize, HashSet<usize, RegistryAddressHash>, RegistryAddressHash>;
+type EdgeMap = HashMap<usize, HashSet<usize, RegistryAddressHash>, RegistryAddressHash>;
 
-static EDGES: Mutex<Edges> = Mutex::new(HashMap::with_hasher(RegistryAddressHash::new()));
+struct Edges {
+    heap: EdgeMap,
+    /// The wrapper of a C base -> its direct managed subclasses.
+    native: EdgeMap,
+}
+
+static EDGES: Mutex<Edges> = Mutex::new(Edges {
+    heap: HashMap::with_hasher(RegistryAddressHash::new()),
+    native: HashMap::with_hasher(RegistryAddressHash::new()),
+});
 
 fn edges() -> MutexGuard<'static, Edges> {
     EDGES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The heap classes in a bases tuple; anything else contributes no edge.
-unsafe fn heap_bases(bases_bits: u64) -> Vec<usize> {
+/// The bases in a bases tuple that `admits` accepts, in tuple order.
+unsafe fn bases_where(bases_bits: u64, admits: impl Fn(*mut u8) -> bool) -> Vec<usize> {
     let Some(tuple) = obj_from_bits(bases_bits).as_ptr() else {
         return Vec::new();
     };
@@ -43,7 +54,7 @@ unsafe fn heap_bases(bases_bits: u64) -> Vec<usize> {
             bases
                 .iter()
                 .filter_map(|&base| obj_from_bits(base).as_ptr())
-                .filter(|&base| super::class_storage::class_is_heap_type(base))
+                .filter(|&base| admits(base))
                 .map(|base| base as usize)
                 .collect()
         })
@@ -56,12 +67,35 @@ unsafe fn heap_bases(bases_bits: u64) -> Vec<usize> {
 /// Both values are bases slot contents (a tuple, None or 0) that the caller
 /// keeps alive for the call.
 pub(crate) unsafe fn rebase(class: *mut u8, old_bases_bits: u64, new_bases_bits: u64) {
-    let (old, new) = unsafe { (heap_bases(old_bases_bits), heap_bases(new_bases_bits)) };
+    let heap =
+        |bits| unsafe { bases_where(bits, |base| super::class_storage::class_is_heap_type(base)) };
+    let native =
+        |bits| unsafe { bases_where(bits, |base| super::native_base::view(base).is_some()) };
+    let (old, new) = (heap(old_bases_bits), heap(new_bases_bits));
+    let (old_native, new_native) = (native(old_bases_bits), native(new_bases_bits));
+    // Set before the edge exists, so a mutation that sees the edge also sees
+    // the bit. A C type can itself derive from a managed heap class.
+    for &base in &new {
+        unsafe { super::class_storage::class_mark_has_subclass(base as *mut u8) };
+    }
+    for &base in &new_native {
+        for ancestor in unsafe { super::native_base::mro(base as *mut u8) }.unwrap_or_default() {
+            let ancestor = crate::ptr_from_bits(ancestor);
+            if unsafe { super::class_storage::class_is_heap_type(ancestor) } {
+                unsafe { super::class_storage::class_mark_has_subclass(ancestor) };
+            }
+        }
+    }
+    let mut edges = edges();
+    let edges = &mut *edges;
+    replace(&mut edges.heap, class as usize, old, new);
+    replace(&mut edges.native, class as usize, old_native, new_native);
+}
+
+fn replace(edges: &mut EdgeMap, class: usize, old: Vec<usize>, new: Vec<usize>) {
     if old == new {
         return;
     }
-    let class = class as usize;
-    let mut edges = edges();
     for base in old {
         if let Some(subclasses) = edges.get_mut(&base) {
             subclasses.remove(&class);
@@ -71,9 +105,6 @@ pub(crate) unsafe fn rebase(class: *mut u8, old_bases_bits: u64, new_bases_bits:
         }
     }
     for base in new {
-        // Set before the edge exists, so a mutation that sees the edge also
-        // sees the bit.
-        unsafe { super::class_storage::class_mark_has_subclass(base as *mut u8) };
         edges.entry(base).or_default().insert(class);
     }
 }
@@ -86,7 +117,7 @@ pub(crate) unsafe fn forget(class: *mut u8, bases_bits: u64) {
     unsafe {
         rebase(class, bases_bits, 0);
         if super::class_storage::class_has_subclass(class) {
-            edges().remove(&(class as usize));
+            edges().heap.remove(&(class as usize));
         }
     }
 }
@@ -117,20 +148,28 @@ pub(crate) fn inherit_under_walk_lock<R>(inherit: impl FnOnce() -> R) -> R {
 pub(crate) fn walk_descendants(class: *mut u8, mut visit: impl FnMut(*mut u8) -> bool) {
     // Most mutations (every one during a class's own creation) find a class
     // that never had a subclass; they skip the lock.
-    if !unsafe { super::class_storage::class_has_subclass(class) } {
+    let managed = unsafe { object_type_id(class) } == TYPE_ID_TYPE;
+    if managed && !unsafe { super::class_storage::class_has_subclass(class) } {
         return;
     }
+    let bits = MoltObject::from_ptr(class).bits();
     let edges = edges();
-    let Some(direct) = edges.get(&(class as usize)) else {
-        return;
-    };
-    let mut seen: HashSet<usize, RegistryAddressHash> = direct.iter().copied().collect();
-    let mut pending: Vec<usize> = direct.iter().copied().collect();
+    // The MRO of a C base names every class whose mutation reaches it.
+    let below_native = edges.native.iter().filter(|&(&base, _)| {
+        unsafe { super::native_base::mro(base as *mut u8) }.is_some_and(|mro| mro.contains(&bits))
+    });
+    let direct = edges.heap.get(&(class as usize)).into_iter();
+    let mut seen: HashSet<usize, RegistryAddressHash> = (direct
+        .chain(below_native.map(|(_, subclasses)| subclasses)))
+    .flatten()
+    .copied()
+    .collect();
+    let mut pending: Vec<usize> = seen.iter().copied().collect();
     while let Some(base) = pending.pop() {
         if !visit(base as *mut u8) {
             continue;
         }
-        if let Some(subclasses) = edges.get(&base) {
+        if let Some(subclasses) = edges.heap.get(&base) {
             for &sub in subclasses {
                 if seen.insert(sub) {
                     pending.push(sub);
@@ -142,11 +181,9 @@ pub(crate) fn walk_descendants(class: *mut u8, mut visit: impl FnMut(*mut u8) ->
 
 #[cfg(test)]
 mod tests {
-    use super::for_each_descendant;
+    use super::{MoltObject, for_each_descendant};
     use crate::object::layout::{class_bases_bits, class_layout_version_bits};
-    use crate::{
-        MoltObject, PyToken, builtin_classes, dec_ref_bits, exception_pending, obj_from_bits,
-    };
+    use crate::{PyToken, builtin_classes, dec_ref_bits, exception_pending, obj_from_bits};
     use std::collections::HashSet;
 
     fn class_named(py: &PyToken<'_>, name: &[u8]) -> u64 {

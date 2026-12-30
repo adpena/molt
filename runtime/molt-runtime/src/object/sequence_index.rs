@@ -224,15 +224,13 @@ unsafe fn item_method(py: &PyToken<'_>, class: *mut u8) -> Result<Option<(*mut u
                 let name = NameId::DunderGetitem.bits(py);
                 crate::builtins::attr::class_namespace_lookup_raw(py, base, name)?
             } else {
-                obj_from_bits(class_dict_bits(base))
-                    .as_ptr()
-                    .and_then(|namespace| {
-                        dict_get_str_bytes_borrowed(
-                            py,
-                            namespace,
-                            NameId::DunderGetitem.as_str().as_bytes(),
-                        )
-                    })
+                super::native_base::namespace(base).and_then(|namespace| {
+                    dict_get_str_bytes_borrowed(
+                        py,
+                        namespace,
+                        NameId::DunderGetitem.as_str().as_bytes(),
+                    )
+                })
             };
             if let Some(method) = method {
                 return Ok(Some((base, method)));
@@ -314,12 +312,16 @@ pub(crate) fn has_mapping_subscript(py: &PyToken<'_>, receiver: u64) -> Result<b
     }
 }
 
-/// Whether the class of a managed object has a sequence table: each heap class
-/// has one, and a native class that declares or inherits a sequence slot.
+/// Whether the class of an object has a sequence table: each heap class has one,
+/// a native class that declares or inherits a sequence slot, and a C type that
+/// sets `tp_as_sequence`.
 pub(crate) fn has_sequence_table(py: &PyToken<'_>, receiver: u64) -> bool {
     let Some(class) = obj_from_bits(type_of_bits(py, receiver)).as_ptr() else {
         return false;
     };
+    if let Some(view) = unsafe { super::native_base::view(class) } {
+        return !unsafe { (*view).tp_as_sequence }.is_null();
+    }
     native_protocols(py, class).is_some_and(NativeProtocolMask::has_sequence)
         || unsafe { crate::object::class_storage::class_is_heap_type(class) }
 }

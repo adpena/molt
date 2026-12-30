@@ -907,7 +907,7 @@ unsafe fn class_namespace_lookup_stage(
         if name == 0 {
             return Err(ClassNamespaceFailure::Preparation);
         }
-        let Some(dictionary) = obj_from_bits(class_dict_bits(class)).as_ptr() else {
+        let Some(dictionary) = crate::object::native_base::namespace(class) else {
             return Ok(None);
         };
         if object_type_id(dictionary) != TYPE_ID_DICT {
@@ -1037,9 +1037,6 @@ unsafe fn resolve_class_namespace_mro(
                 let Some(owner) = obj_from_bits(*bits).as_ptr() else {
                     continue;
                 };
-                if object_type_id(owner) != TYPE_ID_TYPE {
-                    continue;
-                }
                 if let Some(value) = match class_namespace_lookup_stage(py, owner, name, hash) {
                     Ok(value) => value,
                     Err(ClassNamespaceFailure::Dictionary) => {
@@ -2908,9 +2905,6 @@ unsafe fn super_attribute_owned(
             let Some(owner) = obj_from_bits(declaring).as_ptr() else {
                 continue;
             };
-            if object_type_id(owner) != TYPE_ID_TYPE {
-                continue;
-            }
             if let Some(value) = class_namespace_lookup_raw(py, owner, name)? {
                 inc_ref_bits(py, value);
                 return Ok(Some((declaring, value)));

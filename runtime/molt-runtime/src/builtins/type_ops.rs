@@ -25,7 +25,7 @@ pub(crate) fn native_subtype(
     };
     let Some(ptr) = obj_from_bits(class)
         .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
+        .filter(|_| crate::object::native_base::is_class(class))
     else {
         let label = class_type_name(py, TypeNameForm::TpName, declaring);
         return raise_exception(
@@ -45,6 +45,10 @@ pub(crate) fn native_subtype(
             BuiltinExc::TypeError,
             &format!("{label}.__new__({name}): {name} is not a subtype of {label}"),
         );
+    }
+    if unsafe { object_type_id(ptr) } != TYPE_ID_TYPE {
+        crate::object::native_base::refuse_instance(py, class, declaring);
+        return None;
     }
     Some((class, ptr))
 }
@@ -526,6 +530,10 @@ pub(crate) unsafe fn class_mro_pinned<'a, 'py>(
     class_ptr: *mut u8,
 ) -> Option<crate::object::seq_access::PinnedTuple<'a, 'py>> {
     unsafe {
+        // A C type keeps its MRO in `tp_mro`, not in a class word.
+        if object_type_id(class_ptr) != TYPE_ID_TYPE {
+            return None;
+        }
         let mro_bits = class_mro_bits(class_ptr);
         let mro_obj = obj_from_bits(mro_bits);
         let mro_ptr = mro_obj.as_ptr()?;
@@ -570,7 +578,7 @@ pub(crate) fn class_mro_vec(class_bits: u64) -> Vec<u64> {
     };
     unsafe {
         if object_type_id(ptr) != TYPE_ID_TYPE {
-            return vec![class_bits];
+            return crate::object::native_base::mro(ptr).unwrap_or_else(|| vec![class_bits]);
         }
         let mro_bits = class_mro_bits(ptr);
         if let Some(mro_ptr) = obj_from_bits(mro_bits).as_ptr()
@@ -613,6 +621,10 @@ pub(crate) fn class_bases_vec(bits: u64) -> Vec<u64> {
     Vec::new()
 }
 
+/// The type of any value, borrowed from the value: the class word, the builtin
+/// type of classless storage, or the live `ob_type` of a C object. It is the one
+/// authority; `class_layout::real_type_bits` is its owned form. A site that
+/// reads the class word itself must know that its object is no C object.
 pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
     let obj = obj_from_bits(val_bits);
     let Some(ptr) = obj.as_ptr() else {
@@ -660,6 +672,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
             TYPE_ID_NOT_IMPLEMENTED => builtins.not_implemented_type,
             TYPE_ID_ELLIPSIS => builtins.ellipsis_type,
             crate::object::heap_kinds_generated::TYPE_ID_ENCODING_MAP => builtins.encoding_map,
+            crate::TYPE_ID_FOREIGN => crate::object::foreign::class_of(_py, ptr),
             // Every exception owns an explicit common-header class edge.
             // A missing edge is corrupt state, not permission to synthesize
             // type identity from the display name.
