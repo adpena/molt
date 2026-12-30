@@ -66,7 +66,11 @@ from tools.molt_dev_try_run import (
     TryRunClock,
     ignore_phase,
 )
-from tools.proof_command_argv import pytest_timing_options, with_pytest_options
+from tools.proof_command_argv import (
+    declares_worker_memory,
+    pytest_timing_options,
+    with_pytest_options,
+)
 
 if TYPE_CHECKING:
     from _thread import LockType
@@ -618,6 +622,8 @@ class GateRuntime:
     lease_cgroup: LeaseCgroup | None = None
     worker_cgroup: WorkerCgroup | None = None
     work_class: HostWorkClass | None = None
+    # The CPUs that this host's definition states for one batch of this work.
+    batch_cpus: int | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
     try_run: TryRunClock | None = None
     # The host-queue place of a try that has more parts than this run. Its
@@ -1093,9 +1099,12 @@ def cell_work_demand(command: ProofCommand, repo: Path, worker_limit: int) -> De
     )
 
 
-def farm_worker_limit(cpus: int) -> int:
-    """The most CPUs that one batch asks for on a farm host with ``cpus``."""
-    return max(1, cpus // 2)
+def farm_worker_limit(cpus: int, stated: int | None = None) -> int:
+    """The most CPUs that one batch asks for on a farm host with ``cpus``.
+
+    ``stated`` is what the host's definition says (``Host.batch_cpus``).
+    """
+    return max(1, cpus // 2 if stated is None else min(stated, cpus))
 
 
 def widest_batch(demands: Sequence[Demand], worker_limit: int) -> Demand:
@@ -1176,6 +1185,63 @@ def _gate_work_demand(
         minimum_cpus=1 if requested is None and gate.pytest_grant is None else None,
         memory_floor_bytes=floor,
     )
+
+
+def _shared_batch(
+    entries: Sequence[tuple[int, SelectedGate, Demand]],
+    runtime: GateRuntime,
+    cpus: int,
+) -> tuple[list[tuple[int, SelectedGate]], Demand] | None:
+    """A comparison with the pytest gates that can run beside it, or ``None``.
+
+    A comparison is bound by memory and leaves CPUs idle. A pytest session
+    keeps its launch width for life, so only a light one joins: at all ``cpus``
+    its workers need less memory than comparison jobs would on the CPUs that
+    the comparison leaves. The batch leaves one Cargo tree of the host free.
+    A member states its demand and belongs to no ordered rule
+    (docs/design/landing_queue.md, "Gates that share a batch").
+    """
+    from molt.host_capacity import Demand, HostBudget
+
+    host = HostBudget.observe().memory_bytes
+    if host is None or cpus < 2:
+        return None
+    # Plan order ascends by cost, so the last comparison is the longest.
+    comparison = next((e for e in reversed(entries) if e[1].changed_differential), None)
+    if comparison is None:
+        return None
+    ordinal, gate, alone = comparison
+    half = cpus // 2
+    beside = max(
+        differential_workers(gate, half) * alone.bytes_per_cpu,
+        alone.memory_floor_bytes,
+    )
+    sessions = runtime.resource_limits.get(PYTEST_GATE_RESOURCE_CLASS, cpus)
+    members: list[tuple[int, SelectedGate]] = []
+    unit, floors, batch = 0, [], None
+    for candidate, other, demand in entries:
+        if (
+            not other.pytest
+            or other.rules
+            or other.pytest_grant is not None
+            or not declares_worker_memory(other.argv)
+        ):
+            continue
+        wider = max(unit, demand.bytes_per_cpu)
+        held = sorted([*floors, demand.memory_floor_bytes])[-sessions:]
+        together = max(cpus * wider, sum(held))
+        joined = Demand(cpus, (beside + together + cpus - 1) // cpus)
+        if (
+            together >= (cpus - half) * alone.bytes_per_cpu
+            or joined.memory_bytes > host - LOCAL_CARGO_GATE_BYTES
+        ):
+            continue
+        unit, floors, batch = wider, held, joined
+        members.append((candidate, other))
+    if batch is None:
+        return None
+    # The comparison is first, so its jobs' memory is there when it starts.
+    return [(ordinal, gate), *members], batch
 
 
 def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
@@ -1351,7 +1417,8 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
     keeps its declared order: a later gate may consume an earlier one's build
     (``runtime-wasm-signatures`` compares the runtime its first gate builds).
     A pytest session merges rules, so it waits for every shared-target build
-    ordered before it (``cost_order`` puts cheap gates first). Isolated targets retain their child-owned admission;
+    ordered before it (``cost_order`` puts cheap gates first). A differential
+    makes no product that another gate reads, so no session waits for it. Isolated targets retain their child-owned admission;
     failure cancellation still covers every gate of the block. Every pytest
     session and every `backend = true` gate waits for the backend prebuild
     (``with_backend_prebuild``), whatever its own Cargo access: they admit
@@ -1378,7 +1445,8 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
                         last[rule] for rule in command.gate.rules if rule in last
                     )
                 )
-                builds.append(command.id)
+                if not command.gate.differential:
+                    builds.append(command.id)
                 for rule in command.gate.rules:
                     last[rule] = command.id
             if after:
@@ -1408,7 +1476,14 @@ def _heavy_gate_batches(
     heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
     host_limit: Callable[[], int],
+    *,
+    collect: bool = False,
 ) -> Iterator[tuple[list[tuple[int, SelectedGate]], Demand | None]]:
+    """The batches of ``heavy`` in order, each with what it asks of the host.
+
+    ``collect`` says that a failed gate stops no other. Only then may gates of
+    different demands share a batch: a failure would cancel its peers.
+    """
     if not heavy:
         return
     if (
@@ -1419,10 +1494,14 @@ def _heavy_gate_batches(
         yield heavy, None
         return
 
-    from molt.host_capacity import Demand, cpu_count
+    from molt.host_capacity import cpu_count
 
-    worker_limit = host_limit() if runtime.try_run else farm_worker_limit(cpu_count())
-    demands = (
+    worker_limit = (
+        host_limit()
+        if runtime.try_run
+        else farm_worker_limit(cpu_count(), runtime.batch_cpus)
+    )
+    entries = [
         (
             ordinal,
             gate,
@@ -1431,7 +1510,27 @@ def _heavy_gate_batches(
             ),
         )
         for ordinal, gate in heavy
-    )
+    ]
+    shared = _shared_batch(entries, runtime, worker_limit) if collect else None
+    if shared is None:
+        yield from _alike_batches(entries, runtime, worker_limit)
+        return
+    joined = {ordinal for ordinal, _gate in shared[0]}
+    # Where its last gate stands: a session never passes a build before it.
+    last = max(i for i, entry in enumerate(entries) if entry[0] in joined)
+    before = [entry for entry in entries[:last] if entry[0] not in joined]
+    yield from _alike_batches(before, runtime, worker_limit)
+    yield shared
+    yield from _alike_batches(entries[last + 1 :], runtime, worker_limit)
+
+
+def _alike_batches(
+    demands: Sequence[tuple[int, SelectedGate, Demand]],
+    runtime: GateRuntime,
+    worker_limit: int,
+) -> Iterator[tuple[list[tuple[int, SelectedGate]], Demand | None]]:
+    """One batch for each run of neighbours that ask for the same shape."""
+    from molt.host_capacity import Demand
 
     for (memory, floor, _differential, replay), same_memory in groupby(
         demands,
@@ -2101,11 +2200,14 @@ def _run_heavy_batches(
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
     from collections import deque
 
+    collect = keep_going and not runtime.retry_failures
     pending: deque[
         tuple[list[tuple[int, SelectedGate]], host_capacity.Demand | None, int | None]
     ] = deque(
         (batch, demand, None)
-        for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit)
+        for batch, demand in _heavy_gate_batches(
+            heavy, runtime, host_limit, collect=collect
+        )
     )
 
     def replay(
@@ -2196,7 +2298,6 @@ def _run_heavy_batches(
                         else output / receipt.name,
                     )
                 continuation += 1
-                collect = keep_going and not runtime.retry_failures
                 try:
                     _run_heavy_gates(
                         remaining, attempt, gate_seconds, host_limit, collect=collect
@@ -3467,17 +3568,13 @@ def _run_executor_block(
         )
     )
     cargo_jobs = None
-    pytest_cpu_budget = None
-    worker_share = 1
+    shares = worker_share = 1
     if lease is not None:
-        # Reserve a share for the non-pytest gates before dividing the remaining
-        # CPUs among the concurrent pytest sessions.
-        worker_share = max(1, lease.cpus // plan.executor_max_workers)
-        occupied = min(
-            sum(not command.data["pytest"] for command in commands),
-            plan.executor_max_workers - 1,
-        )
-        pytest_cpu_budget = max(1, lease.cpus - occupied * worker_share)
+        # One share for each gate that is no pytest session, and one for the
+        # sessions together. The executor keeps the first until those gates end.
+        fixed = sum(not command.data["pytest"] for command in commands)
+        shares = min(plan.executor_max_workers, fixed + (fixed < len(commands)))
+        worker_share = max(1, lease.cpus // shares)
         cargo_jobs = cargo_jobs_per_gate(
             lease.cpus,
             min(
@@ -3488,6 +3585,14 @@ def _run_executor_block(
                 ),
             ),
         )
+
+    def command_cpus(command: _LocalGateCommand) -> int:
+        """What a gate that is no pytest session takes of the lease."""
+        if lease is None:
+            return 0
+        if command.gate.differential:
+            return differential_workers(command.gate, worker_share)
+        return worker_share
 
     def run_command(
         _plan: Any,
@@ -3554,6 +3659,9 @@ def _run_executor_block(
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(ledger.budget_kb * 1024)
             elif allocation.memory_bytes is not None:
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(allocation.memory_bytes)
+            if command.gate.differential and shares > 1:
+                # The harness multiplies this by its own jobs.
+                overrides[host_capacity.SHARED_JOBS_ENV] = str(shares)
             environment = runtime.environment_for(command.gate, profile).overlay(
                 overrides
             )
@@ -3742,7 +3850,7 @@ def _run_executor_block(
         if collect
         else proof_executor.FailurePolicy.CANCEL_REMAINING,
         granted_memory_bytes=memory_budget,
-        granted_cpus=pytest_cpu_budget,
+        granted_cpus=None if lease is None else lease.cpus,
         # A block's only command (a rerun alone) takes the whole budget.
         distribute_spare_memory=(
             runtime.mode is LandingMode.POSTSUBMIT or len(commands) == 1
@@ -3770,9 +3878,13 @@ def _run_executor_block(
         )[2],
         _command_memory_bytes=lambda command: (
             _gate_work_demand(
-                command.gate, runtime.repo, 1, runtime.observations.get(command.gate)
+                command.gate,
+                runtime.repo,
+                worker_share,
+                runtime.observations.get(command.gate),
             ).memory_bytes
         ),
+        _command_cpus=command_cpus,
     )
     wall = time.monotonic() - block_started
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))

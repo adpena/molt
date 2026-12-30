@@ -814,7 +814,7 @@ def test_compiler_frontend_refuses_an_oracle_off_the_selected_release(
     assert "--python-version" in message
 
 
-def test_compiler_environment_projects_the_image_only(tmp_path):
+def test_compiler_environment_projects_the_image_only(tmp_path, monkeypatch):
     from molt.uv_environment import bytecode_prefix as environment_bytecode_prefix
 
     module = _load_diff_module()
@@ -841,6 +841,12 @@ def test_compiler_environment_projects_the_image_only(tmp_path):
     assert module.compat_backends.compiler_environment(context(None), harness) == (
         harness
     )
+    # The suite's jobs share the host with the peers of the suite itself.
+    monkeypatch.setenv("MOLT_HOST_SHARED_JOBS", "2")
+    monkeypatch.setattr(module.compat_backends, "_suite_jobs", 3)
+    shared = module.compat_backends.compiler_environment(context(None), harness)
+    assert shared["MOLT_HOST_SHARED_JOBS"] == "6"
+    monkeypatch.setattr(module.compat_backends, "_suite_jobs", 1)
     projected = module.compat_backends.compiler_environment(context(image), harness)
     assert projected["UV_PROJECT_ENVIRONMENT"] == str(image)
     assert projected["VIRTUAL_ENV"] == str(image)

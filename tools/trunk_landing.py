@@ -709,7 +709,7 @@ def place_run(
             ]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
-            limit = farm_worker_limit(state.cpus)
+            limit = farm_worker_limit(state.cpus, purpose.batch_cpus(host.batch_cpus))
             # The farm host decides its differential jobs. The bound assumes
             # the most, whatever this controller's own host can read.
             widest = widest_batch(
@@ -1686,6 +1686,7 @@ def execute(
                 ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
+                batch_cpus=purpose.batch_cpus(record.get("batch_cpus")),
                 place=place,
                 worker_cgroup=WorkerCgroup.current()
                 if trunk_loop.record_enforcement(record) is MemoryEnforcement.CGROUP

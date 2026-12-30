@@ -403,6 +403,12 @@ class FarmPurpose(StrEnum):
             FarmPurpose.MEASUREMENT: HostWorkClass.MEASUREMENT,
         }[self]
 
+    def batch_cpus(self, stated: int | None) -> int | None:
+        """What a host states for one batch covers a landing's tries only."""
+        from molt.host_capacity import HostWorkClass
+
+        return stated if self.work_class is HostWorkClass.TRY_RUN else None
+
     @property
     def slot_rank(self) -> int:
         return self.work_class.queue_rank
@@ -453,6 +459,8 @@ class Host:
     max_workers: int = 1
     # Who holds a job there to its memory grant.
     memory_enforcement: MemoryEnforcement = MemoryEnforcement.GUARD
+    # The CPUs one batch of a landing try may take. None: half of the host.
+    batch_cpus: int | None = None
     launcher: DetachedLauncher | None = None
     proof_cells: tuple[str, ...] = ()
     proof_cargo_output_root: str | None = None
@@ -585,6 +593,7 @@ def parse_inventory(path: Path) -> list[Host]:
             memory_enforcement=MemoryEnforcement(
                 entry.get("memory_enforcement", MemoryEnforcement.GUARD)
             ),
+            batch_cpus=entry.get("batch_cpus"),
             launcher=DetachedLauncher(entry["launcher"])
             if "launcher" in entry
             else None,
@@ -629,6 +638,10 @@ def parse_inventory(path: Path) -> list[Host]:
             raise ValueError(
                 f"proof_build_gb must admit at least one {least} GiB proof build"
             )
+        if host.batch_cpus is not None and (
+            type(host.batch_cpus) is not int or host.batch_cpus < 1
+        ):
+            raise ValueError(f"host {name!r}: batch_cpus must be a positive integer")
         if type(host.install_system_packages) is not bool or (
             host.install_system_packages and host.wsl_distribution is None
         ):

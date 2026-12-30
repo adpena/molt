@@ -318,10 +318,13 @@ shares its batch with every pytest gate that meets three conditions:
    (`--molt-worker-memory-gb`).
 2. *It has no dependency.* It belongs to no ordered rule, and it is no exact
    replay.
-3. *It fits at full width.* The comparison takes half of the batch's CPUs. Its
-   jobs' memory, plus the sessions' memory at all the CPUs of the batch, fits
-   the host. It is also less than the comparison alone could ask for, so the
-   place of the try (`widest_batch`) still covers the batch.
+3. *It is light, and it fits at full width.* The comparison takes half of the
+   batch's CPUs, or fewer if it has fewer programs. A light gate needs less
+   memory at all the CPUs of the batch than comparison jobs would need on the
+   CPUs that the comparison leaves. The jobs' memory plus the sessions' memory
+   at full width leaves one Cargo tree (8 GiB) of the host free, as a
+   post-submit does. The place of the try (`widest_batch`) still covers the
+   batch.
 
 The third condition picks the partner. **A pytest session keeps its launch
 width for life:** xdist takes its worker count at the start, and nothing adds a
@@ -329,9 +332,9 @@ worker later. A long session that starts beside a comparison stays narrow after
 the comparison ends. So a session joins only where it could have all the CPUs,
 and its low memory per worker marks it as light. With 7 CPUs on `molt-linux`
 the comparison runs 3 jobs (42 GiB), and gates of up to 2.5 GiB per worker join
-(17.5 GiB). The native bootstrap file (8 GiB per worker, 56 GiB) and the gates
+(17.5 GiB, less than 4 jobs or 56 GiB). The native bootstrap file (8 GiB per worker, 56 GiB) and the gates
 of 18 GiB per worker do not. The bootstrap file then runs alone on all 7 CPUs.
-The proxy is not exact. A long gate with a small worker would join too, and it
+The proxy is not exact, because no gate states its time. A long gate with a small worker would join too, and it
 would start narrow if the comparison still runs.
 
 A model from the receipts of 2026-12-30 compares the partners. Its inputs are
@@ -349,6 +352,8 @@ worker-seconds. It is no measured landing.
 A session that can add workers while it runs would change the answer. The
 bootstrap file could then start beside anything and widen. That is the next
 lever, and it is not built.
+
+`molt-gate` has 24 GiB. A shared batch does not fit there, so nothing changes.
 
 The batch asks for its exact size, so it waits for its full width and never
 starts narrower. The comparison starts first. While it runs, its CPUs are

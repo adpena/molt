@@ -76,8 +76,9 @@ if TYPE_CHECKING:
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
 # version's host snapshot does not construct its Host. ``memory_enforcement``
-# stands beside the snapshot, so a version without it reads the record. A
-# record without it is from a controller that knows only the guard.
+# and ``batch_cpus`` stand beside the snapshot, so a version without them reads
+# the record. A record without them is from a controller that knows only the
+# guard and half of the CPUs.
 SCHEMA = "molt.trunk-run.v4"
 
 
@@ -2149,6 +2150,7 @@ def start(
         created = datetime.now(UTC)
         snapshot = asdict(host)
         enforcement = snapshot.pop("memory_enforcement")
+        batch_cpus = snapshot.pop("batch_cpus")
         record = {
             "schema": SCHEMA,
             "commit": subject,
@@ -2156,6 +2158,7 @@ def start(
             "controller_commit": controller,
             "host": snapshot,
             "memory_enforcement": enforcement,
+            "batch_cpus": batch_cpus,
             "nonce": transport._nonce,
             "stage": transport.execution_dir,
             "checkout": checkout,
@@ -2453,6 +2456,7 @@ def record_host(record: dict):
     data["proof_cells"] = tuple(data["proof_cells"])
     data["gate_purposes"] = tuple(map(cross.FarmPurpose, data["gate_purposes"]))
     data["memory_enforcement"] = record_enforcement(record)
+    data["batch_cpus"] = record.get("batch_cpus")
     return cross.Host(**data)
 
 

@@ -7163,6 +7163,115 @@ def ample_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(host_capacity, "execution_cpu_count", lambda: 8)
 
 
+def test_a_comparison_shares_its_batch_only_with_gates_that_fit_at_full_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session keeps its launch width, so a long one must not start narrow."""
+    from dataclasses import replace
+
+    from molt import host_capacity
+    from tools import molt_dev_gates
+    from tools.compat import admitted_clock
+    from tools.cross_run import FarmPurpose
+    from tools.molt_dev_policy import PytestGrant, changed_differential_gate
+    from tools.proof_plan import CargoTargetAccess
+
+    GIB = 1 << 30
+
+    def tests(name: str, unit: str | None) -> SelectedGate:
+        declared = () if unit is None else (f"--molt-worker-memory-gb={unit}",)
+        return SelectedGate(
+            ("python", "-m", "pytest", "-n", "auto", *declared, f"tests/{name}.py"),
+            ("python",),
+            pytest=True,
+        )
+
+    monkeypatch.setattr(admitted_clock, "starvation_reported", lambda: True)
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 12)
+    light, lighter = tests("test_light", "2.5"), tests("test_lighter", "0.5")
+    long, silent = tests("test_long", "8"), tests("test_silent", None)
+    ordered = replace(tests("test_ordered", "0.5"), rules=("one-rule",))
+    replay = replace(
+        tests("test_replay", "0.5"),
+        command=("python", "-m", "pytest", "-n", "2", "--molt-worker-memory-gb=0.5"),
+        pytest_grant=PytestGrant(2, 2 * GIB),
+    )
+    compared = changed_differential_gate(
+        [f"tests/differential/basic/p{n}.py" for n in range(9)],
+        LandingMode.PRESUBMIT,
+    )
+    gates = [light, silent, ordered, compared, lighter, long]
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, gates, lambda *_: None),
+        integration=False,
+        batch_cpus=7,
+    )
+
+    def batches(total_gib: int, selected: list[SelectedGate], *, collect: bool = True):
+        monkeypatch.setattr(
+            host_capacity,
+            "_probe_memory_bytes",
+            lambda: (total_gib * GIB, total_gib * GIB),
+        )
+        return [
+            ([gate for _ordinal, gate in batch], demand)
+            for batch, demand in molt_dev_gates._heavy_gate_batches(
+                list(enumerate(selected, 1)), runtime, lambda: 0, collect=collect
+            )
+        ]
+
+    def alone(found) -> bool:
+        return all(len(batch) == 1 or compared not in batch for batch, _ in found)
+
+    found = batches(80, gates)
+    # The comparison is first. The rest keep their order around the batch.
+    assert [batch for batch, _ in found] == [
+        [silent],
+        [ordered],
+        [compared, light, lighter],
+        [long],
+    ]
+    demand = found[2][1]
+    assert demand is not None and demand.minimum_cpus is None
+    # Three jobs, and all seven CPUs at the widest worker.
+    assert demand.cpus == 7
+    assert 0 <= demand.memory_bytes - (3 * 14 * GIB + 7 * 5 * GIB // 2) < 7
+    # No room for the full width.
+    assert alone(batches(48, gates))
+    # The long file stays alone, also beside one job and on a large host.
+    single = changed_differential_gate(
+        ["tests/differential/basic/p0.py"], LandingMode.PRESUBMIT
+    )
+    for one in (compared, single):
+        found = batches(512, [light, one, long])
+        assert [batch for batch, _ in found] == [[one, light], [long]]
+    # The owner's CPUs cover a landing's try and no other work.
+    assert FarmPurpose.PRECHECK.batch_cpus(7) == 7
+    assert FarmPurpose.EXEC.batch_cpus(7) is None
+    # A failure would cancel its peers, and a replay owns its exact grant.
+    assert alone(batches(80, gates, collect=False))
+    runtime = replace(runtime, base_controller="a" * 40)
+    assert alone(batches(80, [compared, replay]))
+    # No session waits for a comparison.
+    first, second = molt_dev_gates._shared_target_order(
+        [
+            molt_dev_gates._local_command(n, gate, "local", repo=tmp_path)
+            for n, gate in enumerate(
+                (
+                    compared,
+                    replace(
+                        light,
+                        toolchains=("python", "cargo"),
+                        cargo_target_access=CargoTargetAccess.SHARED,
+                    ),
+                ),
+                1,
+            )
+        ]
+    )
+    assert first.gate == compared and not second.dependencies
+
+
 def _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate):
     class Progress:
         def emit(self, event, **details):
