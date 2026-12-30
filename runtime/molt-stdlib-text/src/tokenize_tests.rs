@@ -181,6 +181,10 @@ fn versions_differ_where_cpython_differs() {
     );
     assert_eq!(kinds(12, "async\n"), with_end(&[Kind::Async]));
     assert_eq!(kinds(13, "async\n"), with_end(&[Kind::Name]));
+    assert_eq!(
+        kinds(13, "bruf'x'\n"),
+        with_end(&[Kind::Name, Kind::String])
+    );
     assert_eq!(kinds(13, "t'{x}'\n"), with_end(&[Kind::Name, Kind::String]));
     assert_eq!(
         kinds(14, "t'{x}'\n"),
@@ -288,6 +292,16 @@ fn faults_carry_the_text_and_place_of_cpython() {
             14,
             "f'{a:b{c:d{e:f{g}}}}'",
             Some((1, 14)),
+        ),
+        (
+            14,
+            "TfuRb'x'\n",
+            Syntax,
+            "'u' and 'b' prefixes are incompatible",
+            1,
+            1,
+            "TfuRb'x'",
+            Some((1, 6)),
         ),
         (
             15,

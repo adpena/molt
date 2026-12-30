@@ -790,25 +790,20 @@ impl<H: Host> Scan<'_, H> {
         let start = self.lexer.start.unwrap_or_default();
         if let Some(quote @ (b'\'' | b'"')) = byte {
             let end = self.lexer.position - 1;
-            if end - start <= 3 {
-                let mut letters = [0; 3];
-                let letters = &mut letters[..end - start];
-                letters.copy_from_slice(&self.lexer.buffer[start..end]);
-                letters.make_ascii_lowercase();
-                match self.prefix(letters) {
-                    Prefix::String => return self.string(quote, letters),
-                    Prefix::Clash(left, right) if self.lexer.rules.templates => {
-                        let columns = (
-                            self.lexer.column_of(start) + 1,
-                            self.lexer.column_of(end) + 1,
-                        );
-                        return Err(self.lexer.error_at(
-                            format!("'{left}' and '{right}' prefixes are incompatible"),
-                            columns,
-                        ));
-                    }
-                    _ => {}
+            let letters = self.lexer.buffer[start..end].to_ascii_lowercase();
+            match self.prefix(&letters) {
+                Prefix::String => return self.string(quote, &letters),
+                Prefix::Clash(left, right) if self.lexer.rules.templates => {
+                    let columns = (
+                        self.lexer.column_of(start) + 1,
+                        self.lexer.column_of(end) + 1,
+                    );
+                    return Err(self.lexer.error_at(
+                        format!("'{left}' and '{right}' prefixes are incompatible"),
+                        columns,
+                    ));
                 }
+                _ => {}
             }
         }
         self.lexer.back(byte);
