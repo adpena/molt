@@ -1510,6 +1510,8 @@ pub(crate) fn emit_source_warning(
         filename.bits(),
         lineno,
         module.bits(),
+        false,
+        MoltObject::none().bits(),
         MoltObject::none().bits(),
     )
 }
