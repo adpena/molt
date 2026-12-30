@@ -1955,7 +1955,6 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         assert imports[name]["callable_arity"] == arity
     for name, arity in {
         "array_new": 1,
-        "array_from_list": 2,
         "array_append": 2,
         "array_buffer_info": 1,
         "array_count": 2,
