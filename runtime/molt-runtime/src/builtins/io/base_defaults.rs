@@ -140,6 +140,7 @@ pub(crate) fn declares(py: &PyToken<'_>, owner: u64, name: NameId) -> bool {
         NameId::Flush => !(FILE | STRING),
         NameId::Detach => READER | WRITER | RANDOM | TEXT,
         NameId::Fileno => !(BYTES | STRING),
+        NameId::PrivateDeallocWarn => FILE | READER | WRITER | RANDOM,
         NameId::Isatty => !STRING,
         NameId::Getvalue => BYTES | STRING,
         NameId::DunderRepr => !(BYTES | STRING),

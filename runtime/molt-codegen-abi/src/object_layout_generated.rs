@@ -2678,6 +2678,8 @@ pub enum IoOperation {
     Buffer = 10,
     Closefd = 11,
     Raw = 12,
+    ChunkSize = 13,
+    Finalizing = 14,
 }
 impl IoOperation {
     pub const fn from_abi(value: u32) -> Option<Self> {
@@ -2694,6 +2696,8 @@ impl IoOperation {
             10 => Some(Self::Buffer),
             11 => Some(Self::Closefd),
             12 => Some(Self::Raw),
+            13 => Some(Self::ChunkSize),
+            14 => Some(Self::Finalizing),
             _ => None,
         }
     }
@@ -2962,11 +2966,13 @@ pub const NATIVE_DESCRIPTOR_STORAGE_ABI: u64 = crate::fingerprint_words([
     NumericMember::IntegerImag as u64,
     NumericMember::IntegerReal as u64,
     IoOperation::Buffer as u64,
+    IoOperation::ChunkSize as u64,
     IoOperation::Closed as u64,
     IoOperation::Closefd as u64,
     IoOperation::Dictionary as u64,
     IoOperation::Encoding as u64,
     IoOperation::Errors as u64,
+    IoOperation::Finalizing as u64,
     IoOperation::LineBuffering as u64,
     IoOperation::Mode as u64,
     IoOperation::Name as u64,
@@ -7839,12 +7845,12 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x8d13cd6d03aea2bf;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x399b6e9e2f7f4c19;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_8d13cd6d03aea2bf_", $mode)
+        concat!("molt_generated_object_abi_399b6e9e2f7f4c19_", $mode)
     };
 }

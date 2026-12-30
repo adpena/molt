@@ -136,6 +136,12 @@ crate::builtins::methods::native_method_table!(file_method_bits, publish_file_me
             fn_ref!(molt_file_detach),
             1,
         )),
+        crate::NameId::PrivateDeallocWarn [if owner != builtin_classes(_py).file ] => Some(builtin_func_bits(
+            _py,
+            NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::PrivateDeallocWarn),
+            fn_ref!(io_dealloc_warn),
+            2,
+        )),
         crate::NameId::Reconfigure [if owner == builtin_classes(_py).text_io_wrapper ] => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, owner, crate::NameId::Reconfigure),

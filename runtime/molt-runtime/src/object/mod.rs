@@ -1083,6 +1083,9 @@ pub(crate) struct MoltFileHandle {
     pub(crate) closefd: bool,
     pub(crate) owns_fd: bool,
     pub(crate) lifecycle: StreamLifecycle,
+    /// CPython's `_finalizing`: the finalizer closes this stream. No initializer
+    /// changes it.
+    pub(crate) finalizing: bool,
     pub(crate) buffer_size: i64,
     pub(crate) name_bits: u64,
     pub(crate) mode: String,

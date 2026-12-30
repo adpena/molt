@@ -155,13 +155,16 @@ pub use {
     control::molt_file_tell, control::molt_file_truncate, control::molt_file_writable,
 };
 
+#[path = "io/unclosed.rs"]
+mod unclosed;
+pub(crate) use unclosed::io_dealloc_warn;
 #[path = "io/repr.rs"]
 mod repr;
 pub(crate) use repr::io_stream_repr;
 #[path = "io/attributes.rs"]
 mod attributes;
-pub(crate) use attributes::io_publish_members;
 pub use attributes::molt_io_member_get;
+pub(crate) use attributes::{io_member_delete, io_member_set, io_publish_members};
 
 // IOBase's marker is an ordinary attribute: its presence, even with a false
 // value, closes the base protocol independently of a concrete stream's backend.

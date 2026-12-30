@@ -823,6 +823,9 @@ pub(super) unsafe fn close(py: &PyToken<'_>, bits: u64, pointer: *mut u8) -> u64
             Err(error) => return error,
             Ok(false) => {}
         }
+        if unsafe { (*file_handle_ptr(pointer)).finalizing } {
+            unsafe { super::unclosed::warn(py, pointer, bits) };
+        }
     }
     let _scope = crate::builtins::exceptions::ExceptionStackScope::push(py);
     let result = io_call_noargs(py, bits, crate::NameId::Flush);

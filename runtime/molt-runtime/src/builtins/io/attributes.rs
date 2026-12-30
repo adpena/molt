@@ -172,7 +172,30 @@ const IO_MEMBERS: &[IoMember] = &[
         operation: IoOperation::Closefd,
         dictionary: false,
     },
+    IoMember {
+        name: crate::NameId::PrivateChunkSize,
+        owners: &[IoClass::Stream(StreamClass::TextIOWrapper)],
+        operation: IoOperation::ChunkSize,
+        dictionary: false,
+    },
+    IoMember {
+        name: crate::NameId::PrivateFinalizing,
+        owners: &[
+            IoClass::Stream(StreamClass::FileIO),
+            IoClass::Stream(StreamClass::BufferedReader),
+            IoClass::Stream(StreamClass::BufferedWriter),
+            IoClass::Stream(StreamClass::BufferedRandom),
+            IoClass::Stream(StreamClass::TextIOWrapper),
+        ],
+        operation: IoOperation::Finalizing,
+        dictionary: false,
+    },
 ];
+
+/// The members that a program can write.
+const fn is_writable(operation: IoOperation) -> bool {
+    matches!(operation, IoOperation::ChunkSize | IoOperation::Finalizing)
+}
 
 /// Called once by builtin-family publication, after every anchor is sealed.
 /// Stage all namespaces before publishing any descriptor into a live class.
@@ -184,6 +207,18 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
             return false;
         };
         let _getter = PtrDropGuard::new(py, getter_ptr);
+        let setter =
+            crate::builtins::methods::alloc_builtin_function(py, fn_ref!(io_member_set), 3);
+        let Some(setter_ptr) = obj_from_bits(setter).as_ptr() else {
+            return false;
+        };
+        let _setter = PtrDropGuard::new(py, setter_ptr);
+        let deleter =
+            crate::builtins::methods::alloc_builtin_function(py, fn_ref!(io_member_delete), 2);
+        let Some(deleter_ptr) = obj_from_bits(deleter).as_ptr() else {
+            return false;
+        };
+        let _deleter = PtrDropGuard::new(py, deleter_ptr);
         let mut owners = Vec::new();
         let mut publications = Vec::new();
         let bases = [IoClass::Base, IoClass::TextBase, IoClass::File];
@@ -209,17 +244,25 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
                     return false;
                 };
                 let _name = PtrDropGuard::new(py, obj_from_bits(name).as_ptr().unwrap());
+                let (setter, deleter) = if is_writable(member.operation) {
+                    (setter, deleter)
+                } else {
+                    (MoltObject::none().bits(), MoltObject::none().bits())
+                };
                 let descriptor = alloc_native_descriptor(
                     py,
                     NativeDescriptorSpec {
-                        flavor: NativeDescriptorFlavor::GetSet,
+                        flavor: match member.operation {
+                            IoOperation::Finalizing => NativeDescriptorFlavor::Member,
+                            _ => NativeDescriptorFlavor::GetSet,
+                        },
                         operation: NativeDescriptorSelector::Io(member.operation),
                         owner,
                         name,
                         doc: MoltObject::none().bits(),
                         getter,
-                        setter: MoltObject::none().bits(),
-                        deleter: MoltObject::none().bits(),
+                        setter,
+                        deleter,
                     },
                 );
                 let Some(descriptor_ptr) = obj_from_bits(descriptor).as_ptr() else {
@@ -257,6 +300,9 @@ fn refuse_member(
     operation: IoOperation,
 ) -> Option<Option<u64>> {
     let state = handle.lifecycle;
+    if operation == IoOperation::Finalizing {
+        return None;
+    }
     if !matches!(
         state,
         StreamLifecycle::Uninitialized | StreamLifecycle::Detached
@@ -450,6 +496,11 @@ pub(super) unsafe fn io_member_value(
                 Some(value)
             }
             IoOperation::Closefd => Some(MoltObject::from_bool(handle.closefd).bits()),
+            IoOperation::ChunkSize => handle
+                .layer
+                .as_ref()
+                .map(|layer| int_bits_from_i64(py, layer.chunk_size() as i64)),
+            IoOperation::Finalizing => Some(MoltObject::from_bool(handle.finalizing).bits()),
         }
     }
 }
@@ -565,6 +616,95 @@ pub(crate) fn molt_io_member_get_attached_body(
                 instance,
             )
         }
+    })
+}
+
+/// Write or, without a `value`, delete the member of a stream.
+fn mutate_member(py: &PyToken<'_>, descriptor: u64, stream: u64, value: Option<u64>) -> u64 {
+    let refuse = |kind, message: &str| raise_exception::<u64>(py, kind, message);
+    let operation = obj_from_bits(descriptor)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_NATIVE_DESCRIPTOR)
+        .and_then(|ptr| {
+            let owner = unsafe { native_descriptor_owner_bits(ptr) };
+            let actual = type_of_bits(py, stream);
+            unsafe { crate::object::class_layout::is_real_subtype(py, actual, owner) }
+                .then(|| unsafe { native_descriptor_operation(ptr) })
+                .flatten()
+        });
+    let Some(NativeDescriptorSelector::Io(operation)) = operation else {
+        return refuse(BuiltinExc::TypeError, "invalid IO member descriptor");
+    };
+    let Some(pointer) = obj_from_bits(stream)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_FILE_HANDLE)
+    else {
+        return refuse(BuiltinExc::TypeError, "invalid IO member receiver");
+    };
+    let handle = || unsafe { &mut *file_handle_ptr(pointer) };
+    match (operation, value) {
+        (IoOperation::Finalizing, None) => {
+            return refuse(BuiltinExc::TypeError, "can't delete numeric/char attribute");
+        }
+        (IoOperation::Finalizing, Some(value)) => match obj_from_bits(value).as_bool() {
+            Some(value) => handle().finalizing = value,
+            None => {
+                return refuse(BuiltinExc::TypeError, "attribute value type must be bool");
+            }
+        },
+        // From 3.13 a deletion does not look at the state of the stream.
+        (IoOperation::ChunkSize, None)
+            if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) =>
+        {
+            let class = object_type_name(py, TypeNameForm::TpName, stream);
+            return refuse(
+                BuiltinExc::AttributeError,
+                &format!("attribute '_CHUNK_SIZE' of '{class}' objects cannot be deleted"),
+            );
+        }
+        (IoOperation::ChunkSize, value) => {
+            let class = Some(StreamClass::TextIOWrapper);
+            if refuse_member(py, class, handle(), operation).is_some() {
+                return MoltObject::none().bits();
+            }
+            let Some(value) = value else {
+                return refuse(BuiltinExc::AttributeError, "cannot delete attribute");
+            };
+            // The conversion can run Python, so the stream is read after it.
+            let Some(size) = raw_base::count(py, value) else {
+                return MoltObject::none().bits();
+            };
+            if size <= 0 {
+                return refuse(
+                    BuiltinExc::ValueError,
+                    "a strictly positive integer is required",
+                );
+            }
+            if let Some(layer) = &mut handle().layer {
+                layer.set_chunk_size(size as usize);
+            }
+        }
+        _ => return refuse(BuiltinExc::AttributeError, "readonly attribute"),
+    }
+    MoltObject::none().bits()
+}
+
+pub(crate) extern "C" fn io_member_set(
+    context: u64,
+    descriptor: u64,
+    stream: u64,
+    value: u64,
+) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        mutate_member(py, descriptor, stream, Some(value))
+    })
+}
+
+pub(crate) extern "C" fn io_member_delete(context: u64, descriptor: u64, stream: u64) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        mutate_member(py, descriptor, stream, None)
     })
 }
 

@@ -1768,7 +1768,7 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-fingerprint = "8d13cd6d03aea2bf"
+fingerprint = "399b6e9e2f7f4c19"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]
@@ -1870,7 +1870,7 @@ families = [
 
 [native_descriptor_storage.selectors]
 NumericMember = { first = 1, cases = ["integer_real", "integer_imag", "integer_denominator", "float_real", "float_imag", "complex_real", "complex_imag"] }
-IoOperation = { first = 1, cases = ["dictionary", "closed", "name", "mode", "encoding", "errors", "newlines", "line_buffering", "write_through", "buffer", "closefd", "raw"] }
+IoOperation = { first = 1, cases = ["dictionary", "closed", "name", "mode", "encoding", "errors", "newlines", "line_buffering", "write_through", "buffer", "closefd", "raw", "chunk_size", "finalizing"] }
 PartialMember = { first = 0, cases = ["function", "arguments", "keywords", "dictionary"] }
 TypingMember = { first = 0, cases = ["name", "module", "bound", "constraints", "default", "covariant", "contravariant", "infer_variance", "evaluate_bound", "evaluate_constraints", "evaluate_default", "args", "kwargs", "origin", "qualname", "type_params", "parameters", "value", "evaluate_value"] }
 TemplateMember = { first = 0, cases = ["strings", "interpolations", "values", "value", "expression", "conversion", "format_spec"] }
@@ -11943,6 +11943,18 @@ path = "crate::builtins::io::io_base_finalize"
 [[runtime_callable]]
 name = "io_base_flush"
 path = "crate::builtins::io::io_base_flush"
+
+[[runtime_callable]]
+name = "io_dealloc_warn"
+path = "crate::builtins::io::io_dealloc_warn"
+
+[[runtime_callable]]
+name = "io_member_delete"
+path = "crate::builtins::io::io_member_delete"
+
+[[runtime_callable]]
+name = "io_member_set"
+path = "crate::builtins::io::io_member_set"
 
 [[runtime_callable]]
 name = "io_stream_new"

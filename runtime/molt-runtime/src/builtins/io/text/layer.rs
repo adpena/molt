@@ -29,12 +29,13 @@
 //! | `seek(0, 1)` | those of `tell`, then those of `seek(cookie)` |
 //! | `seek(0, 2)` | `W`, `flush`, `seek(0, 2)` |
 //! | `truncate(size)` | `W`, `flush`, `truncate(size)` |
-//! | `close` | `W`, `flush`, `close` |
+//! | `close` | `W`, `flush`, `close`; first `_dealloc_warn(self)` from the finalizer |
 //! | `reconfigure` | `W`, `flush`; for a codec or `newline` those of `__init__` without `seekable` |
 //!
 //! `tell`, `seek`, `truncate`, `close`, `detach` and `reconfigure` call the
 //! method `flush` of the stream, which a subclass can replace. The versions
 //! differ in one cell: 3.12 also hands an empty pending write to the buffer.
+//! Each 8192 here is `_CHUNK_SIZE`, which a program can change.
 use super::*;
 use crate::builtins::numbers::{int_bits_from_bigint, optional_index_ssize_from_obj};
 use crate::builtins::type_names::object_type_name;
@@ -46,8 +47,7 @@ use molt_runtime_core::OwnedRuntimeValue;
 use molt_stdlib_text::codec_registry::{CodecRuntimeClass, EncodingKind};
 use num_bigint::{BigInt, Sign};
 
-/// CPython's `_CHUNK_SIZE`: the least that one read asks for, and the most that
-/// waits before a write.
+/// The `_CHUNK_SIZE` that every initializer gives a stream.
 const CHUNK_SIZE: usize = 8192;
 
 /// What an initializer chose.
@@ -157,6 +157,9 @@ pub(crate) struct TextLayer {
     decoders: u64,
     encoder: Option<TextEncoder>,
     has_read1: bool,
+    /// CPython's `_CHUNK_SIZE`: the least that one read asks for, and the most
+    /// that waits before a write. A program can change it.
+    chunk_size: usize,
     seekable: bool,
     /// Whether reads keep the snapshot that `tell` needs. Iteration stops it.
     telling: bool,
@@ -178,6 +181,7 @@ impl TextLayer {
             decoders: 0,
             encoder: None,
             has_read1: false,
+            chunk_size: CHUNK_SIZE,
             seekable: false,
             telling: false,
             decoded: Decoded::default(),
@@ -210,6 +214,14 @@ impl TextLayer {
     fn install(&mut self, decoder: TextDecoder) {
         self.decoder = Some(decoder);
         self.decoders += 1;
+    }
+
+    pub(in crate::builtins::io) fn chunk_size(&self) -> usize {
+        self.chunk_size
+    }
+
+    pub(in crate::builtins::io) fn set_chunk_size(&mut self, size: usize) {
+        self.chunk_size = size;
     }
 
     /// Whether an initializer has run.
@@ -477,7 +489,7 @@ unsafe fn read_chunk(py: &PyToken<'_>, pointer: *mut u8, hint: usize) -> Result<
             }
         });
         let wanted = (layer.ratio.max(1.0) * hint as f64) as usize;
-        let size = i64::try_from(wanted.max(CHUNK_SIZE)).unwrap_or(i64::MAX);
+        let size = i64::try_from(wanted.max(layer.chunk_size)).unwrap_or(i64::MAX);
         let request = if layer.has_read1 {
             Request::Read1(size)
         } else {
@@ -775,7 +787,7 @@ pub(in crate::builtins::io) unsafe fn write(
             encode(py, kind, &errors, object.bits(), translated)?
         }
     };
-    if bytes.len() >= CHUNK_SIZE {
+    if bytes.len() >= unsafe { layer(pointer) }.chunk_size {
         // The buffer can run Python that writes to this stream again.
         while unsafe { layer(pointer) }.owes_write {
             unsafe { write_pending(py, pointer) }?;
@@ -786,7 +798,7 @@ pub(in crate::builtins::io) unsafe fn write(
     layer.owes_write = !layer.pending.is_empty()
         || layer.owes_write
         || !crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
-    if layer.pending.len() >= CHUNK_SIZE || needs_flush || write_through {
+    if layer.pending.len() >= layer.chunk_size || needs_flush || write_through {
         unsafe { write_pending(py, pointer) }?;
     }
     if needs_flush {
@@ -854,6 +866,11 @@ pub(in crate::builtins::io) unsafe fn close(
     unsafe { require_attached(py, pointer) }?;
     if unsafe { buffer_closed(py, pointer) }? {
         return Ok(failed());
+    }
+    let handle = unsafe { &*file_handle_ptr(pointer) };
+    if handle.finalizing {
+        let stream = MoltObject::from_ptr(pointer).bits();
+        unclosed::ask(py, handle.buffer_bits, stream);
     }
     let _exception_scope = crate::builtins::exceptions::ExceptionStackScope::push(py);
     let _ = unsafe { flush_method(py, pointer) };

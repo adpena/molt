@@ -78,6 +78,7 @@ pub(super) fn file_handle(
         closefd,
         owns_fd,
         lifecycle: StreamLifecycle::Uninitialized,
+        finalizing: false,
         buffer_size,
         name_bits,
         mode,
@@ -165,15 +166,16 @@ pub(super) fn alloc_stream(
     ptr
 }
 
-/// Give the stream at `pointer` a new state. The instance dictionary and the
-/// position of the raw stream stay, and so does the count of starts. Every other field starts anew, as each run
-/// of an initializer does in CPython. Pending data is dropped, not flushed.
+/// Give the stream at `pointer` a new state. The instance dictionary, the
+/// position of the raw stream, the count of starts and `_finalizing` stay. Every
+/// other field starts anew, as each run of an initializer does in CPython. Pending data is dropped, not flushed.
 pub(super) unsafe fn replace(py: &PyToken<'_>, pointer: *mut u8, mut fresh: MoltFileHandle) {
     let previous = unsafe {
         let handle = &mut *file_handle_ptr(pointer);
         fresh.dict_bits = std::mem::take(&mut handle.dict_bits);
         fresh.buffered_raw_position = handle.buffered_raw_position;
         fresh.buffered_starts = handle.buffered_starts;
+        fresh.finalizing = handle.finalizing;
         std::mem::replace(handle, fresh)
     };
     if let (StreamBacking::Owned(before), StreamBacking::Owned(state)) =

@@ -533,6 +533,10 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
         // if flush failed. Buffered streams call their virtual flush;
         // BytesIO/StringIO close their storage directly without calling flush.
         let _exception_scope = crate::builtins::exceptions::ExceptionStackScope::push(_py);
+        let finalizing = unsafe { (*file_handle_ptr(ptr)).finalizing };
+        if finalizing && !raw && !memory {
+            unsafe { unclosed::warn(_py, ptr, handle_bits) };
+        }
         let result = if raw {
             io_base_close(_py.attached_context(), handle_bits)
         } else if memory {
@@ -542,6 +546,9 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
         };
         let flush_error = crate::builtins::exceptions::take_raised(_py);
         dec_ref_bits(_py, result);
+        if finalizing && raw {
+            unsafe { unclosed::warn(_py, ptr, handle_bits) };
+        }
 
         let result = (|| {
             // A flush override may detach or replace the child. Read and retain

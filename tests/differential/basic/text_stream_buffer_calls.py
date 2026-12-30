@@ -239,7 +239,14 @@ for newline in (None, ""):
     }.items():
         run(
             "newlines %s %r" % (title, newline),
-            lambda s: (s.readline(), s.newlines, use(s), s.newlines, s.read(), s.newlines),
+            lambda s: (
+                s.readline(),
+                s.newlines,
+                use(s),
+                s.newlines,
+                s.read(),
+                s.newlines,
+            ),
             newline=newline,
             data=ENDS,
         )
@@ -401,3 +408,56 @@ try:
     stream.close()
 except OSError as error:
     print("close", error, repr(error.__context__), buffer.log, buffer.closed)
+
+
+class Index:
+    def __index__(self):
+        return 7
+
+
+def size(value, *uses):
+    """Set the size of one read and of the bytes that wait, then use the stream."""
+
+    def use(stream):
+        stream._CHUNK_SIZE = value
+        return (stream._CHUNK_SIZE, *(call(stream) for call in uses))
+
+    return use
+
+
+run("chunk", lambda s: s._CHUNK_SIZE)
+for value in (5, 1, True, Index(), 0, -1, 2**70, -(2**70), 1.5, "x", None):
+    run("chunk " + type(value).__name__, size(value))
+run(
+    "chunk reads",
+    size(4, lambda s: s.read(2), lambda s: s.read(9), io.TextIOWrapper.readline),
+)
+run("chunk tell", size(4, lambda s: s.read(1), lambda s: s.tell(), lambda s: s.read(2)))
+run("chunk plain", size(4, lambda s: s.read(2)), make=Buffer)
+run(
+    "chunk writes",
+    size(4, *[lambda s, t=t: s.write(t) for t in ("ab", "cd", "e", "fghij", "k")]),
+)
+run("chunk one", size(1, lambda s: s.write("a"), lambda s: s.write("b")))
+run(
+    "chunk init",
+    size(4, lambda s: s.__init__(Buffer1(), "latin-1"), lambda s: s._CHUNK_SIZE),
+)
+run("chunk closed", lambda s: (s.close(), size(4)(s)))
+run("chunk detach", lambda s: (s.detach(), s._CHUNK_SIZE))
+run("chunk detach set", lambda s: (s.detach(), size(4)(s)))
+
+
+class Subclass(io.TextIOWrapper):
+    pass
+
+
+detached = Subclass(Buffer1(), "latin-1")
+detached.detach()
+new = io.TextIOWrapper.__new__(io.TextIOWrapper)
+for stream in (Subclass(Buffer1(), "latin-1"), detached, new):
+    for use in (lambda: delattr(stream, "_CHUNK_SIZE"), lambda: size(4)(stream)):
+        try:
+            print(use())
+        except (AttributeError, ValueError) as error:
+            print(type(error).__name__, error)
