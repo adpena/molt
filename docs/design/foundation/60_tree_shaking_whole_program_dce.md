@@ -594,7 +594,7 @@ exactly. Until stage 1b four producers stamped one value on a whole closure.
 |---|---|---|
 | the entry module (`module_graph.py`, `_prepare_entry_module_graph`) | `ENTRY_ROOT` / `ENTRY_CLOSURE` | unchanged |
 | core modules and builtin providers (`module_stdlib_policy._ensure_core_stdlib_modules`) | `CORE_REQUIRED` / `CORE_CLOSURE` | unchanged; stamped on every core module, not only those it adds |
-| the runtime-import support roots (`module_import_scanner._RUNTIME_IMPORT_SUPPORT_ROOT_MODULES`) | `RUNTIME_IMPORT_ROOT` / `RUNTIME_IMPORT_CLOSURE` | fed by a `[runtime_modules]` list of `NameId` keys in `runtime_names.toml` (R2, stage 1c) |
+| the runtime-import support roots (`module_graph._RUNTIME_IMPORT_SUPPORT_ROOT_MODULES`) | `RUNTIME_IMPORT_ROOT` / `RUNTIME_IMPORT_CLOSURE` | fed by a `[runtime_modules]` list of `NameId` keys in `runtime_names.toml` (R2, stage 1c) |
 | the `multiprocessing` spawn entry the backend initializes | `SPAWN_ROOT` / `SPAWN_CLOSURE` | unchanged |
 | `_collect_package_parents`, iterated to a fixed point with each parent's closure | `PACKAGE_PARENT` / `PACKAGE_PARENT_CLOSURE` | unchanged; R4 closes the set under parents after every producer |
 | the native artifact plan's support sources | `NATIVE_SUPPORT_SOURCE` / `NATIVE_SUPPORT_SOURCE_CLOSURE` | unchanged |
