@@ -1536,7 +1536,8 @@ mod tests {
     }
 
     /// The fixture's `WarningMessage`: the record is the tuple of the four
-    /// fields `call_show_warning` must pass, with `file`, `line` and `source` `None`.
+    /// fields `call_show_warning` must pass, with `file`, `line` and `source`
+    /// `None`. The target is 3.15, so the name of the module comes last.
     extern "C" fn warning_message(
         __context: u64,
         message: u64,
@@ -1546,6 +1547,7 @@ mod tests {
         file: u64,
         line: u64,
         source: u64,
+        module: u64,
     ) -> u64 {
         assert_eq!(
             __context,
@@ -1562,6 +1564,7 @@ mod tests {
                     .iter()
                     .all(|value| value.is_none())
             );
+            assert!(string_from_bits(py, module).is_some());
             MoltObject::from_ptr(alloc_tuple(py, &[message, category, filename, lineno])).bits()
         }
     }
@@ -1680,7 +1683,7 @@ mod tests {
                 b"WarningMessage",
                 "warnings_test_message",
                 warning_message as *const (),
-                7,
+                8,
             ),
             (
                 b"_showwarnmsg",
