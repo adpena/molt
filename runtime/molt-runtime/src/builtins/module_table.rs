@@ -156,8 +156,76 @@ impl NamespacePortions {
     }
 }
 
+/// What a module is in the directory that holds it. A finder looks for the
+/// kinds in this order, as the pinned `FileFinder` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PlacementKind {
+    Package,
+    Module,
+    /// A directory of a namespace package.
+    Portion,
+}
+
+/// The place of a compiled module: `name` in `directory`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Placement {
+    pub(crate) directory: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) kind: PlacementKind,
+}
+
+impl Placement {
+    /// The directory and the last part of a path that the build wrote. The
+    /// path tells which separators it uses, so each host reads both forms.
+    fn split(path: &str) -> Option<(&str, &str)> {
+        let windows = !path.starts_with('/');
+        let at = path.rfind(|part| part == '/' || (windows && part == '\\'))?;
+        // A root keeps its separator: `/` and `C:\`.
+        let root = at == 0 || path[..at].ends_with(':');
+        Some((&path[..at + usize::from(root)], &path[at + 1..]))
+    }
+
+    /// The place of a file, when the file has the name of its module.
+    fn of_file(origin: &'static str, module: &str) -> Option<Self> {
+        let tail = module.rsplit('.').next()?;
+        let (directory, file) = Self::split(origin)?;
+        let stem = file.strip_suffix(".py")?;
+        let (directory, name, kind) = if stem == NameId::DunderInit.as_str() {
+            let (parent, package) = Self::split(directory)?;
+            (parent, package, PlacementKind::Package)
+        } else {
+            (directory, stem, PlacementKind::Module)
+        };
+        (name == tail).then_some(Self {
+            directory,
+            name,
+            kind,
+        })
+    }
+
+    fn of_portion(portion: &'static str, module: &str) -> Option<Self> {
+        let tail = module.rsplit('.').next()?;
+        let (directory, name) = Self::split(portion)?;
+        (name == tail).then_some(Self {
+            directory,
+            name,
+            kind: PlacementKind::Portion,
+        })
+    }
+}
+
+/// One entry of the directory index: a row, and which portion of it.
+#[derive(Clone, Copy)]
+struct PlacedRow {
+    id: u32,
+    portion: u32,
+}
+
 pub(crate) struct ModuleRegistry {
     count: u32,
+    /// The placed rows, sorted by directory, name and kind. The first question
+    /// about a directory fills it. The rows are its only source.
+    placed: OnceLock<Box<[PlacedRow]>>,
     image: RegistryImage<'static>,
     unbound_slots: OnceLock<Box<[molt_codegen_abi::NamespaceValueWord]>>,
     phf_seed: u64,
@@ -325,6 +393,181 @@ impl ModuleRegistry {
         Ok(None)
     }
 
+    fn portion_of(&self, id: u32, portion: u32) -> &'static str {
+        self.portions_of(id)
+            .iter()
+            .nth(portion as usize)
+            .expect("an indexed portion")
+    }
+
+    fn placement(&self, placed: PlacedRow) -> Placement {
+        let name = self.name_of(placed.id);
+        if self.row(placed.id).kind == RegistryKind::NamespaceParent {
+            Placement::of_portion(self.portion_of(placed.id, placed.portion), name)
+        } else {
+            Placement::of_file(self.origin_of(placed.id), name)
+        }
+        .expect("an indexed row has a place")
+    }
+
+    /// Whether row `id` reports a file of its own that an import can run.
+    fn runs_a_file(&self, id: u32) -> bool {
+        let row = self.row(id);
+        row.kind != RegistryKind::Alias
+            && row.module_flags.contains(RegistryFlag::HasBody)
+            && row.module_flags.contains(RegistryFlag::HasLocation)
+            && !self.is_builtin(id)
+    }
+
+    fn placed(&self) -> &[PlacedRow] {
+        self.placed.get_or_init(|| {
+            let mut placed = Vec::new();
+            for id in 0..self.count {
+                let name = self.name_of(id);
+                if self.row(id).kind == RegistryKind::NamespaceParent {
+                    for (portion, path) in self.portions_of(id).iter().enumerate() {
+                        if Placement::of_portion(path, name).is_some() {
+                            placed.push(PlacedRow {
+                                id,
+                                portion: portion as u32,
+                            });
+                        }
+                    }
+                } else if self.runs_a_file(id)
+                    && Placement::of_file(self.origin_of(id), name).is_some()
+                {
+                    placed.push(PlacedRow { id, portion: 0 });
+                }
+            }
+            placed.sort_by_cached_key(|&row| (self.placement(row), row.id));
+            placed.into_boxed_slice()
+        })
+    }
+
+    /// The compiled modules that `directory` holds directly, sorted by name.
+    /// The spelling is the one that the build wrote.
+    pub(crate) fn in_directory(
+        &self,
+        directory: &str,
+    ) -> impl Iterator<Item = (Placement, CompiledModuleSpec)> {
+        let placed = self.placed();
+        let start = placed.partition_point(|&row| self.placement(row).directory < directory);
+        placed[start..]
+            .iter()
+            .map(|&row| (self.placement(row), self.spec_at(row.id)))
+            .take_while(move |(placement, _)| placement.directory == directory)
+    }
+
+    /// The compiled modules with the name `name` in `directory`, by kind.
+    pub(crate) fn at_place(
+        &self,
+        directory: &str,
+        name: &str,
+    ) -> impl Iterator<Item = (Placement, CompiledModuleSpec)> {
+        let placed = self.placed();
+        let start = placed.partition_point(|&row| {
+            let placement = self.placement(row);
+            (placement.directory, placement.name) < (directory, name)
+        });
+        placed[start..]
+            .iter()
+            .map(|&row| (self.placement(row), self.spec_at(row.id)))
+            .take_while(move |(placement, _)| {
+                (placement.directory, placement.name) == (directory, name)
+            })
+    }
+
+    /// The package whose `__init__.py` is in `directory`.
+    pub(crate) fn package_at(&self, directory: &str) -> Option<CompiledModuleSpec> {
+        let (parent, name) = Placement::split(directory)?;
+        self.at_place(parent, name)
+            .find(|(placement, _)| placement.kind == PlacementKind::Package)
+            .map(|(_, spec)| spec)
+    }
+
+    /// Whether the build knows row `name` by its name alone: it has no file, or
+    /// its file has another name. No directory holds such a submodule.
+    pub(crate) fn has_no_place(&self, name: &str) -> bool {
+        self.id_of(name).is_some_and(|id| {
+            let row = self.row(id);
+            row.kind != RegistryKind::NamespaceParent
+                && Placement::of_file(self.origin_of(id), name).is_none()
+                && (name.contains('.') || !row.module_flags.contains(RegistryFlag::HasLocation))
+        })
+    }
+
+    /// The directory of the stdlib, as its modules report it.
+    pub(crate) fn stdlib_directory(&self) -> Option<&'static str> {
+        let sys = self.root_row(RuntimeRoot::Sys)?;
+        Some(Placement::split(self.origin_of(sys))?.0)
+    }
+
+    /// Whether `path` is below the logical root of the toolchain. No disk has
+    /// that directory.
+    pub(crate) fn is_logical(&self, path: &str) -> bool {
+        self.stdlib_directory()
+            .and_then(Placement::split)
+            .is_some_and(|(root, _)| {
+                path.strip_prefix(root)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    }
+
+    /// The directories from which the build took the top-level modules of the
+    /// program, the one of the script first and then in the order of the rows.
+    pub(crate) fn program_directories(&self) -> Vec<&'static str> {
+        let place = |id: u32| {
+            let name = self.name_of(id);
+            if self.row(id).kind == RegistryKind::NamespaceParent {
+                self.portions_of(id)
+                    .iter()
+                    .filter_map(|portion| Placement::of_portion(portion, name))
+                    .map(|placement| placement.directory)
+                    .collect()
+            } else {
+                Placement::of_file(self.origin_of(id), name)
+                    .map(|placement| placement.directory)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            }
+        };
+        let mut directories = Vec::new();
+        if let Some(entry) = self.program_entry.index() {
+            let entry = entry as u32;
+            // `-m a.b` starts from the directory of `a`, a script from its own.
+            match self.row(entry).alias_target {
+                Some(module) => {
+                    let top = self.name_of(module).split('.').next();
+                    directories.extend(top.and_then(|top| self.id_of(top)).map(place));
+                }
+                None => directories.push(
+                    Placement::split(self.origin_of(entry))
+                        .map(|(directory, _)| directory)
+                        .into_iter()
+                        .collect(),
+                ),
+            }
+        }
+        directories.extend(
+            (0..self.count)
+                .filter(|&id| {
+                    let row = self.row(id);
+                    !row.module_flags.contains(RegistryFlag::StdlibProvider)
+                        && !self.name_of(id).contains('.')
+                        && (row.kind == RegistryKind::NamespaceParent || self.runs_a_file(id))
+                })
+                .map(place),
+        );
+        let mut seen = std::collections::HashSet::new();
+        directories
+            .into_iter()
+            .flatten()
+            .filter(|directory| {
+                !directory.is_empty() && !self.is_logical(directory) && seen.insert(*directory)
+            })
+            .collect()
+    }
+
     fn execution_target_id(&self, mut id: u32) -> u32 {
         loop {
             let row = self.row(id);
@@ -407,6 +650,7 @@ impl ModuleRegistry {
         let phf_buckets = layout.phf_buckets;
         let mut registry = Self {
             count,
+            placed: OnceLock::new(),
             unbound_slots: OnceLock::new(),
             image,
             phf_seed: layout.phf_seed,

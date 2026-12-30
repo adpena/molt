@@ -1,0 +1,418 @@
+//! The path-entry finder of a directory that holds compiled modules
+//! (`docs/design/foundation/import_native_default_finders.md`, 15.5).
+//!
+//! The registry says which modules a directory holds, and the disk says which
+//! files the build did not see. The finder keeps no state but its `path`.
+
+use super::path_finder::{
+    ImportRootFlavor, attribute, checked, current_directory, disk_finder, external_global,
+    import_probe, import_root_is_absolute, is_none, namespace_spec, none_bits, set_attribute,
+    truth,
+};
+use super::*;
+use crate::BuiltinExc;
+use crate::builtins::exceptions::ExceptionValue;
+use crate::builtins::module_table::{ModuleRegistry, PlacementKind, module_registry};
+use crate::builtins::types::{compiled_module_spec, program_sees};
+
+fn child_path(directory: &str, name: &str) -> String {
+    let separator = if directory.starts_with('/') {
+        '/'
+    } else {
+        bootstrap_path_sep()
+    };
+    if directory.ends_with(separator) {
+        format!("{directory}{name}")
+    } else {
+        format!("{directory}{separator}{name}")
+    }
+}
+
+/// The spelling of `path` that names a directory of the image. The exact
+/// spelling comes first: `/__molt__/stdlib` is not absolute on Windows, and an
+/// absolute form of it names no module. No question asks the disk.
+pub(crate) fn image_directory(
+    py: &PyToken<'_>,
+    registry: &ModuleRegistry,
+    path: &str,
+    flavor: ImportRootFlavor,
+) -> Result<Option<String>, u64> {
+    let holds = |directory: &str| registry.in_directory(directory).next().is_some();
+    if holds(path) {
+        return Ok(Some(path.to_owned()));
+    }
+    let relative = path.is_empty() || {
+        let key = ExceptionValue::adopt(py, alloc_str_bits(py, path)?);
+        !import_root_is_absolute(py, key.bits(), flavor)?
+    };
+    if !relative {
+        return Ok(None);
+    }
+    let Some(current) = current_directory(py)? else {
+        return Ok(None);
+    };
+    let Some(current) = string_obj_to_owned(obj_from_bits(current.bits())) else {
+        return Ok(None);
+    };
+    let absolute = if matches!(path, "" | ".") {
+        current
+    } else {
+        child_path(&current, path)
+    };
+    Ok(holds(&absolute).then_some(absolute))
+}
+
+/// The finder of `path`, when the image has that directory (owned).
+pub(super) fn image_path_hook(py: &PyToken<'_>, path: u64) -> Result<Option<u64>, u64> {
+    let (Some(registry), Some(text)) =
+        (module_registry(), string_obj_to_owned(obj_from_bits(path)))
+    else {
+        return Ok(None);
+    };
+    let Some(directory) = image_directory(py, registry, &text, ImportRootFlavor::for_target())?
+    else {
+        return Ok(None);
+    };
+    let class = crate::builtins::types::image_finder_class(py);
+    if class == 0 {
+        return Err(none_bits());
+    }
+    let finder = checked(py, unsafe { call_callable0(py, class) })?;
+    let directory = ExceptionValue::adopt(py, alloc_str_bits(py, &directory)?);
+    set_attribute(py, finder.bits(), crate::NameId::Path, directory.bits())?;
+    Ok(Some(finder.into_bits()))
+}
+
+fn directory_of(py: &PyToken<'_>, finder: u64) -> Result<String, u64> {
+    let path = attribute(py, finder, crate::NameId::Path)?;
+    string_arg_from_bits(py, path.bits(), "path")
+}
+
+/// Whether the program has the class that reads files. Without it the disk
+/// holds nothing that an import can find.
+fn has_disk_finder(registry: &ModuleRegistry) -> bool {
+    registry
+        .root_row(molt_runtime_core::RuntimeRoot::PrivateFrozenImportlibExternal)
+        .is_some()
+}
+
+/// The file names in `directory`. A directory that is absent, or that the
+/// program may not read, has none, as `FileFinder` treats it.
+fn listing(py: &PyToken<'_>, directory: &str) -> Result<Vec<String>, u64> {
+    let path = ExceptionValue::adopt(py, alloc_str_bits(py, directory)?);
+    let names = checked(
+        py,
+        crate::molt_os_listdir_attached_body(py.core_token(), path.bits()),
+    );
+    let Some(names) = import_probe(py, names, &[BuiltinExc::OSError])? else {
+        return Ok(Vec::new());
+    };
+    let mut iterator =
+        crate::object::iterable::OwnedIterator::new(py, names.bits()).ok_or_else(none_bits)?;
+    let mut listed = Vec::new();
+    while let Some(name) = iterator.next().map_err(|_| none_bits())? {
+        let name = ExceptionValue::adopt(py, name);
+        listed.extend(string_obj_to_owned(obj_from_bits(name.bits())));
+    }
+    Ok(listed)
+}
+
+fn find_in_image(
+    py: &PyToken<'_>,
+    directory: &str,
+    fullname: u64,
+    target: u64,
+) -> Result<u64, u64> {
+    let Some(registry) = module_registry() else {
+        return Ok(none_bits());
+    };
+    let name = string_arg_from_bits(py, fullname, "module name")?;
+    let tail = name.rsplit('.').next().unwrap_or(&name);
+    let file = if tail == crate::NameId::DunderInit.as_str() {
+        // The file of the package itself, found as a module of its directory.
+        registry.package_at(directory).map(|mut row| {
+            row.is_package = false;
+            row
+        })
+    } else {
+        registry
+            .at_place(directory, tail)
+            .find(|(placement, row)| {
+                placement.kind != PlacementKind::Portion && program_sees(py, row)
+            })
+            .map(|(_, row)| row)
+    };
+    if let Some(row) = file.filter(|row| program_sees(py, row)) {
+        let spec = checked(py, compiled_module_spec(py, fullname, &name, row))?;
+        return Ok(spec.into_bits());
+    }
+    if has_disk_finder(registry) && !registry.is_logical(directory) {
+        // `tail` itself or `tail.<suffix>`. FileFinder decides what it is.
+        let on_disk = listing(py, directory)?.iter().any(|file| {
+            file.strip_prefix(tail)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        });
+        if on_disk {
+            let path = ExceptionValue::adopt(py, alloc_str_bits(py, directory)?);
+            let finder = disk_finder(py, path.bits())?;
+            let find_spec = attribute(py, finder.bits(), crate::NameId::FindSpec)?;
+            let spec = checked(py, unsafe {
+                call_callable2(py, find_spec.bits(), fullname, target)
+            })?;
+            if !is_none(spec.bits()) {
+                return Ok(spec.into_bits());
+            }
+        }
+    }
+    let base = child_path(directory, tail);
+    let holds_rows = registry
+        .at_place(directory, tail)
+        .any(|(placement, _)| placement.kind == PlacementKind::Portion)
+        || registry.in_directory(&base).next().is_some();
+    if !holds_rows {
+        return Ok(none_bits());
+    }
+    let base = ExceptionValue::adopt(py, alloc_str_bits(py, &base)?);
+    namespace_spec(py, fullname, &[base.bits()])
+}
+
+/// A name that an import from the directory can use.
+struct Child {
+    /// CPython lists by file name, so a package comes before a module.
+    file: String,
+    name: String,
+    kind: PlacementKind,
+}
+
+/// The suffixes of the files that the pinned `FileFinder` loads, the longest
+/// first, as `inspect.getmodulename` reads them.
+fn file_suffixes(py: &PyToken<'_>) -> Result<Vec<String>, u64> {
+    let supported = external_global(py, crate::NameId::PrivateGetSupportedFileLoaders)?;
+    let details = checked(py, unsafe { call_callable0(py, supported.bits()) })?;
+    let mut suffixes = Vec::new();
+    let mut loaders =
+        crate::object::iterable::OwnedIterator::new(py, details.bits()).ok_or_else(none_bits)?;
+    while let Some(entry) = loaders.next().map_err(|_| none_bits())? {
+        let entry = ExceptionValue::adopt(py, entry);
+        let listed = checked(
+            py,
+            crate::molt_index_attached_body(py, entry.bits(), MoltObject::from_int(1).bits()),
+        )?;
+        let mut values =
+            crate::object::iterable::OwnedIterator::new(py, listed.bits()).ok_or_else(none_bits)?;
+        while let Some(value) = values.next().map_err(|_| none_bits())? {
+            let value = ExceptionValue::adopt(py, value);
+            suffixes.extend(string_obj_to_owned(obj_from_bits(value.bits())));
+        }
+    }
+    suffixes.sort_by_key(|suffix| std::cmp::Reverse(suffix.len()));
+    Ok(suffixes)
+}
+
+/// The modules and directories of `directory`: the rows, and the files that
+/// the build did not see. A row hides a file with the same name.
+fn children(py: &PyToken<'_>, directory: &str) -> Result<Vec<Child>, u64> {
+    let init = crate::NameId::DunderInit.as_str();
+    let Some(registry) = module_registry() else {
+        return Ok(Vec::new());
+    };
+    let mut children: Vec<Child> = registry
+        .in_directory(directory)
+        .filter(|(_, row)| program_sees(py, row))
+        .map(|(placement, _)| Child {
+            file: match placement.kind {
+                PlacementKind::Module => format!("{}.py", placement.name),
+                PlacementKind::Package | PlacementKind::Portion => placement.name.to_owned(),
+            },
+            name: placement.name.to_owned(),
+            kind: placement.kind,
+        })
+        .collect();
+    if registry
+        .package_at(directory)
+        .is_some_and(|row| program_sees(py, &row))
+    {
+        children.push(Child {
+            file: format!("{init}.py"),
+            name: init.to_owned(),
+            kind: PlacementKind::Module,
+        });
+    }
+    let files = if has_disk_finder(registry) && !registry.is_logical(directory) {
+        listing(py, directory)?
+    } else {
+        Vec::new()
+    };
+    if !files.is_empty() {
+        let suffixes = file_suffixes(py)?;
+        let module_name = |file: &str| {
+            suffixes
+                .iter()
+                .find_map(|suffix| file.strip_suffix(suffix.as_str()))
+                .map(str::to_owned)
+        };
+        for file in files {
+            if let Some(name) = module_name(&file) {
+                if !name.contains('.') {
+                    children.push(Child {
+                        file,
+                        name,
+                        kind: PlacementKind::Module,
+                    });
+                }
+                continue;
+            }
+            if file.contains('.') || file == "__pycache__" {
+                continue;
+            }
+            let path = child_path(directory, &file);
+            let is_directory = crate::builtins::io::path_metadata(
+                py,
+                std::path::Path::new(&path),
+                true,
+                crate::OperationId::ImportlibReadFile,
+            )?
+            .is_ok_and(|metadata| metadata.is_dir());
+            if !is_directory {
+                continue;
+            }
+            let is_package = listing(py, &path)?
+                .iter()
+                .any(|file| module_name(file).as_deref() == Some(init));
+            children.push(Child {
+                name: file.clone(),
+                file,
+                kind: if is_package {
+                    PlacementKind::Package
+                } else {
+                    PlacementKind::Portion
+                },
+            });
+        }
+    }
+    // The sort is stable, so a row stays before the file of the same name.
+    children.sort_by(|left, right| left.file.cmp(&right.file));
+    Ok(children)
+}
+
+fn owned_list(py: &PyToken<'_>, values: &[ExceptionValue<'_, '_>]) -> Result<u64, u64> {
+    let bits: Vec<u64> = values.iter().map(ExceptionValue::bits).collect();
+    let list = alloc_list(py, &bits);
+    if list.is_null() {
+        return Err(none_bits());
+    }
+    Ok(MoltObject::from_ptr(list).bits())
+}
+
+/// `pkgutil` lists a directory through this method. A plain directory is not a
+/// module, and neither is the file of the package itself.
+fn iter_modules(py: &PyToken<'_>, finder: u64, prefix: u64) -> Result<u64, u64> {
+    let directory = directory_of(py, finder)?;
+    let prefix = if is_none(prefix) {
+        String::new()
+    } else {
+        string_arg_from_bits(py, prefix, "prefix")?
+    };
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for child in children(py, &directory)? {
+        if child.kind == PlacementKind::Portion
+            || child.name == crate::NameId::DunderInit.as_str()
+            || !seen.insert(child.name.clone())
+        {
+            continue;
+        }
+        let name =
+            ExceptionValue::adopt(py, alloc_str_bits(py, &format!("{prefix}{}", child.name))?);
+        let is_package = MoltObject::from_bool(child.kind == PlacementKind::Package).bits();
+        let pair = alloc_tuple(py, &[name.bits(), is_package]);
+        if pair.is_null() {
+            return Err(none_bits());
+        }
+        found.push(ExceptionValue::adopt(py, MoltObject::from_ptr(pair).bits()));
+    }
+    owned_list(py, &found)
+}
+
+/// `FileFinder.discover(parent)`: the spec of each name in the directory.
+fn discover(py: &PyToken<'_>, finder: u64, parent: u64) -> Result<u64, u64> {
+    let directory = directory_of(py, finder)?;
+    let prefix = if truth(py, parent)? {
+        let locations = attribute(py, parent, crate::NameId::SubmoduleSearchLocations)?;
+        if is_none(locations.bits()) {
+            let shown = crate::object::ops_format::format_obj_str_bytes(py, obj_from_bits(parent));
+            if exception_pending(py) {
+                return Err(none_bits());
+            }
+            return Err(raise_exception::<u64>(
+                py,
+                BuiltinExc::ValueError,
+                &format!(
+                    "{} is not a package module",
+                    String::from_utf8_lossy(&shown)
+                ),
+            ));
+        }
+        let name = attribute(py, parent, crate::NameId::Name)?;
+        format!("{}.", string_arg_from_bits(py, name.bits(), "module name")?)
+    } else {
+        String::new()
+    };
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for child in children(py, &directory)? {
+        if !seen.insert(child.name.clone()) {
+            continue;
+        }
+        let name =
+            ExceptionValue::adopt(py, alloc_str_bits(py, &format!("{prefix}{}", child.name))?);
+        let spec = find_in_image(py, &directory, name.bits(), none_bits())?;
+        if !is_none(spec) {
+            found.push(ExceptionValue::adopt(py, spec));
+        }
+    }
+    owned_list(py, &found)
+}
+
+pub fn molt_importlib_image_finder_find_spec_attached_body(
+    _py: &crate::PyToken<'_>,
+    finder: u64,
+    fullname: u64,
+    target: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        directory_of(py, finder)
+            .and_then(|directory| find_in_image(py, &directory, fullname, target))
+            .unwrap_or_else(|error| error)
+    })
+}
+
+pub fn molt_importlib_image_finder_iter_modules_attached_body(
+    _py: &crate::PyToken<'_>,
+    finder: u64,
+    prefix: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        iter_modules(py, finder, prefix).unwrap_or_else(|error| error)
+    })
+}
+
+pub fn molt_importlib_image_finder_discover_attached_body(
+    _py: &crate::PyToken<'_>,
+    finder: u64,
+    parent: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        discover(py, finder, parent).unwrap_or_else(|error| error)
+    })
+}
+
+/// Nothing to do: the rows do not change, and each miss reads the disk.
+pub fn molt_importlib_image_finder_invalidate_caches_attached_body(
+    _py: &crate::PyToken<'_>,
+    _finder: u64,
+) -> u64 {
+    none_bits()
+}
+
+include!("../../attached_exports_generated/builtins/platform_importlib_ffi/image_finder.rs");

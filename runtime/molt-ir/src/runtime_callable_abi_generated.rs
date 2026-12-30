@@ -19904,6 +19904,22 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_frozen_importer_type__molt_context_b975588d9db84349",
         },
+        "molt_importlib_image_finder_discover" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_image_finder_discover__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_image_finder_find_spec" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_image_finder_find_spec__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_image_finder_invalidate_caches" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_image_finder_invalidate_caches__molt_context_b975588d9db84349",
+        },
+        "molt_importlib_image_finder_iter_modules" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_importlib_image_finder_iter_modules__molt_context_b975588d9db84349",
+        },
         "molt_importlib_import_module" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_importlib_import_module__molt_context_b975588d9db84349",
@@ -25999,10 +26015,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_sys_bootstrap_module_roots" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_sys_bootstrap_module_roots__molt_context_b975588d9db84349",
-        },
-        "molt_sys_bootstrap_path" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_sys_bootstrap_path__molt_context_b975588d9db84349",
         },
         "molt_sys_bootstrap_pwd" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

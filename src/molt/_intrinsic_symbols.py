@@ -2391,6 +2391,9 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_importlib_bootstrap_external_function": ("_frozen_importlib_external",),
     "molt_importlib_bootstrap_function": ("_frozen_importlib",),
     "molt_importlib_file_path_hook": ("_frozen_importlib_external",),
+    "molt_importlib_image_finder_discover": ("_frozen_importlib_external",),
+    "molt_importlib_image_finder_find_spec": ("_frozen_importlib_external",),
+    "molt_importlib_image_finder_iter_modules": ("_frozen_importlib_external",),
     "molt_importlib_import_transaction": ("_frozen_importlib_external", "_warnings", "sys", "zipimport"),
     "molt_importlib_path_finder_find_spec": ("_frozen_importlib_external",),
     "molt_importlib_path_finder_get_spec": ("_frozen_importlib_external",),
@@ -2405,7 +2408,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_typing_types": ("typing",),
     "molt_urllib_request_open": ("socketserver",),
 }
-RUNTIME_ROOTS_FINGERPRINT = 0xc92313cf88109a3d
+RUNTIME_ROOTS_FINGERPRINT = 0xd175341491f64d17
 INTRINSIC_MANIFEST_FINGERPRINT = 0x676596523b33af74
 
 

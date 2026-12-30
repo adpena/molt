@@ -1838,6 +1838,10 @@ macro_rules! attached_symbol {
     ("molt_importlib_frozen_importer_exec_module") => { "molt_importlib_frozen_importer_exec_module__molt_context_b975588d9db84349" };
     ("molt_importlib_frozen_importer_find_spec") => { "molt_importlib_frozen_importer_find_spec__molt_context_b975588d9db84349" };
     ("molt_importlib_frozen_importer_type") => { "molt_importlib_frozen_importer_type__molt_context_b975588d9db84349" };
+    ("molt_importlib_image_finder_discover") => { "molt_importlib_image_finder_discover__molt_context_b975588d9db84349" };
+    ("molt_importlib_image_finder_find_spec") => { "molt_importlib_image_finder_find_spec__molt_context_b975588d9db84349" };
+    ("molt_importlib_image_finder_invalidate_caches") => { "molt_importlib_image_finder_invalidate_caches__molt_context_b975588d9db84349" };
+    ("molt_importlib_image_finder_iter_modules") => { "molt_importlib_image_finder_iter_modules__molt_context_b975588d9db84349" };
     ("molt_importlib_import_module") => { "molt_importlib_import_module__molt_context_b975588d9db84349" };
     ("molt_importlib_import_optional") => { "molt_importlib_import_optional__molt_context_b975588d9db84349" };
     ("molt_importlib_import_or_fallback") => { "molt_importlib_import_or_fallback__molt_context_b975588d9db84349" };
@@ -3332,7 +3336,6 @@ macro_rules! attached_symbol {
     ("molt_sys_base_prefix") => { "molt_sys_base_prefix__molt_context_b975588d9db84349" };
     ("molt_sys_bootstrap_include_cwd") => { "molt_sys_bootstrap_include_cwd__molt_context_b975588d9db84349" };
     ("molt_sys_bootstrap_module_roots") => { "molt_sys_bootstrap_module_roots__molt_context_b975588d9db84349" };
-    ("molt_sys_bootstrap_path") => { "molt_sys_bootstrap_path__molt_context_b975588d9db84349" };
     ("molt_sys_bootstrap_pwd") => { "molt_sys_bootstrap_pwd__molt_context_b975588d9db84349" };
     ("molt_sys_bootstrap_pythonpath") => { "molt_sys_bootstrap_pythonpath__molt_context_b975588d9db84349" };
     ("molt_sys_bootstrap_stdlib_root") => { "molt_sys_bootstrap_stdlib_root__molt_context_b975588d9db84349" };

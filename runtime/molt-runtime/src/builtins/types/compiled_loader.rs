@@ -179,6 +179,79 @@ pub(crate) fn path_finder_class(py: &PyToken<'_>) -> u64 {
     )
 }
 
+/// The path-entry finder of a directory that holds compiled modules. CPython
+/// has no such class. It is not a `FileFinder`: `pkgutil` would then list the
+/// disk. The bodies are in `platform_importlib_ffi/image_finder.rs`.
+pub(crate) fn image_finder_class(py: &PyToken<'_>) -> u64 {
+    let methods: [(crate::NameId, _, &[&[u8]]); 4] = [
+        (
+            crate::NameId::FindSpec,
+            fn_ref!(molt_importlib_image_finder_find_spec),
+            &[b"self", b"fullname", b"target"],
+        ),
+        (
+            crate::NameId::IterModules,
+            fn_ref!(molt_importlib_image_finder_iter_modules),
+            &[b"self", b"prefix"],
+        ),
+        (
+            crate::NameId::InvalidateCaches,
+            fn_ref!(molt_importlib_image_finder_invalidate_caches),
+            &[b"self"],
+        ),
+        // PathFinder.discover is new in 3.15.
+        (
+            crate::NameId::Discover,
+            fn_ref!(molt_importlib_image_finder_discover),
+            &[b"self", b"parent"],
+        ),
+    ];
+    let has_discover = crate::object::ops_sys::runtime_target_minor(py) >= 15;
+    let none = MoltObject::none().bits();
+    init_cached_runtime_class_configured(
+        py,
+        &types_state(py).image_finder_class,
+        crate::NameId::MoltImageFinder.as_str(),
+        RuntimeClassLayout::PYTHON_HEAP_DICT,
+        |class_bits, dict_ptr| {
+            loader_class_module(py, dict_ptr, crate::NameId::ImportlibMachinery)
+                && methods
+                    .into_iter()
+                    .filter(|(name, ..)| has_discover || *name != crate::NameId::Discover)
+                    .all(|(name, callable, arguments)| {
+                        // The last argument of each optional one is None.
+                        let optional = match name {
+                            crate::NameId::InvalidateCaches => &[][..],
+                            _ => &[none][..],
+                        };
+                        let function = crate::builtins::methods::builtin_func_bits_with_signature(
+                            py,
+                            NativeCallableSpec::declared(
+                                NativeCallableKind::Function,
+                                class_bits,
+                                name,
+                            ),
+                            callable,
+                            arguments.len() as u64,
+                            optional,
+                            0,
+                            arguments,
+                            false,
+                            false,
+                        );
+                        set_class_method(py, dict_ptr, name, function)
+                    })
+        },
+    )
+}
+
+pub(crate) fn is_image_finder(py: &PyToken<'_>, finder: u64) -> bool {
+    let class = types_state(py)
+        .image_finder_class
+        .load(AtomicOrdering::Acquire);
+    class != 0 && type_of_bits(py, finder) == class
+}
+
 /// Run a compiled body in the namespace of `module`. Its metadata stays.
 pub(super) fn execute_body_in(
     py: &PyToken<'_>,
@@ -294,14 +367,21 @@ fn catalog_row(
 ) -> Option<crate::builtins::module_table::CompiledModuleSpec> {
     crate::builtins::module_table::module_registry()?
         .compiled_spec(name)
-        .filter(|row| {
-            // A user source with this same name is not the Molt stdlib provider.
-            !(row.is_stdlib_provider
-                && matches!(
-                    crate::builtins::platform::known_import_absence(py, row.provider_name),
-                    Some(crate::builtins::platform::KnownImportAbsence::Provider(_))
-                ))
-        })
+        .filter(|row| program_sees(py, row))
+}
+
+/// Whether the target has the provider of a row. A user source with the same
+/// name is not the Molt stdlib provider.
+pub(crate) fn program_sees(
+    py: &PyToken<'_>,
+    row: &crate::builtins::module_table::CompiledModuleSpec,
+) -> bool {
+    use crate::builtins::platform::{KnownImportAbsence, known_import_absence};
+    !(row.is_stdlib_provider
+        && matches!(
+            known_import_absence(py, row.provider_name),
+            Some(KnownImportAbsence::Provider(_))
+        ))
 }
 
 /// `BuiltinImporter.find_spec`: the modules that CPython implements in C. The

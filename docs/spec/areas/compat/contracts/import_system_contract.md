@@ -201,15 +201,17 @@ The runtime seeds CPython's default finders when `sys` is created, before any
 Python importlib facade runs, as CPython's `_bootstrap._install` and
 `_bootstrap_external._install` do: `sys.meta_path` is `[BuiltinImporter,
 FrozenImporter, PathFinder]` and `sys.path_hooks` is the archive hook followed
-by `FileFinder.path_hook()`. `PathFinder`, `FileFinder` and both hooks are
-runtime-owned (`_frozen_importlib_external` class origin); `importlib.machinery`
-re-exports them. No later step appends, repairs or cancels these lists, so
-public customization before the first import keeps the defaults. The file
-loader classes and `_NamespacePath` stay in the machinery body, which declares
-them to the runtime; a filesystem hit or a namespace result acquires them by
-running that admitted body, never through a public `sys.modules` spelling. A
-catalog hit, a miss and a custom finder run no facade body. Design:
-[native default finders](../../../../design/foundation/import_native_default_finders.md).
+by the directory hook. For a directory that directly holds a compiled module,
+package or namespace portion, the directory hook returns the finder of the
+image. For another directory it returns a `FileFinder`. `PathFinder` and both
+hooks are runtime-owned (`_frozen_importlib_external` class origin);
+`importlib.machinery` re-exports them. No later step appends, repairs or
+cancels these lists, so public customization before the first import keeps the
+defaults. The other file loader classes, `FileFinder` and `_NamespacePath` are
+classes of the pinned `_bootstrap_external`. A file that the build did not see,
+or a namespace result, runs that body. A catalog hit, a miss and a custom
+finder run no facade body. Design: [native default
+finders](../../../../design/foundation/import_native_default_finders.md).
 
 The protocol uses ordered control flow; persistent initialization state stays in
 the existing module registry. [V8's module state model](https://chromium.googlesource.com/v8/v8/+/refs/heads/main/src/objects/module.h)
@@ -234,15 +236,12 @@ protocol; it does not establish preservation of arbitrary finder results.
 | Finder supplies a spec | Select any callback-published public spec under CPython's precedence rule and return it. A spec search opens no extension file, so it needs no extension admission. |
 
 Finder results are not memoized by finder identity: both absence and successful
-results can change on the next invocation. `PathFinder` alone consults path hooks
-and owns the public path-to-finder cache, including cached `None`. A hook returning
-`None` finishes that path's hook selection; only `ImportError` rejects a hook.
-`FileFinder` is a native physical lookup leaf over its explicit directory, with
-no hook reentry, hidden bootstrap path injection, or module-name authorization
-exception. Raw extension discovery and metadata validation share the same native
-resolution owner. Invalidating a stateless `FileFinder` preserves its identity;
-`PathFinder` retires negative and relative entries and calls retained finders'
-invalidators.
+results can change on the next invocation. `PathFinder` alone consults path
+hooks and owns the public path-to-finder cache, including cached `None`. A hook
+returning `None` finishes that path's hook selection; only `ImportError`
+rejects a hook. Raw extension discovery and metadata validation share the same
+native resolution owner. `PathFinder` retires negative and relative entries and
+calls retained finders' invalidators.
 
 Cache disposition is lexical bookkeeping and does not import the filesystem
 facade or require filesystem authority. It follows the import-specific root
@@ -394,13 +393,11 @@ name, field formatting and attribute-observation order; field errors propagate.
 Frozen bootstrap payloads publish these runtime identities without reading the
 machinery facade; internal loader classification does not change when a facade
 alias is rebound. Public source/spec loader callbacks continue to use their
-explicit Python callables and objects. The frozen-external facade still
-requires machinery for its file, source and extension loader classes.
-Module-name recovery reads `ModuleSpec.name` (not `ModuleSpec.__name__`) in
-loader coercion, reload and resource lookup. Coercion propagates failure to
-publish a recovered module name; it does not clear a failed attribute write.
-`cached` and `has_location` are runtime-owned properties, following [CPython
-3.12's ModuleSpec and cache
+explicit Python callables and objects. Module-name recovery reads
+`ModuleSpec.name` (not `ModuleSpec.__name__`) in loader coercion, reload and
+resource lookup. Coercion propagates failure to publish a recovered module
+name; it does not clear a failed attribute write. `cached` and `has_location`
+are runtime-owned properties, following [CPython 3.12's ModuleSpec and cache
 derivation](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap.py).
 Location assignment coerces truth once and preserves the previous value if that
 coercion fails. Cache derivation is lazy: a non-`None` cached value is returned
@@ -450,15 +447,19 @@ Metadata construction and native-provider publication use that same cleanup path
 ## 3. Import Resolution
 
 ### 3.1 Deterministic `sys.path`
-- `sys.path` is deterministic for a given build.
+- `sys.path` is deterministic for a given build. It holds the directories of the
+  top-level modules of the program, as their `__file__` reports them, with the
+  directory of the script first and then in the order of the build. Then come the
+  runtime source roots. The last entry is `/__molt__/stdlib`, the logical
+  directory of the stdlib.
 - Compiled binaries do not read ambient `PYTHONPATH` or `VIRTUAL_ENV` during
   runtime bootstrap. Build-time `--respect-pythonpath` may include
   `PYTHONPATH` entries in the compiled module graph; runtime source roots must
   be explicit through `MOLT_MODULE_ROOTS`.
 - Runtime mutation of `sys.path` is allowed only when explicitly enabled.
-- `sys.path` does not decide the import of a compiled provider:
-  `BuiltinImporter` on `sys.meta_path` serves the catalog. CPython would search
-  `sys.path` for a source module; Molt does not. Mutating `sys.path` never adds
+- `sys.path` does not decide the import of a top-level compiled module:
+  `PathFinder` on `sys.meta_path` serves it. CPython would search `sys.path`;
+  Molt does not. An explicit `path` argument decides, as in CPython. Mutating `sys.path` never adds
   a compiled body. The current contents of `sys.modules` and `sys.meta_path`
   decide, as in CPython (owner, 2026-12-24).
 - Resolution order is stable and documented in build metadata.

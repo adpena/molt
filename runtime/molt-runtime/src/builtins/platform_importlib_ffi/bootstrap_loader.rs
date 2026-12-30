@@ -4,20 +4,6 @@ use crate::builtins::compatibility_error::CompatibilityError;
 use digest::Digest;
 use sha1::Sha1;
 
-pub(crate) fn molt_sys_bootstrap_path_attached_body(
-    _py: &crate::PyToken<'_>,
-    module_file_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let module_file = match module_file_from_bits(_py, module_file_bits) {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let state = sys_bootstrap_state_from_module_file(_py, module_file);
-        alloc_string_list_bits(_py, &state.path).unwrap_or_else(|| MoltObject::none().bits())
-    })
-}
-
 pub(crate) fn molt_sys_bootstrap_pythonpath_attached_body(
     _py: &crate::PyToken<'_>,
     module_file_bits: u64,

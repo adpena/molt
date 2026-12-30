@@ -682,16 +682,6 @@ fn sys_bootstrap_state_ignores_pythonpath_and_includes_module_roots_and_pwd() {
             assert_eq!(state.stdlib_root, Some(expected_stdlib_root()));
             assert_eq!(state.pwd, "/tmp/molt_pwd");
             assert!(state.include_cwd);
-            assert_eq!(
-                state.path,
-                vec![
-                    "".to_string(),
-                    expected_stdlib_root(),
-                    expected_gamma,
-                    expected_beta,
-                    expected_delta,
-                ]
-            );
         },
     );
 }
@@ -716,8 +706,9 @@ fn sys_bootstrap_state_omits_cwd_when_dev_untrusted() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
             });
             assert!(!state.include_cwd);
-            assert!(!state.path.iter().any(|entry| entry.is_empty()));
-            assert!(!state.path.iter().any(|entry| entry == "/tmp/molt_pwd"));
+            let path = crate::with_gil_entry_nopanic!(py, { startup_sys_path(py) });
+            assert!(!path.iter().any(|entry| entry.is_empty()));
+            assert!(!path.iter().any(|entry| entry == "/tmp/molt_pwd"));
         },
     );
 }
@@ -736,12 +727,6 @@ fn sys_bootstrap_state_normalizes_stdlib_root_for_stdlib_submodule() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_stdlib_submodule_file()))
             });
             assert_eq!(state.stdlib_root, Some(expected_stdlib_root()));
-            assert!(
-                state
-                    .path
-                    .iter()
-                    .any(|entry| entry == &expected_stdlib_root())
-            );
         },
     );
 }
@@ -761,7 +746,6 @@ fn sys_bootstrap_state_falls_back_to_current_dir_when_pwd_missing() {
             });
             assert!(state.include_cwd);
             assert_eq!(state.pwd, resolve_bootstrap_pwd(""));
-            assert!(state.path.iter().any(|entry| entry.is_empty()));
         },
     );
 }
@@ -802,7 +786,8 @@ fn sys_bootstrap_state_ignores_virtual_env_site_packages_when_present() {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
             });
             assert!(state.venv_site_packages_entries.is_empty());
-            assert!(!state.path.iter().any(|entry| entry == &site_packages_text));
+            let path = crate::with_gil_entry_nopanic!(py, { startup_sys_path(py) });
+            assert!(!path.iter().any(|entry| entry == &site_packages_text));
         },
     );
     std::fs::remove_dir_all(&tmp).expect("cleanup virtualenv temp dirs");

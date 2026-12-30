@@ -3,14 +3,15 @@
 //! `PathFinder` and the two default path hooks exist from bootstrap, so
 //! `sys.meta_path` and `sys.path_hooks` hold CPython's defaults before user
 //! code runs. `FileFinder` is the class of the pinned `_bootstrap_external`,
-//! and the hook loads that module on its first call. The design is in
+//! and the hook loads that module for a directory outside the image. The
+//! design is in
 //! `docs/design/foundation/import_native_default_finders.md`.
 
 use super::*;
 use crate::BuiltinExc;
 use crate::builtins::exceptions::ExceptionValue;
 
-fn none_bits() -> u64 {
+pub(super) fn none_bits() -> u64 {
     MoltObject::none().bits()
 }
 
@@ -23,13 +24,16 @@ fn pending_error(py: &PyToken<'_>) -> Result<(), u64> {
 }
 
 /// Adopt one call result, failing when the call left an exception pending.
-fn checked<'a, 'py>(py: &'a PyToken<'py>, bits: u64) -> Result<ExceptionValue<'a, 'py>, u64> {
+pub(super) fn checked<'a, 'py>(
+    py: &'a PyToken<'py>,
+    bits: u64,
+) -> Result<ExceptionValue<'a, 'py>, u64> {
     let value = ExceptionValue::adopt(py, bits);
     pending_error(py)?;
     Ok(value)
 }
 
-fn attribute<'a, 'py>(
+pub(super) fn attribute<'a, 'py>(
     py: &'a PyToken<'py>,
     object: u64,
     name: crate::NameId,
@@ -53,7 +57,7 @@ fn sys_member<'a, 'py>(
     attribute(py, sys.bits(), name)
 }
 
-fn set_attribute(
+pub(super) fn set_attribute(
     py: &PyToken<'_>,
     object: u64,
     name: crate::NameId,
@@ -62,11 +66,11 @@ fn set_attribute(
     importlib_set_attr(py, object, name, value)
 }
 
-fn is_none(bits: u64) -> bool {
+pub(super) fn is_none(bits: u64) -> bool {
     obj_from_bits(bits).is_none()
 }
 
-fn truth(py: &PyToken<'_>, bits: u64) -> Result<bool, u64> {
+pub(super) fn truth(py: &PyToken<'_>, bits: u64) -> Result<bool, u64> {
     crate::object::ops::truth_value(py, obj_from_bits(bits)).map_err(|()| none_bits())
 }
 
@@ -92,7 +96,7 @@ fn take_pending(py: &PyToken<'_>, kind: BuiltinExc) -> bool {
 /// error is no answer, so the search goes on to its next place, as it does at
 /// the `except` clause of the pinned `_bootstrap_external`. A capability denial
 /// is a `PermissionError`, so it is unreadable where that clause names it.
-fn import_probe<T>(
+pub(super) fn import_probe<T>(
     py: &PyToken<'_>,
     answer: Result<T, u64>,
     unreadable: &[BuiltinExc],
@@ -133,7 +137,7 @@ pub(crate) fn external_global<'a, 'py>(
 
 /// `os.getcwd()` for a `""` path entry; `None` when the directory is gone or,
 /// from 3.14, may not be read (`PathFinder._path_importer_cache`).
-fn current_directory<'a, 'py>(
+pub(super) fn current_directory<'a, 'py>(
     py: &'a PyToken<'py>,
 ) -> Result<Option<ExceptionValue<'a, 'py>>, u64> {
     let unreadable: &[BuiltinExc] = if crate::object::ops_sys::runtime_target_minor(py) >= 14 {
@@ -238,8 +242,17 @@ fn path_finder_get_spec(
             portions.push(ExceptionValue::adopt(py, item));
         }
     }
-    let portion_bits: Vec<u64> = portions.iter().map(ExceptionValue::bits).collect();
-    let list = alloc_list(py, &portion_bits);
+    let portions: Vec<u64> = portions.iter().map(ExceptionValue::bits).collect();
+    namespace_spec(py, fullname, &portions)
+}
+
+/// The spec of a package that has only directories (owned).
+pub(super) fn namespace_spec(
+    py: &PyToken<'_>,
+    fullname: u64,
+    portions: &[u64],
+) -> Result<u64, u64> {
+    let list = alloc_list(py, portions);
     if list.is_null() {
         return Err(none_bits());
     }
@@ -272,7 +285,6 @@ fn path_finder_find_spec(
     target: u64,
 ) -> Result<u64, u64> {
     let get_spec = attribute(py, class, crate::NameId::PrivateGetSpec)?;
-    // The build bound each import of this program by name.
     if unsafe {
         crate::call::type_policy::callable_matches_runtime_symbol(
             Some(get_spec.bits()),
@@ -280,7 +292,15 @@ fn path_finder_find_spec(
         )
     } {
         let name = string_arg_from_bits(py, fullname, "module name")?;
-        if let Some(spec) = crate::builtins::types::path_catalog_spec(py, fullname, &name)? {
+        // The build bound each import of this program by name, so no walk
+        // answers when the caller gives no path. A given path decides. A row
+        // that no directory holds has only its name.
+        let bound_by_name = is_none(path)
+            || crate::builtins::module_table::module_registry()
+                .is_some_and(|registry| registry.has_no_place(&name));
+        if bound_by_name
+            && let Some(spec) = crate::builtins::types::path_catalog_spec(py, fullname, &name)?
+        {
             return Ok(spec);
         }
     }
@@ -328,13 +348,13 @@ fn path_finder_find_spec(
 /// How `PathFinder.invalidate_caches` classifies a cache key as an import
 /// root. The flavor is a parameter so one host can test both rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in super::super) enum ImportRootFlavor {
+pub(crate) enum ImportRootFlavor {
     Posix,
     Windows,
 }
 
 impl ImportRootFlavor {
-    fn for_target() -> Self {
+    pub(super) fn for_target() -> Self {
         if cfg!(all(target_os = "windows", not(target_arch = "wasm32"))) {
             Self::Windows
         } else {
@@ -347,7 +367,7 @@ impl ImportRootFlavor {
 /// key's own `startswith("/")`, so non-text keys raise as in the facade.
 /// Windows: drive plus root from the native parser, `/` read as `\`,
 /// absolute when longer than one character and UNC or separator-terminated.
-pub(in super::super) fn import_root_is_absolute(
+pub(crate) fn import_root_is_absolute(
     py: &PyToken<'_>,
     key: u64,
     flavor: ImportRootFlavor,
@@ -476,7 +496,10 @@ fn path_finder_invalidate_caches_with(
     while let Some(item) = entries.next().map_err(|_| none_bits())? {
         let item = ExceptionValue::adopt(py, item);
         let (key, finder) = unpack_pair(py, item.bits())?;
-        if is_none(finder.bits()) || !import_root_is_absolute(py, key.bits(), flavor)? {
+        // The logical directory of the stdlib is not absolute on Windows.
+        let of_image = crate::builtins::types::is_image_finder(py, finder.bits());
+        if is_none(finder.bits()) || !(of_image || import_root_is_absolute(py, key.bits(), flavor)?)
+        {
             let cache = sys_member(py, crate::NameId::PathImporterCache)?;
             // The deletion protocol returns its borrowed receiver, not a new owner.
             let _ = crate::molt_del_index_attached_body(py, cache.bits(), key.bits());
@@ -546,8 +569,12 @@ pub fn molt_importlib_path_finder_invalidate_caches_attached_body(_py: &crate::P
 // --- The default hooks -----------------------------------------------------
 
 /// `FileFinder.path_hook(*_get_supported_file_loaders())(path)`, as `_install`
-/// of the pinned module builds it. The classes load with the first path entry.
-fn file_path_hook(py: &PyToken<'_>, path: u64) -> Result<u64, u64> {
+/// of the pinned module builds it. The classes load with the first directory
+/// that holds no compiled module.
+pub(super) fn disk_finder<'a, 'py>(
+    py: &'a PyToken<'py>,
+    path: u64,
+) -> Result<ExceptionValue<'a, 'py>, u64> {
     let supported = external_global(py, crate::NameId::PrivateGetSupportedFileLoaders)?;
     let details = checked(py, unsafe { call_callable0(py, supported.bits()) })?;
     let details = ExceptionValue::adopt(
@@ -568,8 +595,15 @@ fn file_path_hook(py: &PyToken<'_>, path: u64) -> Result<u64, u64> {
     let factory = attribute(py, class.bits(), crate::NameId::PathHook)?;
     let hook = call_callable_positional(py, factory.bits(), &arguments)?;
     let hook = checked(py, hook)?;
-    let finder = checked(py, unsafe { call_callable1(py, hook.bits(), path) })?;
-    Ok(finder.into_bits())
+    checked(py, unsafe { call_callable1(py, hook.bits(), path) })
+}
+
+/// The hook of a directory: the image answers first.
+fn file_path_hook(py: &PyToken<'_>, path: u64) -> Result<u64, u64> {
+    if let Some(finder) = super::image_finder::image_path_hook(py, path)? {
+        return Ok(finder);
+    }
+    Ok(disk_finder(py, path)?.into_bits())
 }
 
 pub fn molt_importlib_file_path_hook_attached_body(

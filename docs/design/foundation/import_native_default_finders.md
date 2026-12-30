@@ -118,10 +118,8 @@ An archive path imports `zipimport` through the ordinary import transaction
 (`src/molt/cli/module_import_scanner.py:32`). The closure of an importing
 program keeps the same module set as today.
 
-**`file_hook`** is a native function (`__name__` `path_hook_for_FileFinder`). A call
-runs `FileFinder.path_hook(*_get_supported_file_loaders())(path)` of the pinned
-`_bootstrap_external`, as CPython's `_install` builds its hook, and loads that module
-when no import has (section 14).
+**`file_hook`** is a native function (`__name__` `path_hook_for_FileFinder`). It answers with
+the finder of the image, or else with the pinned `FileFinder` (15.5).
 
 ### 3.3 Method bodies
 
@@ -261,9 +259,9 @@ miss is a `ModuleNotFoundError`, by the rule of the import contract.
 
 1. `sys.meta_path` and `sys.path_hooks` hold their defaults from the moment
    `sys` exists. No later code appends, repairs or cancels them.
-2. A catalog hit of a module, a cached hit, a miss and any custom finder never
-   execute `importlib.machinery`. Only a filesystem hit or a namespace package
-   acquires it (section 3.4).
+2. An import of a compiled module, a cached import and any custom finder run no
+   line of the pinned `_bootstrap_external`. A file that the build did not see,
+   or a namespace package, runs it (15.5).
 3. One class identity per finder: the runtime class is the object in
    `sys.meta_path`, in `importlib.machinery` and in `_frozen_importlib_external`.
 4. Finder callbacks run under the same import lock and ordering as today. The one
@@ -277,7 +275,7 @@ miss is a `ModuleNotFoundError`, by the rule of the import contract.
 - Bootstrap: two class constructions (about ten native function objects), two
   hook functions, two more list entries. No script, no I/O.
 - Cached import: unchanged.
-- Catalog hit: unchanged walk minus the completion step.
+- Import of a compiled module: 15.6.
 - Catalog miss: one native `FrozenImporter.find_spec` call, then the native
   `PathFinder` walk. Per `sys.path` entry: one cache subscription; on the first
   visit, the hook calls and one admitted `stat`; then one `find_spec` call.
@@ -1081,7 +1079,11 @@ one each time. It keeps an entry whose finder is the image finder. The test is
   asks it for one name. On a machine without the directory, both give the rows alone. A refused read
   gives the rows alone too, as `FileFinder` treats an unreadable directory.
 - A directory below `/__molt__` is on no disk. There the finder never looks at the disk.
-- `invalidate_caches()` forwards to the inner `FileFinder` when one exists.
+- The finder has no state but `path`. Each miss makes a new `FileFinder`, so `invalidate_caches()` has
+  nothing to do.
+- **A row without a place.** A linked C extension and an alias have no file, and a few rows have a file
+  with another name. No directory holds them. `PathFinder` answers for such a submodule by its name,
+  whatever `path` is, until HF-569 gives an extension its file.
 
 **Package data (HF-383).** `importlib.resources.files(package)` asks the loader of the package for
 `get_resource_reader(name)` and then calls `files()` of that reader. The pinned `FileReader` returns the
@@ -1107,8 +1109,11 @@ function that lists the disk.
 `find_spec('mymodule', sys.path)` is None for a module of the program, and `pkgutil.iter_modules()`
 lists nothing.
 
-- **The writer** is the build. It knows the ordered search roots. It writes those that directly hold a
-  linked top-level module of the program. The runtime reads them as constant data.
+- **The writer** is the build, through the rows. A top-level row that is not of the stdlib has a file,
+  and the file has a directory. `ModuleRegistry::program_directories` reads them, the script first and
+  then in the order of the rows. So no second list exists, and WASM gets the same entries. A program that
+  runs `-m a.b` starts with the directory of `a`. The rows have no order of the search roots. That order
+  matters only for a file that the build did not see.
 - **The approved words** (row 5 of 15.9) speak of the directories "as their `__file__` reports them". So
   one projection, `src/molt/logical_source_paths.py`, gives `__file__` and `sys.path`, and relocatable
   program objects move both.
@@ -1241,8 +1246,7 @@ Nothing here is measured yet.
 | `__loader__` of a script | `publish_script_metadata` |
 
 **Slice 1: the source loader. It needs no new row fact and can land before the Rust switch.** The
-directories of `sys.path` are a fact of the build, not of a row. The launch plan of the build carries
-them. It holds the native classes, the image finder and its hook, the narrow `BuiltinImporter`, the new
+directories of `sys.path` come from the origins of the rows (15.5). It holds the native classes, the image finder and its hook, the narrow `BuiltinImporter`, the new
 sources of its callers (15.1), the loader of `__main__`, `__loader__`, the direct calls of 15.6, and
 `sys.path`. Frozen names get `SourceFileLoader` in this slice. For all but three of them, that is
 CPython's own state under `-X frozen_modules=off` (probed). The three are wrong until slice 2.

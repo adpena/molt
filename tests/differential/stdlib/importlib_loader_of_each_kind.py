@@ -1,0 +1,82 @@
+# MOLT_META: backends=llvm,native
+"""Purpose: each default finder answers for its own kind of module, and its
+answer decides the loader (HF-1233). An explicit path decides the search, and
+`sys.path` holds the directory of the script.
+
+Native only: a WASI guest cannot read the directory of the script."""
+
+import importlib.machinery as machinery
+import json.decoder
+import os
+import pkgutil
+import sys
+
+import importlib_loader_exec_metadata_pkg.plain
+import importlib_path_identity_ns.child
+
+here = os.path.dirname(os.path.abspath(__file__))
+package = importlib_loader_exec_metadata_pkg
+finders = (machinery.BuiltinImporter, machinery.FrozenImporter, machinery.PathFinder)
+
+
+def describe(name, spec):
+    if spec is None:
+        print(name, None)
+        return
+    loader = spec.loader
+    kind = getattr(loader, "__name__", type(loader).__name__)
+    print(name, kind, spec.has_location, spec.submodule_search_locations is None)
+    if type(loader) is machinery.SourceFileLoader:
+        print(" ", loader.name, loader.path == spec.origin, sorted(vars(loader)))
+
+
+for module in (
+    sys.modules["json"],
+    json.decoder,
+    package,
+    package.plain,
+    importlib_path_identity_ns,
+    importlib_path_identity_ns.child,
+    sys,
+):
+    describe(module.__spec__.name, module.__spec__)
+    print(" ", module.__loader__ is module.__spec__.loader)
+
+print("main", type(__loader__).__name__, __spec__, __loader__.name)
+print(os.path.basename(__loader__.path), __loader__.path == os.path.abspath(__file__))
+
+for finder in finders:
+    for name in ("json", "sys", package.__name__, "importlib_no_such_module"):
+        describe(f"{finder.__name__} {name}", finder.find_spec(name))
+
+# A given path decides, for a submodule and for a top-level name.
+find = machinery.PathFinder.find_spec
+stdlib = os.path.dirname(os.path.dirname(json.__file__))
+describe("submodule", find(package.__name__ + ".plain", package.__path__))
+describe("other name", find("plain", package.__path__))
+describe("no parent path", find(package.__name__ + ".plain", [here]))
+describe("foreign", find("json", ["/no/such/directory"]))
+describe("package path", find("json", package.__path__))
+describe("stdlib", find("json", sys.path))
+describe("stdlib child", find("json.decoder", json.__path__))
+describe("program", find(package.__name__, sys.path))
+describe("plain directory", find("importlib_path_identity_ns", [here]))
+print(sys.path[0] == here, stdlib in sys.path, "" in sys.path)
+
+names = {info.name: info.ispkg for info in pkgutil.iter_modules()}
+print(names[package.__name__], names["json"], "importlib_path_identity_ns" in names)
+
+# Without its finder a source module does not exist.
+for finder in finders:
+    at = sys.meta_path.index(finder)
+    del sys.meta_path[at]
+    for name in ("json", "sys"):
+        saved = sys.modules.pop(name)
+        try:
+            __import__(name)
+            print(finder.__name__, name, "found")
+        except ModuleNotFoundError as error:
+            print(finder.__name__, error)
+        finally:
+            sys.modules[name] = saved
+    sys.meta_path.insert(at, finder)

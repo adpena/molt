@@ -12577,6 +12577,24 @@ name = "molt_importlib_frozen_importer_create_module"
 name = "molt_importlib_frozen_importer_find_spec"
 
 [[runtime_callable]]
+name = "molt_importlib_image_finder_discover"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "discover", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_find_spec"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "find_spec", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_invalidate_caches"
+
+[[runtime_callable]]
+name = "molt_importlib_image_finder_iter_modules"
+runtime_roots = ["_frozen_importlib_external"]
+importer = { member = "iter_modules", reached_by = ["sys.path_hooks", "sys.path_importer_cache", "object.__subclasses__", "gc.get_objects", "gc.get_referents", "gc.get_referrers"] }
+
+[[runtime_callable]]
 name = "molt_importlib_importer_create_module"
 
 [[runtime_callable]]

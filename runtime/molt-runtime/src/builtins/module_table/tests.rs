@@ -3918,3 +3918,140 @@ fn import_catalog_perf_attestation() {
         );
     });
 }
+
+/// The rows of a program, packed by the writer that the compiler uses.
+fn registry_of_files(rows: &[(&str, RegistryKind, u8, &str)]) -> ModuleRegistry {
+    use molt_ir::ir::registry_catalog::{
+        ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
+    };
+    let index = |name: &str| rows.iter().position(|row| row.0 == name);
+    let catalog_rows = rows
+        .iter()
+        .map(|&(name, kind, flags, path)| {
+            let namespace = kind == RegistryKind::NamespaceParent;
+            ModuleRegistryCatalogRow {
+                name: name.to_owned(),
+                init_symbol: (!namespace).then(|| format!("init_{}", name.replace('.', "_"))),
+                parent: name
+                    .rsplit_once('.')
+                    .and_then(|(parent, _)| index(parent))
+                    .map(|index| index as u32),
+                alias_target: None,
+                kind: kind.code(),
+                flags,
+                runtime_root: RuntimeRoot::ALL
+                    .iter()
+                    .find(|root| root.name() == name)
+                    .map(|root| root.index()),
+                origin: if namespace {
+                    String::new()
+                } else {
+                    path.to_owned()
+                },
+                portions: if namespace {
+                    vec![path.to_owned()]
+                } else {
+                    Vec::new()
+                },
+                globals: Vec::new(),
+                static_cells: None,
+                builtins: [0; 4],
+            }
+        })
+        .collect();
+    let packed =
+        molt_backend::module_registry::ApplicationRegistryPacker::pack(ModuleRegistryCatalog {
+            schema: MODULE_REGISTRY_SCHEMA_VERSION,
+            registry_digest: "47".repeat(32),
+            roots_fingerprint: RUNTIME_ROOTS_FINGERPRINT,
+            manifest_fingerprint: crate::intrinsics::INTRINSIC_MANIFEST_FINGERPRINT,
+            catalog_rows,
+        })
+        .expect("the test rows are admissible");
+    parse_test_blob(Box::leak(packed.blob.into_boxed_slice())).expect("a packed registry")
+}
+
+/// The hook asks for the spelling that it gets. `/__molt__/stdlib` is not
+/// absolute on Windows, so an absolute form of it would name no module.
+#[test]
+fn image_hook_asks_the_exact_spelling() {
+    use crate::builtins::platform::{ImportRootFlavor, image_directory};
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    let file = RegistryFlag::HasBody.mask() | RegistryFlag::HasLocation.mask();
+    let package = file | RegistryFlag::Package.mask();
+    let stdlib = file | RegistryFlag::StdlibProvider.mask();
+    let registry = registry_of_files(&[
+        ("__main__", RegistryKind::Source, file, "/src/app/tool-1.py"),
+        (
+            "json",
+            RegistryKind::Source,
+            stdlib | RegistryFlag::Package.mask(),
+            "/__molt__/stdlib/json/__init__.py",
+        ),
+        (
+            "json.decoder",
+            RegistryKind::Source,
+            stdlib,
+            "/__molt__/stdlib/json/decoder.py",
+        ),
+        (
+            "ns",
+            RegistryKind::NamespaceParent,
+            RegistryFlag::Package.mask(),
+            "/lib/ns",
+        ),
+        (
+            "pkg",
+            RegistryKind::Source,
+            package,
+            "C:\\site\\pkg\\__init__.py",
+        ),
+        (
+            "pkg.sub",
+            RegistryKind::Source,
+            file,
+            "C:\\site\\pkg\\sub.py",
+        ),
+        ("renamed", RegistryKind::Source, file, "/other/file.py"),
+        (
+            "sys",
+            RegistryKind::RuntimeBuiltin,
+            stdlib,
+            "/__molt__/stdlib/sys.py",
+        ),
+    ]);
+    assert_eq!(registry.stdlib_directory(), Some("/__molt__/stdlib"));
+    assert!(registry.is_logical("/__molt__/stdlib/json"));
+    assert!(!registry.is_logical("/__molt__x") && !registry.is_logical("/src/app"));
+    assert_eq!(
+        registry.program_directories(),
+        ["/src/app", "/lib", "C:\\site"]
+    );
+    let names = |directory: &str| -> Vec<&'static str> {
+        registry
+            .in_directory(directory)
+            .map(|(placement, _)| placement.name)
+            .collect()
+    };
+    // `sys` is a built-in module, and `renamed` has the file of another name.
+    assert_eq!(names("/__molt__/stdlib"), ["json"]);
+    assert_eq!(names("/__molt__/stdlib/json"), ["decoder"]);
+    assert_eq!(names("C:\\site\\pkg"), ["sub"]);
+    assert!(names("/other").is_empty() && names("/__molt__").is_empty() && names("/").is_empty());
+    assert!(registry.package_at("C:\\site\\pkg").is_some());
+    crate::with_gil_entry_nopanic!(py, {
+        for flavor in [ImportRootFlavor::Posix, ImportRootFlavor::Windows] {
+            for directory in ["/__molt__/stdlib", "/__molt__/stdlib/json", "/lib"] {
+                assert_eq!(
+                    image_directory(py, &registry, directory, flavor),
+                    Ok(Some(directory.to_owned())),
+                    "{flavor:?} {directory}"
+                );
+            }
+            assert_eq!(
+                image_directory(py, &registry, "/__molt__", flavor),
+                Ok(None)
+            );
+        }
+    });
+}

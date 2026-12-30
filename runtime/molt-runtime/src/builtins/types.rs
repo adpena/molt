@@ -163,6 +163,7 @@ define_types_runtime_state! {
     compiled_loader_frozen_class,
     compiled_extension_loader_class,
     path_finder_class,
+    image_finder_class,
     loader_basics_class,
     source_loader_class,
     file_loader_class,

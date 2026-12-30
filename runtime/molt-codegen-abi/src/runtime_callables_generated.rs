@@ -1604,6 +1604,10 @@ pub enum RuntimeCallable {
     molt_importlib_frozen_importer_exec_module = 0xFFFFFFFF8679C2EB,
     molt_importlib_frozen_importer_find_spec = 0xFFFFFF0FFAADCB15,
     molt_importlib_frozen_importer_type = 0xFFFFFFB003BA8013,
+    molt_importlib_image_finder_discover = 0xFFFFFFB33BB02BA6,
+    molt_importlib_image_finder_find_spec = 0xFFFFFF8DB5E9B335,
+    molt_importlib_image_finder_invalidate_caches = 0xFFFFFFA35BEE6B17,
+    molt_importlib_image_finder_iter_modules = 0xFFFFFFB9313570A0,
     molt_importlib_import_module = 0xFFFFFFEB3B8B88C2,
     molt_importlib_import_optional = 0xFFFFFFEA61F5C8A7,
     molt_importlib_import_or_fallback = 0xFFFFFFA5F41B3C59,
@@ -5033,6 +5037,10 @@ const _: () = {
     assert!(RuntimeCallable::molt_importlib_frozen_importer_exec_module.key() == runtime_callable_key("molt_importlib_frozen_importer_exec_module"));
     assert!(RuntimeCallable::molt_importlib_frozen_importer_find_spec.key() == runtime_callable_key("molt_importlib_frozen_importer_find_spec"));
     assert!(RuntimeCallable::molt_importlib_frozen_importer_type.key() == runtime_callable_key("molt_importlib_frozen_importer_type"));
+    assert!(RuntimeCallable::molt_importlib_image_finder_discover.key() == runtime_callable_key("molt_importlib_image_finder_discover"));
+    assert!(RuntimeCallable::molt_importlib_image_finder_find_spec.key() == runtime_callable_key("molt_importlib_image_finder_find_spec"));
+    assert!(RuntimeCallable::molt_importlib_image_finder_invalidate_caches.key() == runtime_callable_key("molt_importlib_image_finder_invalidate_caches"));
+    assert!(RuntimeCallable::molt_importlib_image_finder_iter_modules.key() == runtime_callable_key("molt_importlib_image_finder_iter_modules"));
     assert!(RuntimeCallable::molt_importlib_import_module.key() == runtime_callable_key("molt_importlib_import_module"));
     assert!(RuntimeCallable::molt_importlib_import_optional.key() == runtime_callable_key("molt_importlib_import_optional"));
     assert!(RuntimeCallable::molt_importlib_import_or_fallback.key() == runtime_callable_key("molt_importlib_import_or_fallback"));
