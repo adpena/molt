@@ -14887,8 +14887,9 @@ def test_aged_development_work_never_runs_between_two_gates_of_a_try(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
         work_class=host_capacity.HostWorkClass.TRY_RUN,
         integration=False,
+        admission_timeout=_CALLBACK_BOUND_S,
         # Unequal memory puts each gate in a batch of its own.
-        observations={second: molt_dev_gates.GateObservation(20 << 30, None)},
+        observations={second: molt_dev_gates.GateObservation(10 << 30, None)},
     )
     try:
         molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 1)
@@ -14984,7 +14985,7 @@ def test_a_failed_handover_keeps_the_result_of_the_finished_gate(
             work_class=host_capacity.HostWorkClass.TRY_RUN,
             integration=False,
             retry_failures=False,
-            observations={gates[1]: molt_dev_gates.GateObservation(20 << 30, None)},
+            observations={gates[1]: molt_dev_gates.GateObservation(10 << 30, None)},
         )
 
     # No gate follows the last one, so nothing is reserved after it.
