@@ -523,6 +523,8 @@ impl ModuleRegistry {
 
     /// The directories from which the build took the top-level modules of the
     /// program, the one of the script first and then in the order of the rows.
+    /// The entry adds only that first directory: `-m a` runs `a/__main__.py`,
+    /// and the directory `a` is not on the path.
     pub(crate) fn program_directories(&self) -> Vec<&'static str> {
         let place = |id: u32| {
             let name = self.name_of(id);
@@ -561,6 +563,7 @@ impl ModuleRegistry {
                 .filter(|&id| {
                     let row = self.row(id);
                     !row.module_flags.contains(RegistryFlag::StdlibProvider)
+                        && !self.is_program_entry(id)
                         && !self.name_of(id).contains('.')
                         && (row.kind == RegistryKind::NamespaceParent || self.runs_a_file(id))
                 })
@@ -2425,6 +2428,8 @@ impl<'a, 'py> RegisteredSpecImport<'a, 'py> {
             }
         };
         table.initialization().specs[index].store(none_bits(), Ordering::Release);
+        let registry = module_registry().expect("registered spec row");
+        trace_initialization(py, registry, id);
         Ok(Some(Self {
             py,
             table,
@@ -3456,10 +3461,19 @@ fn ensure_parent_ready(_py: &PyToken<'_>, row: &AdmittedRegistryRow) -> bool {
     true
 }
 
-/// The Uninit→Ready init transaction body.  Caller has already won the CAS
-/// into `Initializing` while holding the canonical name execution lease.
-fn trace_ensure() -> bool {
-    runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_MODULE_ENSURE)
+/// Trace the start of an import that initializes row `id`. Both owners of a
+/// fresh load call it: the registry transaction and the import through the
+/// program's finders.
+fn trace_initialization(py: &PyToken<'_>, registry: &ModuleRegistry, id: u32) {
+    if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_MODULE_ENSURE) {
+        eprintln!(
+            "module ensure init: id={id} name={} init_ptr=0x{:x} \
+             pending_before={}",
+            registry.name_of(id),
+            registry.row(id).initializer.bits(),
+            exception_pending(py)
+        );
+    }
 }
 
 fn run_init_transaction(
@@ -3759,6 +3773,8 @@ fn dispatch_module_body(
     }
 }
 
+/// The Uninit→Ready init transaction body.  Caller has already won the CAS
+/// into `Initializing` while holding the canonical name execution lease.
 fn run_init_transaction_body(
     _py: &PyToken<'_>,
     registry: &'static ModuleRegistry,
@@ -3768,14 +3784,7 @@ fn run_init_transaction_body(
 ) -> u64 {
     let idx = id as usize;
     let name = registry.name_of(id);
-    if trace_ensure() {
-        eprintln!(
-            "module ensure init: id={id} name={name} init_ptr=0x{:x} \
-             pending_before={}",
-            initializer.bits(),
-            exception_pending(_py)
-        );
-    }
+    trace_initialization(_py, registry, id);
     let unwind = |_py: &PyToken<'_>| {
         let previous = table.initialization().slots[idx].swap(0, Ordering::AcqRel);
         if previous != 0 {

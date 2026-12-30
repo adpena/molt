@@ -94,6 +94,13 @@ def test_runtime_no_longer_owns_charmap_tables() -> None:
     stale = ROOT / "runtime/molt-runtime/src/object/ops_encoding/charmap_codecs.rs"
     assert not stale.exists()
 
+    # The former owner must not take the tables back.
+    former_owner = (ROOT / "runtime/molt-runtime/src/object/ops_encoding.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "mod charmap_codecs" not in former_owner
+    assert "crate::object::ops_encoding::charmap_codecs" not in former_owner
+
     consumer = (ROOT / "runtime/molt-runtime/src/object/text_codec.rs").read_text(
         encoding="utf-8"
     )
