@@ -2298,8 +2298,7 @@ def _render_method_arguments() -> str:
     )
     from tools.gen_runtime_names import load_names
 
-    def count(shape: CallShape) -> str | None:
-        """None: keywords, no limit, or a text that the C function writes."""
+    def count(shape: CallShape) -> str:
         match shape.convention:
             case CallConvention.NO_ARGUMENTS:
                 return "NoArguments"
@@ -2307,7 +2306,7 @@ def _render_method_arguments() -> str:
                 return "OneObject"
             case CallConvention.POSITIONAL | CallConvention.UNPACK_TUPLE:
                 return f"Range({shape.minimum}, {shape.maximum})"
-        return None
+        return "Other"
 
     # A runtime method is declared by its NameId, so another name has no caller.
     name_ids = {spelling: identity for identity, spelling in load_names().items()}
@@ -2315,9 +2314,10 @@ def _render_method_arguments() -> str:
         "/// The arguments a pinned C method accepts, without its receiver.\n",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
         "pub(crate) enum MethodArguments {\n",
-        "    NoArguments,\n    OneObject,\n    Range(usize, usize),\n}\n",
-        "/// None: the C method takes keywords or any count or writes its own error\n",
-        "/// text, or the release has no captured C source and those around it differ.\n",
+        "    NoArguments,\n    OneObject,\n    Range(usize, usize),\n",
+        "    /// The C method takes keywords or any count, or writes its own error text.\n",
+        "    Other,\n}\n",
+        "/// None: no captured C source gives the parser of this method in this release.\n",
         "pub(crate) fn method_arguments(\n",
         "    classes: &crate::builtins::classes::BuiltinClasses,\n",
         "    owner: u64,\n    name: crate::NameId,\n    python_minor: i64,\n",
@@ -2328,8 +2328,8 @@ def _render_method_arguments() -> str:
         arms: dict[tuple[str, str], list[str]] = {}
         for name, releases in methods.items():
             for release, shape in sorted(releases.items()):
-                if name in name_ids and (value := count(shape)) is not None:
-                    arms.setdefault((name_ids[name], value), []).append(
+                if name in name_ids:
+                    arms.setdefault((name_ids[name], count(shape)), []).append(
                         release.partition(".")[2]
                     )
         if not arms:

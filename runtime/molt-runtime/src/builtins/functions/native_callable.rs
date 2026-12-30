@@ -1435,6 +1435,7 @@ pub(crate) unsafe fn raise_native_argument_count(
             }
             (Some(MethodArguments::OneObject), _) => CFunctionConvention::OneObject,
             (Some(MethodArguments::NoArguments), _) => CFunctionConvention::NoArgs,
+            (Some(MethodArguments::Other), _) => return false,
             // Without a captured parser, a method whose only native slot is the
             // receiver has CPython's METH_NOARGS contract, and one with a
             // second required slot has METH_O.

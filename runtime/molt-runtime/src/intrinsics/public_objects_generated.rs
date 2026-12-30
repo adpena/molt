@@ -4560,9 +4560,10 @@ pub(crate) enum MethodArguments {
     NoArguments,
     OneObject,
     Range(usize, usize),
+    /// The C method takes keywords or any count, or writes its own error text.
+    Other,
 }
-/// None: the C method takes keywords or any count or writes its own error
-/// text, or the release has no captured C source and those around it differ.
+/// None: no captured C source gives the parser of this method in this release.
 pub(crate) fn method_arguments(
     classes: &crate::builtins::classes::BuiltinClasses,
     owner: u64,
@@ -4575,6 +4576,7 @@ pub(crate) fn method_arguments(
         return Some(match (name, python_minor) {
             (N::Aclose, 12 | 13 | 14 | 15) => NoArguments,
             (N::Asend, 12 | 13 | 14 | 15) => OneObject,
+            (N::Athrow, 12 | 13 | 14 | 15) => Other,
             (N::DunderClassGetitem, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
             _ => return None,
@@ -4584,6 +4586,7 @@ pub(crate) fn method_arguments(
         return Some(match (name, python_minor) {
             (N::Close, 12 | 13 | 14 | 15) => NoArguments,
             (N::Send, 12 | 13 | 14 | 15) => OneObject,
+            (N::Throw, 12 | 13 | 14 | 15) => Other,
             _ => return None,
         });
     }
@@ -4591,6 +4594,7 @@ pub(crate) fn method_arguments(
         return Some(match (name, python_minor) {
             (N::Close, 12 | 13 | 14 | 15) => NoArguments,
             (N::Send, 12 | 13 | 14 | 15) => OneObject,
+            (N::Throw, 12 | 13 | 14 | 15) => Other,
             _ => return None,
         });
     }
@@ -4613,16 +4617,24 @@ pub(crate) fn method_arguments(
         return Some(match (name, python_minor) {
             (N::Append, 12 | 13 | 14 | 15) => OneObject,
             (N::Capitalize, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Center, 15) => Other,
             (N::Clear, 12 | 13 | 14 | 15) => NoArguments,
             (N::Copy, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Count, 12) => Other,
             (N::Count, 15) => Range(1, 3),
+            (N::Decode, 12 | 13 | 14 | 15) => Other,
             (N::DunderReduce, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderReduceEx, 12 | 13 | 14 | 15) => Range(0, 1),
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Endswith, 12) => Other,
             (N::Endswith, 15) => Range(1, 3),
+            (N::Expandtabs, 15) => Other,
             (N::Extend, 12 | 13 | 14 | 15) => OneObject,
+            (N::Find, 12) => Other,
             (N::Find, 15) => Range(1, 3),
             (N::Fromhex, 12 | 13 | 14 | 15) => OneObject,
+            (N::Hex, 12 | 13 | 14 | 15) => Other,
+            (N::Index, 12) => Other,
             (N::Index, 15) => Range(1, 3),
             (N::Insert, 12 | 13 | 14 | 15) => Range(2, 2),
             (N::Isalnum, 12 | 13 | 14 | 15) => NoArguments,
@@ -4634,6 +4646,7 @@ pub(crate) fn method_arguments(
             (N::Istitle, 12 | 13 | 14 | 15) => NoArguments,
             (N::Isupper, 12 | 13 | 14 | 15) => NoArguments,
             (N::Join, 12 | 13 | 14 | 15) => OneObject,
+            (N::Ljust, 15) => Other,
             (N::Lower, 12 | 13 | 14 | 15) => NoArguments,
             (N::Lstrip, 12 | 13 | 14 | 15) => Range(0, 1),
             (N::Maketrans, 12 | 13 | 14 | 15) => Range(2, 2),
@@ -4642,18 +4655,27 @@ pub(crate) fn method_arguments(
             (N::Remove, 12 | 13 | 14 | 15) => OneObject,
             (N::Removeprefix, 12 | 13 | 14 | 15) => OneObject,
             (N::Removesuffix, 12 | 13 | 14 | 15) => OneObject,
+            (N::Replace, 15) => Other,
             (N::Replace, 12) => Range(2, 3),
             (N::Resize, 15) => OneObject,
             (N::Reverse, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Rfind, 12) => Other,
             (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 12) => Other,
             (N::Rindex, 15) => Range(1, 3),
+            (N::Rjust, 15) => Other,
             (N::Rpartition, 12 | 13 | 14 | 15) => OneObject,
+            (N::Rsplit, 12 | 13 | 14 | 15) => Other,
             (N::Rstrip, 12 | 13 | 14 | 15) => Range(0, 1),
+            (N::Split, 12 | 13 | 14 | 15) => Other,
+            (N::Splitlines, 12 | 13 | 14 | 15) => Other,
+            (N::Startswith, 12) => Other,
             (N::Startswith, 15) => Range(1, 3),
             (N::Strip, 12 | 13 | 14 | 15) => Range(0, 1),
             (N::Swapcase, 12 | 13 | 14 | 15) => NoArguments,
             (N::TakeBytes, 15) => Range(0, 1),
             (N::Title, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Translate, 12 | 13 | 14 | 15) => Other,
             (N::Upper, 12 | 13 | 14 | 15) => NoArguments,
             (N::Zfill, 15) => OneObject,
             _ => return None,
@@ -4670,12 +4692,18 @@ pub(crate) fn method_arguments(
     if owner == classes.bytes {
         return Some(match (name, python_minor) {
             (N::Capitalize, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Count, 12) => Other,
             (N::Count, 15) => Range(1, 3),
+            (N::Decode, 12 | 13 | 14 | 15) => Other,
             (N::DunderBytes, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderGetnewargs, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Endswith, 12) => Other,
             (N::Endswith, 15) => Range(1, 3),
+            (N::Find, 12) => Other,
             (N::Find, 15) => Range(1, 3),
             (N::Fromhex, 12 | 13 | 14 | 15) => OneObject,
+            (N::Hex, 12 | 13 | 14 | 15) => Other,
+            (N::Index, 12) => Other,
             (N::Index, 15) => Range(1, 3),
             (N::Isalnum, 12 | 13 | 14 | 15) => NoArguments,
             (N::Isalpha, 12 | 13 | 14 | 15) => NoArguments,
@@ -4692,15 +4720,23 @@ pub(crate) fn method_arguments(
             (N::Partition, 12 | 13 | 14 | 15) => OneObject,
             (N::Removeprefix, 12 | 13 | 14 | 15) => OneObject,
             (N::Removesuffix, 12 | 13 | 14 | 15) => OneObject,
+            (N::Replace, 15) => Other,
             (N::Replace, 12) => Range(2, 3),
+            (N::Rfind, 12) => Other,
             (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 12) => Other,
             (N::Rindex, 15) => Range(1, 3),
             (N::Rpartition, 12 | 13 | 14 | 15) => OneObject,
+            (N::Rsplit, 12 | 13 | 14 | 15) => Other,
             (N::Rstrip, 12 | 13 | 14 | 15) => Range(0, 1),
+            (N::Split, 12 | 13 | 14 | 15) => Other,
+            (N::Splitlines, 12 | 13 | 14 | 15) => Other,
+            (N::Startswith, 12) => Other,
             (N::Startswith, 15) => Range(1, 3),
             (N::Strip, 12 | 13 | 14 | 15) => Range(0, 1),
             (N::Swapcase, 12 | 13 | 14 | 15) => NoArguments,
             (N::Title, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Translate, 12 | 13 | 14 | 15) => Other,
             (N::Upper, 12 | 13 | 14 | 15) => NoArguments,
             _ => return None,
         });
@@ -4728,7 +4764,9 @@ pub(crate) fn method_arguments(
     if owner == classes.code {
         return Some(match (name, python_minor) {
             (N::CoPositions, 12 | 13 | 14 | 15) => NoArguments,
+            (N::DunderReplace, 15) => Other,
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Replace, 12 | 13 | 14 | 15) => Other,
             _ => return None,
         });
     }
@@ -4756,6 +4794,7 @@ pub(crate) fn method_arguments(
         return Some(match (name, python_minor) {
             (N::Close, 12 | 13 | 14 | 15) => NoArguments,
             (N::Send, 12 | 13 | 14 | 15) => OneObject,
+            (N::Throw, 12 | 13 | 14 | 15) => Other,
             _ => return None,
         });
     }
@@ -4775,6 +4814,7 @@ pub(crate) fn method_arguments(
             (N::Pop, 12 | 13 | 14 | 15) => Range(1, 2),
             (N::Popitem, 12 | 13 | 14 | 15) => NoArguments,
             (N::Setdefault, 12 | 13 | 14 | 15) => Range(1, 2),
+            (N::Update, 12 | 13 | 14 | 15) => Other,
             (N::Values, 12 | 13 | 14 | 15) => NoArguments,
             _ => return None,
         });
@@ -4905,13 +4945,16 @@ pub(crate) fn method_arguments(
     if owner == classes.frozenset {
         return Some(match (name, python_minor) {
             (N::Copy, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Difference, 12 | 15) => Other,
             (N::DunderClassGetitem, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderContains, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderReduce, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Intersection, 12 | 15) => Other,
             (N::Isdisjoint, 12 | 13 | 14 | 15) => OneObject,
             (N::Issubset, 12 | 13 | 14 | 15) => OneObject,
             (N::Issuperset, 12 | 13 | 14 | 15) => OneObject,
+            (N::LowerUnion, 12 | 15) => Other,
             (N::SymmetricDifference, 12 | 13 | 14 | 15) => OneObject,
             _ => return None,
         });
@@ -4949,7 +4992,9 @@ pub(crate) fn method_arguments(
             (N::DunderRound, 12 | 13 | 14 | 15) => Range(0, 1),
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderTrunc, 12 | 13 | 14 | 15) => NoArguments,
+            (N::FromBytes, 12 | 13 | 14 | 15) => Other,
             (N::IsInteger, 12 | 13 | 14 | 15) => NoArguments,
+            (N::ToBytes, 12 | 13 | 14 | 15) => Other,
             _ => return None,
         });
     }
@@ -4977,6 +5022,7 @@ pub(crate) fn method_arguments(
             (N::Pop, 12 | 13 | 14 | 15) => Range(0, 1),
             (N::Remove, 12 | 13 | 14 | 15) => OneObject,
             (N::Reverse, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Sort, 12 | 13 | 14 | 15) => Other,
             _ => return None,
         });
     }
@@ -5013,11 +5059,16 @@ pub(crate) fn method_arguments(
     }
     if owner == classes.memoryview {
         return Some(match (name, python_minor) {
+            (N::Cast, 12 | 13 | 14 | 15) => Other,
             (N::Count, 15) => OneObject,
             (N::DunderClassGetitem, 15) => OneObject,
             (N::DunderEnter, 12 | 13 | 14 | 15) => NoArguments,
+            (N::DunderExit, 12 | 13 | 14 | 15) => Other,
+            (N::Hex, 12 | 13 | 14 | 15) => Other,
             (N::Index, 15) => Range(1, 3),
+            (N::PrivateFromFlags, 12 | 13 | 14 | 15) => Other,
             (N::Release, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Tobytes, 12 | 13 | 14 | 15) => Other,
             (N::Tolist, 12 | 13 | 14 | 15) => NoArguments,
             (N::Toreadonly, 12 | 13 | 14 | 15) => NoArguments,
             _ => return None,
@@ -5051,12 +5102,14 @@ pub(crate) fn method_arguments(
             (N::DunderReduceEx, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderSubclasshook, 15) => OneObject,
+            (N::DunderSubclasshook, 12) => Other,
             _ => return None,
         });
     }
     if owner == classes.property {
         return Some(match (name, python_minor) {
             (N::Deleter, 12 | 13 | 14 | 15) => OneObject,
+            (N::DunderSetName, 12 | 13 | 14 | 15) => Other,
             (N::Getter, 12 | 13 | 14 | 15) => OneObject,
             (N::Setter, 12 | 13 | 14 | 15) => OneObject,
             _ => return None,
@@ -5073,6 +5126,7 @@ pub(crate) fn method_arguments(
         return Some(match (name, python_minor) {
             (N::Count, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderReduce, 15) => NoArguments,
+            (N::DunderReduce, 12) => Other,
             (N::DunderReversed, 12 | 13 | 14 | 15) => NoArguments,
             (N::Index, 12 | 13 | 14 | 15) => OneObject,
             _ => return None,
@@ -5105,18 +5159,24 @@ pub(crate) fn method_arguments(
             (N::Add, 12 | 13 | 14 | 15) => OneObject,
             (N::Clear, 12 | 13 | 14 | 15) => NoArguments,
             (N::Copy, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Difference, 12 | 15) => Other,
+            (N::DifferenceUpdate, 12 | 15) => Other,
             (N::Discard, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderClassGetitem, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderContains, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderReduce, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Intersection, 12 | 15) => Other,
+            (N::IntersectionUpdate, 12 | 15) => Other,
             (N::Isdisjoint, 12 | 13 | 14 | 15) => OneObject,
             (N::Issubset, 12 | 13 | 14 | 15) => OneObject,
             (N::Issuperset, 12 | 13 | 14 | 15) => OneObject,
+            (N::LowerUnion, 12 | 15) => Other,
             (N::Pop, 12 | 13 | 14 | 15) => NoArguments,
             (N::Remove, 12 | 13 | 14 | 15) => OneObject,
             (N::SymmetricDifference, 12 | 13 | 14 | 15) => OneObject,
             (N::SymmetricDifferenceUpdate, 12 | 13 | 14 | 15) => OneObject,
+            (N::Update, 12 | 15) => Other,
             _ => return None,
         });
     }
@@ -5146,13 +5206,20 @@ pub(crate) fn method_arguments(
             (N::Capitalize, 12 | 13 | 14 | 15) => NoArguments,
             (N::Casefold, 12 | 13 | 14 | 15) => NoArguments,
             (N::Center, 12 | 13 | 14 | 15) => Range(1, 2),
+            (N::Count, 12) => Other,
             (N::Count, 15) => Range(1, 3),
             (N::DunderFormat, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderGetnewargs, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
+            (N::Encode, 12 | 13 | 14 | 15) => Other,
+            (N::Endswith, 12) => Other,
             (N::Endswith, 15) => Range(1, 3),
+            (N::Expandtabs, 12 | 13 | 14 | 15) => Other,
+            (N::Find, 12) => Other,
             (N::Find, 15) => Range(1, 3),
+            (N::Format, 12 | 13 | 14 | 15) => Other,
             (N::FormatMap, 12 | 13 | 14 | 15) => OneObject,
+            (N::Index, 12) => Other,
             (N::Index, 15) => Range(1, 3),
             (N::Isalnum, 12 | 13 | 14 | 15) => NoArguments,
             (N::Isalpha, 12 | 13 | 14 | 15) => NoArguments,
@@ -5174,12 +5241,19 @@ pub(crate) fn method_arguments(
             (N::Partition, 12 | 13 | 14 | 15) => OneObject,
             (N::Removeprefix, 12 | 13 | 14 | 15) => OneObject,
             (N::Removesuffix, 12 | 13 | 14 | 15) => OneObject,
+            (N::Replace, 15) => Other,
             (N::Replace, 12) => Range(2, 3),
+            (N::Rfind, 12) => Other,
             (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 12) => Other,
             (N::Rindex, 15) => Range(1, 3),
             (N::Rjust, 12 | 13 | 14 | 15) => Range(1, 2),
             (N::Rpartition, 12 | 13 | 14 | 15) => OneObject,
+            (N::Rsplit, 12 | 13 | 14 | 15) => Other,
             (N::Rstrip, 12 | 13 | 14 | 15) => Range(0, 1),
+            (N::Split, 12 | 13 | 14 | 15) => Other,
+            (N::Splitlines, 12 | 13 | 14 | 15) => Other,
+            (N::Startswith, 12) => Other,
             (N::Startswith, 15) => Range(1, 3),
             (N::Strip, 12 | 13 | 14 | 15) => Range(0, 1),
             (N::Swapcase, 12 | 13 | 14 | 15) => NoArguments,
@@ -5227,6 +5301,7 @@ pub(crate) fn method_arguments(
         return Some(match (name, python_minor) {
             (N::DunderDir, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderInstancecheck, 12 | 13 | 14 | 15) => OneObject,
+            (N::DunderPrepare, 12 | 13 | 14 | 15) => Other,
             (N::DunderSizeof, 12 | 13 | 14 | 15) => NoArguments,
             (N::DunderSubclasscheck, 12 | 13 | 14 | 15) => OneObject,
             (N::DunderSubclasses, 12 | 13 | 14 | 15) => NoArguments,
