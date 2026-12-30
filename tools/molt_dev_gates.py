@@ -467,19 +467,24 @@ def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     return logs
 
 
-def differential_workers(gate: SelectedGate, limit: int) -> int:
+def differential_workers(
+    gate: SelectedGate, limit: int, *, starvation_read: bool | None = None
+) -> int:
     """The compiler trees ``gate`` may run at once inside ``limit`` CPUs.
 
     A gate that names its jobs decides a landing, so its verdicts must not
     depend on load. It shares a host only where the item deadline can leave
     out CPU starvation (``tools/compat/admitted_clock.py``).
+    ``starvation_read`` answers that for another host. None asks this one.
     """
     from tools.compat.admitted_clock import starvation_reported
 
     requested = gate.differential_jobs
     if requested is None:
         return max(1, limit)
-    return max(1, min(limit, requested)) if starvation_reported() else 1
+    if starvation_read is None:
+        starvation_read = starvation_reported()
+    return max(1, min(limit, requested)) if starvation_read else 1
 
 
 def gate_result_environment(
@@ -1069,6 +1074,7 @@ def _gate_work_demand(
     observation: GateObservation | None = None,
     *,
     shard_bytes: int | None = None,
+    starvation_read: bool | None = None,
 ) -> Demand:
     """Use the command's own worker request inside its memory envelope.
 
@@ -1093,7 +1099,9 @@ def _gate_work_demand(
         # Each job owns a whole compiler tree. The grant is the pool: no
         # compile starts without its tree's memory in it.
         shard_bytes = NATIVE_SHARD_BYTES
-        worker_limit = differential_workers(gate, worker_limit)
+        worker_limit = differential_workers(
+            gate, worker_limit, starvation_read=starvation_read
+        )
     if shard_bytes is not None:
         return Demand(
             worker_limit, shard_bytes, minimum_cpus=1, memory_floor_bytes=floor

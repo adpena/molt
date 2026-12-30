@@ -6918,6 +6918,11 @@ def test_landing_gate_memory_uses_its_own_envelope(
         demand = molt_dev_gates._gate_work_demand(several, tmp_path, limit)
         assert demand.cpus == jobs
         assert demand.memory_for(jobs) == jobs * molt_dev_gates.NATIVE_SHARD_BYTES
+    # Such a controller still states the size that a Linux farm host gives it.
+    placed = molt_dev_gates._gate_work_demand(
+        several, tmp_path, 12, starvation_read=True
+    )
+    assert placed.cpus == 3
     small = trunk_landing.FarmState(90 << 30, 24, 0, 24 << 30, 24 << 30, (), 0)
     large = trunk_landing.FarmState(90 << 30, 24, 0, 94 << 30, 94 << 30, (), 0)
     assert not small.fits_comparison(16 << 30)

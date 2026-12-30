@@ -709,9 +709,11 @@ def place_run(
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
             limit = farm_worker_limit(state.cpus)
+            # The farm host decides its differential jobs. The bound assumes
+            # the most, whatever this controller's own host can read.
             widest = widest_batch(
                 [
-                    _gate_work_demand(g, repo, limit, seen)
+                    _gate_work_demand(g, repo, limit, seen, starvation_read=True)
                     for g, seen in zip(gates, observed, strict=True)
                 ],
                 limit,
