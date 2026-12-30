@@ -512,6 +512,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "ruff_unicode_names2",
+ "sha2",
 ]
 
 [[package]]

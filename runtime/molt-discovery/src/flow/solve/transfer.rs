@@ -524,30 +524,30 @@ impl Solver<'_> {
                     self.watch(value, Constraint::Contents { dst }).into()
                 }
             }
-            Constraint::Resume { rest, dst, pack } => {
-                self.first_argument(rest, dst, pack, 0);
+            Constraint::Resume { rest, dst, head } => {
+                self.first_argument(rest, dst, head, 0);
                 Given::to(dst).into()
             }
             Constraint::First {
                 rest,
                 dst,
-                pack,
+                head,
                 skip,
             } => {
                 let site = self.display(object);
                 if skip == 0
                     && let Some((_, Site::Args(_))) = site
                 {
-                    let head = self.derive(Derived::PackHead(object)).0;
-                    if rest.length != 0 || pack != NONE {
+                    let first = self.derive(Derived::PackHead(object)).0;
+                    if rest.length != 0 || matches!(head, Head::Pack(_)) {
                         let empty = self.derive(Derived::EmptyPack(object)).0;
-                        self.watch(empty, Constraint::Resume { rest, dst, pack });
+                        self.watch(empty, Constraint::Resume { rest, dst, head });
                     }
-                    self.edge(head, dst, LOAD).into()
+                    self.edge(first, dst, LOAD).into()
                 } else if let Some((_, Site::Tuple(_, initial))) = site
                     && skip >= initial.length
                 {
-                    self.first_argument(rest, dst, pack, skip - initial.length);
+                    self.first_argument(rest, dst, head, skip - initial.length);
                     Given::to(dst).into()
                 } else if let Some((module, Site::Tuple(_, initial) | Site::TupleHead(_, initial))) =
                     site
@@ -560,6 +560,9 @@ impl Solver<'_> {
                     // An unknown length can straddle the fixed parameters.
                     // Its aggregate bounds the head. Definite positions in
                     // the suffix can still rule out an empty surplus.
+                    let Head::Pack(pack) = head else {
+                        unreachable!("only a surplus pack skips fixed positions");
+                    };
                     let aggregate = self.cell(pack, self.words.rest);
                     let head = u32::from(matches!(site, Some((_, Site::TupleHead(..)))));
                     let tail = self.arguments[rest.range()]
@@ -571,7 +574,7 @@ impl Solver<'_> {
                     }
                     self.edge(aggregate, dst, LOAD).into()
                 } else {
-                    self.first_argument(rest, dst, pack, 0);
+                    self.first_argument(rest, dst, head, 0);
                     if kind == Kind::Container {
                         let source = self.cell(object, self.words.rest);
                         self.edge(source, dst, LOAD).into()

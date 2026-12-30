@@ -2,12 +2,23 @@
 
 use super::*;
 
-/// Only explicit keyword names need an index. Their destinations are
-/// formal slots or NONE for the keyword pack. The first positional slot
-/// filled by name also limits how far a positional spread can reach.
-pub(super) struct Keywords {
+/// Explicit names select formal slots or NONE for the keyword pack.
+/// The first position filled by name bounds the positional tail.
+pub(super) struct Plan {
     slots: IntMap<u32, u32>,
     limit: usize,
+    tail_inputs: u32,
+}
+
+impl Plan {
+    /// All positional operands from the first expansion onward have
+    /// identical possible destinations. A join costs one edge per input
+    /// and output. Direct transfer costs their product.
+    fn share_tail(&self, first: usize, into_pack: bool) -> bool {
+        let inputs = u64::from(self.tail_inputs);
+        let outputs = self.limit.saturating_sub(first) as u64 + u64::from(into_pack);
+        inputs * outputs > inputs + outputs
+    }
 }
 
 /// Resolve the whole call before installing any edges. A spread may
@@ -18,23 +29,30 @@ pub(super) fn bind(
     bound: bool,
     replaced: impl Fn(u32) -> bool,
     arguments: &[Argument],
-    mut absent: impl FnMut(Option<usize>, Option<u32>) -> bool,
-) -> Result<Keywords, Raise> {
+    mut absent: impl FnMut(bool, Option<u32>) -> bool,
+) -> Result<Plan, Raise> {
     let receiver = usize::from(bound);
     let positional = function.positional as usize;
     let mut supplied = receiver;
     let mut star = false;
+    let mut tail_inputs = 0;
     let mut mapping = false;
     let mut slots = IntMap::default();
     for &(pass, _) in arguments {
         match pass {
-            Pass::Positional => supplied += 1,
+            Pass::Positional => {
+                supplied += 1;
+                tail_inputs += u32::from(star);
+            }
             Pass::Keyword(name) => {
                 if slots.insert(name, NONE).is_some() {
                     return Err(Raise::Arguments);
                 }
             }
-            Pass::Star => star = true,
+            Pass::Star => {
+                star = true;
+                tail_inputs += 1;
+            }
             Pass::Mapping => mapping = true,
             Pass::Each => (star, mapping) = (true, true),
         }
@@ -63,18 +81,94 @@ pub(super) fn bind(
         if optional || (at < positional && at < supplied) {
             continue;
         }
-        let position = (star && at < limit).then(|| at - receiver);
+        // All explicit positions and names have already been excluded.
+        let position = star && at < limit;
         let keyword = (mapping && named).then_some(name);
-        if ((position.is_none() && keyword.is_none()) || absent(position, keyword))
-            && !replaced(parameter)
-        {
+        if ((!position && keyword.is_none()) || absent(position, keyword)) && !replaced(parameter) {
             return Err(Raise::Missing(parameter));
         }
     }
     if unmatched != 0 && function.mapping.1 == NONE {
         return Err(Raise::Arguments);
     }
-    Ok(Keywords { slots, limit })
+    Ok(Plan {
+        slots,
+        limit,
+        tail_inputs,
+    })
+}
+
+/// Only mappings can forward keys. Explicit names shadow their own
+/// call's mappings. Keep both runs together, with no per-call allocator.
+#[derive(Clone, Copy)]
+struct Forwarded {
+    start: u32,
+    mappings: u32,
+    end: u32,
+    previous: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Projection {
+    name: u32,
+    sources: u32,
+    previous: u32,
+}
+
+#[derive(Default)]
+pub(super) struct Forwarding {
+    // Heads of the call and projection chains for each keyword pack.
+    heads: IntMap<u32, (u32, u32)>,
+    calls: Vec<Forwarded>,
+    projections: Vec<Projection>,
+    operands: Vec<u32>,
+}
+
+impl Forwarding {
+    pub(super) fn bytes(&self) -> usize {
+        self.heads.capacity() * (size_of::<(u32, (u32, u32))>() + 1)
+            + self.calls.capacity() * size_of::<Forwarded>()
+            + self.projections.capacity() * size_of::<Projection>()
+            + self.operands.capacity() * size_of::<u32>()
+    }
+
+    fn offset(&self) -> u32 {
+        u32::try_from(self.operands.len()).expect("too many forwarded operands")
+    }
+
+    fn record(&mut self, pack: u32, plan: &Plan, rows: &[Argument]) -> (Forwarded, u32) {
+        let start = self.offset();
+        self.operands.extend(plan.slots.keys().copied());
+        self.operands[start as usize..].sort_unstable();
+        let mappings = self.offset();
+        self.operands.extend(
+            rows.iter()
+                .filter_map(|&(pass, value)| (pass == Pass::Mapping).then_some(value)),
+        );
+        let end = self.offset();
+        let (call, projection) = self.heads.entry(pack).or_insert((NONE, NONE));
+        let row = Forwarded {
+            start,
+            mappings,
+            end,
+            previous: *call,
+        };
+        *call = u32::try_from(self.calls.len()).expect("too many mapping calls");
+        self.calls.push(row);
+        (row, *projection)
+    }
+
+    fn observe(&mut self, pack: u32, name: u32, sources: u32) -> u32 {
+        let (call, projection) = self.heads.entry(pack).or_insert((NONE, NONE));
+        let row = Projection {
+            name,
+            sources,
+            previous: *projection,
+        };
+        *projection = u32::try_from(self.projections.len()).expect("too many mapping projections");
+        self.projections.push(row);
+        *call
+    }
 }
 
 /// A receiver followed by an append-only argument run. Read one row
@@ -255,15 +349,28 @@ impl Solver<'_> {
             });
         self.expand_arguments(arguments);
         let name = named.unwrap_or_else(|| {
-            if let (Pass::Positional, first) = self.arguments[arguments.start as usize] {
-                return first;
-            }
-            self.memo(Derived::FirstArgument(arguments), |this, dst| {
-                this.first_argument(arguments, dst, NONE, 0);
-            })
+            self.first_parameter(arguments, Some(molt_codegen_abi::NameId::Name.as_str()))
         });
         self.watch(name, Constraint::Find { finder, dst });
         Given::to(dst).into()
+    }
+
+    /// Resolve an otherwise unbound leading parameter. The same run
+    /// can reach callables with different keyword eligibility.
+    pub(super) fn first_parameter(&mut self, arguments: Run, keyword: Option<&str>) -> u32 {
+        if let Some(&(Pass::Positional, first)) = self.arguments[arguments.range()].first() {
+            return first;
+        }
+        let (key, head) = match keyword {
+            Some(text) => {
+                let name = self.names.id(text);
+                (Derived::FirstArgument(arguments, name), Head::Named(name))
+            }
+            None => (Derived::FirstPositional(arguments), Head::PositionalOnly),
+        };
+        self.memo(key, |this, dst| {
+            this.first_argument(arguments, dst, head, 0)
+        })
     }
 
     /// Evaluating operands can call user code even when binding fails.
@@ -278,7 +385,7 @@ impl Solver<'_> {
 
     /// Continue along a call only when the previous spread has an
     /// alternative that can be empty. A later assignment can add one.
-    pub(super) fn first_argument(&mut self, arguments: Run, dst: u32, pack: u32, mut skip: u32) {
+    pub(super) fn first_argument(&mut self, arguments: Run, dst: u32, head: Head, mut skip: u32) {
         for i in arguments.range() {
             let (pass, value) = self.arguments[i];
             match pass {
@@ -298,24 +405,25 @@ impl Solver<'_> {
                         Constraint::First {
                             rest,
                             dst,
-                            pack,
+                            head,
                             skip,
                         },
                     );
                     return;
                 }
-                Pass::Mapping if pack == NONE => {
-                    let name = self.names.id(molt_codegen_abi::NameId::Name.as_str());
-                    self.watch(value, Constraint::Keyword { name, dst });
+                Pass::Mapping => {
+                    if let Head::Named(name) = head {
+                        self.watch(value, Constraint::Keyword { name, dst });
+                    }
                 }
                 Pass::Each => {
                     self.open(dst);
                     self.edge(value, dst, CALL);
                 }
-                Pass::Keyword(_) | Pass::Mapping => {}
+                Pass::Keyword(_) => {}
             }
         }
-        if pack != NONE {
+        if let Head::Pack(pack) = head {
             self.empty_pack(pack);
         }
     }
@@ -337,37 +445,27 @@ impl Solver<'_> {
             };
             skip = remaining;
         }
-        self.first_argument(arguments, head, pack, skip);
+        self.first_argument(arguments, head, Head::Pack(pack), skip);
     }
 
-    fn supplied(&self, arguments: Run, name: u32) -> bool {
-        self.arguments[arguments.range()]
-            .iter()
-            .any(|row| row.0 == Pass::Keyword(name))
-    }
-
-    fn forward_key(&mut self, arguments: Run, name: u32, sources: u32) {
-        if !self.supplied(arguments, name) {
-            for i in arguments.range() {
-                if let (Pass::Mapping, value) = self.arguments[i] {
-                    self.edge(value, sources, CALL);
-                }
+    fn forward_key(&mut self, row: Forwarded, name: u32, sources: u32) {
+        let explicit = &self.forwarding.operands[row.start as usize..row.mappings as usize];
+        if explicit.binary_search(&name).is_err() {
+            for at in row.mappings..row.end {
+                self.edge(self.forwarding.operands[at as usize], sources, CALL);
             }
         }
     }
 
-    /// Join a new call to the fields already observed on this pack.
-    fn forward_mapping(&mut self, pack: u32, arguments: Run) {
-        let id = u32::try_from(self.forwarded_runs.len()).expect("too many mapping calls");
-        let previous = self.forwarding.insert(pack, id).unwrap_or(NONE);
-        self.forwarded_runs.push((arguments, previous));
-        let mut at = self.object_cells[pack as usize];
+    /// Visit only observed projections, independent of unrelated pack cells.
+    fn forward_mapping(&mut self, pack: u32, arguments: Run, plan: &Plan) {
+        let (row, mut at) = self
+            .forwarding
+            .record(pack, plan, &self.arguments[arguments.range()]);
         while at != NONE {
-            let (name, _, next) = self.cell_rows[at as usize];
-            if let Some(&sources) = self.derived.get(&Derived::Forwarded(pack, name)) {
-                self.forward_key(arguments, name, sources);
-            }
-            at = next;
+            let projection = self.forwarding.projections[at as usize];
+            self.forward_key(row, projection.name, projection.sources);
+            at = projection.previous;
         }
     }
 
@@ -375,11 +473,11 @@ impl Solver<'_> {
     pub(super) fn forwarded_sources(&mut self, pack: u32, name: u32) -> u32 {
         let (sources, fresh) = self.derive(Derived::Forwarded(pack, name));
         if fresh {
-            let mut at = self.forwarding.get(&pack).copied().unwrap_or(NONE);
+            let mut at = self.forwarding.observe(pack, name, sources);
             while at != NONE {
-                let (arguments, next) = self.forwarded_runs[at as usize];
-                self.forward_key(arguments, name, sources);
-                at = next;
+                let row = self.forwarding.calls[at as usize];
+                self.forward_key(row, name, sources);
+                at = row.previous;
             }
         }
         sources
@@ -411,14 +509,14 @@ impl Solver<'_> {
         let (module, extent, local) = self.function(function);
         let function = &extent.functions[local];
         let base = self.modules[module as usize].value;
-        let keywords = match bind(
+        let plan = match bind(
             function,
             receiver != NONE,
             |slot| self.has_default(base + slot),
             &self.arguments[arguments.range()],
             |_, _| false,
         ) {
-            Ok(keywords) => keywords,
+            Ok(plan) => plan,
             Err(reason) => {
                 self.expand_arguments(arguments);
                 let code = self.derive(Derived::CodeResult(object)).0;
@@ -440,13 +538,14 @@ impl Solver<'_> {
         let positional = function.positional as usize;
         let mut at = 0usize;
         let mut spread = false;
+        let mut tail = None;
         // Use the catalog's argument roles at the call before the source
         // body transforms its arguments. Its ordinary effects still run.
         if let Some(identity) = import {
-            self.import_call(identity, Operands::new(receiver, arguments), dst, from);
+            self.import_call(identity, receiver, arguments, dst, from);
         }
         if let Some(pack) = pack {
-            if keywords.limit < positional {
+            if plan.limit < positional {
                 self.empty_pack(pack);
             } else {
                 self.bind_head(pack, function.positional, receiver, arguments);
@@ -471,19 +570,34 @@ impl Solver<'_> {
                     } else {
                         value
                     };
-                    for &(_, parameter) in
-                        &function.parameters[at.min(keywords.limit)..keywords.limit]
-                    {
-                        self.edge(value, binding.possible(parameter), CALL);
+                    // Expand at every call for protocol effects. Share only
+                    // the resulting values, never the ordered pack head.
+                    if let Some((joined, fresh)) = tail {
+                        if fresh {
+                            self.edge(value, joined, CALL);
+                        }
+                        continue;
                     }
-                    if keywords.limit == positional
-                        && let Some(star) = star
-                    {
-                        self.edge(value, star, CALL);
+                    let surplus = star.filter(|_| plan.limit == positional);
+                    let source = if plan.share_tail(at, surplus.is_some()) {
+                        let (joined, fresh) = self.derive(Derived::PositionalTail(arguments));
+                        tail = Some((joined, fresh));
+                        if fresh {
+                            self.edge(value, joined, CALL);
+                        }
+                        joined
+                    } else {
+                        value
+                    };
+                    for &(_, parameter) in &function.parameters[at.min(plan.limit)..plan.limit] {
+                        self.edge(source, binding.possible(parameter), CALL);
+                    }
+                    if let Some(rest) = surplus {
+                        self.edge(source, rest, CALL);
                     }
                 }
                 Pass::Keyword(name) => {
-                    let parameter = keywords.slots[&name];
+                    let parameter = plan.slots[&name];
                     if parameter != NONE {
                         self.edge(value, binding.definite(parameter), CALL);
                     } else if let (Some(mapping), Some(rest)) = (mapping, mapping_rest) {
@@ -510,7 +624,7 @@ impl Solver<'_> {
                     let element = self.expanded_argument(Pass::Mapping, value);
                     let first_named = function.positional_only.max(at.min(positional) as u32);
                     for &(name, parameter) in &function.parameters[first_named as usize..] {
-                        if keywords.slots.contains_key(&name) {
+                        if plan.slots.contains_key(&name) {
                             continue;
                         }
                         self.watch(
@@ -526,7 +640,7 @@ impl Solver<'_> {
                         // the original mappings for later named projections.
                         self.edge(element, rest, CALL);
                         if !forwarded {
-                            self.forward_mapping(mapping, arguments);
+                            self.forward_mapping(mapping, arguments, &plan);
                             forwarded = true;
                         }
                     }

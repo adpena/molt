@@ -2962,7 +2962,10 @@ watcher ids. Its first named expansion activates those stores and the
 initial fields. Later writes go straight to key cells. A packed keyword
 also reaches the aggregate cell used by projected item access.
 
-A keyword pack retains the argument runs that supplied its mappings.
+A keyword pack indexes each forwarding call with two adjacent runs of
+integers. The first holds sorted explicit names and the second holds
+the original mapping sources. Each new call visits only observed keys.
+Each new key visits earlier calls and searches their explicit names.
 Join a requested key with each run where an explicit keyword did not
 already supply it. A later call can admit a key excluded at an earlier
 one. The result must be the same whether the call or the field reader
@@ -2996,6 +2999,62 @@ all later stores to every ordinary iteration pulled extra dependencies
 into the 419-module probe. Keep the first-argument and named-argument
 queries distinct from general iteration.
 
+### Wide calls and expanded import names (HF-1445)
+
+After the first positional spread, each remaining positional value can
+reach the same interval of formal slots. The first explicit keyword
+inside that interval bounds it. Include the surplus pack only when
+there is no such bound. For S inputs and P destinations, choose the
+smaller of S × P direct copy edges and S + P edges through a shared
+value. Only the input run determines the shared value. Each callee
+selects its own destinations. The ordered pack head and the protocol
+effects of each expansion stay independent.
+
+At convergence, ask about positional and mapping expansions separately
+when a required slot still depends on them. Inspect each mapping root
+once and retain only distinct candidate dictionaries. An open mapping
+can supply any name. Otherwise each missing name needs a field check
+on the retained dictionaries. The solver walks set bits directly and
+can stop at the first witness.
+
+For a catalog import whose leading parameter names the module, retain
+a concrete name supplied through expansion alongside the unresolved
+target. The ordered projection uses the callable's keyword eligibility.
+An empty positional pack can pass the request on to a keyword pack.
+In a two-call relay CPython 3.15.2 imported both requested modules.
+Both work orders previously lost both names and now retain them.
+Expansion can still leave the level, package and fromlist unresolved.
+
+The following measurements use the filesystem `value_flow` image
+example on macOS arm64 with Rust 1.100.0 and the `dev-fast` profile.
+The function returns its last formal. The call supplies one variable
+holding a single-element tuple through each of N spreads. The result
+names an import. Each median includes three interleaved pairs per work
+order against `275c5fe90f51`. The peak is the largest live allocation
+count in bytes reported by the example above its starting level.
+
+| N | Median solve before | Median solve after | Peak before | Peak after |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 2.19 ms | 1.55 ms | 576,251 | 462,302 |
+| 512 | 52.29 ms | 4.79 ms | 10,639,225 | 1,292,986 |
+| 2,048 | 1,108.96 ms | 28.02 ms | 165,404,831 | 4,140,138 |
+
+At 2,048 the positional transfer falls from 4,194,304 candidate
+edges to 4,096. The complete solve improved by about 40 times in
+that case. A separate 2,048-key forwarding run took 10.56 ms before
+and 8.13 ms after, with a 40,992-byte higher peak. A call combining
+2,048 explicit keywords with a mapping took 20.35 ms before and
+21.45 ms after. These are solver measurements. Product compilation
+time and the public frontend switch remain open.
+
+SQLGlot, functools and JSON kept the same module lists, absences,
+unresolved sites and bottom diagnostics in both work orders. Alternating
+the binaries twice per order gave 11.83 to 10.56 user CPU seconds for
+the three images together in the default order and 13.19 to 13.15 in
+reverse order. Concurrent builds made wall times noisy. SQLGlot alone
+took 5.15 to 4.46 seconds in the default order and 7.15 to 10.72 in
+reverse order. This comparison establishes no application speed target.
+
 ## Sparse object sets and cycle search (HF-981, 2026-12-27)
 
 In an optimized arm64 sample of the SQLGlot pipeline, equality of set
@@ -3009,11 +3068,20 @@ Resolve representatives first. Skip self edges, sinks as sources and
 already searched pairs. An unequal pair can become equal later, so
 record a pair only when the search starts. Within one depth-first
 search no set changes until contraction, which ends that search.
-Visit each target once, including failed comparisons. The next search
-can revisit any of those vertices. Keep one indexed visit generation
-per value and reuse the path storage. Clear all marks before reusing a
-generation on wrap. Preserve edge order, cancellation checks and the
-order of merges down the path.
+The traversal marks both successful and failed comparisons. A later
+search can skip a vertex once every outgoing copy path below it is
+known to be acyclic. Reserve one generation in the same visit column
+for this proof. Mark leaves as well as their proved parents. Adding a
+new edge from any marked vertex or changing representatives invalidates
+the proof generation. Changes in payload alone leave the graph intact.
+
+An unequal child stops the equality search. The solver can still prove
+that child's row if every destination is a leaf or already proved.
+These extra reads across the search cost at most the width of the
+starting row. They never mark an unresolved successor visited. A failed
+proof disqualifies its active ancestors while independent siblings can
+still qualify. Clear all marks before reusing a generation on wrap.
+Preserve edge order, cancellation checks and the order of merges.
 
 The set pool stores aligned 32-bit word indices and 64-bit bitsets in
 two columns. They use one row, free list and relocation range. A

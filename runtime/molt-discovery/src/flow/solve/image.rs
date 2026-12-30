@@ -1045,6 +1045,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_new_edge_from_a_leaf_reopens_its_ancestors() {
+        use crate::flow::solve::{ANY, COPY};
+        let mut sources = Program("");
+        let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
+        let [first, second, root, middle, leaf] = std::array::from_fn(|_| solver.value());
+        for (src, dst) in [
+            (first, root),
+            (second, root),
+            (root, middle),
+            (middle, leaf),
+        ] {
+            solver.edge(src, dst, COPY);
+        }
+        // The middle vertex has yet to receive the root's delta.
+        for value in [first, second, root] {
+            solver.add(value, ANY);
+        }
+        solver.try_cycle(first, root);
+        let visits = solver.report.cycle_visits;
+        solver.try_cycle(second, root);
+        assert_eq!(solver.report.cycle_visits, visits);
+        solver.add(middle, ANY);
+        solver.add(leaf, ANY);
+        solver.edge(leaf, root, COPY);
+        solver.try_cycle(leaf, root);
+        assert_eq!(solver.root(root), solver.root(leaf));
+        assert_eq!(solver.root(middle), solver.root(leaf));
+        assert_ne!(solver.root(first), solver.root(leaf));
+    }
+
+    #[test]
     fn cycle_candidates_are_rechecked_when_a_late_value_closes_the_path() {
         use crate::flow::solve::{ANY, COPY, WorkOrder};
         for order in [WorkOrder::Oldest, WorkOrder::Newest] {
@@ -2166,6 +2197,31 @@ pub(super) mod tests {
         assert_eq!(image.text(cell.name), "x");
         assert_eq!(image.writers(cell).count(), 2);
         assert_eq!(cells.next(), None);
+    }
+
+    #[test]
+    fn expanded_import_names_survive_the_open_site() {
+        use crate::flow::solve::WorkOrder;
+        let text = "def load(*items, **kw): return __import__(*items, **kw)\ndef relay(**kwargs): return load(**kwargs)\nrelay(name='helper')\nrelay(name='visitor')";
+        for order in [WorkOrder::Oldest, WorkOrder::Newest] {
+            let mut sources = Program(text);
+            let mut solver =
+                Solver::new(&mut sources, &IMPORTER, SolveOptions { order, limit: None });
+            solver.solve(&["__main__".into()]);
+            let image = solver.seal().unwrap();
+            for name in ["helper", "visitor"] {
+                assert!(
+                    image.modules().any(|module| image.name(module) == name),
+                    "{name} {order:?}"
+                );
+            }
+            assert!(
+                image
+                    .unlistable()
+                    .iter()
+                    .any(|site| site.cause == ImportCause::Target)
+            );
+        }
     }
 
     // A key such as "package" in a forwarded mapping is not itself
@@ -3775,6 +3831,14 @@ pub(super) mod tests {
             (
                 "def pick(name, audit):\n    __import__(audit)\n    alias=name\n    return alias\na=pick('helper','pkg')\npick('visitor','ns.child')\n__import__(a)",
                 &["helper", "ns.child", "pkg"][..],
+            ),
+            (
+                "def pick(a,b,c,name): return c\narg=('helper',)\nother=('visitor',)\npick(*other,*other,*other,name='pkg')\n__import__(pick(*arg,*arg,*arg,name='ns.child'))",
+                &["helper"],
+            ),
+            (
+                "def pick(name): return name\ndef route(**kw): return pick(**kw)\nempty={}\nargs={'name':'visitor'}\n__import__(route(name='helper',**empty))\n__import__(route(**args))",
+                &["helper", "visitor"],
             ),
             (
                 "def pick(name='visitor'): return name\npick()\n__import__(pick(name='helper'))",
