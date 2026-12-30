@@ -1033,16 +1033,11 @@ fn positional(
     }
     let count = call.values().len();
     if !allowed.contains(&count) {
-        let (bound, limit) = if count < *allowed.start() {
-            ("least", *allowed.start())
-        } else {
-            ("most", *allowed.end())
-        };
-        let plural = if limit == 1 { "" } else { "s" };
         return raise_exception(
             py,
             BuiltinExc::TypeError,
-            &format!("{name} expected at {bound} {limit} argument{plural}, got {count}"),
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(name)
+                .positional_range(*allowed.start(), *allowed.end(), count),
         );
     }
     Some((deque, call.values().to_vec()))

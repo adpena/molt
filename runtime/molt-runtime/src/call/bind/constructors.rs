@@ -243,7 +243,9 @@ pub(super) unsafe fn call_type_with_arguments(
                     );
                 }
                 if pos_args.len() > 1 {
-                    let msg = format!("bool expected at most 1 argument, got {}", pos_args.len());
+                    let msg =
+                        molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("bool")
+                            .positional_range(0, 1, pos_args.len());
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
                 if pos_args.is_empty() {
@@ -265,7 +267,10 @@ pub(super) unsafe fn call_type_with_arguments(
                     );
                 }
                 if pos_args.len() != 1 {
-                    let msg = format!("reversed expected 1 argument, got {}", pos_args.len());
+                    let msg = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(
+                        "reversed",
+                    )
+                    .positional_range(1, 1, pos_args.len());
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
                 return crate::object::ops::reversed_new_impl(_py, pos_args[0]);
@@ -280,7 +285,9 @@ pub(super) unsafe fn call_type_with_arguments(
                     );
                 }
                 if pos_args.len() != 2 {
-                    let msg = format!("filter expected 2 arguments, got {}", pos_args.len());
+                    let msg =
+                        molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("filter")
+                            .positional_range(2, 2, pos_args.len());
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
                 return crate::object::ops::filter_new_impl(_py, pos_args[0], pos_args[1]);

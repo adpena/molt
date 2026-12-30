@@ -1036,10 +1036,10 @@ unsafe extern "C" fn tuple_slot_new(
     }
     if argument_count > 1 {
         return unsafe {
-            tuple_slot_error(format!(
-                "tuple expected at most 1 argument, got {}",
-                argument_count
-            ))
+            tuple_slot_error(
+                molt_lang_obj_model::argument_diagnostics::ArgumentDiagnostics::named("tuple")
+                    .positional_range(0, 1, argument_count as usize),
+            )
         };
     }
     let exact = if argument_count == 0 {

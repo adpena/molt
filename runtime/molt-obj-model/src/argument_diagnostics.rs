@@ -101,7 +101,13 @@ fn broken_bound(required: usize, limit: usize, given: usize) -> (Option<&'static
     }
 }
 
-impl ArgumentDiagnostics<'_> {
+impl<'a> ArgumentDiagnostics<'a> {
+    pub fn named(function: &'a str) -> Self {
+        Self {
+            function: Some(function),
+        }
+    }
+
     fn subject(&self, unnamed: &str) -> String {
         match self.function {
             Some(function) => format!("{function}()"),
