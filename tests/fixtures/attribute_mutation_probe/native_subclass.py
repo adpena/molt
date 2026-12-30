@@ -7,7 +7,6 @@ import gc
 import pickle
 import weakref
 from collections.abc import Callable
-from typing import Any
 
 import attribute_mutation_probe as probe
 
@@ -50,7 +49,7 @@ class Reduced(probe.Probe):
         return Reduced, (), {"reduced": True}
 
 
-def state(value: Any) -> tuple[object, ...]:
+def state(value: object) -> tuple[object, ...]:
     return type(value).__name__, value.__dict__, getattr(value, "s", None)
 
 
