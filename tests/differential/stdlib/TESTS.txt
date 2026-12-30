@@ -13,6 +13,9 @@ tests/differential/stdlib/_collections_tuplegetter.py
 tests/differential/stdlib/_io_base_defaults.py
 tests/differential/stdlib/_io_provider_names.py
 tests/differential/stdlib/_opcode_basic.py
+tests/differential/stdlib/_tokenize_iterator.py
+tests/differential/stdlib/_tokenize_tokens.py
+tests/differential/stdlib/_tokenize_warnings.py
 tests/differential/stdlib/_typing_types.py
 tests/differential/stdlib/_weakref_proxy.py
 tests/differential/stdlib/abc_abstract_value_reads.py
@@ -2043,6 +2046,7 @@ tests/differential/stdlib/tkinter_tix_version_gate.py
 tests/differential/stdlib/token_core_api.py
 tests/differential/stdlib/tokenize_basic.py
 tests/differential/stdlib/tokenize_edge_cases.py
+tests/differential/stdlib/tokenize_token_stream.py
 tests/differential/stdlib/tomllib_error_positions.py
 tests/differential/stdlib/trace_basic.py
 tests/differential/stdlib/traceback_assert_caret_intrinsic.py
