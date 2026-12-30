@@ -792,21 +792,43 @@ without its tests, and a candidate failure that names no test. It also runs
 whole when the candidate reported a node that the base did not collect and
 that the candidate did not pass. A module can skip itself on a probe of the
 host, so such a node may exist on the base. A new node that the candidate
-passed is no lost pass, and it holds nothing open.
+passed is no lost pass, and it holds nothing open. Last, a gate with an open
+node runs whole when it has one stride and at most one worker. Such a session
+runs its tests in a fixed order, and it keeps that order.
 
 A base that hides a node from its collection by a probe, and would pass it in
-its run, stays unseen if the candidate passed that node. That is no loss. If
-the candidate did not report the node either, neither side names it, and no
-comparison can.
+its run, stays unseen if the candidate passed that node. That is no loss. It is
+a loss if the change deleted the test. The partial replay checks the digest of
+the nodes it runs, not of the whole collection. So a base collection that
+changes between the inventory and the run can hide a deleted test. A whole
+replay ends such a landing undecided, because it checks the whole digest. The
+fix is a plugin option that carries the inventory digest. The base's own
+plugin reads it, so it takes two landings (HF-1442).
 
 Until 2026-12-30 one open node ran its whole gate. The reason was that every
-result then came from a whole session. A whole session protects no order
-dependency: xdist hands the tests to its workers in no fixed order, and the
-eight strides below split a gate too. The risk that remains is plain. A test
-that passes only after another test can fail alone on the base. If the
-candidate fails it too, the base excuses that failure. If the candidate
-skipped it, the base reports a failure in place of a lost pass. In both cases
-the test already depends on which worker takes it.
+result then came from a whole session. A test that passes only after an
+earlier test of its worker can hide a lost pass when it runs without that
+test. There are two paths:
+
+- By a failure. The candidate fails the test. The base fails it alone too, and
+  that excuses the candidate. In its whole session the base passed it.
+- By a skip. The candidate skips the test, because the state that it needs is
+  absent. The base skips it alone for the same reason. Nothing is refused, and
+  the receipt says nothing. In its whole session the base passed it.
+
+A base that fails a test which the candidate skipped is not a third path: no
+candidate result covers that failure, and the landing is undecided.
+
+A session of two or more workers keeps a part of its order. The gates run
+xdist's `load` distribution. The plugin caps a chunk at two tests, so a worker
+gets neighbours in collection order, two at a time, and the next pair goes to
+the worker that asks first. On the base runs of landings 211 and 212 (28,933
+tests in 35 gates of 3 or 6 workers) the test directly before a test in its
+file ran before it on the same worker in 62 % of the cases. Any one earlier
+test of the file did so in 24 %. For the open tests of those gates the numbers
+are 66 % and 28 %. So a whole session of several workers finds such a loss by
+chance, and a partial replay does not find it. The eight strides below lose
+the order in the same way.
 
 Landing 211 replayed 36 gates in 512.9 s. Seventeen closed without a run.
 Thirteen ran whole, 456.6 s, for 76 tests that the candidate skipped; the base
@@ -815,7 +837,8 @@ tests. Landing 212 had the same shape: 514.5 s for 77 open tests. In both, one
 of the open tests carried a `skip` mark (the slow policy) beside a condition.
 The others were skipped by a condition or in the body: a platform, a parser
 version, an absent tool. So the marks had settled all they could, and running
-the open tests alone is what removes the cost.
+the open tests alone is what removes the cost. Every gate that ran whole there
+had 3 or 6 workers, so the rule for a fixed order costs those landings nothing.
 
 A test that is red on main and that no verdict names can settle: its repair is
 then missing from the receipt, and admission is the same. A verdict that

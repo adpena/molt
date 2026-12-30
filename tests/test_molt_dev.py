@@ -11034,13 +11034,15 @@ def test_exact_base_cache_replays_only_closed_observations(
 ) -> None:
     from dataclasses import replace
     from tools import landing_verdicts, molt_dev_gates as gates
-    from tools.molt_dev_policy import red_test_gates
+    from tools.molt_dev_policy import PytestGrant, red_test_gates
 
+    grant = PytestGrant(2, 2 << 30)
     node = "tests/test_example.py::test_value"
     (gate,) = landing_verdicts._base_parts(
         *red_test_gates([node], GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")),
         tmp_path,
         1,
+        grant=grant,
     )
     assert gate.collection_command
     from tools import trunk_landing
@@ -11090,6 +11092,8 @@ def test_exact_base_cache_replays_only_closed_observations(
             source,
             _gate_outcome(int(failed), "", "", descendants_closed=closed),
             classified,
+            pytest_workers=grant.workers,
+            memory_bytes=grant.memory_bytes,
         )
 
     observe(False)
@@ -11130,6 +11134,10 @@ def test_exact_base_cache_replays_only_closed_observations(
             runtime, open_nodes={(gate.collection_command, *lists): selection}
         )
 
+    # A session of one worker has a fixed order, and an open test can need an
+    # earlier one: it runs whole.
+    serial = replace(carried, pytest_grant=PytestGrant(1, 1 << 30))
+    assert gates._open_nodes(serial, partial(ran)) is None
     assert not gates._reuse_result(2, carried, None, partial(ran), [], target)
     runtime, whole = partial(ran), runtime
     gate, whole_gate = carried, gate

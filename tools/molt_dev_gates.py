@@ -3171,7 +3171,7 @@ class OpenNodes:
     # Sorted: each replay part strides them.
     nodes: tuple[str, ...]
     # Every other collected node, sorted: the candidate passed it, or a mark
-    # stops it here. No replay runs one.
+    # stops it here. No partial replay runs one.
     settled: tuple[str, ...]
 
     @classmethod
@@ -3190,14 +3190,23 @@ class OpenNodes:
         still_open = set(answer["open"])
         return cls(tuple(sorted(still_open)), tuple(sorted(collected - still_open)))
 
-    def part(self, gate: SelectedGate) -> OpenNodes:
-        """The open nodes of this gate's stride (``landing_verdicts._base_parts``)."""
+    def part(self, gate: SelectedGate) -> OpenNodes | None:
+        """The open nodes of this gate's stride (``landing_verdicts._base_parts``).
+
+        ``None`` when the stride must run whole: it is the only one, and its
+        session has one worker. Such a session runs its tests in a fixed
+        order, and an open test can need an earlier one. A gate without a
+        grant ran where nothing bound its workers, so it may be serial too.
+        """
         (stride,) = (
             arg.partition("=")[2]
             for arg in gate.argv
             if arg.startswith("--molt-replay-part=")
         )
         index, count = map(int, stride.split("/"))
+        grant = gate.pytest_grant
+        if self.nodes and count == 1 and (grant is None or grant.workers <= 1):
+            return None
         return replace(self, nodes=self.nodes[index::count])
 
 
