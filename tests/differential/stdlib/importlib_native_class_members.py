@@ -100,7 +100,8 @@ if sys.version_info < (3, 15):
         for item in caught:
             print(item.category.__name__, item.message, item.filename, item.lineno)
         with warnings.catch_warnings():
-            warnings.filterwarnings("error", module=r"importlib\._bootstrap$")
+            # A filter with a plain text module needs no `re`.
+            warnings.filters.insert(0, ("error", None, DeprecationWarning, "importlib._bootstrap", 0))
             try:
                 importer.load_module(name)
             except DeprecationWarning as error:
