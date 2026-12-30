@@ -515,7 +515,7 @@ pub unsafe extern "C" fn molt_object_init_subclass(__context: u64, _cls_bits: u6
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_object_subclasshook(
     __context: u64,
-    _cls_bits: u64,
+    cls_bits: u64,
     subclass_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
@@ -523,7 +523,7 @@ pub unsafe extern "C" fn molt_object_subclasshook(
     );
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_object_subclasshook_attached_body(_py, _cls_bits, subclass_bits)
+    molt_object_subclasshook_attached_body(_py, cls_bits, subclass_bits)
 }
 #[unsafe(export_name = "molt_object_getattribute__molt_context_b975588d9db84349")]
 #[allow(clippy::missing_safety_doc)]

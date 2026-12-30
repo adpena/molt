@@ -330,11 +330,6 @@ fn specialized_builtin_binding_owns_raw_admission_with_or_without_trampolines() 
             // Cover ordinary arguments, direct dictionary mutation, and
             // closure-owned exception init: all three execution strategies.
             for (name, symbol, arity) in [
-                (
-                    "molt_object_init_subclass",
-                    fn_ref!(molt_object_init_subclass),
-                    1,
-                ),
                 ("molt_object_init", fn_ref!(molt_object_init), 1),
                 ("molt_object_new_bound", fn_ref!(molt_object_new_bound), 1),
                 ("molt_file_reconfigure", fn_ref!(molt_file_reconfigure), 6),

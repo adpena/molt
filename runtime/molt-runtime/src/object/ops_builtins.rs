@@ -2312,7 +2312,7 @@ pub(crate) fn molt_object_init_subclass_attached_body(
 /// arguments (METH_VARARGS); from 3.13 it takes exactly one (METH_O).
 pub(crate) fn molt_object_subclasshook_attached_body(
     _py: &crate::PyToken<'_>,
-    _cls_bits: u64,
+    cls_bits: u64,
     subclass_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
@@ -2322,7 +2322,10 @@ pub(crate) fn molt_object_subclasshook_attached_body(
             return raise_exception::<u64>(
                 py,
                 BuiltinExc::TypeError,
-                "object.__subclasshook__() takes exactly one argument (0 given)",
+                &format!(
+                    "{}.__subclasshook__() takes exactly one argument (0 given)",
+                    class_name_for_error(cls_bits)
+                ),
             );
         }
         not_implemented_bits(py)

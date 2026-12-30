@@ -491,46 +491,20 @@ pub(super) unsafe fn call_function_with_arguments(
             Ok(view) => view,
             Err(err) => return err,
         };
-        // The pinned C parser counts the arguments before any binder reads
-        // one. A call with keywords fails for its keywords first.
-        if view.kw_names.is_empty()
-            && crate::builtins::functions::native_callable::reject_native_argument_count(
-                _py,
-                func_ptr,
-                receiver_origin,
-                view.pos,
-            )
-        {
-            return MoltObject::none().bits();
-        }
         if let Some(binding) = builtin_args::builtin_call_binding(_py, func_ptr) {
-            return binding.call(_py, func_bits, func_ptr, &view);
+            return binding.call(_py, func_bits, func_ptr, receiver_origin, &view);
         }
 
         let arg_names = match python_argument_names(_py, func_ptr) {
             Ok(Some(names)) => names,
             Ok(None) => {
-                // A fixed one-slot method descriptor takes only its receiver.
-                // C-extension, specialized and Python named binders already had
-                // their opportunity; no argument packing is needed here.
-                if let Some(admitted) =
-                    crate::builtins::functions::native_callable::admit_native_noargs(
-                        _py,
-                        func_ptr,
-                        receiver_origin,
-                        view.pos,
-                        view.kw_names.len(),
-                    )
-                {
-                    return if admitted {
-                        call_function_obj_bound_vec(_py, func_bits, view.pos)
-                    } else {
-                        MoltObject::none().bits()
-                    };
-                }
-                if let Some(bound_args) =
-                    builtin_args::bind_positional_builtin_call(_py, func_bits, func_ptr, &view)
-                {
+                if let Some(bound_args) = builtin_args::bind_positional_builtin_call(
+                    _py,
+                    func_bits,
+                    func_ptr,
+                    receiver_origin,
+                    &view,
+                ) {
                     return call_function_obj_bound_vec(_py, func_bits, bound_args.as_ref());
                 }
                 if exception_pending(_py) {
@@ -1020,27 +994,13 @@ unsafe fn bind_python_frame<'a, 'py>(
             if supplied < required || supplied > total_pos {
                 let name = string_obj_to_owned(obj_from_bits(function_name_bits(_py, func_ptr)))
                     .unwrap_or_else(|| "function".to_string());
-                let (qualifier, expected) = if required == total_pos {
-                    ("", total_pos)
-                } else if supplied < required {
-                    ("at least ", required)
-                } else {
-                    ("at most ", total_pos)
+                let diagnostics = molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some(&name),
                 };
-                let plural = if expected == 1 { "" } else { "s" };
                 let message = if policy == Some(BuiltinBindingPolicy::ParseStack) {
-                    let qualifier = if qualifier.is_empty() {
-                        "exactly "
-                    } else {
-                        qualifier
-                    };
-                    format!(
-                        "{name}() takes {qualifier}{expected} argument{plural} ({supplied} given)"
-                    )
+                    diagnostics.argument_count(required, total_pos, supplied)
                 } else {
-                    format!(
-                        "{name} expected {qualifier}{expected} argument{plural}, got {supplied}"
-                    )
+                    diagnostics.positional_range(required, total_pos, supplied)
                 };
                 return Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &message));
             }
