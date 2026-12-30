@@ -1237,6 +1237,13 @@ mod native_base_tests {
     use molt_cpython_abi::api::{errors, object, refcount::OwnedPyObject, strings, typeobj};
     use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
 
+    /// The owner of one reference that a test made. A failed assertion drops it
+    /// too: a C type that stays alive stops the next teardown of the runtime.
+    fn owned<'py>(py: &'py PyToken<'py>, bits: u64) -> crate::PtrDropGuard<'py> {
+        let ptr = obj_from_bits(bits).as_ptr();
+        crate::PtrDropGuard::preserving(py, ptr.unwrap_or(std::ptr::null_mut()))
+    }
+
     #[test]
     fn native_base_resolution_and_prepare_preserve_identity_until_layout_admission() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
@@ -1263,16 +1270,20 @@ mod native_base_tests {
                     let native = OwnedPyObject::from_owned(typeobj::PyType_FromSpec(&mut spec));
                     assert!(!native.as_ptr().is_null());
                     let class = GLOBAL_BRIDGE.molt_value_for_pyobj(native.as_ptr()).unwrap();
+                    let class_owner = owned(py, class);
                     assert_eq!(
                         object_type_id(obj_from_bits(class).as_ptr().unwrap()),
                         crate::TYPE_ID_FOREIGN
                     );
                     let bases = MoltObject::from_ptr(alloc_tuple(py, &[class])).bits();
-                    dec_ref_bits(py, class);
+                    let bases_owner = owned(py, bases);
+                    drop(class_owner);
                     let child_name = dynamic_attr_name_bits(py, b"NativeChild").unwrap();
+                    let name_owner = owned(py, child_name);
                     let count = (*native.as_ptr()).refcount.get();
                     for _ in 0..2 {
                         let original_bases = molt_types_get_original_bases_attached_body(py, class);
+                        let original_owner = owned(py, original_bases);
                         assert!(!exception_pending(py));
                         assert_eq!(
                             with_immutable_tuple_slice(
@@ -1281,14 +1292,18 @@ mod native_base_tests {
                             ),
                             Some(vec![builtin_classes(py).object]),
                         );
-                        dec_ref_bits(py, original_bases);
+                        drop(original_owner);
                         let resolved = resolve_bases_impl(py, bases);
+                        let resolved_owner = owned(py, resolved);
                         assert!(!exception_pending(py));
                         assert_eq!(resolved, bases, "a real class bypasses __mro_entries__");
-                        dec_ref_bits(py, resolved);
+                        drop(resolved_owner);
                         let state =
                             prepare_class_impl(py, child_name, bases, MoltObject::none().bits())
                                 .expect("native bases participate in metaclass selection");
+                        let state_owners =
+                            [state.metaclass_bits, state.namespace_bits, state.kwds_bits]
+                                .map(|bits| owned(py, bits));
                         assert_eq!(state.metaclass_bits, builtin_classes(py).type_obj);
                         assert!(!exception_pending(py));
                         if flags & Py_TPFLAGS_BASETYPE == 0 {
@@ -1320,9 +1335,7 @@ mod native_base_tests {
                             drop(message);
                             drop(error);
                         }
-                        for bits in [state.metaclass_bits, state.namespace_bits, state.kwds_bits] {
-                            dec_ref_bits(py, bits);
-                        }
+                        drop(state_owners);
                         assert_eq!(
                             (*native.as_ptr()).refcount.get(),
                             count,
@@ -1331,8 +1344,7 @@ mod native_base_tests {
                         assert!(errors::PyErr_Occurred().is_null());
                         assert!(!exception_pending(py));
                     }
-                    dec_ref_bits(py, child_name);
-                    dec_ref_bits(py, bases);
+                    drop((name_owner, bases_owner));
                 }
             }
         });
@@ -1485,6 +1497,7 @@ mod native_base_tests {
                     class
                 };
                 let plain = define(py, &[builtin_classes(py).object], None);
+                let plain_owner = owned(py, plain);
                 let plain_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(plain);
                 let base = Py_TPFLAGS_BASETYPE;
                 for (class, message) in [
@@ -1538,8 +1551,8 @@ mod native_base_tests {
                     ),
                 ] {
                     let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(class.as_ptr()).unwrap();
+                    let _owner = owned(py, bits);
                     assert_eq!(refusal(py, &[bits]), message);
-                    dec_ref_bits(py, bits);
                 }
                 // A C metaclass, through `type(...)` and through the statement.
                 let meta = over(c"native.Meta", (&raw mut PyType_Type).cast(), false, base);
@@ -1562,6 +1575,7 @@ mod native_base_tests {
                 ));
                 assert!(!made.as_ptr().is_null());
                 let made = GLOBAL_BRIDGE.molt_value_for_pyobj(made.as_ptr()).unwrap();
+                let made_owner = owned(py, made);
                 let message = "C type 'native.Meta' cannot be the metaclass of a Python class: \
                                Molt owns the storage of a class";
                 assert_eq!(refusal(py, &[made]), message);
@@ -1569,6 +1583,7 @@ mod native_base_tests {
                 let bases = MoltObject::from_ptr(alloc_tuple(py, &[made])).bits();
                 let none = MoltObject::none().bits();
                 let prepared = molt_class_prepare_statement_attached_body(py, name, bases, none);
+                let statement_owners = [prepared, bases, name].map(|bits| owned(py, bits));
                 assert!(!exception_pending(py));
                 let class = molt_class_finish_statement_attached_body(py, name, bases, prepared);
                 assert!(obj_from_bits(class).is_none());
@@ -1579,6 +1594,7 @@ mod native_base_tests {
                 let namespace = MoltObject::from_ptr(alloc_dict_with_pairs(py, &[])).bits();
                 let operands =
                     MoltObject::from_ptr(alloc_tuple(py, &[name, empty, namespace])).bits();
+                let call_owners = [operands, namespace, empty].map(|bits| owned(py, bits));
                 let arguments = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(operands);
                 let new = (&raw const PyType_Type.tp_new).read().unwrap();
                 let none_given = std::ptr::null_mut();
@@ -1598,14 +1614,13 @@ mod native_base_tests {
                 let init = (&raw const PyType_Type.tp_init).read().unwrap();
                 assert_eq!(init(class.as_ptr(), arguments, none_given), 0);
                 drop(class);
-                for bits in [operands, namespace, empty, prepared, bases, name, made] {
-                    dec_ref_bits(py, bits);
-                }
+                drop((call_owners, statement_owners, made_owner));
                 // A C constructor chains to the slots of a builtin base. Only the
                 // struct of a list is a list. The others are refused.
                 let words =
                     MoltObject::from_ptr(alloc_tuple(py, &[MoltObject::from_int(1).bits()])).bits();
                 let words = MoltObject::from_ptr(alloc_tuple(py, &[words])).bits();
+                let words_owner = owned(py, words);
                 let arguments = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(words);
                 for (root, reason) in [
                     (&raw mut PyList_Type, None),
@@ -1646,7 +1661,9 @@ mod native_base_tests {
                 let bits = GLOBAL_BRIDGE
                     .molt_value_for_pyobj(inherits.as_ptr())
                     .unwrap();
+                let class_owner = owned(py, bits);
                 let child = define(py, &[bits], None);
+                let child_owner = owned(py, child);
                 assert!(!exception_pending(py));
                 assert!(crate::object::native_base::makes_c_objects(
                     obj_from_bits(child).as_ptr().unwrap()
@@ -1660,9 +1677,7 @@ mod native_base_tests {
                     assert_eq!((*made.as_ptr()).ob_type, class.cast());
                     assert_eq!(sequences::PyList_Size(made.as_ptr()), 1);
                 }
-                for bits in [child, bits, words] {
-                    dec_ref_bits(py, bits);
-                }
+                drop((child_owner, class_owner, words_owner));
                 // A C scalar type makes its own instances over the C struct.
                 let scalar = over(
                     c"native.OverFloat",
@@ -1671,14 +1686,14 @@ mod native_base_tests {
                     base,
                 );
                 let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(scalar.as_ptr()).unwrap();
+                let class_owner = owned(py, bits);
                 let child = define(py, &[bits], None);
+                let child_owner = owned(py, child);
                 assert!(!exception_pending(py));
                 assert!(crate::object::native_base::makes_c_objects(
                     obj_from_bits(child).as_ptr().unwrap()
                 ));
-                for bits in [child, bits, plain] {
-                    dec_ref_bits(py, bits);
-                }
+                drop((child_owner, class_owner, plain_owner));
                 assert!(errors::PyErr_Occurred().is_null());
                 assert!(!exception_pending(py));
             }
@@ -1698,9 +1713,12 @@ mod native_base_tests {
                 let base = GLOBAL_BRIDGE
                     .molt_value_for_pyobj(counter.as_ptr())
                     .unwrap();
+                let base_owner = owned(py, base);
                 let slotted = define(py, &[base], Some(&[b"right", b"left"]));
+                let slotted_owner = owned(py, slotted);
                 assert!(!exception_pending(py));
                 let open = define(py, &[slotted], None);
+                let open_owner = owned(py, open);
                 assert!(!exception_pending(py));
                 let struct_size = std::mem::size_of::<Counter>() as isize;
                 let view = |class| {
@@ -1756,6 +1774,7 @@ mod native_base_tests {
                 let ended = || ENDED.load(std::sync::atomic::Ordering::Relaxed);
                 let before = ended();
                 let value = crate::call_callable0(py, open);
+                let value_owner = owned(py, value);
                 assert!(!exception_pending(py));
                 let object = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(value);
                 assert_eq!(
@@ -1764,6 +1783,10 @@ mod native_base_tests {
                 );
                 assert_eq!((*object.cast::<Counter>()).count, 7);
                 let list = MoltObject::from_ptr(crate::alloc_list(py, &[])).bits();
+                let list_owner = owned(py, list);
+                // The C view of a value holds one runtime reference as long as the
+                // value lives. Make the view before the count.
+                let list_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(list);
                 let references = || {
                     (*crate::object::header_from_obj_ptr(obj_from_bits(list).as_ptr().unwrap()))
                         .ref_count_snapshot()
@@ -1792,7 +1815,6 @@ mod native_base_tests {
                 let read =
                     |name| crate::molt_getattr_builtin_attached_body(py, value, name, missing);
                 assert!(obj_from_bits(read(late)).is_none());
-                let list_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(list);
                 let set = molt_cpython_abi::api::object::PyObject_SetAttrString;
                 assert_eq!(set(counter.as_ptr(), c"late".as_ptr(), list_view), 0);
                 let found = read(late);
@@ -1808,21 +1830,21 @@ mod native_base_tests {
                 let weak =
                     OwnedPyObject::from_owned(PyWeakref_NewRef(object, std::ptr::null_mut()));
                 assert_eq!(PyWeakref_GetObject(weak.as_ptr()), object);
-                dec_ref_bits(py, value);
+                drop(value_owner);
                 assert_eq!(ended() - before, 7, "the C destructor runs once");
-                assert_eq!(references(), held, "the slots and the dictionary retire");
+                assert_eq!(references(), held, "the dictionary retires");
+                assert!(!GLOBAL_BRIDGE.has_direct_c_refs(list), "the slots retire");
                 assert_eq!(PyWeakref_GetObject(weak.as_ptr()), &raw mut Py_None);
-                dec_ref_bits(py, list);
+                drop(list_owner);
 
                 let other = native_type(c"native.Other", std::ptr::null_mut());
                 let other_bits = GLOBAL_BRIDGE.molt_value_for_pyobj(other.as_ptr()).unwrap();
+                let other_owner = owned(py, other_bits);
                 assert_eq!(
                     refusal(py, &[base, other_bits]),
                     "multiple bases have instance lay-out conflict"
                 );
-                for bits in [other_bits, open, slotted, base] {
-                    dec_ref_bits(py, bits);
-                }
+                drop((other_owner, open_owner, slotted_owner, base_owner));
                 assert!(errors::PyErr_Occurred().is_null());
                 assert!(!exception_pending(py));
             }
