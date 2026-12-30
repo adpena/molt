@@ -7,9 +7,11 @@
 //! gigabytes and has no point at which it could return early.
 
 use std::io::{self, BufRead, Write};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tempfile::NamedTempFile;
 
 use super::protocol::read_daemon_request_bytes;
 
@@ -24,9 +26,45 @@ fn watch(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
         .map(drop)
 }
 
+/// The staged outputs that `end_unanswered` must remove: `_exit` runs no
+/// destructor.
+static STAGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn staged_paths() -> MutexGuard<'static, Vec<PathBuf>> {
+    STAGED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps one staged path in `STAGED` until its file is published or removed.
+pub(super) struct Staged(PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        staged_paths().retain(|path| *path != self.0);
+    }
+}
+
+/// A new temporary file in `directory`. Drop the guard after the file.
+pub(super) fn stage_in(directory: &Path) -> io::Result<(Staged, NamedTempFile)> {
+    let mut paths = staged_paths();
+    let file = NamedTempFile::new_in(directory)?;
+    paths.push(file.path().to_owned());
+    Ok((Staged(file.path().to_owned()), file))
+}
+
+/// Remove every staged file and keep the lock, so that no other thread stages
+/// one before the process ends.
+fn remove_staged() -> MutexGuard<'static, Vec<PathBuf>> {
+    let paths = staged_paths();
+    for path in paths.iter() {
+        let _ = std::fs::remove_file(path);
+    }
+    paths
+}
+
 /// End this process without running exit handlers, which would race the
 /// compiler threads still at work.
 fn end_unanswered() -> ! {
+    let _staged = remove_staged();
     let _ = writeln!(
         io::stderr(),
         "the client closed the connection before its request was answered"

@@ -56,7 +56,10 @@ use crate::backend_process::{
     BackendResources, BackendTarget, BackendTargetEmitRequest, NativeTargetOptions,
     emit_backend_target, read_bounded_request_bytes, stdin_request_limit_bytes,
 };
-use crate::backend_process::{ImageInput, client::ClientRequests};
+use crate::backend_process::{
+    ImageInput,
+    client::{ClientRequests, Staged, stage_in},
+};
 use molt_backend::RuntimeCallableSymbols;
 use molt_ir::backend_product::LoadedBackendProduct;
 use tempfile::NamedTempFile;
@@ -874,7 +877,7 @@ fn micros(duration: Duration) -> u64 {
     duration.as_micros().try_into().unwrap_or(u64::MAX)
 }
 
-fn stage(path: &Path) -> io::Result<NamedTempFile> {
+fn stage(path: &Path) -> io::Result<(Staged, NamedTempFile)> {
     if path.file_name().is_none()
         || !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
     {
@@ -887,7 +890,7 @@ fn stage(path: &Path) -> io::Result<NamedTempFile> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    NamedTempFile::new_in(directory)
+    stage_in(directory)
 }
 
 /// Preparation either keeps the original admitted object or owns the
@@ -986,7 +989,8 @@ fn publish(
     retained: Option<&LoadedBackendProduct>,
 ) -> io::Result<Published> {
     let started = Instant::now();
-    let mut staged = stage(path)?;
+    // Locals drop in reverse order, so the guard outlives the file.
+    let (_guard, mut staged) = stage(path)?;
     let mut pending = None;
     let staged = match prepared {
         Prepared::Restored(object) => {
