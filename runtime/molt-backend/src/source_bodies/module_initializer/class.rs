@@ -71,7 +71,7 @@ impl<'t> Emitter<'t> {
             decorators: decorator_list,
             parameters,
             first_line,
-            code: layout,
+            code: mut layout,
             static_attributes,
         } = plan;
         if !self.declaration_binding_valid(enclosing, binding_storage) {
@@ -303,12 +303,9 @@ impl<'t> Emitter<'t> {
             mapping: namespace.clone(),
             inherited,
             conditional_annotations: layout.frame.conditional_annotations,
-            recorded_annotations: layout
-                .deferred_annotations
-                .iter()
-                .filter_map(|(&annotation, deferred)| Some((annotation, deferred.ordinal?)))
-                .collect(),
         });
+        let plan = std::mem::take(&mut layout.deferred_annotations);
+        let enclosing_annotations = self.annotations.replace(super::AnnotationSuite::new(plan));
         // A refused suite must not leak its lexical owner to the next statement.
         let suite = (|| -> Lowered<()> {
             let module_name = self.lookup_class_mapping(
@@ -376,6 +373,10 @@ impl<'t> Emitter<'t> {
             for &statement in statements {
                 self.statement(statement)?;
             }
+            // The suite is complete, so its evaluator can own the plan.
+            if let Some(suite) = self.annotations.take() {
+                layout.deferred_annotations = suite.plan;
+            }
             if !layout.deferred_annotations.is_empty() {
                 let evaluator =
                     self.namespace_annotation_function(owner, Some(&qualname), &layout)?;
@@ -418,6 +419,7 @@ impl<'t> Emitter<'t> {
             Ok(())
         })();
         self.class_namespace = enclosing_class;
+        self.annotations = enclosing_annotations;
         self.mapping = prior_mapping;
         self.module = enclosing_module;
         self.callable_scope = enclosing_callable;

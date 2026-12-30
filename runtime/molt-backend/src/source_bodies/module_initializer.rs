@@ -35,6 +35,7 @@ mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
 mod task;
+pub(super) use annotations::AnnotationSuite;
 mod text;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
@@ -465,7 +466,7 @@ fn lower_initializer(
             BodyRefusal::syntax(tree, Tree::ROOT),
         ));
     };
-    let layout = source.code_name_layout(Tree::ROOT).ok_or_else(|| {
+    let mut layout = source.code_name_layout(Tree::ROOT).ok_or_else(|| {
         ModuleInitializerRefusal::unopened(source, BodyRefusal::MissingCodeLayout)
     })?;
     // A module code object starts at line one. Individual source operations
@@ -572,8 +573,7 @@ fn lower_initializer(
         frame_locals_exposed: frame_locals_writer.unwrap_or(false),
         declarations: &mut declarations,
     });
-    emit.module_code = Some(&layout);
-    emit.open_annotations(&module, globals, &layout);
+    emit.open_annotations(&module, globals, &mut layout);
     let (doc, statements) = body
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
@@ -668,7 +668,7 @@ fn global_slot_index(layout: &[String], name: &str) -> Option<u32> {
 
 impl<'t> Emitter<'t> {
     /// Publish what the annotations of a module body need before it runs.
-    fn open_annotations(&mut self, module: &str, globals: String, layout: &CodeNameLayout<'_>) {
+    fn open_annotations(&mut self, module: &str, globals: String, layout: &mut CodeNameLayout<'t>) {
         if !layout.deferred_annotations.is_empty() {
             match self.namespace_annotation_function(Tree::ROOT, None, layout) {
                 Ok(evaluator) => self.store_module_attribute(
@@ -692,6 +692,8 @@ impl<'t> Emitter<'t> {
         if layout.setup_annotations {
             self.setup_annotation_mapping(globals, None);
         }
+        let plan = std::mem::take(&mut layout.deferred_annotations);
+        self.annotations = Some(AnnotationSuite::new(plan));
     }
 
     pub(super) fn emit_declaration(&mut self, id: NodeId) -> Lowered<StatementExit> {

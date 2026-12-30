@@ -517,10 +517,8 @@ struct ClassNamespace {
     // An enclosing cell may be relayed to a method even if the class
     // itself stores an attribute of the same name in its mapping.
     inherited: Vec<(BindingId, String)>,
-    /// The cell of the annotations that ran, and the ordinal of each one
-    /// that the body records there.
+    /// The cell of the annotations that ran.
     conditional_annotations: Option<BindingId>,
-    recorded_annotations: HashMap<NodeId, usize>,
 }
 
 /// Storage operation selected for a source occurrence. Namespace probes
@@ -834,7 +832,8 @@ struct Emitter<'t> {
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
     initializer_branches: BTreeMap<NodeId, bool>,
-    module_code: Option<&'t molt_discovery::closed_world::scope::CodeNameLayout<'t>>,
+    /// The annotations of the module or class whose suite this is.
+    annotations: Option<module_initializer::AnnotationSuite<'t>>,
     class_namespace: Option<ClassNamespace>,
     // In code-object order, before the inherited closure cells. The
     // frame owns each handle. A rebound free cell has its own address.
@@ -920,7 +919,7 @@ impl<'t> Emitter<'t> {
             module: None,
             namespace: None,
             initializer_branches: BTreeMap::new(),
-            module_code: None,
+            annotations: None,
             class_namespace: None,
             cells: Vec::new(),
             rebound_cells: Vec::new(),
@@ -1345,7 +1344,7 @@ impl<'t> Emitter<'t> {
         } else {
             operand
         };
-        if !self.leave_regions(Exit::Return, Some(&value.name), pos)? {
+        if !self.leave_regions(Exit::Return, None, Some(&value.name), pos)? {
             return Ok(());
         }
         self.restore_exception_stack(false);
@@ -1510,7 +1509,7 @@ impl<'t> Emitter<'t> {
                 } else {
                     Exit::Continue
                 };
-                self.leave_regions(exit, None, Some(pos))?;
+                self.leave_regions(exit, Some(id), None, Some(pos))?;
                 Ok(StatementExit::Return)
             }
             Node::With {
@@ -1525,7 +1524,7 @@ impl<'t> Emitter<'t> {
                 orelse,
                 finalbody,
             } if framed => self.scoped(|emitter| {
-                emitter.try_statement(body, handlers, orelse, finalbody, *is_star, pos)
+                emitter.try_statement(id, body, handlers, orelse, finalbody, *is_star, pos)
             }),
             Node::Return { value } => {
                 if self.module.is_some() {

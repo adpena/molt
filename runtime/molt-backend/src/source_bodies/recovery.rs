@@ -6,6 +6,7 @@ use super::{
     StatementExit, Tree,
 };
 use molt_discovery::closed_world::program::BindingFact;
+use molt_discovery::closed_world::scope::FinallyExit;
 use molt_ir::deterministic_hash::HashSet;
 use std::collections::VecDeque;
 
@@ -159,45 +160,60 @@ impl Emitter<'_> {
             self.tree.children(id)
         };
         for child in children {
-            if self
-                .namespace
-                .as_ref()
-                .expect("source activation")
-                .declarations
-                .entered
-                .contains(child)
+            if let super::Node::Try { finalbody, .. } = self.tree.node(id)
+                && finalbody.contains(&child)
             {
-                continue;
-            }
-            let node = self.tree.node(child);
-            if node.is_stmt() {
-                let _ = self.statement(child);
-            } else if node.is_expr()
-                && !matches!(
-                    node,
-                    super::Node::Name {
-                        ctx: super::Ctx::Store | super::Ctx::Del,
-                        ..
-                    } | super::Node::Attribute {
-                        ctx: super::Ctx::Store | super::Ctx::Del,
-                        ..
-                    } | super::Node::Subscript {
-                        ctx: super::Ctx::Store | super::Ctx::Del,
-                        ..
-                    } | super::Node::Tuple {
-                        ctx: super::Ctx::Store | super::Ctx::Del,
-                        ..
-                    } | super::Node::List {
-                        ctx: super::Ctx::Store | super::Ctx::Del,
-                        ..
-                    } | super::Node::Starred { .. }
-                        | super::Node::FormattedValue { .. }
-                )
-            {
-                let _ = self.expression(child);
+                // Any copy can diagnose the suite. Only a copy has its plan.
+                let _ = self.finally_copy(id, Some(FinallyExit::Normal), |emitter| {
+                    emitter.examine(child);
+                    Ok(())
+                });
             } else {
-                self.remaining(child);
+                self.examine(child);
             }
+        }
+    }
+
+    /// Lower one child of a refused site to find its independent causes.
+    fn examine(&mut self, child: NodeId) {
+        if self
+            .namespace
+            .as_ref()
+            .expect("source activation")
+            .declarations
+            .entered
+            .contains(child)
+        {
+            return;
+        }
+        let node = self.tree.node(child);
+        if node.is_stmt() {
+            let _ = self.statement(child);
+        } else if node.is_expr()
+            && !matches!(
+                node,
+                super::Node::Name {
+                    ctx: super::Ctx::Store | super::Ctx::Del,
+                    ..
+                } | super::Node::Attribute {
+                    ctx: super::Ctx::Store | super::Ctx::Del,
+                    ..
+                } | super::Node::Subscript {
+                    ctx: super::Ctx::Store | super::Ctx::Del,
+                    ..
+                } | super::Node::Tuple {
+                    ctx: super::Ctx::Store | super::Ctx::Del,
+                    ..
+                } | super::Node::List {
+                    ctx: super::Ctx::Store | super::Ctx::Del,
+                    ..
+                } | super::Node::Starred { .. }
+                    | super::Node::FormattedValue { .. }
+            )
+        {
+            let _ = self.expression(child);
+        } else {
+            self.remaining(child);
         }
     }
 
