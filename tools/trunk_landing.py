@@ -57,6 +57,7 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 from tools.molt_dev_try_run import (  # noqa: E402
     PHASE_RECORD,
     PhaseRecord,
+    LOCK_HOLDER_WAIT_S,
     WORKER_SLOT_WAIT_S,
     TryPhase,
     ignore_phase,
@@ -448,7 +449,9 @@ def place_when_free(
         if limit.stopped():
             raise RemoteGateSuperseded("controller stopped farm admission")
         return place()
-    return wait_for_holder(place, limit=limit, clock=clock, sleep=sleep)
+    return wait_for_holder(
+        place, purpose=purpose, limit=limit, clock=clock, sleep=sleep
+    )
 
 
 _Result = TypeVar("_Result")
@@ -457,6 +460,7 @@ _Result = TypeVar("_Result")
 def wait_for_holder(
     admit: Callable[[], _Result],
     *,
+    purpose: FarmPurpose,
     limit: RunLimit = RunLimit(),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -464,12 +468,14 @@ def wait_for_holder(
     """Retry only a live holder, never a shortfall or invalid reservation.
 
     A try's clock bounds its wait and gives the try its typed end. A client
-    without a clock waits as long, and then gets the holder's refusal."""
+    without a clock waits as long, and then gets the holder's refusal. The
+    queue's batch holds the integration lock, so it waits less."""
     from molt.disk_capacity import BuildVolumeHeld
     from tools.linux_vm import lock_holders
 
     notice = clock()
-    deadline = math.inf if limit.arm else notice + WORKER_SLOT_WAIT_S
+    bound = LOCK_HOLDER_WAIT_S if purpose.integration else WORKER_SLOT_WAIT_S
+    deadline = math.inf if limit.arm else notice + bound
     while True:
         if limit.stopped():
             raise RemoteGateSuperseded("controller stopped farm admission")

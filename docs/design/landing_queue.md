@@ -485,6 +485,21 @@ and keeps the lock from base selection through publication, so to a fast
 landing it looks like a third attempt. Speculative chains (section 5) stay the
 queue's own next slice. Both paths publish under the one integration lock.
 
+**A queue batch still holds the lock while it waits for the farm.** The lock
+fixes the base for the whole batch. A failed batch splits, a passing half
+lands, and the rest retest on that new tip. The batch has no attempt count and
+no last attempt that holds the lock, so without the lock each fast landing
+could make it start again. The candidate chain of section 5 is what can remove
+the lock from its tests. Until then the batch's wait is shorter than the
+10,800 s of the landings behind it: 3,600 s (`LOCK_HOLDER_WAIT_S`), the bound
+it had before the wait split. On a green main it bounds the wait for a held
+host and for the Lima build volume, and the batch stops with the holder's
+refusal. On a red main it is the wait bound of the batch's clock, candidate and
+base replay together, and a failed receipt names the holder. The green batch's
+run then waits for a worker slot on its host under the worker queue's own
+10,800 s, as before the split. That wait can outlast a landing that waits for
+the lock, which then stops as `lock_held`.
+
 | State | Owner | Ends when |
 | --- | --- | --- |
 | trying, lease `publication` | The attempt. It holds no integration lock. | The try passes, stops the landing, or main moves. |
@@ -517,9 +532,11 @@ only the lease of the state it moves:
 binds them. A third attempt cannot lose a race under the lock, but it could
 wait for the lock without end. So each wait of a fast landing ends at 10,800 s,
 the bound of a try's farm wait. The stop is recorded as `lock_held` and names
-the holder. A finished try keeps its receipt, so the next `land --fast` on the
-same main publishes it without a new run. The queue runner has no other work
-and waits on.
+the holder. A finished try keeps its receipt. On a green main the next
+`land --fast` on that same main reuses it and publishes without a new run. On
+a red main nothing is reused: the next landing tries again. A third attempt
+that stops here has no finished try. The queue runner has no other work and
+waits on.
 
 **Network calls.** An attempt on an unmoved main makes 8: two to read main,
 one before it waits for the lock, one under it, the push, and three to confirm
@@ -583,8 +600,8 @@ gains nothing.
 second then waits in the farm queue under the rule above, for at most 10,800 s.
 That wait does not spend its run budget, and it holds no integration lock. The
 wait for the Lima build volume is part of it: one clock, one bound, one end in
-the receipt. A queue batch on a red main uses the same clock for its candidate
-and its base replay.
+the receipt. A queue batch on a red main uses one clock for its candidate and
+its base replay, with the lock holder's shorter wait bound.
 
 **What stays open.** A landing carries its finished gates to a new main only
 when that main needs no comparison. `needs_comparison` is true for each main

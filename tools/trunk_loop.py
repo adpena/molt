@@ -2120,7 +2120,11 @@ def start(
 
                 def reserve() -> None:
                     wait_for_holder(
-                        try_reserve, limit=getattr(args, "limit", RunLimit())
+                        try_reserve,
+                        purpose=cross.FarmPurpose(landing["purpose"])
+                        if landing is not None
+                        else cross.FarmPurpose.EXEC,
+                        limit=getattr(args, "limit", RunLimit()),
                     )
 
                 def try_reserve() -> None:

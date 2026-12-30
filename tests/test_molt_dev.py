@@ -15244,6 +15244,7 @@ def test_a_held_build_volume_ends_a_try_at_its_one_wait_bound(
         with pytest.raises(trunk_landing.RemoteGateSuperseded):
             trunk_landing.wait_for_holder(
                 held,
+                purpose=trunk_landing.FarmPurpose.PRECHECK,
                 limit=trunk_landing.RunLimit(arm=arm),
                 clock=lambda: now[0],
                 sleep=sleep,

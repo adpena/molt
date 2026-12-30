@@ -243,7 +243,12 @@ from tools.molt_dev_policy import (  # noqa: E402
     left_to_postsubmit,
     select_landing_gates,
 )
-from tools.molt_dev_try_run import TryPhase, TryPlace, TryRunClock  # noqa: E402
+from tools.molt_dev_try_run import (  # noqa: E402
+    LOCK_HOLDER_WAIT_S,
+    TryPhase,
+    TryPlace,
+    TryRunClock,
+)
 from tools.dirty_tree_policy import (  # noqa: E402
     DEFAULT_DIRTY_TREE_IGNORE_GLOBS as DEFAULT_IGNORE_GLOBS,
     is_ignored as _is_ignored,
@@ -1798,8 +1803,12 @@ def _integrate_exclusive(
     keep_going = needs_comparison(git, upstream_before)
     # One clock bounds a red landing. The candidate is its first arm; the base
     # replay opens its own. A farm wait of either stays outside the run budget.
+    # The batch holds the integration lock, so its wait ends sooner.
     comparison = TryRunClock(
-        "red landing comparison", FAST_LANDING_BUDGET.seconds, place=place
+        "red landing comparison",
+        FAST_LANDING_BUDGET.seconds,
+        wait_seconds=LOCK_HOLDER_WAIT_S,
+        place=place,
     )
     candidate_arm = comparison.arm("candidate batch")
     candidate_arm.report(TryPhase.RUNNING)

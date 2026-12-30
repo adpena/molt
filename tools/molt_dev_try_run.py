@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 # The longest a farm run queues for a worker slot, and the longest one try
 # waits in all. Past it the slots hang rather than work.
 WORKER_SLOT_WAIT_S = 3 * 3600
+# A queue batch holds the integration lock while it waits for the farm. Its
+# wait ends before that of the landings that wait for the lock.
+LOCK_HOLDER_WAIT_S = 3600
 # The time before the host itself reports: routing, transfer and launch.
 PLACEMENT_WAIT = "placement and launch"
 # The worker and its executor publish the run's phase here, in the stage.
